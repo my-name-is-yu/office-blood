@@ -1,0 +1,167 @@
+namespace office.docx
+
+/// A document without files behind it: one run format, one paragraph format, a page of 200 by 200 points with margins of 20.
+priv fn sample(move body: Vec<Block>) -> Model {
+    let end = body.len()
+    Model {
+        body: move body,
+        sections: [Section { end, width: 200.0, height: 200.0, margins: .{ left: 20.0, top: 20.0, right: 20.0, bottom: 20.0 }, header_distance: 5.0, footer_distance: 5.0 }],
+        paras: [ParaProps {}],
+        runs: [RunProps { fonts: .{ latin: "Liberation Serif" }, size: 10.0 }],
+    }
+}
+priv fn words(text: str, props: u32) -> Paragraph {
+    Paragraph { props, mark: 0, text: text.clone(), runs: [.{ end: text.len().to_u32(), props: 0 }] }
+}
+priv fn lines(count: u64, props: u32) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for i in 0..count { out.push(.Paragraph(words("line $i", props))) }
+    out
+}
+/// The text of each run with the place of its baseline.
+priv fn page_texts(p: office.scene.Page) -> Vec<(str, f64, f64)> {
+    let out: Vec<(str, f64, f64)> = []
+    for r in p.runs { out.push((p.text_of(r).to_owned(), r.matrix.e, r.matrix.f)) }
+    out
+}
+priv fn lay(m: Model) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } {
+    let a = zip.Archive.new()
+    a.put("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'/>", .Deflated)?
+    let package = office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
+    let fonts = office.font.Db.empty()
+    defer fonts.close()
+    let warnings = office.base.Warnings.new()
+    lay_out(package, m, Media.new(), fonts, .{}, mut warnings)?
+}
+/// Every line 20 points high, so that eight stand on a page.
+priv fn even_lines() -> ParaProps { ParaProps { line: .Exact(20.0) } }
+
+test "lines fill pages from the top margin to the bottom one" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(17, 0))
+        m.paras[0] = even_lines()
+        let d = lay(m)?
+        assert d.pages.len() == 3
+        assert page_texts(d.pages[0]).len() == 8 && page_texts(d.pages[2]).len() == 1
+        let (first, x, y) = page_texts(d.pages[1])[0]
+        assert first == "line 8" && x == 20.0 && y == 36.0
+    }
+}
+test "a heading that keeps with the next paragraph moves with it" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(9, 0))
+        m.paras = [even_lines(), ParaProps { keep_next: true, ..even_lines() }]
+        m.body[7] = .Paragraph(words("heading", 1))
+        let d = lay(m)?
+        assert d.pages.len() == 2 && page_texts(d.pages[0]).len() == 7
+        assert page_texts(d.pages[1])[0].0 == "heading"
+    }
+}
+test "two lines of a paragraph stay together at the end of a page" {
+    provide { std.tasks.PoolTasks } {
+        let body = lines(7, 0)
+        body.push(.Paragraph(words("a\u{2028}b\u{2028}c", 0)))
+        let m = sample(move body)
+        m.paras[0] = even_lines()
+        // One line would fit, but a single line is an orphan.
+        assert page_texts(lay(m)?.pages[0]).len() == 7
+        m.paras[0].widow_control = false
+        assert page_texts(lay(m)?.pages[0]).len() == 8
+    }
+}
+test "the larger of the spaces between paragraphs counts, and none between neighbours of one style" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(2, 0))
+        m.paras[0] = ParaProps { space_before: 6.0, space_after: 10.0, ..even_lines() }
+        assert distance(lay(m)?) == 30.0
+        m.settings.compat.do_not_use_html_paragraph_auto_spacing = true
+        assert distance(lay(m)?) == 36.0
+        m.paras[0].contextual_spacing = true
+        assert distance(lay(m)?) == 20.0
+    }
+}
+priv fn distance(d: office.scene.Document) -> f64 { let t = page_texts(d.pages[0]); t[1].2 - t[0].2 }
+
+test "tabs go to their stops" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample([.Paragraph(words("a\tb\tc", 0))])
+        m.paras[0].tabs = [.{ at: 50.0 }, .{ at: 160.0, kind: .End, leader: .None }]
+        let t = page_texts(lay(m)?.pages[0])
+        assert t[1].1 == 70.0
+        // The missing font draws every letter as wide as half its size.
+        assert t[2].1 > 160.0 && t[2].1 < 180.0
+        m.paras[0].tabs = []
+        m.settings.default_tab = 30.0
+        assert page_texts(lay(m)?.pages[0])[1].1 == 50.0
+    }
+}
+test "page fields show the number of the page and of all pages" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(9, 0))
+        m.paras[0] = even_lines()
+        let p = words("?/?", 0)
+        p.runs = [
+            .{ end: 1, props: 0, kind: .Field(.Page { format: .None }) }, .{ end: 2, props: 0 },
+            .{ end: 3, props: 0, kind: .Field(.PageCount { format: .None }) },
+        ]
+        m.stories = [[.Paragraph(p.clone())]]
+        m.sections[0].headers.normal = .Some(0)
+        m.sections[0].header_distance = 0.0
+        m.body.push(.Paragraph(move p))
+        m.sections[0].end += 1
+        let d = lay(m)?
+        assert d.pages.len() == 2
+        assert d.pages[0].text.starts_with("1/2") && d.pages[1].text.starts_with("2/2") && d.pages[1].text.ends_with("2/2")
+    }
+}
+test "header rows repeat and rows follow each other over pages" {
+    provide { std.tasks.PoolTasks } {
+        let rows: Vec<Row> = []
+        for i in 0..10u64 { rows.push(.{ cells: [Cell { width: .Points(80.0), blocks: [.Paragraph(words("r$i", 0))] }], header: i == 0 }) }
+        let m = sample([.Table(Table { grid: [80.0], rows: move rows })])
+        m.paras[0] = even_lines()
+        let d = lay(m)?
+        assert d.pages.len() == 2
+        let t = page_texts(d.pages[1])
+        assert t.len() == 3 && t[0].0 == "r0" && t[1].0 == "r8"
+    }
+}
+test "columns between continuous sections are balanced" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(5, 0))
+        m.paras[0] = even_lines()
+        m.sections[0].end = 4
+        m.sections[0].columns = [.{ width: 75.0, gap: 10.0 }, .{ width: 75.0 }]
+        let next = Section { end: 5, start: .Continuous, columns: [], ..m.sections[0].clone() }
+        m.sections.push(move next)
+        let t = page_texts(lay(m)?.pages[0])
+        assert t[1].1 == 20.0 && t[2].1 == 105.0 && t[2].2 == t[0].2
+        assert t[4].1 == 20.0 && t[4].2 == t[0].2 + 40.0
+    }
+}
+test "text goes around a square object and a footnote stands at the foot" {
+    provide { std.tasks.PoolTasks } {
+        let p = words("*abc", 0)
+        p.runs = [.{ end: 1, props: 0, kind: .Drawing(0) }, .{ end: 4, props: 0 }]
+        let q = words("note", 0)
+        q.runs.push(.{ end: 5, props: 0, kind: .Footnote { index: 0, custom: false } })
+        q.text.push("*")
+        let m = sample([.Paragraph(move p), .Paragraph(move q)])
+        m.paras[0] = even_lines()
+        m.footnotes = [Note { blocks: [.Paragraph(words("foot", 0))] }]
+        let anchor = Anchor {
+            horizontal: .{ from: .Margin, at: .Low }, vertical: .{ from: .Margin, at: .Offset(0.0) }, wrap: .Square, distance: .{ right: 5.0 },
+        }
+        m.drawings = [Drawing { width: 40.0, height: 30.0, anchor: .Some(move anchor) }]
+        let t = page_texts(lay(m)?.pages[0])
+        assert t[0].0 == "abc" && t[0].1 == 65.0
+        let last = t[t.len() - 1]
+        assert last.0 == "foot" && last.2 == 176.0
+    }
+}
+test "of two borders the heavier one is drawn" {
+    let thin: Option<Border> = .Some(.{ width: 0.5 })
+    let wide: Option<Border> = .Some(.{ width: 2.0 })
+    let off: Option<Border> = .Some(.{ style: .None })
+    assert stronger(thin, wide) == wide && stronger(wide, .None) == wide && stronger(off, thin) == thin
+}

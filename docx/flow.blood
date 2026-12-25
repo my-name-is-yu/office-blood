@@ -366,17 +366,30 @@ priv fn Engine.place_anchors(
         size.1 = height
         let rect = office.base.Rect.new(frames.place_x(anchor.horizontal, size.0), frames.place_y(anchor.vertical, size.1), size.0, size.1)
         if known is .Some(r) { rect = .{ x: r.x, y: r.y, ..rect } } else {
+            // Up to Word 2010, objects at the edge of the text keep their distance to it.
+            if cx.model.settings.mode < 15 && anchor.wrap != .None && anchor.wrap != .TopAndBottom && anchor.horizontal.from is .Margin | .Column {
+                rect.x += match anchor.horizontal.at {
+                    .Low => anchor.distance.left,
+                    .High => -anchor.distance.right,
+                    .Inside => if f.even { -anchor.distance.right } else { anchor.distance.left },
+                    .Outside => if f.even { anchor.distance.left } else { -anchor.distance.right },
+                    _ => 0.0,
+                }
+            }
             rect = f.keep_apart(anchor, rect)
             if exclusion_of(anchor, d, rect, a.drawing, f.page) is .Some(out) {
                 f.keep_clear(move out, rect, top)
                 if f.refill { for s in stories { e.release_story(s) }; return }
             }
         }
-        f.floats.push(.{ kind: .Drawing(a.drawing), rect, behind: anchor.behind, order: anchor.order, stories: move stories, source: a.drawing })
+        // Later versions put only objects without wrapping behind the text.
+        let behind = anchor.behind && (anchor.wrap == .None || cx.model.settings.mode < 15 || !f.body && !f.in_cell)
+        f.floats.push(.{ kind: .Drawing(a.drawing), rect, behind, order: anchor.order, stories: move stories, source: a.drawing })
     }
 }
 /// Makes text go around `out`. When text that is placed already stands there, the page has to be filled again.
 fn Flow.keep_clear(mut f: Flow, move out: Exclusion, rect: office.base.Rect, top: f64) {
+    out.object = .Some(rect)
     if f.is_known(out.source).is_some() { return }
     if f.body && out.rect.y < top - 1.0 && f.known.len() < MAX_REFILLS && f.covers_text(out.rect) {
         f.known.push(.{ source: out.source, rect, out: move out })

@@ -102,6 +102,8 @@ enum ItemKind {
 /// Text that lines go around, with the distances added.
 struct Exclusion {
     rect: office.base.Rect
+    /// Without the distances: tables may come that close.
+    object: Option<office.base.Rect> = .None
     side: WrapSide
     /// No text beside it.
     full: bool
