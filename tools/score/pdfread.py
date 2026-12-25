@@ -244,10 +244,12 @@ def _page_text(page, number, out, boxes=False):
         get_size, get_matrix, generated = raw.FPDFText_GetFontSize, raw.FPDFText_GetMatrix, raw.FPDFText_IsGenerated
         chars = []      # (folded, angle, u0, u1, v, size, x, y)
         space = False
+        cell, first = None, 0       # the glyph of the last character, and its first character
         for i in range(n):
             code = get_unicode(tp, i)
             if code in (0x20, 0xA0, 0x0D, 0x0A, 0x09, 0x3000):
                 space = True
+                cell = None
                 continue
             if code == 0 or code == 0xFFFD:
                 if generated(tp, i) != 1:
@@ -292,12 +294,28 @@ def _page_text(page, number, out, boxes=False):
                 else:
                     adv = size * (1.0 if is_cjk(f[0]) else 0.5)
                 u1 = u0 + max(adv, 0.0)
+            here = (x.value, y.value, box.left, box.right, box.bottom, box.top)
+            if here != cell:
+                cell, first = here, len(chars)
             chars.append((f, angle, u0, u1, v, size, ox, height - oy, space, (l, height - t, r, height - bt) if boxes else None))
             space = False
+            if first < len(chars) - 1:
+                _share_cell(chars, first)
     finally:
         raw.FPDFText_ClosePage(tp)
     if chars:
         _group(chars, number, out)
+
+
+def _share_cell(chars, first):
+    """Spreads the characters of a ligature, which PDFium puts all in the place of its glyph, over its width."""
+    _, angle, u0, _, _, _, x, y, _, _ = chars[first]
+    end, n = max(c[3] for c in chars[first:]), len(chars) - first
+    step, q = (end - u0) / n, math.radians(angle)
+    for k in range(n):
+        c = chars[first + k]
+        chars[first + k] = (c[0], angle, u0 + k * step, u0 + (k + 1) * step, c[4], c[5],
+                            x + k * step * math.cos(q), y - k * step * math.sin(q), c[8], c[9])
 
 
 def _group(chars, number, out):

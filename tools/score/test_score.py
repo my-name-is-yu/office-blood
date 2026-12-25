@@ -364,6 +364,15 @@ class Sources(unittest.TestCase):
 
 
 class Edges(unittest.TestCase):
+    def test_letters_of_a_ligature_share_its_glyph(self):
+        cell = lambda f, u0, u1: (f, 0, u0, u1, 700.0, 10.0, u0, 142.0, False, None)
+        chars = [cell("f", 50.0, 56.0), cell("i", 50.0, 56.0)]
+        pdfread._share_cell(chars, 0)
+        self.assertEqual([(c[2], c[3], c[6]) for c in chars], [(50.0, 53.0, 50.0), (53.0, 56.0, 53.0)])
+        text = pdfread.Text()
+        pdfread._group(chars + [cell("t", 56.0, 59.0)], 0, text)
+        self.assertEqual((text.lines, text.word), ([(0, 3)], [True, False, False]))
+
     def test_page_edges_are_ignored(self):
         a = np.full((400, 300, 3), 90, dtype=np.uint8)
         b = a.copy()
