@@ -94,7 +94,8 @@ fn anchor_box(a: office.base.Point, b: office.base.Point, grid: Grid) -> office.
 priv fn read_anchor(t: office.opc.Tree, node: office.opc.Node, grid: Grid) -> Option<office.base.Rect> {
     let from = t.child(node, "xdr:from")
     let ext = t.child(node, "xdr:ext")
-    let size = office.base.Point { x: office.base.emu(t.attr_i64(ext, "cx") ?? 0), y: office.base.emu(t.attr_i64(ext, "cy") ?? 0) }
+    // Objects grow and shrink in print as the cells under them do.
+    let size = office.base.Point { x: office.base.emu(t.attr_i64(ext, "cx") ?? 0) * grid.widening, y: office.base.emu(t.attr_i64(ext, "cy") ?? 0) * grid.heightening }
     match t.name(node) {
         "xdr:twoCellAnchor" => {
             let a = read_anchor_corner(t, from, grid)
@@ -107,7 +108,8 @@ priv fn read_anchor(t: office.opc.Tree, node: office.opc.Node, grid: Grid) -> Op
         },
         "xdr:absoluteAnchor" => {
             let pos = t.child(node, "xdr:pos")
-            .Some(.{ x: if grid.mirrored { -office.base.emu(t.attr_i64(pos, "x") ?? 0) - size.x } else { office.base.emu(t.attr_i64(pos, "x") ?? 0) }, y: office.base.emu(t.attr_i64(pos, "y") ?? 0), w: size.x.max(0.0), h: size.y.max(0.0) })
+            let (x, y) = (office.base.emu(t.attr_i64(pos, "x") ?? 0) * grid.widening, office.base.emu(t.attr_i64(pos, "y") ?? 0) * grid.heightening)
+            .Some(.{ x: if grid.mirrored { -x - size.x } else { x }, y, w: size.x.max(0.0), h: size.y.max(0.0) })
         },
         _ => .None,
     }

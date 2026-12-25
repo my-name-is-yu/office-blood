@@ -75,7 +75,7 @@ fn screen_zoom(sheets: [Sheet], digit: f64, line: f64, size: f64) -> f64 {
             let usual = s.tree.attr_f64(s.element("x:sheetFormatPr"), "defaultRowHeight") ?? continue
             let natural = row_height_for(line, size, 0.75 / zoom)
             all += 1.0
-            if (usual - natural).abs() < 0.026 { fits += 1.0 }
+            if (usual - natural).abs() < 0.06 { fits += 1.0 }
         }
         if all > 0.0 && fits / all > best.1 + 0.01 { best = (zoom, fits / all) }
     }

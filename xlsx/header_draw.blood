@@ -109,6 +109,10 @@ fn Headers.draw(
         h.draw_part(mut writer, mut kit, mut page, package, v, fonts, options, runs, picture, .{ x, y }, align, footer, size, values)
     }
 }
+/// Blanks above a header, below a footer and to the right of a right part, as in PDFs that Excel exported.
+priv const HEADER_ABOVE: f64 = 1.05
+priv const HEADER_BELOW: f64 = 1.4
+priv const HEADER_BESIDE: f64 = 0.8
 /// Draws one part. `at` is on its top edge, or for a footer on its bottom edge.
 priv fn Headers.draw_part(
     h: Headers, mut w: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, package: office.opc.Package,
@@ -128,7 +132,7 @@ priv fn Headers.draw_part(
             let k = picture ?? continue
             if shown.is_some() { continue }
             shown = .Some((w.text.len(), k))
-            object = .Some(h.pictures[k].width)
+            object = .Some(h.pictures[k].width * v.grid.widening)
             w.text.push("\u{FFFC}")
         } else { w.text.push(values.show(r.content)) }
         if object.is_none() && i == before { let last = w.runs.len() - 1; w.runs[last].end = w.text.len(); continue }
@@ -143,20 +147,22 @@ priv fn Headers.draw_part(
     w.stacked = false
     w.break_lines(.None)
     let spot = if shown is .Some((byte, _)) { w.shaped.cluster_at(byte) } else { std.u64.MAX }
-    let tall = if shown is .Some((_, k)) { h.pictures[k].height } else { 0.0 }
-    // A picture stands on the line, which grows to hold it.
+    // Pictures change their proportions with the cells. The line grows to hold them.
+    let (wide, tall): (f64, f64) = if shown is .Some((_, k)) { (h.pictures[k].width * v.grid.widening, h.pictures[k].height * v.grid.heightening) } else { (0.0, 0.0) }
     for l in mut w.lines {
         if spot >= l.from && spot < l.to && tall > l.ascent { w.height += tall - l.ascent; l.height += tall - l.ascent; l.ascent = tall }
     }
     page.save()
     page.concat(.{ a: scale, d: scale, e: at.x, f: at.y })
-    let y = if up { -w.height } else { 0.0 }
+    let y = if up { -w.height - HEADER_BELOW } else { HEADER_ABOVE }
     for l in w.lines {
-        let x = -l.width * align
+        let x = -l.width * align - if align == 1.0 { HEADER_BESIDE } else { 0.0 }
         let base = office.base.Point { x, y: y + l.ascent }
         if spot >= l.from && spot < l.to && shown is .Some((_, k)) {
-            let p = h.pictures[k]
-            draw_plain_picture(mut kit, mut page, package, v, fonts, options, p.picture, .{ x: x + w.shaped.offset(l.from, l.to, spot, .{}), y: base.y - p.height, w: p.width, h: p.height })
+            // It keeps no distance to the edge.
+            let top = if up { y + l.height + HEADER_BELOW - tall } else { y - HEADER_ABOVE }
+            let beside = if align == 1.0 { HEADER_BESIDE } else { 0.0 }
+            draw_plain_picture(mut kit, mut page, package, v, fonts, options, h.pictures[k].picture, .{ x: x + beside + w.shaped.offset(l.from, l.to, spot, .{}), y: top, w: wide, h: tall })
         }
         w.shaped.draw(mut page, l.from, l.to, base, .{}, w.paints)
         w.shaped.draw_lines(mut page, fonts, l.from, l.to, base, .{}, w.marks)

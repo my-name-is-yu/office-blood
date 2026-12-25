@@ -87,12 +87,12 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     formats.prepare(s.workbook, s.all.view_of(), index, s.options, mut p.kit.warnings)?
 
     p.drawer.writer.shelf.begin_sheet(0.0)
-    let usual = default_row_height(sheet, s.workbook, s.fonts, s.by_excel, p.measures.pixel)
+    let usual = default_row_height(sheet, s.workbook, s.fonts, p.measures.pixel)
     let merges = Merges.new(sheet.merges)
     let grid = Grid.new(sheet, usual, p.measures)
     let heights = {
         let v = s.view_of(index, grid, merges, setup)
-        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, s.by_excel, p.measures, limits)?
+        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, p.measures, limits)?
     }
     grid.set_heights(cells, heights, p.measures)
 

@@ -11,17 +11,13 @@ fn row_pixels(pixels: f64, ratio: f64) -> f64 {
         else if ratio <= 1.17 { (pixels * 1.07 + 1.25).floor() } else { (pixels * 1.055 + 1.0).floor() }
     whole.max(1.0)
 }
-/// A height from the file. Excel shows rows in whole pixels and cuts off what is left; `whole` says that Excel wrote it.
-fn stored_height(points: f64, whole: bool, pixel: f64) -> f64 {
-    let h = points.min(409.5)
-    // The file gives two decimals.
-    if whole { (h / pixel + 0.02).floor() * pixel } else { h }
-}
+/// Excel makes no row higher.
+priv const HIGHEST: f64 = 409.5
 /// The height of rows that say nothing else.
-fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db, whole: bool, pixel: f64) -> f64 {
+fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db, pixel: f64) -> f64 {
     let format = sheet.element("x:sheetFormatPr")
     if sheet.tree.attr_bool(format, "zeroHeight") ?? false { return 0.0 }
-    if sheet.tree.attr_f64(format, "defaultRowHeight") is .Some(h) { if h > 0.0 { return stored_height(h, whole, pixel) } }
+    if sheet.tree.attr_f64(format, "defaultRowHeight") is .Some(h) { if h > 0.0 { return h.min(HIGHEST) } }
     normal_row_height(workbook, fonts, pixel)
 }
 /// The height of a row with one line in the standard font.
@@ -34,7 +30,7 @@ priv fn normal_row_height(workbook: Workbook, fonts: office.font.Db, pixel: f64)
 /// asks, as when Excel opens the file; text that wraps in merged cells does not count.
 fn stored_row_heights(
     v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db,
-    usual: f64, whole: bool, m: Measures, limits: office.base.Limits,
+    usual: f64, m: Measures, limits: office.base.Limits,
 ) -> Vec<f64> fails { office.base.Error } {
     let cells = v.all[v.index]
     let out = Vec.with_capacity<f64>(cells.rows.len())
@@ -46,7 +42,7 @@ fn stored_row_heights(
     if usual < normal * 0.93 { normal = usual }
     for row in cells.rows {
         if row.hidden { out.push(0.0); continue }
-        if row.height >= 0.0 { out.push(stored_height(row.height.to_f64(), whole, m.pixel)); continue }
+        if row.height >= 0.0 { out.push(row.height.to_f64().min(HIGHEST)); continue }
         limits.check_time()?
         let height = usual
         for i in row.first.to_u64()..(row.first + row.count).to_u64() {
@@ -72,7 +68,7 @@ fn stored_row_heights(
             let wanted = writer.wanted_height(m.pixel, look.align, v.grid.width(column) / v.grid.widening, v.grid.indent / v.grid.widening)
             if wanted > normal { height = height.max(wanted) }
         }
-        out.push(height.min(409.5))
+        out.push(height.min(HIGHEST))
     }
     out
 }

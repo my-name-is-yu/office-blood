@@ -73,7 +73,7 @@ priv fn vml_anchor(t: office.opc.Tree, data: office.opc.Node, grid: Grid) -> Opt
     for i in [0u64, 4] {
         let column = std.num.clamp(n[i], 0, MAX_COLUMNS.to_i64() - 1).to_u32()
         let row = std.num.clamp(n[i + 2], 0, MAX_ROWS.to_i64() - 1).to_u32()
-        corners.push(grid.place(row, column, office.base.px(n[i + 1].to_f64()), office.base.px(n[i + 3].to_f64())))
+        corners.push(grid.place(row, column, n[i + 1].to_f64() * grid.pixel, n[i + 3].to_f64() * grid.pixel))
     }
     .Some(anchor_box(corners[0], corners[1], grid))
 }

@@ -6,7 +6,7 @@ priv const DIGITS: [(str, f64); 34] = [
     ("comicsansms", 0.6104), ("comicsans", 0.6104), ("verdana", 0.6357), ("tahoma", 0.5459), ("segoeui", 0.5391), ("trebuchetms", 0.5244),
     ("centurygothic", 0.5542), ("georgia", 0.6138), ("lucidasansunicode", 0.6323), ("palatinolinotype", 0.5), ("bookantiqua", 0.5),
     ("garamond", 0.4697), ("bookmanoldstyle", 0.6201), ("century", 0.5562), ("centuryschoolbook", 0.5562), ("consolas", 0.5498),
-    ("aptosnarrow", 0.5), ("arialnarrow", 0.4561), ("msgothic", 0.5), ("mspgothic", 0.5), ("msuigothic", 0.5), ("msmincho", 0.5),
+    ("aptosnarrow", 0.511), ("arialnarrow", 0.4561), ("msgothic", 0.5), ("mspgothic", 0.5), ("msuigothic", 0.5), ("msmincho", 0.5),
     ("mspmincho", 0.5), ("gulimche", 0.5), ("dotumche", 0.5), ("batangche", 0.5), ("simsun", 0.5), ("nsimsun", 0.5), ("simhei", 0.5),
     ("mingliu", 0.5), ("pmingliu", 0.5), ("malgungothic", 0.5508), ("meiryoui", 0.5391), ("microsoftyaheiui", 0.5391),
 ]

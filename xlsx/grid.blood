@@ -14,6 +14,8 @@ pub struct Grid {
     /// How many times as wide columns, and as high rows, are in print as on the screen. Objects follow the cells.
     pub widening: f64
     pub heightening: f64
+    /// The size of a pixel on the screen for which the workbook was saved.
+    pub pixel: f64
     /// The columns run from right to left: column A is the rightmost one, and places on the sheet have x below 0.
     pub mirrored: bool
 }
@@ -36,7 +38,7 @@ pub fn Grid.new(sheet: Sheet, default_height: f64, m: Measures) -> Grid {
         x += (width * m.digit / DOT).round() * DOT
     }
     lefts.push(x)
-    Grid { lefts: move lefts, rows: [], row_height: m.printed_height(default_height), digit: m.digit, indent: m.indent, widening: m.widening(), heightening: m.rows, mirrored: sheet_is_mirrored(sheet) }
+    Grid { lefts: move lefts, rows: [], row_height: m.printed_height(default_height), digit: m.digit, indent: m.indent, widening: m.widening(), heightening: m.rows, pixel: m.pixel, mirrored: sheet_is_mirrored(sheet) }
 }
 priv fn sheet_is_mirrored(sheet: Sheet) -> bool {
     let t = sheet.tree
