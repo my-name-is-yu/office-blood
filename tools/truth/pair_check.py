@@ -279,11 +279,11 @@ def _workbook(package, text, found, date):
         root = package.tree(part) if part else None
         known.append(e.get("name", ""))
         if root is not None:
-            words, more = _sheet_text(package, part, root, shared)
+            words, drawings, more = _sheet_text(package, part, root, shared)
             known += more
             if e.get("state", "visible") == "visible":
-                sheets.append((place, collections.Counter(tokens("\n".join(words), True))))
-                sheet_words[place] = words
+                sheets.append((place, collections.Counter(tokens("\n".join(words + drawings), True))))
+                sheet_words[place] = words + drawings
     drawn = collections.Counter(tokens(text, True))
     full = [s for s in sheets if s[1] or len(sheets) == 1]
     if not full or len(drawn) < 8:
@@ -317,8 +317,9 @@ def _workbook(package, text, found, date):
 
 
 def _sheet_text(package, part, root, shared):
-    """The texts and small whole numbers in the cells (larger ones are shown with separators), and the words of headers, shapes and charts."""
-    cells, more = [], []
+    """The texts and small whole numbers in the cells (larger ones are shown with separators), the texts of shapes, and the words of headers
+    and charts."""
+    cells, drawings, more = [], [], []
     for e in root.iter():
         kind = local(e)
         if kind == "c":
@@ -326,7 +327,7 @@ def _sheet_text(package, part, root, shared):
             if e.get("t") == "s":
                 cells += shared[int(value):int(value) + 1] if value.isdigit() else []
             elif e.get("t") in ("str", "inlineStr"):
-                cells.append(" ".join(e.itertext()))
+                cells.append(value or " ".join(t.text or "" for t in e.iter() if local(t) == "t"))
             elif re.fullmatch(r"\d{1,3}", value):
                 cells.append(value)
         elif kind in HEADERS:
@@ -334,11 +335,11 @@ def _sheet_text(package, part, root, shared):
     for kind, target, _ in package.rels(part).values():
         if kind == "drawing":
             drawing = package.tree(target)
-            more += drawing.itertext() if drawing is not None else ()
+            drawings += visible_text(drawing).splitlines()
             for kind2, target2, _ in package.rels(target).values():
                 chart = package.tree(target2) if kind2 == "chart" else None
                 more += chart.itertext() if chart is not None else ()
-    return cells, more
+    return cells, drawings, more
 
 
 def main():

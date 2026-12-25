@@ -187,12 +187,15 @@ def trees(work):
         except (subprocess.TimeoutExpired, OSError):
             commit, files = None, []
         append(out, {"repo": repo, "commit": commit, "pairs": match_names(files)})
-    in_threads(32, todo, one)
+    in_threads(48, todo, one)
     while True:
+        # The first repositories of every query come before the second ones, so that no query holds up the others.
+        turns = collections.Counter()
         for n, r in enumerate(read(os.path.join(work, "repos.jsonl"))):
+            turns[r["query"]] += 1
             if r["repo"] not in known:
                 known.add(r["repo"])
-                todo.put((("files", "commits", "repos").index(r["kind"]), n, r["repo"]))
+                todo.put((turns[r["query"]], n, r["repo"]))
         print("%d repositories to list" % todo.qsize(), flush=True)
         time.sleep(30)
 
