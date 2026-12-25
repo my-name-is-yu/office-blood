@@ -28,7 +28,7 @@ pub struct StoredImage {
 pub enum ImageFormat {
     Jpeg
     Png
-    /// GIF, BMP, WebP, QOI or PPM: readable with `decode`, but no output format takes it as it is.
+    /// GIF, BMP, TIFF, WebP, QOI or PPM: readable with `decode`, but no output format takes it as it is.
     Encoded
     Rgba
 }
@@ -46,7 +46,10 @@ pub fn ImageStore.new() -> ImageStore { ImageStore { items: [], by_hash: Map.new
 pub fn ImageStore.add(mut s: ImageStore, move bytes: Vec<u8>) -> Option<office.base.ImageId> {
     let hash = std.hash.xxh64(bytes, 0)
     if s.find(hash, bytes, .None) is .Some(id) { return .Some(id) }
-    let .Some(h) = image.probe(bytes, scene_image_caps()) else { return .None }
+    let .Some(h) = image.probe(bytes, scene_image_caps()) else {
+        let TiffHeader { width, height, channels, has_alpha, dpi_x, dpi_y } = tiff_header(bytes)?
+        return .Some(s.insert(hash, .{ format: .Encoded, width, height, channels, has_alpha, dpi_x, dpi_y, bytes: move bytes }))
+    }
     let (dpi_x, dpi_y) = image_density(bytes)
     .Some(s.insert(hash, .{
         format: match h.format { .Jpeg => .Jpeg, .Png => .Png, _ => .Encoded },
@@ -96,6 +99,7 @@ pub fn ImageStore.get(s: ImageStore, id: office.base.ImageId) -> view StoredImag
 pub fn ImageStore.decode(s: ImageStore, id: office.base.ImageId) -> Option<image.Image> {
     let item = s.items[id.index.to_u64()]
     if item.format == .Rgba { return .Some(.{ w: item.width, h: item.height, pixels: item.bytes.clone() }) }
+    if item.format == .Encoded { if tiff_pixels(item.bytes) is .Some(p) { return .Some(p) } }
     (try image.decode(item.bytes, scene_image_caps())).ok()
 }
 priv fn scene_image_caps() -> image.Caps { .{ max_pixels: MAX_IMAGE_PIXELS, max_chunks: 1_000_000 } }

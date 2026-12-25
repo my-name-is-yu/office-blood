@@ -42,3 +42,5 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
   runs it, starts it again after a trap, and lists traps, hangs, slow cases and large ones. Run it after a change to a reader.
 - A few bytes of a file can stand for any number of points, pixels or characters. Whatever a file can repeat needs a
   bound on its memory as well as `check_time`.
+- `tools/check_images.py` (picture formats, with Pillow) and `tools/check_shapes.py` (preset shapes, with a second
+  evaluation of their definitions) work the same way.

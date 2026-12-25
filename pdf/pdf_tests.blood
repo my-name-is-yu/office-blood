@@ -473,6 +473,7 @@ test "text is embedded, spaced and searchable" {
 test "leaning columns and faded letters with an outline are taken apart" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let fonts = office.font.Db.scan(["/usr/share/fonts/truetype/liberation"])
+        assert fonts.face_count() >= 1
         if fonts.face_count() > 1 {
             let id = fonts.find("Liberation Serif", .{}).id
             let gid = fonts.face(id).glyph(110)

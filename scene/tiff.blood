@@ -1,0 +1,360 @@
+namespace office.scene
+
+/// The first picture of a TIFF file: strips or tiles of 1 to 16 bits a sample, grey, palette, RGB, CMYK or YCbCr,
+/// packed as PackBits, LZW, Deflate, JPEG or CCITT fax, or not at all. Floating point samples, CIELab and the old form
+/// of JPEG are not read. Nothing here fails on damage: what is missing stays white.
+struct TiffHeader {
+    width: u32
+    height: u32
+    channels: u8
+    has_alpha: bool
+    dpi_x: f64
+    dpi_y: f64
+}
+
+/// The file with its byte order, and the entries of the first directory.
+@derive(Copy)
+priv struct Tiff { bytes: [u8], big: bool, entries: u64, count: u64 }
+
+priv const TIFF_BITS: u64 = 258
+priv const TIFF_PACKING: u64 = 259
+priv const TIFF_MEANING: u64 = 262
+priv const TIFF_SAMPLES: u64 = 277
+
+priv fn Tiff.open(b: [u8]) -> Option<Tiff> {
+    if b.len() < 8 { return .None }
+    let big = b[0] == 'M' && b[1] == 'M'
+    if !big && !(b[0] == 'I' && b[1] == 'I') { return .None }
+    let t = Tiff { bytes: b, big, entries: 0, count: 0 }
+    if t.short(2) != 42 { return .None }
+    let at = t.long(4)
+    t.entries = at + 2
+    t.count = std.num.min(t.short(at), 4096)
+    if t.count == 0 { return .None }
+    .Some(t)
+}
+priv fn Tiff.byte(t: Tiff, at: u64) -> u64 { if at < t.bytes.len() { t.bytes[at].to_u64() } else { 0 } }
+priv fn Tiff.short(t: Tiff, at: u64) -> u64 {
+    let (a, b) = (t.byte(at), t.byte(at + 1))
+    if t.big { a << 8 | b } else { b << 8 | a }
+}
+priv fn Tiff.long(t: Tiff, at: u64) -> u64 {
+    let (a, b) = (t.short(at), t.short(at + 2))
+    if t.big { a << 16 | b } else { b << 16 | a }
+}
+priv fn Tiff.find(t: Tiff, tag: u64) -> Option<u64> {
+    for i in 0..t.count { if t.short(t.entries + i * 12) == tag { return .Some(t.entries + i * 12) } }
+    .None
+}
+/// Where the values of an entry are, the size of each, and how many there are inside the file.
+priv fn Tiff.values(t: Tiff, tag: u64) -> (u64, u64, u64) {
+    let .Some(at) = t.find(tag) else { return (0, 0, 0) }
+    let size: u64 = match t.short(at + 2) { 1 | 2 | 6 | 7 => 1, 3 | 8 => 2, 4 | 9 | 11 | 13 => 4, 5 | 10 | 12 => 8, _ => return (0, 0, 0) }
+    let count = t.long(at + 4)
+    let from = if count * size <= 4 { at + 8 } else { t.long(at + 8) }
+    if from >= t.bytes.len() { return (0, 0, 0) }
+    (from, size, std.num.min(count, (t.bytes.len() - from) / size))
+}
+/// Value `i` of an entry, or `missing`.
+priv fn Tiff.value(t: Tiff, tag: u64, i: u64, missing: u64) -> u64 {
+    let (from, size, count) = t.values(tag)
+    if i >= count { return missing }
+    match size { 1 => t.byte(from + i), 2 => t.short(from + i * 2), _ => t.long(from + i * size) }
+}
+priv fn Tiff.density(t: Tiff, tag: u64) -> f64 {
+    let (from, size, count) = t.values(tag)
+    if size != 8 || count == 0 { return 96.0 }
+    let v = t.long(from).to_f64() / t.long(from + 4).to_f64()
+    let v = match t.value(296, 0, 2) { 2 => v, 3 => v * 2.54, _ => 96.0 }
+    if v >= 1.0 && v <= 100_000.0 { v } else { 96.0 }
+}
+
+/// What the picture is like, or `.None` when `tiff_pixels` cannot read it.
+fn tiff_header(b: [u8]) -> Option<TiffHeader> {
+    let t = Tiff.open(b)?
+    let (w, h) = (t.value(256, 0, 0), t.value(257, 0, 0))
+    if w == 0 || h == 0 || w > std.u32.MAX.to_u64() || h > std.u32.MAX.to_u64() || w * h > MAX_IMAGE_PIXELS { return .None }
+    let layout = TiffLayout.read(t)?
+    .Some(.{
+        width: w.to_u32(), height: h.to_u32(),
+        channels: if layout.meaning <= 1 || layout.meaning == 3 { 1 } else if layout.meaning == 5 { 4 } else { 3 },
+        has_alpha: layout.alpha != .None,
+        dpi_x: t.density(282), dpi_y: t.density(283),
+    })
+}
+
+@derive(Copy, Eq)
+priv enum TiffAlpha { None, Straight, Multiplied }
+
+/// How the samples lie.
+@derive(Copy)
+priv struct TiffLayout {
+    /// Bits of a sample, and samples of a pixel.
+    bits: u64
+    samples: u64
+    /// `PhotometricInterpretation`: 0 white is zero, 1 black is zero, 2 RGB, 3 palette, 5 CMYK, 6 YCbCr.
+    meaning: u64
+    packing: u64
+    alpha: TiffAlpha
+    /// Every sample in a plane of its own.
+    planes: bool
+    differences: bool
+    /// Bits of a byte run from the lowest to the highest.
+    reversed: bool
+}
+priv fn TiffLayout.read(t: Tiff) -> Option<TiffLayout> {
+    let samples = t.value(TIFF_SAMPLES, 0, 1)
+    let bits = t.value(TIFF_BITS, 0, 1)
+    let packing = t.value(TIFF_PACKING, 0, 1)
+    let meaning = t.value(TIFF_MEANING, 0, 0)
+    let predictor = t.value(317, 0, 1)
+    if samples == 0 || samples > 16 || !(bits == 1 || bits == 2 || bits == 4 || bits == 8 || bits == 16) { return .None }
+    for i in 0..samples { if t.value(TIFF_BITS, i, bits) != bits { return .None } }
+    if t.value(339, 0, 1) != 1 && t.value(339, 0, 1) != 4 || predictor > 2 && packing != 1 && packing != 32773 { return .None }
+    let colors: u64 = match meaning { 0 | 1 | 3 => 1, 2 | 6 => 3, 5 => 4, _ => return .None }
+    if samples < colors { return .None }
+    match packing {
+        1 | 5 | 8 | 32773 | 32946 => if meaning == 6 { return .None },
+        2 | 3 | 4 => if bits != 1 || samples != 1 { return .None },
+        7 => if bits != 8 || samples > 4 || t.value(284, 0, 1) == 2 { return .None },
+        _ => return .None,
+    }
+    let extra = if samples > colors { t.value(338, 0, 0) } else { 0 }
+    .Some(.{
+        bits, samples, meaning, packing,
+        alpha: match extra { 1 => .Multiplied, 2 => .Straight, _ => .None },
+        planes: t.value(284, 0, 1) == 2 && samples > 1,
+        // Only these packings have a predictor, whatever the entry says.
+        differences: predictor == 2 && (packing == 5 || packing == 8 || packing == 32946),
+        reversed: t.value(266, 0, 1) == 2,
+    })
+}
+
+/// The pixels as straight RGBA, or `.None` for a file that `tiff_header` refuses.
+fn tiff_pixels(b: [u8]) -> Option<image.Image> {
+    let t = Tiff.open(b)?
+    let header = tiff_header(b)?
+    let layout = TiffLayout.read(t)?
+    let (width, height) = (header.width.to_u64(), header.height.to_u64())
+    let out: Vec<u8> = Vec.filled(width * height * 4, 255)
+    let tiled = t.find(322).is_some()
+    // A strip is a tile as wide as the picture.
+    let across = if tiled { t.value(322, 0, 0) } else { width }
+    let down = std.num.min(if tiled { t.value(323, 0, 0) } else { t.value(278, 0, height) }, if tiled { 65_536u64 } else { height })
+    if across == 0 || down == 0 || across > width + 65_536 { return .None }
+    let palette = if layout.meaning == 3 { t.palette(layout.bits) } else { [] }
+    let columns = (width + across - 1) / across
+    let rows = (height + down - 1) / down
+    let planes = if layout.planes { layout.samples } else { 1 }
+    let fax = FaxTables.new(layout.packing >= 2 && layout.packing <= 4)
+    let packed: Vec<u8> = []
+    let raw: Vec<u8> = []
+    for plane in 0..planes {
+        for i in 0..columns * rows {
+            let n = plane * columns * rows + i
+            let from = t.value(if tiled { 324 } else { 273 }, n, 0)
+            if from == 0 || from >= b.len() { continue }
+            let length = t.value(if tiled { 325 } else { 279 }, n, b.len())
+            let data = b[from..std.num.min(from + length, b.len())]
+            let (x, y) = (i % columns * across, i / columns * down)
+            let tall = if tiled { down } else { std.num.min(down, height - y) }
+            if layout.packing == 7 {
+                put_jpeg(t, data, layout, mut out, width, height, x, y)
+                continue
+            }
+            let within = if layout.planes { 1 } else { layout.samples }
+            let stride = (across * within * layout.bits + 7) / 8
+            raw.clear()
+            if layout.reversed {
+                packed.clear()
+                for v in data { packed.push(reversed_bits(v)) }
+            }
+            let data = if layout.reversed { packed.view_of() } else { data }
+            unpack(t, layout.packing, data, stride, tall, across, fax, mut raw)
+            if raw.len() > stride * tall { raw.truncate(stride * tall) } else { for _ in raw.len()..stride * tall { raw.push(0) } }
+            if layout.differences { for r in 0..tall { undo_differences(mut raw.slice_mut(r * stride, (r + 1) * stride), within, layout.bits, t.big) } }
+            let place = TiffPlace { x, y, stride, columns: std.num.min(across, width - x), rows: std.num.min(tall, height - y), width }
+            put_samples(raw, layout, place, plane, palette, t.big, mut out)
+        }
+    }
+    finish(mut out, layout)
+    .Some(.{ w: header.width, h: header.height, pixels: move out })
+}
+@derive(Copy)
+priv struct TiffPlace { x: u64, y: u64, stride: u64, columns: u64, rows: u64, width: u64 }
+
+priv fn reversed_bits(v: u8) -> u8 {
+    let v = v >> 4 | v << 4
+    let v = v >> 2 & 0x33 | v << 2 & 0xCC
+    v >> 1 & 0x55 | v << 1 & 0xAA
+}
+/// Red, green and blue of every palette entry.
+priv fn Tiff.palette(t: Tiff, bits: u64) -> Vec<u8> {
+    let n = 1u64 << std.num.min(bits, 8)
+    let (from, _, count) = t.values(320)
+    // The numbers have 16 bits, but some files have 8 bits in them.
+    let wide = false
+    for i in 0..count { if t.short(from + i * 2) > 255 { wide = true } }
+    let out: Vec<u8> = Vec.with_capacity(n * 3)
+    for i in 0..n {
+        for k in 0..3u64 {
+            let v = if k * n + i < count { t.short(from + (k * n + i) * 2) } else { 0 }
+            out.push((if wide { v >> 8 } else { v }).to_u8())
+        }
+    }
+    out
+}
+
+/// Unpacks a strip or tile of `rows` rows of `stride` bytes onto the end of `out`. It may come out short.
+priv fn unpack(t: Tiff, packing: u64, data: [u8], stride: u64, rows: u64, columns: u64, fax: FaxTables, mut out: Vec<u8>) {
+    let size = stride * rows
+    match packing {
+        1 => out.push_bytes(data[0..std.num.min(size, data.len())]),
+        5 => unpack_lzw(data, size, mut out),
+        8 | 32946 => if (try std.compress.deflate.inflate_zlib_prefix_into(data, .{ max_out: size }, mut out)) is .Err(_) { return },
+        32773 => {
+            let at: u64 = 0
+            while at < data.len() && out.len() < size {
+                let n = data[at].to_u64()
+                at += 1
+                if n < 128 {
+                    let end = std.num.min(at + n + 1, data.len())
+                    out.push_bytes(data[at..end])
+                    at = end
+                } else if n > 128 && at < data.len() {
+                    for _ in 0..257 - n { out.push(data[at]) }
+                    at += 1
+                }
+            }
+        },
+        2 => fax.unpack(data, columns, rows, .Rows, mut out),
+        3 => fax.unpack(data, columns, rows, if t.value(292, 0, 0) & 1 == 1 { .Mixed } else { .Lines }, mut out),
+        4 => fax.unpack(data, columns, rows, .Group4, mut out),
+        _ => {},
+    }
+}
+/// The LZW of TIFF: codes from the highest bit on, each width used one code less than it could be.
+priv fn unpack_lzw(data: [u8], size: u64, mut out: Vec<u8>) {
+    // Where the text of each code from 258 on starts in the output, and its length.
+    let starts: Vec<u32> = Vec.filled(4096, 0)
+    let lengths: Vec<u32> = Vec.filled(4096, 0)
+    let next: u64 = 258
+    let width: u64 = 9
+    let held: u64 = 0
+    let have: u64 = 0
+    let last: Option<(u64, u64)> = .None
+    for v in data {
+        held = held << 8 & 0xFFFFFF | v.to_u64()
+        have += 8
+        if have < width { continue }
+        have -= width
+        let code = held >> have & ((1u64 << width) - 1)
+        if code == 257 || out.len() >= size { return }
+        if code == 256 { next = 258; width = 9; last = .None; continue }
+        let at = out.len()
+        if code < 256 { out.push(code.to_u8()) }
+        else if code < next { copy_within(mut out, starts[code].to_u64(), lengths[code].to_u64()) }
+        else if last is .Some(p) {
+            // The code that is being made: the text before with its first byte again.
+            copy_within(mut out, p.0, p.1)
+            out.push(out[at])
+        } else { return }
+        if last is .Some(p) {
+            if next < 4096 {
+                starts[next] = p.0.to_u32()
+                lengths[next] = (p.1 + 1).to_u32()
+                next += 1
+            }
+        }
+        last = .Some((at, out.len() - at))
+        width = if next >= 2047 { 12 } else if next >= 1023 { 11 } else if next >= 511 { 10 } else { 9 }
+    }
+}
+priv fn copy_within(mut out: Vec<u8>, from: u64, length: u64) { for i in from..from + length { out.push(out[i]) } }
+
+priv fn undo_differences(mut row: [u8], samples: u64, bits: u64, big: bool) {
+    if bits == 8 {
+        for i in samples..std.num.max(row.len(), samples) { row[i] = row[i].wrapping_add(row[i - samples]) }
+    } else if bits == 16 {
+        let (low, high): (u64, u64) = if big { (1, 0) } else { (0, 1) }
+        let step = samples * 2
+        let i = step
+        while i + 1 < row.len() {
+            let sum = (row[i + high].to_u64() << 8 | row[i + low].to_u64()) + (row[i - step + high].to_u64() << 8 | row[i - step + low].to_u64())
+            row[i + high] = (sum >> 8 & 255).to_u8()
+            row[i + low] = (sum & 255).to_u8()
+            i += 2
+        }
+    }
+}
+
+/// Writes samples into the pixels: grey into all three colours, and otherwise sample 0 to 3 into bytes 0 to 3, with
+/// alpha last.
+priv fn put_samples(raw: [u8], layout: TiffLayout, p: TiffPlace, plane: u64, palette: [u8], big: bool, mut out: Vec<u8>) {
+    let within = if layout.planes { 1 } else { layout.samples }
+    let colors: u64 = match layout.meaning { 0 | 1 | 3 => 1, 5 => 4, _ => 3 }
+    let most = (1u64 << std.num.min(layout.bits, 8)) - 1
+    let high: u64 = if big { 0 } else { 1 }
+    for y in 0..p.rows {
+        let row = raw[y * p.stride..(y + 1) * p.stride]
+        for x in 0..p.columns {
+            let at = ((p.y + y) * p.width + p.x + x) * 4
+            for s in 0..within {
+                let k = x * within + s
+                let v = match layout.bits {
+                    8 => row[k].to_u64(),
+                    16 => row[k * 2 + high].to_u64(),
+                    _ => row[k * layout.bits / 8].to_u64() >> (8 - layout.bits - k * layout.bits % 8) & most,
+                }
+                let sample = if layout.planes { plane } else { s }
+                if sample < colors {
+                    if layout.meaning == 3 {
+                        let i = v * 3
+                        if i + 2 < palette.len() { for c in 0..3u64 { out[at + c] = palette[i + c] } }
+                        continue
+                    }
+                    let v = if layout.bits < 8 { v * 255 / most } else { v }
+                    let v = if layout.meaning == 0 { 255 - v } else { v }
+                    if colors == 1 { for c in 0..3u64 { out[at + c] = v.to_u8() } } else { out[at + sample] = v.to_u8() }
+                } else if sample == colors && layout.alpha != .None && colors < 4 {
+                    out[at + 3] = (if layout.bits < 8 { v * 255 / most } else { v }).to_u8()
+                }
+            }
+        }
+    }
+}
+/// Turns CMYK into RGB and colours that are multiplied by their alpha into straight ones.
+priv fn finish(mut out: Vec<u8>, layout: TiffLayout) {
+    if layout.packing == 7 { return }
+    if layout.meaning == 5 {
+        for i in 0..out.len() / 4 {
+            let k = 255 - out[i * 4 + 3].to_u64()
+            for c in 0..3u64 { out[i * 4 + c] = ((255 - out[i * 4 + c].to_u64()) * k / 255).to_u8() }
+            out[i * 4 + 3] = 255
+        }
+    } else if layout.alpha == .Multiplied {
+        for i in 0..out.len() / 4 {
+            let a = out[i * 4 + 3].to_u64()
+            if a == 0 || a == 255 { continue }
+            for c in 0..3u64 { out[i * 4 + c] = std.num.min((out[i * 4 + c].to_u64() * 255 + a / 2) / a, 255).to_u8() }
+        }
+    }
+}
+
+/// A strip that is a JPEG file of its own, but for tables that all of them share.
+priv fn put_jpeg(t: Tiff, data: [u8], layout: TiffLayout, mut out: Vec<u8>, width: u64, height: u64, x: u64, y: u64) {
+    if data.len() < 4 { return }
+    let whole: Vec<u8> = [0xFF, 0xD8]
+    // Without a word from Adobe, three samples pass for YCbCr.
+    if layout.meaning == 2 { whole.push_bytes([0xFFu8, 0xEE, 0, 14, 'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, 0]) }
+    let (from, size, count) = t.values(347)
+    if size == 1 && count > 4 { whole.push_bytes(t.bytes[from + 2..from + count - 2]) }
+    whole.push_bytes(data[2..])
+    let .Some(p) = (try image.decode(whole, .{ max_pixels: MAX_IMAGE_PIXELS, max_chunks: 1_000_000 })).ok() else { return }
+    let columns = std.num.min(p.w.to_u64(), width - x)
+    for r in 0..std.num.min(p.h.to_u64(), height - y) {
+        let from = r * p.w.to_u64() * 4
+        let to = ((y + r) * width + x) * 4
+        for i in 0..columns * 4 { out[to + i] = p.pixels[from + i] }
+    }
+}

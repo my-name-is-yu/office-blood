@@ -356,6 +356,7 @@ test "the outline of small letters keeps its width" {
             for i in 0..p.pixels.len() / 4 { sum += 255.0 - p.pixels[i * 4].to_f64() }
             ink.push(sum)
         }
+        assert ink.len() == 2
         // Without the font there is no ink at all.
         if fonts.face_count() > 1 { assert ink[0] > 0.0 && ink[0] * 10.0 < ink[1] }
         fonts.close()
