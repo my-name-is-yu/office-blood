@@ -1,0 +1,33 @@
+namespace office.pptx
+
+/// Adds the fonts that a presentation brings along. They are EOT files; those that are compressed, which are most, cannot
+/// be read, and give a warning unless the family is there anyway.
+fn add_embedded_fonts(package: office.opc.Package, presentation: LoadedPart, mut fonts: office.font.Db, mut warnings: office.base.Warnings) {
+    let t = presentation.tree
+    for f in t.each(t.child(presentation.root(), "p:embeddedFontLst"), "p:embeddedFont") {
+        let family = t.attr(t.child(f, "p:font"), "typeface") ?? ""
+        let known = fonts.has(family)
+        for face in t.children(f) {
+            let rel = presentation.rels.by_id(t.attr(face, "r:id") ?? "") ?? continue
+            if rel.external { continue }
+            let data = (try package.read(rel.target)).ok() ?? []
+            let added = if eot_font(data) is .Some(bytes) { fonts.add(move bytes).len() > 0 } else { false }
+            if !added && !known { warnings.add(.EmbeddedFontUnusable, family.to_owned()); break }
+        }
+    }
+}
+/// The font inside an Embedded OpenType file, or the bytes themselves when they are a plain font. `.None` when it is
+/// compressed or damaged.
+fn eot_font(d: [u8]) -> Option<Vec<u8>> {
+    if d.len() < 82 { return .None }
+    if d[0] == 0 && d[1] == 1 && d[2] == 0 && d[3] == 0 || d[0] == 'O' && d[1] == 'T' && d[2] == 'T' && d[3] == 'O' { return .Some(d.to_vec()) }
+    let size = little32(d, 4)
+    let flags = little32(d, 12)
+    // The magic number is `LP`; bit 2 of the flags is MicroType compression.
+    if d[34] != 0x4C || d[35] != 0x50 { return .None }
+    if size < 12 || size > d.len() || flags & 4 != 0 { return .None }
+    let out = d[d.len() - size..].to_vec()
+    if flags & 0x1000_0000 != 0 { for b in mut out { b = b ^ 0x50 } }
+    .Some(move out)
+}
+priv fn little32(d: [u8], at: u64) -> u64 { d[at].to_u64() | d[at + 1].to_u64() << 8 | d[at + 2].to_u64() << 16 | d[at + 3].to_u64() << 24 }

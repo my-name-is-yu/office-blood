@@ -12,6 +12,7 @@ pub fn convert(
 ) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
     warnings.set_location(main)
     let presentation = LoadedPart { name: main.clone(), tree: package.tree(main)?, rels: package.rels_or_empty(main, mut warnings) }
+    add_embedded_fonts(package, presentation, mut fonts, mut warnings)
     let document = office.scene.Document.new()
     document.meta = package.properties().metadata()
     let kit = office.dml.DrawingKit.new()

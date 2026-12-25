@@ -1,0 +1,18 @@
+namespace office.pptx
+
+test "embedded fonts are unwrapped" {
+    let d: Vec<u8> = Vec.filled(100, 0)
+    d[0] = 100
+    d[4] = 16
+    d[15] = 0x10
+    d[34] = 0x4C
+    d[35] = 0x50
+    d[84] = 0x50
+    assert (eot_font(d) ?? []).len() == 16 && (eot_font(d) ?? [])[0] == 0
+    d[12] = 4
+    assert eot_font(d).is_none()
+    d[12] = 0
+    d[4] = 101
+    assert eot_font(d).is_none()
+    assert eot_font([1, 2]).is_none()
+}

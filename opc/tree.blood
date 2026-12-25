@@ -373,11 +373,12 @@ priv fn TreeBuilder.is_math_only(b: TreeBuilder, choice: u32) -> bool {
     }
     false
 }
-/// Whether the branch is an embedded object or control of a slide without its picture, which the fallback has.
+/// Whether the branch is ink, or an embedded object or control of a slide without its picture: the fallback has one.
 priv fn TreeBuilder.is_bare_object(b: TreeBuilder, choice: u32) -> bool {
     let first = b.nodes[choice.to_u64()].first
     if first == 0 { return false }
     let e = b.nodes[first.to_u64()]
+    if e.key == INK || e.key == WORD_INK || e.key == SHEET_INK { return true }
     if e.key != OBJECT && e.key != CONTROL { return false }
     let at = e.first
     while at != 0 {
@@ -387,6 +388,9 @@ priv fn TreeBuilder.is_bare_object(b: TreeBuilder, choice: u32) -> bool {
     true
 }
 priv const OBJECT: Key = key("p:oleObj")
+priv const INK: Key = key("p:contentPart")
+priv const WORD_INK: Key = key("w14:contentPart")
+priv const SHEET_INK: Key = key("xdr14:contentPart")
 priv const CONTROL: Key = key("p:control")
 priv const PICTURE: Key = key("p:pic")
 priv const MATH: Key = key("a14:m")

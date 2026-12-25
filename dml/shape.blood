@@ -203,7 +203,7 @@ priv fn draw_shape<H: DrawingHost>(
 priv fn diagram_text_color(look: Look, palette: Palette) -> Option<office.base.Color> {
     let light = palette.scheme("lt1")
     if look.text_color.is_none() || look.text_color != light { return look.text_color }
-    let open = match look.fill { .None | .Some(.None) => true, .Some(.Solid(c)) => c.a < 128 || .Some(c.with_opacity(1.0)) == light, _ => false }
+    let open = match look.fill { .None | .Some(.None) => true, .Some(.Solid(c)) => c.a < 128 || Option.Some(office.base.Color { a: 255, ..c }) == light, _ => false }
     if open { palette.scheme("dk1") } else { look.text_color }
 }
 /// Whether a text body has any run, break or field. Empty paragraphs show nothing.
