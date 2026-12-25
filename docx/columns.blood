@@ -106,6 +106,47 @@ priv fn fixed_widths(t: Table, room: f64, target: Option<f64>, mut widths: Vec<f
     }
 }
 
+/// Where the widths of the cells put the edges of the columns, when they place every edge that some cell has. Files whose grid does not fit
+/// their cells still say this much. Edges that no cell has share the room between their neighbours.
+priv fn edges_of_cells(t: Table, n: u64) -> Option<Vec<f64>> {
+    let ends: Vec<Vec<(u64, f64)>> = []
+    for _ in 0..n + 1 { ends.push([]) }
+    let ended: Vec<bool> = Vec.filled(n + 1, false)
+    let steps: u64 = 0
+    for r in t.rows {
+        let at = r.before.to_u64()
+        if at > 0 && at <= n { if r.before_width is .Points { points } { ends[at].push((0, points)) } else { return .None } }
+        for c in r.cells {
+            let to = at + c.span.to_u64()
+            if to > n { return .None }
+            ended[to] = true
+            if c.width is .Points { points } && points > 0.0 {
+                let known = false
+                for x in ends[to] { if x.0 == at && x.1 >= points { known = true; break } }
+                if !known { ends[to].push((at, points)) }
+            }
+            at = to
+            steps += 1
+        }
+        if steps > 20000 { break }
+    }
+    let edges: Vec<f64> = [0.0]
+    let last: u64 = 0
+    for k in 1..n + 1 {
+        let at = edges[k - 1]
+        if ends[k].is_empty() {
+            if ended[k] { return .None }
+            edges.push(at)
+            continue
+        }
+        for x in ends[k] { at = at.max(edges[x.0] + x.1) }
+        edges.push(at)
+        for j in last + 1..k { edges[j] = edges[last] + (at - edges[last]) * (j - last).to_f64() / (k - last).to_f64() }
+        last = k
+    }
+    if last < n || edges[n] <= 0.0 { return .None }
+    .Some(move edges)
+}
 /// Widths by content: no column gets narrower than its longest word, and what is over goes where there is most text.
 priv fn Engine.auto_widths(
     mut e: Engine, cx: Context, t: Table, room: f64, target: Option<f64>, mut widths: Vec<f64>,
@@ -113,6 +154,11 @@ priv fn Engine.auto_widths(
     let n = widths.len()
     let wishes: Vec<Wish> = []
     for _ in 0..n { wishes.push(.{}) }
+    let placed = false
+    if edges_of_cells(t, n) is .Some(edges) {
+        placed = true
+        for k in 0..n { wishes[k].wanted = (edges[k + 1] - edges[k]).max(0.1) }
+    }
     // Cells in one column first; the others share what is left over.
     for wide in [false, true] {
         let count: u64 = 0
@@ -137,6 +183,12 @@ priv fn Engine.auto_widths(
                     wishes[from] = .{ least: w.least.max(least), best: w.best.max(best), wanted: w.wanted.max(wanted) }
                 } else {
                     let sum = Wish {}
+                    if placed {
+                        let own: f64 = 0.0
+                        for k in from..to { own += wishes[k].wanted.max(wishes[k].least) }
+                        if least > own { for k in from..to { wishes[k].wanted = wishes[k].wanted.max(wishes[k].least) * least / own } }
+                        continue
+                    }
                     for k in from..to { sum.least += wishes[k].least; sum.best += wishes[k].best; sum.wanted += wishes[k].wanted }
                     let parts = (to - from).to_f64()
                     for k in from..to {

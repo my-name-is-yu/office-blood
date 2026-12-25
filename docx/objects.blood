@@ -13,12 +13,10 @@ fn Engine.object_stories(mut e: Engine, cx: Context, d: Drawing, size: (f64, f64
         let turned = frame.direction != .Horizontal
         let inner = if turned { h - m.top - m.bottom } else { w - m.left - m.right }
         let story = if frame.chain is .Some(c) { e.chained_story(cx, c, inner.max(1.0))? } else {
-            e.turned_story(cx, frame.blocks, .{
-                width: if frame.wrap { inner.max(1.0) } else { WIDE },
-                height: if turned { w } else { h },
-            }, frame.direction)?
+            let across = if turned { w } else { h }
+            if frame.wrap { e.turned_story(cx, frame.blocks, .{ width: inner.max(1.0), height: across }, frame.direction)? }
+            else { e.unwrapped_story(cx, frame, inner.max(1.0), across)? }
         }
-        if !frame.wrap { story.width = inner.max(1.0) }
         if frame.grow && !turned {
             let need = story.height + m.top + m.bottom
             // Word stored the size it found with its own fonts; a small difference is not a change.
@@ -27,6 +25,18 @@ fn Engine.object_stories(mut e: Engine, cx: Context, d: Drawing, size: (f64, f64
         stories.push(move story)
     }
     (move stories, height.max(0.0))
+}
+/// Text whose lines are as long as they need. It reaches over the box on the side its first paragraph is not aligned to, or on both.
+priv fn Engine.unwrapped_story(mut e: Engine, cx: Context, frame: TextBox, inner: f64, height: f64) -> Story fails { office.base.Error } {
+    let wide = e.turned_story(cx, frame.blocks, .{ width: WIDE, height }, frame.direction)?
+    let width = (e.used_width(cx, wide) + 0.05).max(inner)
+    e.release_story(wide)
+    let story = e.turned_story(cx, frame.blocks, .{ width, height }, frame.direction)?
+    let align = if frame.blocks.len() > 0 && frame.blocks[0] is .Paragraph(p) { cx.para(p.props).align } else { Align.Start }
+    let part = match align { .Center => 0.5, .End => 1.0, _ => 0.0 }
+    for i in mut story.items { i.x -= (width - inner) * part }
+    story.width = inner
+    story
 }
 /// The part of the text of a chain that stands in one of its boxes. The boxes may come in any order, so each one goes through the text from
 /// its start; a chain has few of them.
