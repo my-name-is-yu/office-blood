@@ -126,7 +126,10 @@ fn Mask.blurred(move m: Mask, sigma: f64, within: Area) -> Mask {
     let out = m.gaussian(sigma)
     if grown == out.area { out } else { out.cropped(grown) }
 }
-fn Area.outset(a: Area, by: i64) -> Area { Area { x0: a.x0 - by, y0: a.y0 - by, x1: a.x1 + by, y1: a.y1 + by } }
+fn Area.outset(a: Area, by: i64) -> Area {
+    let by = std.num.clamp(by, -1_000_000, 1_000_000)
+    Area { x0: a.x0 - by, y0: a.y0 - by, x1: a.x1 + by, y1: a.y1 + by }
+}
 /// The part inside `area`.
 fn Mask.cropped(m: Mask, area: Area) -> Mask {
     let area = area.intersect(m.area)
@@ -289,11 +292,46 @@ fn Mask.padded(m: Mask, by: i64, within: Area) -> Mask {
     out
 }
 
+/// From this radius on, glows and soft edges are worked out at a lower resolution, where they look the same.
+priv const WIDE_RADIUS: f64 = 64.0
+
 /// The silhouette of a glow: solid up to half its radius around the content and gone at the whole of it.
 fn Mask.glow(m: Mask, radius: f64, within: Area) -> Mask {
-    m.padded(radius.ceil().to_i64() + 1, within).grown(radius / 2.0).blurred(radius / 4.0, within)
+    if m.area.is_empty() { return Mask.empty() }
+    if radius < WIDE_RADIUS {
+        return m.padded(radius.ceil().to_i64() + 1, within.outset(radius.ceil().to_i64())).grown(radius / 2.0).blurred(radius / 4.0, within)
+    }
+    let f = (radius / 32.0).to_u64()
+    let small = m.reduced(f)
+    let r = radius / f.to_f64()
+    let room = small.area.outset(r.ceil().to_i64() + 1)
+    small.padded(r.ceil().to_i64() + 1, room).grown(r / 2.0).blurred(r / 4.0, room).enlarged(f, m.area, m.area.outset(radius.ceil().to_i64()).intersect(within))
 }
 /// What is left of the content under a soft edge: nothing at its outline and all of it `radius` inside.
 fn Mask.softened(m: Mask, radius: f64) -> Mask {
-    m.padded(1, m.area.outset(1)).grown(-radius / 2.0).blurred(radius / 4.0, m.area)
+    if m.area.is_empty() { return Mask.empty() }
+    if radius < WIDE_RADIUS { return m.padded(1, m.area.outset(1)).grown(-radius / 2.0).blurred(radius / 4.0, m.area) }
+    let f = (radius / 32.0).to_u64()
+    let small = m.reduced(f)
+    let r = radius / f.to_f64()
+    small.padded(1, small.area.outset(1)).grown(-r / 2.0).blurred(r / 4.0, small.area).enlarged(f, m.area, m.area)
+}
+/// The silhouette moved by `move_by`, a map of device pixels, and blurred over `blur` pixels, as far as it can be
+/// seen in `within`.
+fn Mask.shadow(m: Mask, move_by: office.base.Matrix, blur: f64, within: Area) -> Mask {
+    let sigma = blur / 2.0
+    if m.area.is_empty() { return Mask.empty() }
+    if sigma < 8.0 {
+        return m.transformed(move_by, within.outset((sigma * 3.0).ceil().to_i64())).blurred(sigma, within)
+    }
+    // Moved and blurred at a lower resolution, so that even a wide shadow of a large shape costs little.
+    let f = (sigma / 4.0).to_u64()
+    let k = f.to_f64()
+    let s = sigma / k
+    let from = office.base.Matrix.translation(m.area.x0.to_f64(), m.area.y0.to_f64()).concat(office.base.Matrix.scaling(k, k))
+    let small = office.base.Matrix.scaling(1.0 / k, 1.0 / k)
+    let seen = Area.around(small.apply_rect(within.to_rect()))
+    let moved = m.reduced(f).transformed(small.concat(move_by).concat(from), seen.outset((s * 3.0).ceil().to_i64() + 1))
+    if moved.area.is_empty() { return Mask.empty() }
+    moved.gaussian(s).transformed(office.base.Matrix.scaling(k, k), within)
 }

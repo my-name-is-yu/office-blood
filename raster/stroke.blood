@@ -6,6 +6,8 @@ struct Stroker {
     line: Vec<Vertex>
     /// The dash being built. As in PDF, the first and last one of a closed line do not join.
     dash: Vec<Vertex>
+    /// The edges that dashes have taken so far, about.
+    spent: u64
 }
 /// A corner of a flattened line in device pixels. `smooth` ones lie inside a curve and are never drawn as corners.
 @derive(Copy)
@@ -24,10 +26,11 @@ struct Pen {
 priv const STROKE_TOLERANCE: f64 = 0.1
 /// The same for round caps and joins, whose every step cuts off a little.
 priv const ROUND_TOLERANCE: f64 = 0.04
-/// Dashes of one path, at most. The subpath that reaches it ends there, and those after it are drawn solid.
-priv const MAX_DASHES: u64 = 200_000
+/// The edges that the dashes of one path may have, at most. The subpath that reaches it ends there, and those after
+/// it are drawn solid.
+priv const MAX_DASH_EDGES: u64 = 2_000_000
 
-fn Stroker.new() -> Stroker { Stroker { line: [], dash: [] } }
+fn Stroker.new() -> Stroker { Stroker { line: [], dash: [], spent: 0 } }
 
 /// The pen for `style` at `scale` pixels per point. No line is thinner than one pixel.
 fn Pen.of(style: office.scene.StrokeStyle, scale: f64) -> Pen {
@@ -47,14 +50,14 @@ fn Stroker.stroke(
     phase: f64,
 ) {
     let window = out.area.to_rect().outset(pen.margin() + 2.0)
-    let dashes: u64 = 0
+    s.spent = 0
     s.line.clear()
     let start = office.base.Point {}
     let at = office.base.Point {}
     for seg in segs {
         match seg {
             .Move { p } => {
-                s.end_line(mut out, false, pen, dash, phase, window, mut dashes)
+                s.end_line(mut out, false, pen, dash, phase, window)
                 start = m.apply(p)
                 at = start
                 s.line.push(.{ p: at, smooth: false })
@@ -81,13 +84,13 @@ fn Stroker.stroke(
             },
             .Close => {
                 s.line_to(start, false)
-                s.end_line(mut out, true, pen, dash, phase, window, mut dashes)
+                s.end_line(mut out, true, pen, dash, phase, window)
                 at = start
                 s.line.push(.{ p: at, smooth: false })
             },
         }
     }
-    s.end_line(mut out, false, pen, dash, phase, window, mut dashes)
+    s.end_line(mut out, false, pen, dash, phase, window)
 }
 /// A turn at a corner takes two equal points as no turn at all.
 priv fn turn_between(a: office.base.Point, b: office.base.Point, c: office.base.Point) -> f64 {
@@ -121,7 +124,6 @@ priv fn Stroker.end_line(
     dash: [f64],
     phase: f64,
     window: office.base.Rect,
-    mut dashes: u64,
 ) {
     let n = s.line.len()
     if n == 0 { return }
@@ -136,11 +138,11 @@ priv fn Stroker.end_line(
     let period: f64 = 0.0
     for d in dash { period += d }
     // Dashes too fine to see come out as a solid line.
-    if dash.len() == 0 || !(period > 0.05) || !period.is_finite() || dashes >= MAX_DASHES {
+    if dash.len() == 0 || !(period > 0.05) || !period.is_finite() || s.spent >= MAX_DASH_EDGES {
         // There and back is one line with two ends.
         outline(mut out, s.line, joined && s.line.len() > 2, pen)
     } else {
-        s.cut(mut out, joined, pen, dash, period, phase, window, mut dashes)
+        s.cut(mut out, joined, pen, dash, period, phase, window)
     }
     s.line.clear()
 }
@@ -170,7 +172,6 @@ priv fn Stroker.cut(
     period: f64,
     phase: f64,
     window: office.base.Rect,
-    mut dashes: u64,
 ) {
     let count = dash.len()
     let whole = if count % 2 == 1 { period * 2.0 } else { period }
@@ -199,13 +200,13 @@ priv fn Stroker.cut(
         }
         let end = if to < 1.0 && (1.0 - to) * length > whole * 4.0 { to * length } else { length }
         while length - done > left && done < end {
+            s.spent += 1
+            if s.spent >= MAX_DASH_EDGES { return }
             done += left
             let p = a.lerp(b, done / length)
             if index % 2 == 0 {
                 s.dash_to(.{ p, smooth: false })
                 s.flush(mut out, pen)
-                dashes += 1
-                if dashes >= MAX_DASHES { return }
             } else {
                 s.dash_to(.{ p, smooth: false })
             }
@@ -243,7 +244,10 @@ priv fn Stroker.dash_to(mut s: Stroker, v: Vertex) {
     s.dash.push(v)
 }
 priv fn Stroker.flush(mut s: Stroker, mut out: Coverage, pen: Pen) {
-    if s.dash.len() > 1 { outline(mut out, s.dash, false, pen) }
+    if s.dash.len() > 1 {
+        outline(mut out, s.dash, false, pen)
+        s.spent += s.dash.len() * 4 + if pen.cap == .Round { 4 * arc_steps(1.6, pen.reach) } else { 0 }
+    }
     s.dash.clear()
 }
 /// The entry that holds at `at` along the pattern, twice through for an odd count, and how much of it is left.

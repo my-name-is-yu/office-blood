@@ -218,10 +218,10 @@ pub fn effect_mask(
     let mask = match effect {
         .Shadow { shadow } => {
             let moved = m.concat(shadow.matrix).concat(office.base.Matrix.scaling(1.0 / scale, 1.0 / scale))
-            alpha.shadow(moved, shadow.blur * scale, within)
+            alpha.shadow(moved, effect_size(shadow.blur * scale), within)
         },
-        .Glow { glow } => alpha.glow(glow.radius * scale, within.outset((reach * scale).ceil().to_i64())).cropped(within),
-        .SoftEdge { radius } => if radius > 0.0 { alpha.softened(radius * scale).cropped(within) } else { alpha.cropped(within) },
+        .Glow { glow } => alpha.glow(effect_size(glow.radius * scale), within),
+        .SoftEdge { radius } => if radius > 0.0 { alpha.softened(effect_size(radius * scale)).cropped(within) } else { alpha.cropped(within) },
     }
     if mask.area.is_empty() || mask.is_blank() { return .None }
     let Mask { area, data } = move mask

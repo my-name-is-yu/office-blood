@@ -89,8 +89,8 @@ priv fn Ramp.fill(r: Ramp, x: i64, y: i64, mut out: [u8], mut scratch: Vec<f32>)
     if colors.len() < RAMP { return }
     match r.spread {
         // The usual case in a loop of its own.
-        .Pad => { for i in 0..n { std.bytes.store_u32_le_slice(mut out, i * 4, colors[ramp_index(t[i])]) } },
-        _ => { for i in 0..n { std.bytes.store_u32_le_slice(mut out, i * 4, colors[ramp_place(r.spread, t[i])]) } },
+        .Pad => { for i in 0..n { std.bytes.store_u32_le_slice(mut out, i * 4, if t[i] == NOWHERE { 0 } else { colors[ramp_index(t[i])] }) } },
+        _ => { for i in 0..n { std.bytes.store_u32_le_slice(mut out, i * 4, if t[i] == NOWHERE { 0 } else { colors[ramp_place(r.spread, t[i])] }) } },
     }
 }
 /// Where the colour of an offset lies in a ramp.
@@ -112,8 +112,9 @@ priv fn fill_linear(mut t: [f32], first: f64, step: f64) {
     let n = t.len()
     for i in 0..n { t[i] = (first + step * i.to_f64()).to_f32() }
 }
-/// The larger offset at which a circle between the two passes through each point. Points no circle reaches take
-/// the offset of the first circle.
+/// The offset of points that a gradient leaves empty.
+priv const NOWHERE: f32 = -1.0e30
+/// The larger offset at which a circle between the two passes through each point, or `NOWHERE` when none does.
 priv fn fill_radial(mut t: [f32], p: office.base.Point, dx: f64, dy: f64, d: office.base.Point, r0: f64, r1: f64) {
     let dr = r1 - r0
     let a = d.x * d.x + d.y * d.y - dr * dr
@@ -133,7 +134,7 @@ priv fn fill_radial(mut t: [f32], p: office.base.Point, dx: f64, dy: f64, d: off
         let (x, y) = (p.x + dx * i.to_f64(), p.y + dy * i.to_f64())
         let b = x * d.x + y * d.y + r0 * dr
         let c = x * x + y * y - r0 * r0
-        let v: f64 = 0.0
+        let v: f64 = -1e30
         if a.abs() < 1e-12 { if b != 0.0 { v = c / (2.0 * b) } } else {
             let disc = b * b - a * c
             if disc >= 0.0 {
@@ -141,10 +142,9 @@ priv fn fill_radial(mut t: [f32], p: office.base.Point, dx: f64, dy: f64, d: off
                 let (u, w) = ((b + root) / a, (b - root) / a)
                 v = u.max(w)
                 if r0 + v * dr < 0.0 { v = u.min(w) }
-                if r0 + v * dr < 0.0 { v = 0.0 }
             }
         }
-        t[i] = v.to_f32()
+        t[i] = if r0 + v * dr < 0.0 || v == -1e30 { NOWHERE } else { v.to_f32() }
     }
 }
 priv fn fill_rect_shape(mut t: [f32], p: office.base.Point, dx: f64, dy: f64, inner: office.base.Rect, outer: office.base.Rect) {

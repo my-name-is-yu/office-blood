@@ -703,17 +703,16 @@ priv fn Canvas.push_layer(mut c: Canvas, l: office.scene.Layer, index: u64) -> b
     if l.glow is .Some(g) { wanted = wanted.union(need.outset(g.radius.max(0.0) * scale + 2.0)) }
     if l.soft_edge > 0.0 { wanted = wanted.outset(l.soft_edge * scale + 2.0) }
     let area = Area.around(m.apply_rect(l.bounds).outset(2.0)).intersect(Area.around(wanted))
+    // Content far outside the page for the sake of its shadow has to stay within bounds too.
+    if area.width() * area.height() > MAX_LAYER_PIXELS || area.width() + area.height() > MAX_LAYER_SIDES { area = area.intersect(clip.area) }
     if area.is_empty() { return false }
-    if area.width() * area.height() > MAX_LAYER_PIXELS { area = area.intersect(clip.area) }
-    let pixels = c.spare.try_pop() ?? []
-    pixels.clear()
-    pixels.resize_u8(area.width() * area.height() * 4, 0)
-    let below = std.mem.replace(mut c.surface, .{ area, pixels: move pixels })
+    let below = std.mem.replace(mut c.surface, .{ area, pixels: c.blank(area) })
     c.frames.push(.{ below: move below, clips: c.clips.len(), layer: index })
     c.clips.push(.{ area, mask: .None })
     true
 }
-priv const MAX_LAYER_PIXELS: u64 = 64_000_000
+priv const MAX_LAYER_PIXELS: u64 = 32_000_000
+priv const MAX_LAYER_SIDES: u64 = 400_000
 /// The map of a shadow from pixels to pixels.
 priv fn Canvas.shadow_matrix(c: Canvas, s: office.scene.Shadow) -> office.base.Matrix {
     c.device().concat(s.matrix).concat(office.base.Matrix.scaling(1.0 / c.scale_x, 1.0 / c.scale_y))
@@ -727,35 +726,51 @@ priv fn Canvas.pop_layer(mut c: Canvas, page: office.scene.Page) {
     for clip in c.clips { if clip.mask is .Some(m) { keep = std.num.max(keep, m + 1) } }
     c.masks.truncate(keep)
     let content = std.mem.replace(mut c.surface, move below)
-    let scale = c.scale()
-    let within = c.clip().area
-    if l.shadow.is_some() || l.glow.is_some() || l.soft_edge > 0.0 {
-        let alpha = Mask.of_surface(content)
-        if l.shadow is .Some(s) {
-            let color = premultiply(s.color.with_opacity(l.opacity))
-            let mask = alpha.shadow(c.shadow_matrix(s), s.blur * scale, within)
-            c.paint_mask(mask.data, mask.area, .Flat(color))
-        }
-        if l.glow is .Some(g) && g.radius > 0.0 {
-            let color = premultiply(g.color.with_opacity(l.opacity))
-            let mask = alpha.glow(g.radius * scale, within.outset((g.radius * scale).ceil().to_i64()))
-            c.paint_mask(mask.data, mask.area, .Flat(color))
-        }
-        if l.soft_edge > 0.0 {
-            let mask = alpha.softened(l.soft_edge * scale)
-            content.multiply(mask)
-        }
+    let together = (l.shadow.is_some() || l.glow.is_some()) && l.opacity < 1.0
+    if together {
+        // Content and effects fade as one picture, so they come together on a surface of their own first.
+        let area = Area.around(c.device().apply_rect(l.reach()).outset(2.0)).intersect(c.clip().area)
+        let outside = std.mem.replace(mut c.surface, .{ area, pixels: c.blank(area) })
+        c.clips.push(.{ area, mask: .None })
+        c.add_effects(mut content, l)
+        c.paint_pixels(content.pixels, content.area, 255)
+        let _ = c.clips.try_pop()
+        let group = std.mem.replace(mut c.surface, move outside)
+        c.paint_pixels(group.pixels, group.area, office.base.unit_to_byte(l.opacity).to_u32())
+        let Surface { pixels, .. } = move group
+        c.spare.push(move pixels)
+    } else {
+        c.add_effects(mut content, l)
+        c.paint_pixels(content.pixels, content.area, office.base.unit_to_byte(l.opacity).to_u32())
     }
-    c.paint_pixels(content.pixels, content.area, office.base.unit_to_byte(l.opacity).to_u32())
     let Surface { pixels, .. } = move content
     c.spare.push(move pixels)
 }
-/// The silhouette moved by `m` and blurred over `blur` pixels, as far as it can be seen in `within`.
-fn Mask.shadow(m: Mask, move_by: office.base.Matrix, blur: f64, within: Area) -> Mask {
-    let blur = if blur > 0.0 { blur } else { 0.0 }
-    let around = within.outset((blur * 1.5).ceil().min(1e6).to_i64())
-    m.transformed(move_by, around).blurred(blur / 2.0, within)
+/// Transparent pixels, in the memory of a closed layer when there is one.
+priv fn Canvas.blank(mut c: Canvas, area: Area) -> Vec<u8> {
+    let pixels = c.spare.try_pop() ?? []
+    pixels.clear()
+    pixels.resize_u8(area.width() * area.height() * 4, 0)
+    pixels
 }
+/// Paints the shadow and glow of a layer at full strength and softens the edge of its content.
+priv fn Canvas.add_effects(mut c: Canvas, mut content: Surface, l: office.scene.Layer) {
+    if l.shadow.is_none() && l.glow.is_none() && !(l.soft_edge > 0.0) { return }
+    let scale = c.scale()
+    let within = c.clip().area
+    let alpha = Mask.of_surface(content)
+    if l.shadow is .Some(s) {
+        let mask = alpha.shadow(c.shadow_matrix(s), effect_size(s.blur * scale), within)
+        c.paint_mask(mask.data, mask.area, .Flat(premultiply(s.color)))
+    }
+    if l.glow is .Some(g) && g.radius > 0.0 {
+        let mask = alpha.glow(effect_size(g.radius * scale), within)
+        c.paint_mask(mask.data, mask.area, .Flat(premultiply(g.color)))
+    }
+    if l.soft_edge > 0.0 { content.multiply(alpha.softened(effect_size(l.soft_edge * scale))) }
+}
+/// A blur or radius in pixels that the arithmetic of masks can hold.
+fn effect_size(v: f64) -> f64 { if v > 0.0 { v.min(10_000.0) } else { 0.0 } }
 /// Multiplies every pixel by the mask, which counts as 0 outside its area.
 fn Surface.multiply(mut s: Surface, m: Mask) {
     let width = s.area.width()

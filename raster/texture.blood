@@ -101,7 +101,7 @@ priv struct Axis { taps: u64, start: Vec<u32>, weights: Vec<i32> }
 /// `count` pixels, the centre of the first at `first` in the source and `step` between them. Samples outside
 /// `low..high` are taken from its edge. Enlarging interpolates; reducing averages the area of each pixel.
 priv fn Axis.new(count: u64, first: f64, step: f64, low: u64, high: u64) -> Axis {
-    let size = step.abs().max(1.0)
+    let size = step.abs().max(1.0).min(1e9)
     let taps = std.num.min(size.ceil().to_u64() + 1, high - low)
     let start: Vec<u32> = Vec.with_capacity(count)
     let weights: Vec<i32> = Vec.filled(count * taps, 0)
