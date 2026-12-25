@@ -1,10 +1,162 @@
 namespace office.dml
 
-/// Draws text bent into the shape that `frame.warp` names.
+/// Draws text bent into the shape that `frame.warp` names. The letters become outlines; the text itself is kept unseen
+/// so that it can be searched.
 fn draw_warped(
     mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, body: office.opc.Node, style: TextStyle, frame: TextFrame,
     box: office.base.Rect,
 ) fails { office.base.Error } {
-    kit.warnings.add(.TextWarp, frame.warp)
-    layout_text(mut kit, part, body, style, frame, box.w, box.h)?.draw(mut kit, mut page, part, box)
+    let inner = box.inset(frame.left, frame.top, frame.right, frame.bottom)
+    let warp = text_warp(frame.warp, inner.w, inner.h, frame.warp_adjust) ?? {
+        kit.warnings.add(.TextWarp, frame.warp)
+        return layout_text(mut kit, part, body, style, frame, box.w, box.h)?.draw(mut kit, mut page, part, box)
+    }
+    if frame.flow.is_vertical() || frame.columns > 1 { kit.warnings.add(.TextWarp, "vertical text or columns") }
+    let flat = TextFrame { wrap: false, autofit: .None, warp: "", flow: .Horizontal, columns: 1, left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, clip: false, ..frame.clone() }
+    let set = layout_text(mut kit, part, body, style, flat, inner.w, inner.h)?
+    let letters = set.letters()
+    if letters.is_empty() { return }
+    let rows = baselines(letters)
+    page.save()
+    page.translate(inner.x, inner.y)
+    let area = office.base.Rect { w: inner.w, h: inner.h }
+    let shapes = if warp.follows { set.along_line(warp, letters, rows, part) } else { in_bands(warp, letters, rows, part.fonts) }
+    for s in shapes {
+        part.options.limits.check_time()?
+        let run = set.warped_run(s.run)
+        let m = page.transform()
+        let layer = run.effects.layer(m.apply_rect(s.path.bounds() ?? area), m.b.atan2(m.a) / office.base.RADIANS, m.mean_scale())
+        if layer is .Some(e) { page.push_layer(e) }
+        if run.fill is .Picture(_) { kit.warnings.add(.TextEffect, "text filled with a picture") }
+        let paint = run.fill.paint(mut page, area, 0.0)
+        page.fill(s.path, .NonZero, paint)
+        if run.outline is .Some(line) {
+            if line.is_visible() {
+                let ink = if line.fill is .Some(f) { f.paint(mut page, area, 0.0) } else { office.scene.Paint.None }
+                page.stroke(s.path, line.stroke(), ink)
+            }
+        }
+        if layer.is_some() { page.pop_layer() }
+    }
+    for l in letters { page.glyphs(.{ paint: .None, ..l.run }, l.glyphs, l.text) }
+    page.restore()
+}
+
+/// The glyphs of one run as they stand before they are bent, and the run they come from.
+priv struct Letters { run: office.scene.GlyphRun, glyphs: Vec<office.scene.Glyph>, text: str, source: u64 }
+/// The outline of letters in one look.
+priv struct WarpedShape { path: office.base.Path, run: u64 }
+
+/// The runs of the whole text are counted through; this finds one again.
+priv fn TextLayout.warped_run(l: TextLayout, index: u64) -> view SetRun {
+    let left = index
+    let p: u64 = 0
+    while p + 1 < l.paragraphs.len() && left >= l.paragraphs[p].runs.len() { left -= l.paragraphs[p].runs.len(); p += 1 }
+    l.paragraphs[p].runs[left]
+}
+/// Draws the text on a page of its own, where the colour of a run tells its number.
+priv fn TextLayout.letters(l: TextLayout) -> Vec<Letters> {
+    let page = office.scene.PageBuilder.new(1.0, 1.0)
+    let count: u32 = 0
+    let first: Vec<u32> = []
+    for p in l.paragraphs { first.push(count); count += p.runs.len().to_u32() }
+    for line in l.lines {
+        let p = l.paragraphs[line.paragraph.to_u64()]
+        if line.to <= line.from { continue }
+        let paints: Vec<office.text.RunPaint> = []
+        for i in 0..p.runs.len() {
+            paints.push(.{ paint: .Solid(office.base.Color.from_rgb24(first[line.paragraph.to_u64()] + i.to_u32())), raise: p.runs[i].raise })
+        }
+        p.shaped.draw(mut page, line.from, line.to, .{ x: line.x, y: line.y }, line.gaps, paints)
+    }
+    let drawn = page.finish()
+    let out: Vec<Letters> = []
+    for r in drawn.runs {
+        let source: u64 = if r.paint is .Solid(c) { c.to_rgb24().to_u64() } else { 0 }
+        out.push(.{ run: r, glyphs: drawn.glyphs_of(r).to_vec(), text: drawn.text_of(r).to_owned(), source: std.num.min(source, std.num.max(count, 1).to_u64() - 1) })
+    }
+    out
+}
+/// The heights of the baselines from the top.
+priv fn baselines(letters: [Letters]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for l in letters {
+        let y = l.run.matrix.f
+        let known = false
+        for have in out { if (have - y).abs() < 0.5 * l.run.size { known = true } }
+        if !known { out.push(y) }
+    }
+    out.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    out
+}
+priv fn row_of(rows: [f64], y: f64) -> u64 {
+    let best: u64 = 0
+    for i in 0..rows.len() { if (rows[i] - y).abs() < (rows[best] - y).abs() { best = i } }
+    best
+}
+/// Maps a glyph outline, y up and an em high, to its place in the run.
+priv fn letter_matrix(l: Letters, g: office.scene.Glyph) -> office.base.Matrix {
+    let slant = if l.run.synthetic_italic { office.scene.SYNTHETIC_SLANT } else { 0.0 }
+    l.run.matrix.concat(.{ a: l.run.size, b: 0.0, c: slant * l.run.size, d: -l.run.size, e: g.x.to_f64(), f: g.y.to_f64() })
+}
+/// The letters bent into the bands of an envelope, each band filled from side to side and from top to bottom.
+priv fn in_bands(warp: TextWarp, letters: [Letters], rows: [f64], fonts: office.font.Db) -> Vec<WarpedShape> {
+    let bands = std.num.max(warp.bands(), 1)
+    let flat: Vec<WarpedShape> = []
+    let band_of: Vec<u64> = []
+    let boxes: Vec<Option<office.base.Rect>> = []
+    for _i in 0..bands { boxes.push(.None) }
+    for l in letters {
+        let path = office.base.Path.new()
+        let face = fonts.face(l.run.font)
+        for g in l.glyphs { let _ = face.outline(g.id, letter_matrix(l, g), mut path) }
+        let band = std.num.min(row_of(rows, l.run.matrix.f) * bands / rows.len(), bands - 1)
+        if path.tight_bounds() is .Some(b) { boxes[band] = .Some(if boxes[band] is .Some(have) { have.union(b) } else { b }) }
+        band_of.push(band)
+        flat.push(.{ path: move path, run: l.source })
+    }
+    let out: Vec<WarpedShape> = []
+    for i in 0..flat.len() {
+        let path = office.base.Path.new()
+        if boxes[band_of[i]] is .Some(box) { warp.bend(band_of[i], flat[i].path, box, mut path) }
+        out.push(.{ path: move path, run: flat[i].run })
+    }
+    out
+}
+/// The letters set along the lines of a warp, in their own size as long as there is room.
+priv fn TextLayout.along_line(l: TextLayout, warp: TextWarp, letters: [Letters], rows: [f64], part: DrawingPart) -> Vec<WarpedShape> {
+    let bands = std.num.max(warp.bands(), 1)
+    let out: Vec<WarpedShape> = []
+    // From where to where each row reaches, and where it is aligned.
+    let ends: Vec<(f64, f64, f64)> = []
+    for _r in rows { ends.push((std.f64.INFINITY, -std.f64.INFINITY, 0.0)) }
+    for line in l.lines {
+        if line.to <= line.from { continue }
+        let r = row_of(rows, line.y)
+        ends[r] = (ends[r].0.min(line.x), ends[r].1.max(line.x + line.width), line.share)
+    }
+    for s in letters {
+        let r = row_of(rows, s.run.matrix.f)
+        let band = std.num.min(r * bands / rows.len(), bands - 1)
+        // Rows of one band stand on each other.
+        let last = r
+        while last + 1 < rows.len() && (last + 1) * bands / rows.len() == band { last += 1 }
+        let rise = rows[last] - rows[r]
+        let (from, to, share) = ends[r]
+        let room = warp.length(band, rise)
+        let width = to - from
+        let k = if width > room && width > 0.0 { room / width } else { 1.0 }
+        let start = (room - width * k) * share
+        let face = part.fonts.face(s.run.font)
+        let path = office.base.Path.new()
+        for g in s.glyphs {
+            let m = letter_matrix(s, g)
+            let half = face.advance(g.id) * s.run.size * s.run.matrix.a.abs() / 2.0
+            let place = warp.place(band, start + (m.e - from + half) * k, rise)
+            let own = office.base.Matrix { a: m.a * k, b: 0.0, c: m.c * k, d: m.d * k, e: -half * k, f: (m.f - s.run.matrix.f) * k }
+            let _ = face.outline(g.id, place.concat(own), mut path)
+        }
+        out.push(.{ path: move path, run: s.source })
+    }
+    out
 }

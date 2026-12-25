@@ -151,50 +151,94 @@ priv fn SourcedLook.put(mut s: SourcedLook, mut kit: DrawingKit, part: DrawingPa
 }
 
 priv fn draw_shape<H: DrawingHost>(
-    mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node, own: Placement,
+    mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node, given: Placement,
     bases: [Element], around: Surroundings,
 ) fails { office.base.Error } {
     let t = part.tree
-    let (w, h) = (own.box.w, own.box.h)
     let SourcedLook { look, source } = look_of(mut kit, part, node, bases)
-    let geometry = geometry_of(mut kit, part, node, bases, w, h)
-    let picture = if local_name(t.name(node)) == "pic" { child_named(t, node, "blipFill") } else { office.opc.NIL }
+    let body = child_named(t, node, "txBody")
+    let frame = TextFrame.new()
+    for b in bases { frame.apply(b.part.tree, body_properties(b.part.tree, b.node)) }
+    frame.apply(t, body_properties(t, node))
 
+    let own = given
+    let geometry = geometry_of(mut kit, part, node, bases, own.box.w, own.box.h)
+    let place = TextPlace.new(t, node, own, geometry.text, frame, around)
+    let text: Option<TextLayout> = .None
+    if has_text(t, body) {
+        let style = host.text_style(part, node)
+        style.push_look(look)
+        if frame.warp.is_empty() {
+            let set = layout_text(mut kit, part, body, style, frame, place.box.w, place.box.h)?
+            let more = set.height + frame.top + frame.bottom - place.box.h
+            if frame.autofit == .Shape && more > 0.5 && !frame.flow.is_vertical() {
+                own = own.grown(more, frame.anchor)
+                geometry = geometry_of(mut kit, part, node, bases, own.box.w, own.box.h)
+                place = TextPlace.new(t, node, own, geometry.text, frame, around)
+            }
+            text = .Some(move set)
+        }
+    }
+
+    let layer = draw_outside(mut kit, mut page, part, node, own, geometry, look, source, around)
+    page.save()
+    page.concat(place.matrix)
+    // Text without a shape around it casts the shadow itself.
+    if layer is .Some(l) { page.push_layer(l) }
+    if !host.text(mut kit, mut page, part, node, frame, place.box)? {
+        if text is .Some(set) { set.draw(mut kit, mut page, part, place.box) } else if !frame.warp.is_empty() && has_text(t, body) {
+            let style = host.text_style(part, node)
+            style.push_look(look)
+            draw_warped(mut kit, mut page, part, body, style, frame, place.box)?
+        }
+    }
+    if layer.is_some() { page.pop_layer() }
+    page.restore()
+}
+/// Whether a text body has any run, break or field. Empty paragraphs show nothing.
+priv fn has_text(t: office.opc.Tree, body: office.opc.Node) -> bool {
+    for p in t.each(body, "a:p") { for c in t.children(p) { match t.name(c) { "a:pPr" | "a:endParaRPr" => {}, _ => return true } } }
+    false
+}
+/// Draws the fill, picture and line of a shape with its effects. A shape without any of them gives the effects back.
+priv fn draw_outside(
+    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node, own: Placement, geometry: Geometry,
+    look: Look, source: str, around: Surroundings,
+) -> Option<office.scene.Layer> {
+    let t = part.tree
+    let (w, h) = (own.box.w, own.box.h)
+    let picture = if local_name(t.name(node)) == "pic" { child_named(t, node, "blipFill") } else { office.opc.NIL }
+    let through = (t.attr_bool(node, "useBgFill") ?? false) && kit.background.is_some()
+    let seen = through || picture.exists() || look.line.is_visible()
+        || match look.fill { .None | .Some(.None) => false, .Some(.Solid(c)) => c.a > 0, _ => true }
     page.save()
     page.concat(own.matrix())
-    let seen = picture.exists() || look.line.is_visible() || match look.fill { .None | .Some(.None) => false, .Some(.Solid(c)) => c.a > 0, _ => true }
-    let on_page = page.transform()
-    let bounds = on_page.apply_rect(geometry.bounds() ?? office.base.Rect { w, h })
-    let layer = look.effects.layer(bounds, own.turn, on_page.mean_scale())
+    let m = page.transform()
+    let layer = look.effects.layer(m.apply_rect(geometry.bounds() ?? office.base.Rect { w, h }), own.turn, m.mean_scale())
     if seen {
         if layer is .Some(l) { page.push_layer(l) }
         let area = Area { box: .{ w, h }, turn: own.turn, group: around.fill }
-        if look.fill is .Some(f) { fill_geometry(mut kit, mut page, part, geometry, f, source, area) }
+        if through { show_background(kit, mut page, geometry) } else if look.fill is .Some(f) { fill_geometry(mut kit, mut page, part, geometry, f, source, area) }
         if picture.exists() { draw_picture(mut kit, mut page, part, picture, geometry, area) }
         stroke_geometry(mut kit, mut page, geometry, look.line, area)
         if layer.is_some() { page.pop_layer() }
     }
     page.restore()
-
-    let body = child_named(t, node, "txBody")
-    let frame = TextFrame.new()
-    for b in bases { frame.apply(b.part.tree, body_properties(b.part.tree, b.node)) }
-    frame.apply(t, body_properties(t, node))
-    // Text without a shape around it casts the shadow itself.
-    let shaded = !seen && layer.is_some()
-    let set = TextPlace.new(t, node, own, geometry.text, frame, around)
-    page.save()
-    page.concat(set.matrix)
-    if shaded { if layer is .Some(l) { page.push_layer(l) } }
-    if !host.text(mut kit, mut page, part, node, frame, set.box)? && body.exists() {
-        let style = host.text_style(part, node)
-        style.push_look(look)
-        if frame.warp.is_empty() {
-            layout_text(mut kit, part, body, style, frame, set.box.w, set.box.h)?.draw(mut kit, mut page, part, set.box)
-        } else { draw_warped(mut kit, mut page, part, body, style, frame, set.box)? }
+    if seen { .None } else { layer }
+}
+/// Shows the background of the page inside the geometry.
+priv fn show_background(kit: DrawingKit, mut page: office.scene.PageBuilder, geometry: Geometry) {
+    let .Some(background) = kit.background else { return }
+    let .Some(back) = page.transform().invert() else { return }
+    for g in geometry.paths {
+        if g.fill == .None { continue }
+        page.push_clip(g.path, .EvenOdd)
+        page.save()
+        page.concat(back)
+        page.append(background)
+        page.restore()
+        page.pop_clip()
     }
-    if shaded { page.pop_layer() }
-    page.restore()
 }
 /// The `bodyPr` of a shape in any of its places.
 pub fn body_properties(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {

@@ -128,7 +128,24 @@ priv fn TextLayout.fitted_depth(l: TextLayout, paragraphs: [ParagraphText]) -> f
 }
 
 /// The state of setting one text at one scale.
-priv struct TextSetter { width: f64, limit: f64, column: u32, y: f64, scale: TextScale }
+priv struct TextSetter { width: f64, limit: f64, column: u32, y: f64, scale: TextScale, even: bool }
+/// The parts of an even line above and below the baseline, as parts of the type size.
+priv const EVEN_ASCENT: f64 = 1.0
+priv const EVEN_DESCENT: f64 = 0.2
+/// What the clusters `from..to` ask of the height of their line.
+priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from: u64, to: u64) -> office.font.LineMetrics {
+    if !s.even { return shaped.line_metrics(from, to) }
+    if shaped.pieces.is_empty() { return .{ ascent: 0.0, descent: 0.0, line_gap: 0.0 } }
+    let size: f64 = 0.0
+    let end = std.num.max(to, from + 1)
+    let first = std.num.min(shaped.clusters[std.num.min(from, shaped.len())].piece.to_u64(), shaped.pieces.len() - 1)
+    for k in first..shaped.pieces.len() {
+        if k > first && shaped.pieces[k].cluster.to_u64() >= end { break }
+        size = size.max(shaped.pieces[k].size)
+    }
+    even_metrics(size)
+}
+priv fn even_metrics(size: f64) -> office.font.LineMetrics { .{ ascent: size * EVEN_ASCENT, descent: size * EVEN_DESCENT, line_gap: 0.0 } }
 
 priv fn TextLayout.set(
     mut l: TextLayout, mut kit: DrawingKit, part: DrawingPart, paragraphs: [ParagraphText], scale: TextScale,
@@ -137,7 +154,7 @@ priv fn TextLayout.set(
     l.paragraphs.clear()
     let columns = l.frame.columns
     let width = if columns > 1 { ((l.along - l.frame.column_gap * (columns - 1).to_f64()) / columns.to_f64()).max(1.0) } else { l.along }
-    let s = TextSetter { width, limit: l.across, column: 0, y: 0.0, scale }
+    let s = TextSetter { width, limit: l.across, column: 0, y: 0.0, scale, even: kit.even_lines }
     l.depth = 0.0
     for i in 0..paragraphs.len() {
         if i % 16 == 0 { part.options.limits.check_time()? }
@@ -199,7 +216,8 @@ priv fn TextLayout.set_paragraph(
         let m = style.latin.line
         let size = style.size
         l.paragraphs.push(move set)
-        l.place_line(mut s, p.look, .{ ascent: m.ascent * size, descent: m.descent * size, line_gap: m.line_gap * size }, SetLine {
+        let metrics = if s.even { even_metrics(size) } else { office.font.LineMetrics { ascent: m.ascent * size, descent: m.descent * size, line_gap: m.line_gap * size } }
+        l.place_line(mut s, p.look, metrics, SetLine {
             paragraph: index.to_u32(), column: 0, from: 0, to: 0, x: 0.0, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
             width: 0.0, gaps: .{}, share: 0.0, first: false,
         }, 1)
@@ -286,7 +304,7 @@ priv fn TextLayout.break_lines(
         let last = l.lines[l.lines.len() - 1]
         let shift = (p.end - last.x - last.width) * p.share
         for k in at..l.lines.len() { l.lines[k].x += shift; l.lines[k].share = p.share }
-        let metrics = shaped.line_metrics(line_start, std.num.max(visible_end, line_start))
+        let metrics = s.line_metrics(shaped, line_start, std.num.max(visible_end, line_start))
         let parts = l.lines.len() - at
         l.settle_lines(mut s, p.look, metrics, parts)
         first_line = false
@@ -294,7 +312,7 @@ priv fn TextLayout.break_lines(
         if from >= shaped.len() {
             if reason != .Newline { break }
             // Text that ends with a line break has one more, empty line.
-            l.place_line(mut s, p.look, shaped.line_metrics(shaped.len(), shaped.len()), SetLine {
+            l.place_line(mut s, p.look, s.line_metrics(shaped, shaped.len(), shaped.len()), SetLine {
                 paragraph: p.paragraph, column: 0, from, to: from, x: p.start, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
                 width: 0.0, gaps: .{}, share: p.share, first: false,
             }, 1)

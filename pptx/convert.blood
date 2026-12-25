@@ -15,6 +15,7 @@ pub fn convert(
     let document = office.scene.Document.new()
     document.meta = package.properties().metadata()
     let kit = office.dml.DrawingKit.new()
+    kit.even_lines = true
     kit.warnings.set_location(main)
     draw_slides(package, presentation, fonts, options, mut kit, mut document)?
     document.images = office.dml.DrawingKit.finish(move kit, mut warnings)
@@ -123,7 +124,11 @@ priv fn draw_slide(
     let slide_part = office.dml.DrawingPart {
         package: base.package, tree: s, name: slide.part.name.clone(), rels: slide.part.rels, theme, palette: palette.clone(), fonts: base.fonts, options: base.options, above: .Some(layout_part),
     }
-    draw_background(mut kit, mut page, slide_part, layout_part, master_part)
+    let behind = office.scene.PageBuilder.new(page.width(), page.height())
+    draw_background(mut kit, mut behind, slide_part, layout_part, master_part)
+    let behind = behind.finish()
+    page.append(behind)
+    kit.background = .Some(move behind)
     if s.attr_bool(s.root(), "showMasterSp") ?? true {
         if l.attr_bool(l.root(), "showMasterSp") ?? true { draw_scenery(mut kit, mut host, mut page, master_part)? }
         draw_scenery(mut kit, mut host, mut page, layout_part)?

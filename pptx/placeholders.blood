@@ -25,19 +25,21 @@ fn placeholder_node(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Nod
     }
     office.opc.NIL
 }
-/// The placeholder of a layout or master that stands for `ph` of the part below: the one with the same index, or else the
-/// first of the same kind.
-fn find_placeholder(t: office.opc.Tree, ph: Placeholder, by_index: bool) -> office.opc.Node {
-    let tree = t.child(t.child(t.root(), "p:cSld"), "p:spTree")
-    let alike = office.opc.NIL
-    for c in t.children(tree) {
-        let .Some(have) = Placeholder.of(t, c) else { continue }
-        if by_index && ph.index.is_some() && have.index == ph.index { return c }
-        if !alike.exists() && have.kind == ph.kind { alike = c }
+/// The placeholder of a layout or master that stands for `ph`, which `node` of the part below has: the one with the same
+/// index, or else the first of the same type. Any body will do in a master, which has only one.
+fn find_placeholder(above: office.dml.DrawingPart, t: office.opc.Tree, node: office.opc.Node, ph: Placeholder) -> office.opc.Node {
+    let in_master = is_master(above)
+    let same = t.attr(placeholder_node(t, node), "type") ?? "obj"
+    let u = above.tree
+    let (exact, alike) = (office.opc.NIL, office.opc.NIL)
+    for c in u.children(u.child(u.child(u.root(), "p:cSld"), "p:spTree")) {
+        let .Some(have) = Placeholder.of(u, c) else { continue }
+        if !in_master && ph.index.is_some() && have.index == ph.index { return c }
+        if !exact.exists() && (u.attr(placeholder_node(u, c), "type") ?? "obj") == same { exact = c }
+        if !alike.exists() && have.kind == ph.kind && (in_master || ph.kind != .Body) { alike = c }
     }
-    alike
+    if exact.exists() { exact } else { alike }
 }
-
 /// The part above `part` when that is a layout or master.
 priv fn above_of(part: office.dml.DrawingPart) -> Option<view office.dml.DrawingPart> from { part } {
     let above = part.above?
@@ -50,12 +52,15 @@ fn placeholder_bases(part: view office.dml.DrawingPart, node: office.opc.Node) -
     let ph = Placeholder.of(part.tree, node) ?? { return [] }
     let out: Vec<office.dml.Element> = []
     let next = above_of(part)
+    let t: view office.opc.Tree = part.tree
+    let at = node
     while next is .Some(above) {
-        // Layouts are asked by index, masters by kind.
-        let found = find_placeholder(above.tree, ph, !is_master(above))
+        let found = find_placeholder(above, t, at, ph)
         if found.exists() {
             out.push(.{ part: above, node: found })
             ph = Placeholder { kind: (Placeholder.of(above.tree, found) ?? ph).kind, index: ph.index }
+            t = above.tree
+            at = found
         }
         next = above_of(above)
     }
@@ -77,17 +82,19 @@ fn slide_text_style(part: view office.dml.DrawingPart, node: office.opc.Node) ->
             .Title => master.tree.child(styles, "p:titleStyle"), .Body => master.tree.child(styles, "p:bodyStyle"), _ => office.opc.NIL,
         }
         sources.push(.List(.{ part: master, node: list }))
-        push_placeholder_lists(part, ph, mut sources)
+        push_placeholder_lists(part, part.tree, node, ph, mut sources)
     }
     office.dml.TextStyle { sources }
 }
-/// Adds the list styles of the placeholders above `part`, that of the master first.
-priv fn push_placeholder_lists(part: office.dml.DrawingPart, ph: Placeholder, mut sources: Vec<office.dml.TextSource>) {
+/// Adds the list styles of the placeholders above `part` that stand for `node` of `below`, that of the master first.
+priv fn push_placeholder_lists(
+    part: office.dml.DrawingPart, below: office.opc.Tree, node: office.opc.Node, ph: Placeholder, mut sources: Vec<office.dml.TextSource>,
+) {
     let above = above_of(part) ?? { return }
     let t = above.tree
-    let found = find_placeholder(t, ph, !is_master(above))
-    let next = Placeholder { kind: (Placeholder.of(t, found) ?? ph).kind, index: ph.index }
-    push_placeholder_lists(above, next, mut sources)
+    let found = find_placeholder(above, below, node, ph)
+    if !found.exists() { return push_placeholder_lists(above, below, node, ph, mut sources) }
+    push_placeholder_lists(above, t, found, .{ kind: (Placeholder.of(t, found) ?? ph).kind, index: ph.index }, mut sources)
     sources.push(.List(.{ part: above, node: t.child(t.child(found, "p:txBody"), "a:lstStyle") }))
 }
 /// The kind of a placeholder as the layout has it, which the shape on the slide may leave out.
