@@ -144,9 +144,9 @@ pub fn CellIcon.draw(i: CellIcon, area: office.base.Rect, mut page: office.scene
         _ => {
             for k in 0u64..4 {
                 // Bottom left, bottom right, top left, top right.
-                let x: f64 = if k % 2 == 0 { 0.06 } else { 0.52 }
-                let y: f64 = if k < 2 { 0.52 } else { 0.06 }
-                p.polygon([(x, y), (x + 0.42, y), (x + 0.42, y + 0.42), (x, y + 0.42)])
+                let x: f64 = if k % 2 == 0 { 0.05 } else { 0.55 }
+                let y: f64 = if k < 2 { 0.55 } else { 0.05 }
+                p.polygon([(x, y), (x + 0.4, y), (x + 0.4, y + 0.4), (x, y + 0.4)])
                 p.fill(if k < n { 0x4F81BD } else { PALE }, mut page)
             }
         },

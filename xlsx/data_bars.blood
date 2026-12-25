@@ -21,6 +21,8 @@ struct BarRule {
     shortest: f64
     longest: f64
     color: office.base.Color
+    /// The colour is not given, and is that of the older description of the same bar.
+    colorless: bool
     negative: office.base.Color
     border: Option<office.base.Color>
     negative_border: Option<office.base.Color>
@@ -56,7 +58,7 @@ fn BarRule.read(t: office.opc.Tree, n: office.opc.Node, prefix: str, colors: Col
         low: move low, high: move high,
         shortest: (t.attr_f64(n, "minLength") ?? (if newer { 0.0 } else { 10.0 })).max(0.0).min(100.0) / 100.0,
         longest: (t.attr_f64(n, "maxLength") ?? (if newer { 100.0 } else { 90.0 })).max(0.0).min(100.0) / 100.0,
-        color,
+        color, colorless: newer && !t.child(n, "x14:fillColor").exists(),
         negative: if same { color } else { colors.read(t, t.child(n, "x14:negativeFillColor")) ?? (if newer { office.base.Color.rgb(255, 0, 0) } else { color }) },
         border: edge,
         negative_border: if has_border && !same_border { .Some(colors.read(t, t.child(n, "x14:negativeBorderColor")) ?? office.base.Color.rgb(255, 0, 0)) } else { edge },
@@ -66,6 +68,15 @@ fn BarRule.read(t: office.opc.Tree, n: office.opc.Node, prefix: str, colors: Col
         show_value: t.attr_bool(n, "showValue") ?? true,
         right_to_left: t.attr(n, "direction") is .Some("rightToLeft"),
     }
+}
+/// The bar with the colour of the older description when it has none of its own.
+fn BarRule.over(b: BarRule, older: BarRule) -> BarRule {
+    let out = b.clone()
+    if !b.colorless { return out }
+    if b.negative == b.color { out.negative = older.color }
+    if b.border == .Some(b.color) { out.border = .Some(older.color) }
+    out.color = older.color
+    out
 }
 /// The bar for a number.
 fn BarRule.bar(b: BarRule, x: f64, facts: RangeFacts, mut e: office.formula.Evaluator<BookSource>, place: office.formula.Place) -> Option<DataBar> {

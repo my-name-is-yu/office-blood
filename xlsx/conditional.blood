@@ -93,7 +93,9 @@ fn SheetFormats.add_newer_conditional(mut f: SheetFormats, t: office.opc.Tree, n
             let kind = read_rule(t, n, "x14:", workbook, mut warnings)
             if f.rule_ids.lookup_str(t.attr(n, "id") ?? "") is .Some(i) {
                 // The same rule in more detail.
-                if !(kind is .Never) { f.rules[i].kind = move kind }
+                if kind is .Never { continue }
+                if kind is .Bar(bar) { if f.rules[i].kind is .Bar(older) { kind = .Bar(bar.over(older)) } }
+                f.rules[i].kind = move kind
                 continue
             }
             let own = t.child(n, "x14:dxf")
