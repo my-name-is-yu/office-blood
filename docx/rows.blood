@@ -177,7 +177,7 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
         }
     }
     height = if r.exact_height && least > 0.0 { least } else { height.max(least) }
-    let outer: Option<OuterBox> = if gap > 0.0 { .Some(.{ x: 0.0, width: grid.width(), borders: shown(t.borders), shade: t.shade }) } else { .None }
+    let outer: Option<OuterBox> = if gap > 0.0 { .Some(.{ x: 0.0, width: grid.width(), borders: visible_borders(t.borders), shade: t.shade }) } else { .None }
     height += line_above + line_below
     if gap > 0.0 {
         for c in mut cells { c.y = gap; c.margins.top += gap }
@@ -193,7 +193,7 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
 priv fn is_blank(blocks: [Block]) -> bool { blocks.len() == 1 && blocks[0] is .Paragraph(p) && p.text.is_empty() }
 /// Borders that ask for no line are gone once they have been compared.
 priv fn visible(b: Option<Border>) -> Option<Border> { if b is .Some(x) && x.style != .None { b } else { .None } }
-priv fn shown(b: CellBorders) -> CellBorders {
+priv fn visible_borders(b: CellBorders) -> CellBorders {
     .{ top: visible(b.top), bottom: visible(b.bottom), left: visible(b.left), right: visible(b.right), down: visible(b.down), up: visible(b.up) }
 }
 
