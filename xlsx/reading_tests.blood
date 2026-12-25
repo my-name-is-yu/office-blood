@@ -132,13 +132,14 @@ test "an array formula whose area is somewhere else fills its own cell" {
 
 test "a workbook tells the country of its author" {
     let of = office.numfmt.Country.of(0x407)
-    assert Author.find("Arbeitsbl\u{E4}tter", "Standard", []) == Author { country: of, language: 7 }
+    assert Author.find("Arbeitsbl\u{E4}tter", "Standard", []) == Author { country: of, language: 7, sure: true }
     assert Author.find("Worksheets", "Normal", [(14u64, "m/d/yyyy"), (164, "0.0")]) == Author {}
     let rupees = Author.find("Worksheets", "Normal", [(164u64, "\"\u{20B9}\"\\ #,##0")])
     assert rupees.country.pairs && rupees.language == 0 && rupees.truth(true) == "TRUE"
     assert Author.find("", "", [(164u64, "dd/mm/yyyy")]).country.id == 0x809 && Author.find("", "", [(44u64, "_-\"$$\"* #,##0.00_-")]).country.id == 0xC09
     assert Author.find("", "", [(44u64, "_(\"$$\"* #,##0.00_)")]).country.id == 0x409
+    assert Author {}.by_paper([]) == Author {}
     let hungarian = Author.find("Munkalapok", "Norm\u{E1}l", [])
     assert hungarian.truth(true) == "IGAZ" && hungarian.fault("#VALUE!") == "#\u{C9}RT\u{C9}K!" && hungarian.fault("#SPILL!") == "#SPILL!"
-    assert Author.asked("en-US") == .Some(Author {}) && Author.asked("").is_none()
+    assert Author.asked("en-US") == .Some(Author { sure: true }) && Author.asked("").is_none()
 }

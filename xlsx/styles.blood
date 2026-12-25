@@ -137,6 +137,15 @@ priv fn read_borders(t: office.opc.Tree, n: office.opc.Node, colors: Colors) -> 
         diagonal_up: t.attr_bool(n, "diagonalUp") ?? false,
     }
 }
+/// Reads the built-in formats that follow the country of the author again, for another one.
+fn Styles.move_to(mut s: Styles, author: Author) {
+    if author.country == s.author.country { return }
+    s.author = author
+    for id in [14u64, 22] {
+        if s.codes.contains(id) { continue }
+        if s.format_ids.lookup(id) is .Some(i) { s.formats[i.to_u64()] = office.numfmt.Format.parse(office.numfmt.builtin_code(id, s.japanese, author.country) ?? "General") }
+    }
+}
 /// The place in `formats` of a `numFmtId`. An unknown id is `General`.
 fn Styles.format_index(mut s: Styles, id: u64) -> u32 {
     if s.format_ids.lookup(id) is .Some(i) { return i }

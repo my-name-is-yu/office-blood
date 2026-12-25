@@ -7,6 +7,8 @@ pub struct Author {
     pub country: office.numfmt.Country = office.numfmt.Country {}
     /// The primary language id in which the menus of Excel were, for truth values and errors; 0 is English.
     pub language: u16 = 0
+    /// The workbook says so; otherwise the paper of its sheets may tell more.
+    pub sure: bool = false
 }
 
 /// Finds the author by, in this order: the language of Excel, which names the normal style and the heading of the sheets in the list of
@@ -14,22 +16,31 @@ pub struct Author {
 /// that begin with the day. Excel in English says nothing of the country. `codes` are the formats of the workbook by their ids.
 fn Author.find(heading: str, normal: str, codes: [(u64, str)]) -> Author {
     let id = country_of_heading(heading) ?? (country_of_style(normal) ?? 0x409)
-    let author = Author { country: office.numfmt.Country.of(id), language: if id == 0x409 { 0 } else { id & 0x3FF } }
+    let author = Author { country: office.numfmt.Country.of(id), language: if id == 0x409 { 0 } else { id & 0x3FF }, sure: id != 0x409 }
     let days_first = false
     for (number, code) in codes {
         if number >= 5 && number <= 8 || number >= 41 && number <= 44 || code.contains("₹") {
-            if country_of_money(code, id) is .Some(found) { return .{ country: found, ..author } }
+            if country_of_money(code, id) is .Some(found) { return .{ country: found, sure: true, ..author } }
         }
         if starts_with_day(code) { days_first = true }
     }
-    if id == 0x409 && days_first { return .{ country: .of(0x809), ..author } }
+    if id == 0x409 && days_first { return .{ country: .of(0x809), sure: true, ..author } }
     author
 }
 /// The country for one that the caller asks for by its tag.
 fn Author.asked(tag: str) -> Option<Author> {
     if tag.is_empty() { return .None }
     let country = office.numfmt.Country.from_tag(tag)?
-    .Some(.{ country, language: if country.id & 0x3FF == 9 { 0 } else { country.id & 0x3FF } })
+    .Some(.{ country, language: if country.id & 0x3FF == 9 { 0 } else { country.id & 0x3FF }, sure: true })
+}
+/// Whoever works in English and prints on A4 is not in the United States, and nearly everywhere else the day stands before the month.
+fn Author.by_paper(a: Author, sheets: [Sheet]) -> Author {
+    if a.sure { return a }
+    let found = false
+    for s in sheets {
+        match s.tree.attr_i64(s.element("x:pageSetup"), "paperSize") { .Some(9) => found = true, .Some(1 | 5) => return a, _ => {} }
+    }
+    if found { .{ country: .of(0x809), sure: true, ..a } } else { a }
 }
 
 /// The heading that Excel gives worksheets in `docProps/app.xml`.
@@ -61,7 +72,7 @@ priv fn country_of_money(code: str, id: u16) -> Option<office.numfmt.Country> {
         else if code.contains("CHF") || code.contains("Fr.") { if id == 0x40C { 0x100C } else { 0x807 } }
         else if code.contains("$$") {
             // Australia, Canada and New Zealand write a minus sign, the United States brackets.
-            if id == 0xC0A { 0x80A } else if english && code.contains("_-") { 0xC09 } else { return .None }
+            if id == 0xC0A { 0x80A } else if !english { return .None } else if code.contains("_-") { 0xC09 } else { 0x409 }
         } else if english && code.starts_with("_-\"€\"") { 0x1809 } else if english && code.contains("€") { 0x410 } else { return .None }
     let country = office.numfmt.Country.of(found)
     // Whoever works in English with euros has English names of months.

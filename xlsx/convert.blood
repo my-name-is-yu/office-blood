@@ -54,6 +54,7 @@ priv fn read_book(
         all.push(move cells)
     }
     if sheets.is_empty() { sheets.push(Sheet.empty("", "")) }
+    if !workbook.japanese { let author = workbook.styles.author.by_paper(sheets); workbook.styles.move_to(author) }
     compute_missing(workbook, mut all, options, mut warnings)?
     (move workbook, move sheets, move all)
 }

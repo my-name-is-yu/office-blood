@@ -295,9 +295,12 @@ make of the rest. LibreOffice has no column of its own here.
   (70 numbers in 6 workbooks; by the widths in print no limit fits them all). All of them are in 11 pt or 10 pt; that the font of the cell counts, and not the standard one, is a guess.
 - **The country of the author** shows in separators and dates of 13 exported workbooks: 15,00,000 and 17-09-2025 (India), 21,11111 and 16.03.2012 (Germany). Of the files, the heading of the sheets in
   `docProps/app.xml`, the name of the normal style, and the formats 5 to 8 and 41 to 44, which Excel saves with the currency of its country, tell it. Four workbooks of an Indian author with nothing but the format 14 do not.
+  A workbook of a French Excel for Mac was printed with full stops as decimal points on Letter (`a2f19865c3`), so the language of the menus is no proof.
+  All three workbooks in English with that format and A4 as paper have the day first, and the one with Letter has the month first.
 - **Superscripts** stand 0.48 to 0.53 sizes above the line and push down the text of cells aligned at the top.
 - **Cells with slanted sides** (`7062312c0f`, a workbook that tries 80 of them): of two neighbours the edge follows the right one if that leans, and is drawn once; tops go from edge to edge; the last one
   takes the next column into the range that is printed. The baseline of text in the middle begins `((ascent - descent) / 2 + descent cos a) / sin a` beside the middle of the cell. Merged cells do not lean.
+- **Sparklines** keep 5 pt from the sides of their cell and 16% of its height from the top and the bottom (16 in one workbook, their dimensions to about 1 pt).
 - **Pivot tables** with several fields in the rows (4 tables of `374d5d572a`) begin the labels of the outer field 10 pt further right than others, and those of the next one another 11.5 pt with an indent of 1.
 - **Sheets fitted to pages** are drawn at whole percents (30 sheets of 13 workbooks). Excel for Windows draws the scale that it saves, to the percent, in 8 of 14 such
   sheets; the others were changed after the last look at their pages. Excel for Mac saves 100 and works the scale out when it exports. Excel 2013 and PDFMaker now and then

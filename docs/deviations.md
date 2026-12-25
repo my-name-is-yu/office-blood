@@ -119,7 +119,8 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX footnote separators: the text that a file puts beside or in place of the line is drawn, and the spacing of its paragraph counts; LibreOffice draws a line only.
 - PPTX lists: marks in a font of their own are never bold or italic, as in PDFs of PowerPoint.
 - XLSX sheets that ask for no paper (no `pageSetup`): that of the first other sheet which asks for one, as in PDFs that Excel exported, and A4 where none does; LibreOffice takes that of its locale.
-- XLSX separators, short dates and month names: those of the country of the author where the workbook tells it (language of Excel, money formats, dates with the day first), as in PDFs that Excel exported, or those of `--locale`; LibreOffice takes its own locale. TRUE, FALSE and errors take the language of Excel.
+- XLSX separators, short dates and month names: those of the country of the author where the workbook tells it (language of Excel, money formats, dates with the day first, A4 paper with Excel in English), as in PDFs that Excel exported, or those of `--locale`; LibreOffice takes its own locale. TRUE, FALSE and errors take the language of Excel.
 - XLSX cells with slanted sides: neighbours share one edge, and the text stands beside the middle of the slanted cell, as in a PDF that Excel exported; LibreOffice draws both edges.
 - XLSX turned text that is too long for its row shows its start, as in a PDF that Excel exported.
 - XLSX pivot tables: labels of grouped rows stand 10 pt further right, where Excel has the buttons of the groups; without a style, the header and the grand total are bold.
+- XLSX conditional formats whose solid fill has a foreground and no background colour: no fill, as in three PDFs that Excel exported; LibreOffice takes the foreground.
