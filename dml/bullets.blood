@@ -23,8 +23,8 @@ fn make_bullet(
             let picture = kit.picture(part, source, embed)?
             let (w, h) = kit.picture_size(picture)
             if !(w > 0.0 && h > 0.0) { return .None }
-            // As high as a capital with some air, whatever the size of the picture.
-            let high = full * 0.8
+            // About as high as a capital, whatever the size of the picture.
+            let high = full * 0.7
             return .Some(.Picture { picture, x, w: (high * w / h).min(high * 8.0), h: high })
         },
     }

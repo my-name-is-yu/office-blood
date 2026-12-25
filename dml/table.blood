@@ -38,13 +38,14 @@ pub fn draw_table(
         }
     }
     grid.draw_borders(mut kit, mut page, part, style, place)?
+    // The text takes no part in the effects of the table.
+    if layer.is_some() { page.pop_layer() }
     for i in 0..grid.cells.len() {
         part.options.limits.check_time()?
         let box = place.cell(grid.cells[i])
         texts[i].fit(mut kit, part, defaults, box)?
         texts[i].layout.draw(mut kit, mut page, part, box)
     }
-    if layer.is_some() { page.pop_layer() }
     whole
 }
 
