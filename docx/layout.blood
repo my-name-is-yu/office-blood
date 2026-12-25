@@ -50,6 +50,7 @@ priv fn Engine.start_over(mut e: Engine) {
     e.headings.clear()
     e.seen.clear()
     e.heights = Map.new()
+    e.edge_outs = Map.new()
     e.guessed = false
     e.line_number = 0
     e.endnotes_seen = false
@@ -73,7 +74,7 @@ priv fn Engine.finish_page(mut e: Engine, cx: Context, move d: PageDraft) -> off
     e.page = .{ number: d.number, format: s.page_format, section: d.section, index: d.index }
     e.grid = s.grid
     if d.area.header is .Some(i) { e.draw_edge(cx, mut page, d.area, i, s.header_distance)? }
-    if d.area.footer is .Some(i) { let h = e.story_height(cx, d.area, i, d.section)?; e.draw_edge(cx, mut page, d.area, i, s.height - s.footer_distance - h)? }
+    if d.area.footer is .Some(i) { let h = e.story_height(cx, d.area, i, d.section, true)?; e.draw_edge(cx, mut page, d.area, i, s.height - s.footer_distance - h)? }
     page.append(d.body)
     if borders is .Some(b) && !b.behind { e.draw_page_borders(mut page, d.area, b) }
     page.finish()

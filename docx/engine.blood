@@ -62,6 +62,8 @@ struct Engine {
     note_pages: Vec<i64> = []
     /// Of headers and footers, by story and section.
     heights: Map<u64, f64>
+    /// What the text has to go around because of them, only for those that have such objects.
+    edge_outs: Map<u64, Vec<Exclusion>>
     endnotes_seen: bool = false
     /// The last number given to a line.
     line_number: u32 = 0
@@ -102,6 +104,7 @@ fn Engine.new(cx: Context, move media: Media) -> Engine {
         char_size: if d < count { cx.model.runs[d].size } else { 10.0 },
         page: PageNow {},
         heights: Map.new(),
+        edge_outs: Map.new(),
         scratch: Scratch {},
     }
     e.warnings.set_location("word/document.xml")

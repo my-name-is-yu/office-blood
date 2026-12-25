@@ -99,6 +99,10 @@ priv fn Engine.fill_line(
         let begin = b.segs.len()
         let pen = start
         if first && k == 0 && b.lines.is_empty() { pen = e.place_label(cx, mut b, pp, start, right) }
+        // A lone decimal stop lines numbers in a cell up without a tab.
+        if first && k == 0 && e.in_table && pp.align == .Start && pp.tabs.len() == 1 && pp.tabs[0].kind == .Decimal && pp.tabs[0].at > pen && !b.shaped.text.contains("\t") {
+            pen = aligned_stop(b.shaped, at, pen, pp.tabs[0].at, right, .Decimal)
+        }
         // The last text that may be stretched, and whether it is.
         let stretch: Option<office.text.Fit> = .None
         let text_from = at

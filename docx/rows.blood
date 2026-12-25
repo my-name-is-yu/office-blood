@@ -246,8 +246,9 @@ fn Engine.place_table(
     if t.rows.is_empty() { pos = .{ block: pos.block + 1 }; return .None }
     let run = if std.mem.take(mut f.table) is .Some(r) { r } else { e.start_table(cx, t, f.left, f.width)? }
     let start = f.items.len()
-    if f.prev is .Some(p) { f.y += p.after; f.prev = .None }
+    if f.prev is .Some(p) { f.y += p.after + p.edge; f.prev = .None }
     let begins = run.next == 0 && run.ready.is_empty()
+    if begins { f.pass_objects(run.x, run.grid.width()) }
     run.placed = 0
     if !begins && run.headers > 0 && f.body {
         let rows = e.lay_rows(cx, t, run.grid, 0, run.headers)?
@@ -324,6 +325,18 @@ fn Engine.place_table(
     pos = .{ block: pos.block + 1 }
     f.prev = .Some(.{ props: .None, after: 0.0 })
     .None
+}
+/// Moves the pen below the objects that a table `width` wide would run into.
+priv fn Flow.pass_objects(mut f: Flow, x: f64, width: f64) {
+    let start = f.y
+    for _ in 0..f.outs.len() {
+        let y = f.y
+        for o in f.outs {
+            if o.rect.y < y + 1.0 && o.rect.bottom() > y + 0.1 && (o.full || o.rect.x < x + width - 0.1 && o.rect.right() > x + 0.1) { f.y = o.rect.bottom() }
+        }
+        if f.y == y || f.y >= f.bottom { break }
+    }
+    if f.y >= f.bottom { f.y = if f.at_top { start } else { f.bottom } }
 }
 /// Whether the first paragraph of the table starts a page, which moves the whole table.
 priv fn breaks_before(cx: Context, t: Table) -> bool {
@@ -459,7 +472,7 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
     // Up to Word 2010 the text of the first column lines up with the place, later the border does.
     if p.horizontal.at is .Offset { .. } { rect.x -= if cx.model.settings.mode < 15 { t.margins.left } else { -left_line(t) / 2.0 } }
     let source = 0x80000000u32 | block.to_u32()
-    e.settle_table(cx, mut f, .{ kind: .Table, rect, behind: false, order: 0, stories: [move story], source, gap: p.distance })?
+    e.settle_table(cx, mut f, .{ kind: .Table, rect, behind: false, order: 0, stories: [move story], source, gap: p.distance, follows: p.vertical.from is .Paragraph | .Line })?
 }
 /// Puts what fits of a floating table on the page and keeps the rest for the next one, which it says.
 fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFloat) -> bool fails { office.base.Error } {
@@ -472,7 +485,7 @@ fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFl
         let none = x.stories[0].items.is_empty()
         if rest.is_none() || none {
             if none { if std.mem.take(mut rest) is .Some(all) { x.stories[0] = move all } }
-            if r.y > f.margin.y + 1.0 && f.late_floats.len() < 64 {
+            if r.y > f.margin.y + 1.0 && x.follows && f.late_floats.len() < 64 {
                 // It begins on the next page.
                 x.rect.y = f.margin.y
                 f.late_floats.push(move x)
@@ -488,7 +501,7 @@ fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFl
     if move rest is .Some(tail) {
         e.repeat_headers(cx, x.source, f.bottom - f.margin.y, mut tail)?
         f.late_floats.push(.{
-            kind: .Table, rect: .{ x: r.x, y: f.margin.y, w: r.w, h: tail.height }, behind: false, order: 0, stories: [move tail], source: x.source, gap: d,
+            kind: .Table, rect: .{ x: r.x, y: f.margin.y, w: r.w, h: tail.height }, behind: false, order: 0, stories: [move tail], source: x.source, gap: d, follows: true,
         })
     }
     f.keep_clear(.{ rect: x.rect.inset(-d.left, -d.top, -d.right, -d.bottom), side: .Both, full: false, source: x.source }, x.rect, f.y)

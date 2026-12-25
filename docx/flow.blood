@@ -40,7 +40,7 @@ struct Flow {
     first_item: u64 = 0
 }
 @derive(Copy)
-struct Previous { props: Option<u32>, after: f64, listed: bool = false, auto: bool = false }
+struct Previous { props: Option<u32>, after: f64, listed: bool = false, auto: bool = false, edge: f64 = 0.0 }
 /// How things were before a block was placed.
 @derive(Copy)
 struct Mark { block: u64, items: u64, floats: u64, outs: u64, notes: u64, notes_height: f64, y: f64, prev: Option<Previous>, at_top: bool }
@@ -83,7 +83,7 @@ fn Engine.lay_story(mut e: Engine, cx: Context, blocks: [Block], within: Within)
         if stop == .End { break }
     }
     e.in_table = was
-    let height = f.y + (if f.prev is .Some(p) && !(p.auto && f.in_cell) { p.after } else { 0.0 })
+    let height = f.y + (if f.prev is .Some(p) && !(p.auto && f.in_cell) { p.after } else { 0.0 }) + (if f.prev is .Some(p) { p.edge } else { 0.0 })
     // A cell grows with the tables and objects that text goes around in it.
     for x in f.floats { if within.in_table && holds_open(cx, x) { height = height.max(x.rect.bottom()) } }
     Story { items: std.mem.take(mut f.items), floats: std.mem.take(mut f.floats), width: within.width, height }
@@ -124,7 +124,7 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
             .Paragraph(p) => {
                 let pp = cx.para(p.props)
                 if p.only_section_break && f.body && p.runs.is_empty() && e.can_leave_out(cx, blocks, pos.block) { pos = .{ block: pos.block + 1 }; continue }
-                if pp.frame.is_some() && pos.para.is_none() {
+                if pp.frame.is_some() && pos.para.is_none() && !f.in_cell {
                     let n = e.place_frame(cx, mut f, blocks, pos.block, end)?
                     if f.refill { return .Refill }
                     pos = .{ block: pos.block + n, broken: pos.broken }
@@ -160,7 +160,9 @@ fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, listed: bool) -
     let items = p.listed && listed
     let own = if pp.contextual_spacing && same || items && pp.before_auto { 0.0 } else { before }
     let above = if same && p.props is .Some(q) && cx.para(q).contextual_spacing || items && p.auto { 0.0 } else { p.after }
-    if cx.model.settings.compat.do_not_use_html_paragraph_auto_spacing { above + own } else { above.max(own) }
+    // Neighbours with the same borders share one box.
+    let edge = if p.props is .Some(q) && joins(cx.para(q), pp) { 0.0 } else { p.edge }
+    edge + if cx.model.settings.compat.do_not_use_html_paragraph_auto_spacing { above + own } else { above.max(own) }
 }
 
 /// Places the lines of a paragraph that fit. Returns why the column ends, if it does.
@@ -261,7 +263,7 @@ priv fn Engine.place_box(
         f.prev = .None
         return .Some(match ends { .PageBreak => .PageBreak, .ColumnBreak => .ColumnBreak, _ => .Full })
     }
-    f.prev = .Some(.{ props: .Some(b.props), after: b.after + border_gap_after(pp), listed: b.label.is_some(), auto: pp.after_auto })
+    f.prev = .Some(.{ props: .Some(b.props), after: b.after, edge: border_gap_after(pp), listed: b.label.is_some(), auto: pp.after_auto })
     pos = .{ block: pos.block + 1 }
     match ends { .PageBreak if f.body => .Some(.PageBreak), .ColumnBreak if f.body => .Some(.ColumnBreak), _ => .None }
 }
@@ -456,11 +458,12 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
         let out = rect.inset(-frame.space_x, -frame.space_y, -frame.space_x, -frame.space_y)
         // The line under a drop cap starts at the edge again.
         if frame.drop_cap != .None { out.h = (out.h - 1.0).max(0.0) }
-        let full = frame.wrap != .Around
+        // Beside the column it keeps nothing away.
+        let full = frame.wrap != .Around && out.right() > f.left + 0.1 && out.x < f.left + f.width - 0.1
         if full { out.x = f.page.x; out.w = f.page.w }
         f.keep_clear(.{ rect: out, side: .Both, full, source }, rect, top)
     }
-    f.floats.push(.{ kind: .Frame, rect, behind: false, order: -1, stories: [move story], source })
+    f.floats.push(.{ kind: .Frame, rect, behind: false, order: -1, stories: [move story], source, follows: frame.vertical.from is .Paragraph | .Line })
     to - from
 }
 priv fn Engine.lay_frame(mut e: Engine, cx: Context, blocks: [Block], width: f64, height: f64) -> Story fails { office.base.Error } {

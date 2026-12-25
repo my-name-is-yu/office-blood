@@ -44,6 +44,8 @@ struct OpenPage {
     /// The page cannot be laid out again: a table or a note comes in from the page before.
     fixed: bool = false
     line_number: u32
+    /// How many of the things to go around come from the header and footer.
+    kept: u64
 }
 
 /// Fills pages with the whole document.
@@ -148,23 +150,31 @@ priv fn Engine.page_area(mut e: Engine, cx: Context, section: u64, first: bool, 
         header: pick_story(cx, s, s.headers, first, number), footer: pick_story(cx, s, s.footers, first, number),
     }
     let (y0, y1) = (margin.y, margin.bottom())
-    if area.header is .Some(i) && !s.exact_top { y0 = y0.max(s.header_distance + e.story_height(cx, area, i, section)?) }
-    if area.footer is .Some(i) && !s.exact_bottom { y1 = y1.min(s.height - s.footer_distance - e.story_height(cx, area, i, section)?) }
+    if area.header is .Some(i) { let h = e.story_height(cx, area, i, section, false)?; if !s.exact_top { y0 = y0.max(s.header_distance + h) } }
+    if area.footer is .Some(i) { let h = e.story_height(cx, area, i, section, true)?; if !s.exact_bottom { y1 = y1.min(s.height - s.footer_distance - h) } }
     // Something of the page must stay for the text.
     if y1 - y0 < 20.0 { y0 = margin.y; y1 = margin.bottom() }
     area.body = .{ x: margin.x, y: y0, w: margin.w, h: y1 - y0 }
     area
 }
 /// How high a header or footer is. Pages do not change that, so it is worked out once.
-fn Engine.story_height(mut e: Engine, cx: Context, area: PageArea, story: u32, section: u64) -> f64 fails { office.base.Error } {
+fn Engine.story_height(mut e: Engine, cx: Context, area: PageArea, story: u32, section: u64, footer: bool) -> f64 fails { office.base.Error } {
     let key = story.to_u64() << 32 | section
     if e.heights.lookup(key) is .Some(h) { return h }
     let guessed = e.guessed
     let f = e.lay_on_page(cx, area, story, 0.0)?
-    let h = f.y + (if f.prev is .Some(p) { p.after } else { 0.0 })
-    for x in f.floats { if x.kind is .Table | .Frame && x.rect.y < f.margin.bottom() { h = h.max(x.rect.bottom()) } }
+    let h = f.y + (if f.prev is .Some(p) { p.after + p.edge } else { 0.0 })
+    for x in f.floats { if x.follows && x.rect.y < f.margin.bottom() { h = h.max(x.rect.bottom()) } }
+    let floating = f.outs.len() > 0
     e.release_items(f.items)
     e.release_floats(f.floats)
+    if floating {
+        let s = cx.model.sections[section]
+        let real = e.lay_on_page(cx, area, story, if footer { s.height - s.footer_distance - h } else { s.header_distance })?
+        e.release_items(real.items)
+        e.release_floats(real.floats)
+        e.edge_outs.insert(key, std.mem.take(mut real.outs))
+    }
     e.guessed = guessed
     e.heights.insert(key, h)
     h
@@ -198,7 +208,16 @@ priv fn Engine.open_page(
         left: b.x, width: b.w, top: b.y, bottom: b.bottom(), y: b.y, page: .{ x: 0.0, y: 0.0, w: area.width, h: area.height }, margin: b,
         even: area.even, body: true, hard_top: hard,
     }
-    OpenPage { f: move f, area, section, first, number, region_top: b.y, start_section: section, start: pos, hard_top: hard, line_number: e.line_number }
+    if e.edge_outs.len() > 0 {
+        for i in [area.header, area.footer] {
+            let .Some(story) = i else { continue }
+            if e.edge_outs.get_view(story.to_u64() << 32 | section) is .Some(list) {
+                for x in list.view_of() { if x.rect.intersect(b).is_some() { f.outs.push(x.clone()) } }
+            }
+        }
+    }
+    let kept = f.outs.len()
+    OpenPage { f: move f, area, section, kept, first, number, region_top: b.y, start_section: section, start: pos, hard_top: hard, line_number: e.line_number }
 }
 /// Takes everything off the page but what is known about its floating objects.
 priv fn Engine.empty_page(mut e: Engine, mut p: OpenPage) {
@@ -207,7 +226,7 @@ priv fn Engine.empty_page(mut e: Engine, mut p: OpenPage) {
     for n in p.f.notes { e.release_story(n) }
     p.f.items.clear()
     p.f.floats.clear()
-    p.f.outs.clear()
+    p.f.outs.truncate(p.kept)
     p.f.notes.clear()
     p.f.late_notes.clear()
     p.f.late_floats.clear()
@@ -261,7 +280,7 @@ priv fn Engine.fill_region(mut e: Engine, cx: Context, mut p: OpenPage, section:
         p.region_top = p.f.y
         return stop
     }
-    if p.f.prev is .Some(q) { p.region_top += q.after; p.f.prev = .None }
+    if p.f.prev is .Some(q) { p.region_top += q.after + q.edge; p.f.prev = .None }
     let from = pos
     let top = p.region_top
     let first_column = p.column
@@ -315,7 +334,7 @@ priv fn Engine.fill_columns(
         if c > first { p.f.hard_top = stop == .ColumnBreak && cx.model.settings.mode < 15 }
         e.place_late_notes(cx, mut p.f)
         stop = e.fill(cx, mut p.f, cx.model.body, mut pos, end)?
-        reach = reach.max(p.f.y + (if p.f.prev is .Some(q) && stop == .End { q.after } else { 0.0 }))
+        reach = reach.max(p.f.y + (if p.f.prev is .Some(q) && stop == .End { q.after + q.edge } else { 0.0 }))
         reserved = reserved.max(p.f.notes_height)
         if p.f.notes.len() > 0 { e.place_notes(cx, mut p.f, bottom) }
         p.f.prev = .None
@@ -451,7 +470,7 @@ priv fn Engine.endnotes(mut e: Engine, cx: Context, move page: OpenPage, section
     let notes = cx.model.endnotes
     let used = false
     if notes.len() > 0 && e.endnotes_seen {
-        if page.f.prev is .Some(q) { page.f.y += q.after; page.f.prev = .None }
+        if page.f.prev is .Some(q) { page.f.y += q.after + q.edge; page.f.prev = .None }
         let head = e.rule_height(cx)
         page.f.items.push(.{ kind: .Rule { width: page.f.width.min(144.0) }, x: page.f.left, y: page.f.y + head * 0.55, height: 0.5 })
         page.f.y += head

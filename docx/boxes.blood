@@ -132,6 +132,8 @@ struct PlacedFloat {
     source: u32
     /// The distances to the text around a table that goes on.
     gap: Edges = Edges {}
+    /// Its height depends on the text, so that a header or cell grows with it.
+    follows: bool = false
 }
 @derive(Copy, Eq)
 enum FloatKind { Drawing { index: u32 }, Frame, Table }
