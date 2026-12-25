@@ -29,7 +29,7 @@ import office_pdf  # noqa: E402
 SAME = {"arial", "timesnewroman", "couriernew", "calibri", "cambriamath", "helvetica", "times", "courier", "symbol", "liberationsans"}
 # How PDFs spell families whose names differ from those in documents. Localised names come from the tables of `office.font` too.
 NAMES = {"microsoftyaheiregular": "microsoftyahei", "pmingliuextb": "pmingliu", "dfkaishusbestdbf": "dfkaisb", "dfkaishusbestdwin7bf": "dfkaisb",
-         "microsoftjhengheiregular": "microsoftjhenghei", "microsoftjhengheiuiregular": "microsoftjhengheiui", "symbolmt": "symbol",
+         "microsoftjhengheiregular": "microsoftjhenghei", "microsoftjhengheiuiregular": "microsoftjhengheiui", "symbolmt": "symbol", "cascadiacoderoman": "cascadiacode", "cascadiamonoroman": "cascadiamono", "goudyoldstylet": "goudyoldstyle",
          "helveticaltstdroman": "helveticaltstd", "bahnschriftregular": "bahnschrift", "dengxianregular": "dengxian", "comicsans": "comicsansms",
          "bookantiquaregular": "bookantiqua", "gillsans": "gillsansmt", "trebuchet": "trebuchetms"}
 # Fonts of single organisations, and names that programs make up.
@@ -48,10 +48,16 @@ def family(name):
     name = re.sub(r"^/?([A-Z]{6}\+)?", "", name)
     if re.match(r"CIDFont|TT\d|F\d|T\d|\d", name):
         return None
+<<<<<<< HEAD
     # Quartz names an instance of a variable font by its weight and width in 1/65536: `AptosNarrow-2bc0000-578000` is bold.
     cut = re.fullmatch(r"(\w+)-([0-9a-f]{6,7})-[0-9a-f]{5,7}", name)
     if cut:
         name = cut[1] + ("-Bold" if int(cut[2], 16) >> 16 >= 600 else "")
+=======
+    if not name.isascii():
+        plain, comma, words = name.partition(",")
+        name = misread(plain) + comma + words
+>>>>>>> c152ad2 (Take Calibri or Cambria for fonts that Word does not know, give more fonts their own lines, and learn the widths of Japanese fonts)
     name = re.sub(r"(?<=JhengHei)(?=Bold|Regular)|(?<=JhengHeiUI)(?=Bold|Regular)", "-", name)
     style = re.search(r"(?:[-,]|PS-)(\w+)$", name)
     words = style[1].lower() if style else ""
@@ -65,16 +71,20 @@ def family(name):
     key = re.sub(r"^arialmt$", "arial", key)
     key = NAMES.get(key, key)
     if not key.isascii():
-        key = localised().get(key) or localised().get(misread(key), key)
+        key = localised().get(key, key)
     return key, bold, italic
 
 
-def misread(key):
-    """Word on a Chinese Windows takes the bytes of Japanese names for Chinese ones."""
-    try:
-        return fold(key.encode("gbk").decode("cp932"))
-    except UnicodeError:
-        return key
+def misread(name):
+    """East Asian names whose bytes were taken for those of another code page: by Word on a Chinese Windows, or by the reader of the PDF."""
+    for wrong, right in (("gbk", "cp932"), ("gbk", "cp949"), ("latin-1", "cp932"), ("latin-1", "cp950"), ("latin-1", "gbk"), ("latin-1", "cp949")):
+        try:
+            read_right = name.encode(wrong).decode(right)
+        except UnicodeError:
+            continue
+        if fold(read_right) in localised():
+            return read_right
+    return name
 
 
 @functools.cache

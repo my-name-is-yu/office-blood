@@ -418,6 +418,12 @@ test "digits of missing families are known by any name" {
     assert digit_advance("Calibri").is_none()
 }
 
+test "localised names of light and bold families lead to the English ones" {
+    for (name, key) in [("游ゴシック Light", "yugothiclight"), ("等线 Light", "dengxianlight"), ("华文楷体", "stkaiti"), ("HG丸ｺﾞｼｯｸM-PRO", "hgmarugothicmpro"), ("謎 Light", "謎light")] {
+        assert english_key(name_key(name)) == key
+    }
+    assert advances_of("yugothiclight", Style {}) != 0 && known_font("stkaiti").is_some()
+}
 test "tables of widths are in order, and letters outside them have no width" {
     for i in 1..ADVANCES.len() { assert ADVANCES[i - 1].key.cmp(ADVANCES[i].key) != .Greater }
     for a in ADVANCES {

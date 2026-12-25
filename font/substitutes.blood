@@ -78,8 +78,10 @@ struct Known {
 
 /// The fonts that come with Windows and Office. Line measures are those of their `OS/2` and `hhea` tables as far as known, the most
 /// used ones to five decimals, as an error in the third adds up to a line on some pages; those of Yu Gothic, Yu Mincho and MingLiU are worked out from the row heights Excel gives them and, for
-/// the Yu fonts, from their fitting the 18 pt grid of Word at 10.5 but not at 11 pt.
-priv const KNOWN: [Known; 96] = [
+/// the Yu fonts, from their fitting the 18 pt grid of Word at 10.5 but not at 11 pt. The sums of Open Sans, Roboto, Book Antiqua, IBM Plex Sans,
+/// Cascadia Mono and Microsoft Sans Serif are the distances of lines in documents that Word exported (2 to 13 of each), and the measures of Rockwell,
+/// Gill Sans MT, Bookman Old Style, Lato to Tenorite and the ST fonts those that PDFs of Office state for them (4 to 35 of each).
+priv const KNOWN: [Known; 120] = [
     .{ key: "calibri", group: .LatinSans, like: "carlito", ascent: 0.95215, descent: 0.26855, gap: 0.0 },
     .{ key: "cambria", group: .LatinSerif, like: "caladea", ascent: 0.95020, descent: 0.22217 },
     .{ key: "cambriamath", group: .LatinSerif, like: "caladea", ascent: 0.95020, descent: 0.22217 },
@@ -108,23 +110,35 @@ priv const KNOWN: [Known; 96] = [
     .{ key: "centurygothic", group: .LatinSans, like: "urwgothic texgyreadventor questrial dejavusans", ascent: 1.006, descent: 0.220 },
     .{ key: "candara", group: .LatinSans, like: "carlito calibri", ascent: 0.952, descent: 0.269 },
     .{ key: "corbel", group: .LatinSans, like: "carlito calibri", ascent: 0.952, descent: 0.269 },
-    .{ key: "gillsansmt", group: .LatinSans, like: "gillsans carlito calibri" },
+    .{ key: "gillsansmt", group: .LatinSans, like: "gillsans carlito calibri", ascent: 0.929, descent: 0.230 },
     .{ key: "franklingothicbook", group: .LatinSans, like: "librefranklin liberationsans" },
     .{ key: "franklingothicmedium", group: .LatinSans, like: "librefranklin liberationsans" },
+    .{ key: "microsoftsansserif", group: .LatinSans, like: "liberationsans arimo arial", ascent: 0.922, descent: 0.210 },
+    .{ key: "opensans", group: .LatinSans, like: "notosans liberationsans", ascent: 1.069, descent: 0.293 },
+    .{ key: "roboto", group: .LatinSans, like: "liberationsans arimo arial", ascent: 0.928, descent: 0.272 },
+    .{ key: "ibmplexsans", group: .LatinSans, like: "liberationsans arimo arial", ascent: 1.025, descent: 0.275 },
+    .{ key: "rockwell", group: .LatinSerif, ascent: 0.946, descent: 0.223 },
+    .{ key: "lato", group: .LatinSans, ascent: 0.987, descent: 0.213 },
+    .{ key: "montserrat", group: .LatinSans, ascent: 0.968, descent: 0.251 },
+    .{ key: "poppins", group: .LatinSans, ascent: 1.050, descent: 0.350, gap: 0.100 },
+    .{ key: "raleway", group: .LatinSans, ascent: 0.940, descent: 0.234 },
+    .{ key: "sourcesanspro", group: .LatinSans, ascent: 0.984, descent: 0.273 },
+    .{ key: "nunito", group: .LatinSans, ascent: 1.011, descent: 0.353 },
+    .{ key: "tenorite", group: .LatinSans, ascent: 0.953, descent: 0.247 },
     .{ key: "impact", group: .LatinSans, like: "anton oswald", ascent: 1.009, descent: 0.211 },
     .{ key: "comicsansms", group: .LatinScript, like: "comicneue comicrelief", ascent: 1.102, descent: 0.291 },
     .{ key: "comicsans", group: .LatinScript, like: "comicsansms comicneue comicrelief", ascent: 1.102, descent: 0.291 },
     .{ key: "lucidasansunicode", group: .LatinSans, like: "lucidagrande dejavusans" },
     .{ key: "lucidaconsole", group: .LatinMono, like: "dejavusansmono liberationmono", ascent: 0.789, descent: 0.211, zero: 0.6025 },
     .{ key: "consolas", group: .LatinMono, like: "inconsolata liberationmono dejavusansmono", ascent: 0.920, descent: 0.251, zero: 0.5498 },
-    .{ key: "cascadiacode", group: .LatinMono, like: "cascadiamono liberationmono", zero: 0.5859 },
-    .{ key: "cascadiamono", group: .LatinMono, like: "cascadiacode liberationmono", zero: 0.5859 },
+    .{ key: "cascadiacode", group: .LatinMono, like: "cascadiamono liberationmono", ascent: 0.928, descent: 0.234, zero: 0.5859 },
+    .{ key: "cascadiamono", group: .LatinMono, like: "cascadiacode liberationmono", ascent: 0.928, descent: 0.234, zero: 0.5859 },
     .{ key: "georgia", group: .LatinSerif, like: "gelasio dejavuserif", ascent: 0.917, descent: 0.219 },
     .{ key: "constantia", group: .LatinSerif, like: "caladea cambria", ascent: 0.952, descent: 0.269 },
     .{ key: "garamond", group: .LatinSerif, like: "ebgaramond garamondno8 liberationserif", ascent: 0.862, descent: 0.263 },
-    .{ key: "bookantiqua", group: .LatinSerif, like: "palatinolinotype p052 texgyrepagella urwpalladiol" },
+    .{ key: "bookantiqua", group: .LatinSerif, like: "palatinolinotype p052 texgyrepagella urwpalladiol", ascent: 0.923, descent: 0.283, gap: 0.037 },
     .{ key: "palatinolinotype", group: .LatinSerif, like: "p052 texgyrepagella urwpalladiol" },
-    .{ key: "bookmanoldstyle", group: .LatinSerif, like: "urwbookman texgyrebonum dejavuserif" },
+    .{ key: "bookmanoldstyle", group: .LatinSerif, like: "urwbookman texgyrebonum dejavuserif", ascent: 0.942, descent: 0.225, gap: 0.049 },
     .{ key: "century", group: .LatinSerif, like: "c059 centuryschoolbookl texgyreschola centuryschoolbook liberationserif", ascent: 0.985, descent: 0.216 },
     .{ key: "centuryschoolbook", group: .LatinSerif, like: "c059 centuryschoolbookl texgyreschola century liberationserif", ascent: 0.985, descent: 0.216 },
     .{ key: "wingdings", group: .Symbols, ascent: 0.899, descent: 0.211 },
@@ -169,6 +183,18 @@ priv const KNOWN: [Known; 96] = [
     .{ key: "microsoftyahei", group: .SimplifiedSans, latin: "segoeui selawik opensans notosans liberationsans", ascent: 1.058, descent: 0.262 },
     .{ key: "microsoftyaheiui", group: .SimplifiedSans, latin: "segoeui selawik opensans notosans liberationsans" },
     .{ key: "dengxian", group: .SimplifiedSans, latin: "liberationsans arimo arial", ascent: 0.810, descent: 0.232 },
+    .{ key: "fangsonggb2312", group: .SimplifiedSerif, like: "fangsong stfangsong", ascent: 0.859, descent: 0.141, gap: 0.141 },
+    .{ key: "kaitigb2312", group: .SimplifiedSerif, like: "kaiti simkai arplukaicn kaitisc", ascent: 0.859, descent: 0.141, gap: 0.141 },
+    .{ key: "lisu", group: .SimplifiedSerif, ascent: 0.859, descent: 0.141, gap: 0.141 },
+    .{ key: "youyuan", group: .SimplifiedSans, ascent: 0.820, descent: 0.141, gap: 0.102 },
+    .{ key: "stkaiti", group: .SimplifiedSerif, like: "kaiti simkai arplukaicn kaitisc", ascent: 0.986, descent: 0.200, gap: 0.181 },
+    .{ key: "stsong", group: .SimplifiedSerif, like: "songtisc simsun", ascent: 0.986, descent: 0.200, gap: 0.181 },
+    .{ key: "stzhongsong", group: .SimplifiedSerif, like: "songtisc simsun", ascent: 1.007, descent: 0.200, gap: 0.188 },
+    .{ key: "stxihei", group: .SimplifiedSans, like: "heitisc", ascent: 1.070, descent: 0.200, gap: 0.298 },
+    .{ key: "stxinwei", group: .SimplifiedSerif, ascent: 0.800, descent: 0.200, gap: 0.019 },
+    .{ key: "stxingkai", group: .SimplifiedSerif, like: "kaiti simkai arplukaicn kaitisc", ascent: 0.802, descent: 0.200, gap: 0.041 },
+    .{ key: "stliti", group: .SimplifiedSerif, ascent: 0.800, descent: 0.259, gap: 0.048 },
+    .{ key: "sthupo", group: .SimplifiedSans, ascent: 0.800, descent: 0.200, gap: 0.002 },
     .{ key: "pingfangsc", group: .SimplifiedSans, latin: "liberationsans arimo arial" },
     .{ key: "mingliu", group: .TraditionalSerif, ascent: 0.801, descent: 0.199, gap: 0.200 },
     .{ key: "pmingliu", group: .TraditionalSerif, latin: "liberationserif tinos timesnewroman", ascent: 0.801, descent: 0.199, gap: 0.200 },
@@ -184,20 +210,29 @@ fn known_font(key: str) -> Option<Known> {
 }
 
 /// English names that LibreOffice's table lacks.
-priv const MORE_NAMES: [(str, str); 16] = [
+priv const MORE_NAMES: [(str, str); 29] = [
     ("游明朝", "yumincho"), ("游明朝体", "yumincho"), ("游ゴシック体", "yugothic"), ("游ゴシック", "yugothic"),
     ("メイリオ", "meiryo"), ("ヒラギノ角ゴpron", "hiraginokakugothicpron"), ("ヒラギノ角ゴpro", "hiraginokakugothicpro"),
     ("ヒラギノ明朝pron", "hiraginominchopron"), ("ヒラギノ明朝pro", "hiraginominchopro"), ("맑은고딕", "malgungothic"),
     ("궁서", "gungsuh"), ("等线", "dengxian"), ("仿宋", "fangsong"), ("標楷體", "dfkaisb"), ("bizudpゴシック", "bizudpgothic"),
     ("bizudゴシック", "bizudgothic"),
+    ("仿宋gb2312", "fangsonggb2312"), ("楷体gb2312", "kaitigb2312"), ("隶书", "lisu"), ("幼圆", "youyuan"), ("华文楷体", "stkaiti"),
+    ("华文宋体", "stsong"), ("华文中宋", "stzhongsong"), ("华文细黑", "stxihei"), ("华文新魏", "stxinwei"), ("华文行楷", "stxingkai"),
+    ("华文隶书", "stliti"), ("华文琥珀", "sthupo"), ("hg丸ゴシックmpro", "hgmarugothicmpro"),
 ]
 /// The English key of a localised one, or the key itself.
 fn english_key(key: str) -> str {
     let ascii = true
     for i in 0..key.len() { if key.byte(i) >= 0x80 { ascii = false } }
     if ascii { return key.clone() }
-    for x in MORE_NAMES { if x.0 == key { return x.1.clone() } }
-    if table_find(LOCALISED, key) is .Some(v) { return v }
+    // `游ゴシック Light`: the first part has an English name.
+    let first = key.clone()
+    for _ in 0..4u64 {
+        for x in MORE_NAMES { if x.0 == first { return "${x.1}${key[first.len()..key.len()]}" } }
+        if table_find(LOCALISED, first) is .Some(v) { return "$v${key[first.len()..key.len()]}" }
+        let .Some(w) = name_without_style(first) else { break }
+        first = w.0
+    }
     key.clone()
 }
 /// LibreOffice's list of stand-ins for a family.

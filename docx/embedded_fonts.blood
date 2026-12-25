@@ -20,8 +20,8 @@ fn add_embedded_fonts(package: office.opc.Package, table: view str, mut fonts: o
     }
 }
 /// Puts the font that the document names as an alternative (`w:altName`) in the place of one that nobody knows here. Word writes down what it
-/// took itself where the font was missing. Without one Word goes by the kind that `w:family` tells, not by the name: a font of kind `auto` is Arial,
-/// whatever it is called.
+/// took itself where the font was missing. Without one the name says nothing to Word: a font whose signature the table gives is Calibri when its
+/// kind is `swiss`, `script` or missing, and any other is Cambria.
 fn take_other_names(package: office.opc.Package, table: view str, fonts: office.font.Db, mut runs: Vec<RunProps>, mut warnings: office.base.Warnings) {
     let t = package.tree_or_empty(table, mut warnings)
     let other: Map<str, str> = Map.new()
@@ -36,8 +36,8 @@ fn take_other_names(package: office.opc.Package, table: view str, fonts: office.
             break
         }
         if name.is_empty() || fonts.is_measured(name) || other.contains(name) || other.len() >= 1000 { continue }
-        let fixed = t.attr(t.child(font, "w:pitch"), "w:val") == .Some("fixed")
-        let taken = match t.attr(t.child(font, "w:family"), "w:val") ?? "auto" { "roman" => "Times New Roman", "modern" if fixed => "Courier New", _ => "Arial" }
+        let signed = t.child(font, "w:sig").exists()
+        let taken = match t.attr(t.child(font, "w:family"), "w:val") ?? "" { "" | "swiss" | "script" if signed => "Calibri", _ => "Cambria" }
         warnings.add(.FontSubstituted, "$name: $taken")
         other.insert(name.to_owned(), taken)
     }
