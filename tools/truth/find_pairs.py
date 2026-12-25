@@ -111,11 +111,13 @@ def plain(path):
 
 
 def match_names(files):
-    """[(source, its hash, pdf, its hash)] for files given as (path, hash): beside each other, in sister directories, or alone of their name."""
-    named = collections.defaultdict(list)
+    """[(source, its hash, pdf, its hash)] for files given as (path, hash): beside each other, in sister directories, or alone of their name.
+    Workbooks are scarce and their PDFs often named after a sheet or a date: for them a part of the name is enough beside them."""
+    named, beside = collections.defaultdict(list), collections.defaultdict(list)
     for path, digest in files:
         if path.lower().endswith(".pdf"):
             named[plain(path)].append((path, digest))
+            beside[os.path.dirname(path)].append((path, digest))
     out = []
     for path, digest in files:
         name = plain(path)
@@ -124,7 +126,11 @@ def match_names(files):
         room, some = os.path.dirname(path), named.get(name, [])
         same = [p for p in some if os.path.dirname(p[0]) == room]
         near = [p for p in some if room and os.path.dirname(os.path.dirname(p[0])) == os.path.dirname(room)]
-        for pdf, pdf_digest in (same or near or (some if len(some) == 1 else []))[:1]:
+        found = (same or near or (some if len(some) == 1 else []))[:1]
+        if not found and path.lower().endswith(".xlsx") and len(name) > 2 and len(beside[room]) <= 200:
+            other = [(plain(p[0]), p) for p in beside[room]]
+            found = [p for n, p in sorted(other, key=lambda o: abs(len(o[0]) - len(name))) if len(n) > 2 and (n in name or name in n)][:3]
+        for pdf, pdf_digest in found:
             out.append((path, digest, pdf, pdf_digest))
     return out
 

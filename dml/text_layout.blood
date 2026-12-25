@@ -200,9 +200,9 @@ priv fn TextLayout.set(
         if i % 16 == 0 { part.options.limits.check_time()? }
         let p = paragraphs[i]
         let size = scale.apply(if p.runs.is_empty() { p.look.run.size } else { p.largest_size() })
-        if i > 0 || l.frame.outer_space { s.y += spacing_points(p.look.before, size) * (1.0 - scale.cut / 2.0) }
+        if i > 0 || l.frame.outer_space { s.y += s.space(p.look.before, size) }
         l.set_paragraph(mut kit, part, p, i, mut s)?
-        if i + 1 < paragraphs.len() || l.frame.outer_space { s.y += spacing_points(p.look.after, size) * (1.0 - scale.cut / 2.0) }
+        if i + 1 < paragraphs.len() || l.frame.outer_space { s.y += s.space(p.look.after, size) }
         if l.frame.outer_space { l.depth = l.depth.max(s.y) }
     }
     l.from_edge = std.f64.INFINITY
@@ -220,7 +220,13 @@ priv fn ParagraphText.largest_size(p: ParagraphText) -> f64 {
     for r in p.runs { size = size.max(r.look.size) }
     size
 }
-priv fn spacing_points(s: TextSpacing, size: f64) -> f64 { match s { .Points(points) => points, .Lines(part) => part * size } }
+/// The space before or after a paragraph. PowerPoint takes a part of its own line height or whole points, and keeps both when it shrinks text.
+priv fn TextSetter.space(s: TextSetter, spacing: TextSpacing, size: f64) -> f64 {
+    match spacing {
+        .Points(points) => if s.even { points.round() } else { points },
+        .Lines(part) => if s.even { part * size * EVEN_HEIGHT } else { part * size },
+    }
+}
 
 /// What a paragraph's lines have in common while they are set.
 priv struct LineSetter {

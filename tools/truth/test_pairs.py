@@ -25,6 +25,10 @@ class Pairs(unittest.TestCase):
     def test_ambiguous_names_match_nothing(self):
         self.assertEqual(find_pairs.match_names([("a/b/x.docx", "1"), ("c/x.pdf", "2"), ("d/x.pdf", "3")]), [])
 
+    def test_a_part_of_the_name_is_enough_for_workbooks(self):
+        files = [("a/budget.xlsx", "1"), ("a/Budget 2024.pdf", "2"), ("a/other.pdf", "3"), ("b/budget_v2.pdf", "4"), ("a/budget 24.docx", "5")]
+        self.assertEqual([(p[1], p[3]) for p in find_pairs.match_names(files)], [("1", "2")])
+
     def test_sheets_that_were_not_exported_are_hidden(self):
         with tempfile.TemporaryDirectory() as room:
             a, b = os.path.join(room, "a.xlsx"), os.path.join(room, "b.xlsx")

@@ -98,6 +98,10 @@ From the metafiles, which our lines match to about half a point where the fonts 
   by 158 without it).
 - **The last line of a page** has to fit without what line spacing in percent adds to it (`fdo71834.docx`, 115%: 0.1 pt of room; three page
   starts of `tdf170672.docx`, 110%). `tdf109137.docx`, 150%, speaks against it, but has a picture above whose place is uncertain.
+- **Justified lines** (compatibility mode 15): Word takes one more word in when the spaces stay at 0.74 of their width or more and would grow by more than
+  2.1 times as much without the word. This tells what Word did in 1327 of 1353 lines of 20 exported documents (`tools/truth` pairs); the
+  rule of LibreOffice, in 1316. In mode 14 Word never narrows spaces (57 lines of one document).
+- **Lines are as far apart** in exports as we set them: in 60 pairs of font and size the distance agrees to 0.05 pt (Word writes multiples of 0.12 pt).
 - **Floating tables** that are moved up, from their paragraph or into the top margin, gain no room: Word cuts them as if they began where the
   paragraph or the margin does (`tdf109053.docx`, 17 pt above the margin).
 
@@ -131,7 +135,9 @@ believing a number: some files were changed by a program after PowerPoint had sa
 - **Lines** are drawn 1.2 type sizes apart, whatever the font. `TextFittingComparisonWithMSO_1.pptx` and `_3.pptx` hold large
   pictures (2 pixels to a point) of what PowerPoint draws: lines of 32 and 36 pt with spacing of 100%, 120% and 150% are 1.199 to 1.202
   sizes apart, and text of 14 to 36 pt that shrinks with `lnSpcReduction="20000"` and spacing of 90% about 0.70 of that, with 10% 0.80.
-  The space between paragraphs loses about half as large a part as the lines.
+- **Shrunk text**, 60 exported decks: `lnSpcReduction` is subtracted from the spacing of the lines, and sizes are the product with `fontScale`, rounded to
+  whole points. The space between paragraphs keeps its size, whatever the reduction. Given in percent it is a part of the 1.2 sizes of a line (300 gaps in 15 decks:
+  1.194), and in points it is rounded to whole points (5.5 is 6, 6.41 is 6, 4.48 is 4).
 - Boxes that PowerPoint fits to text count 1.2117 sizes for a line. Boxes fitted to one line of 12, 14, 18, 24, 54 pt are 14.61, 17.03, 21.88,
   29.15, 65.5 pt high inside, and 21.81 pt higher for each further line of 18 pt, in Calibri, Arial, Aptos, Cambria,
   Century Gothic, Segoe UI Light and DejaVu Sans Mono alike. LibreOffice takes the heights of the font.
