@@ -112,7 +112,7 @@ fn Engine.inline_object(mut e: Engine, cx: Context, d: Drawing, index: u32, with
         // Pictures stand upright in vertical text, with their middle on that of the letters.
         return ObjectBox {
             drawing: index, width: height + x.top + x.bottom, height: d.width + x.left + x.right, descent: ((d.width + x.left + x.right) / 2.0 - 0.36 * e.char_size).max(0.0),
-            size: (d.width, height), inset: (x.top, x.right), stories: move stories,
+            size: (d.width, height), inset: (x.top, x.right), stories: move stories, text_line: .None,
         }
     }
     ObjectBox {
@@ -123,6 +123,7 @@ fn Engine.inline_object(mut e: Engine, cx: Context, d: Drawing, index: u32, with
         size: (d.width, height),
         inset: (x.left, x.top),
         stories: move stories,
+        text_line: d.text_line,
     }
 }
 

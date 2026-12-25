@@ -99,6 +99,7 @@ fn Engine.lay_story(mut e: Engine, cx: Context, blocks: [Block], within: Within)
     f.above = within.above
     f.in_note = within.in_note
     e.in_table = within.in_table
+    let whole = std.mem.replace(mut e.whole_words, within.whole_words)
     let pos = Pos {}
     let end = blocks.len()
     f.items = Vec.with_capacity(std.num.min(end, 64))
@@ -109,6 +110,7 @@ fn Engine.lay_story(mut e: Engine, cx: Context, blocks: [Block], within: Within)
         if stop == .End { break }
     }
     e.in_table = was
+    e.whole_words = whole
     let height = f.y + (if f.prev is .Some(p) && !(p.auto && p.list.is_none() && f.in_cell) { p.after } else { 0.0 }) + (if f.prev is .Some(p) { p.edge } else { 0.0 })
     // A cell grows with the tables and objects that text goes around in it.
     for x in f.floats { if within.in_table && holds_open(cx, x) { height = height.max(x.rect.bottom()) } }

@@ -375,6 +375,8 @@ pub struct Table {
     pub indent: Option<f64> = .None
     /// `w:tblGrid`; the layout makes columns up where it is too short.
     pub grid: Vec<f64> = []
+    /// Word wrote the rows, and with them the grid as it laid the table out.
+    pub grid_by_word: bool = false
     /// Between cells, and between cells and the edge of the table: `w:tblCellSpacing`.
     pub spacing: f64 = 0.0
     /// Around the whole table, drawn when `spacing` is not 0. Otherwise the cells have them.
@@ -642,6 +644,8 @@ pub struct Drawing {
     pub height: f64
     /// How far the object goes below the baseline: for equations and `w:position`.
     pub descent: f64 = 0.0
+    /// An equation: what a line of text in its font has above and below the baseline.
+    pub text_line: Option<(f64, f64)> = .None
     /// How far shadows and turned corners reach over the box (`wp:effectExtent`). In a line, they take room.
     pub extra: Edges = Edges {}
     /// `.None` for an object in the line.

@@ -47,6 +47,8 @@ fn DocReader.read_table(mut r: DocReader, s: StoryPart, node: office.opc.Node, d
     // Only rows that are drawn count for the bands and for the last row.
     rows.retain { n => !row_is_gone(t, n) }
     c.row_count = rows.len()
+    // Word marks the rows that it saves; what programs add to a file has no such marks.
+    table.grid_by_word = rows.len() > 0 && rows.all { n => t.attr(n, "w:rsidR").is_some() || t.attr(n, "w:rsidTr").is_some() || t.attr(n, "w14:paraId").is_some() }
     table.margins = c.margins
     table.shade = c.shade
     table.borders = c.borders.edges

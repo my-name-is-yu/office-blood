@@ -1,7 +1,8 @@
 namespace office.math
 
-/// Puts a superscript and a subscript beside `base`; either may be empty.
-fn MathWork.attach(mut w: MathWork, m: MathInput, p: MathPlace, move base: MathBox, move over: MathBox, move under: MathBox) -> MathBox {
+/// Puts a superscript and a subscript beside `base`; either may be empty. The width of a sign with `nolimits` holds the way that it
+/// leans, so the subscript stands further in; beside a letter the superscript stands further out.
+fn MathWork.attach(mut w: MathWork, m: MathInput, p: MathPlace, move base: MathBox, move over: MathBox, move under: MathBox, nolimits: bool) -> MathBox {
     let c = m.constants(p)
     let size = p.size(c)
     let up: f64 = 0.0
@@ -13,21 +14,27 @@ fn MathWork.attach(mut w: MathWork, m: MathInput, p: MathPlace, move base: MathB
     }
     if !under.items.is_empty() {
         down = c.subscript_shift * size
-        if !base.single { down = down.max(base.descent + c.subscript_drop_min * size) }
+        if !base.single { down = down.max((base.foot ?? base.descent) + c.subscript_drop_min * size) }
         down = down.max(under.ascent - c.subscript_top_max * size)
     }
     if !over.items.is_empty() && !under.items.is_empty() {
         let short = c.script_gap * size - (up - over.descent - under.ascent + down)
-        if short > 0.0 { down += short }
+        if short > 0.0 {
+            // First the superscript goes up as far as it may, then the subscript down.
+            let rise = (c.superscript_bottom_max * size - (up - over.descent)).max(0.0).min(short)
+            up += rise
+            down += short - rise
+        }
     }
-    let out = MathBox { width: base.width, class: base.class }
+    let out = MathBox { width: base.width, class: base.class, foot: if under.items.is_empty() { .None } else { .Some(down) } }
     let lean = base.lean
-    let after = (over.width + over.lean + lean).max(under.width + under.lean)
+    let (over_at, under_at): (f64, f64) = if nolimits { (0.0, -lean) } else { (lean, 0.0) }
+    let after = (if over.items.is_empty() { 0.0 } else { over.width + over_at }).max(if under.items.is_empty() { 0.0 } else { under.width + under_at })
     let any = !over.items.is_empty() || !under.items.is_empty()
     let at = base.width
     out.place(move base, 0.0, 0.0)
-    if !under.items.is_empty() { out.place(move under, at, down) }
-    if !over.items.is_empty() { out.place(move over, at + lean, -up) }
+    if !under.items.is_empty() { out.place(move under, at + under_at, down) }
+    if !over.items.is_empty() { out.place(move over, at + over_at, -up) }
     if any { out.width = at + after + c.space_after_script * size } else { out.lean = lean }
     out
 }
@@ -37,16 +44,14 @@ fn MathWork.scripts<H: MathHost>(
     let t = m.tree
     let before = t.is(node, "m:sPre")
     let base = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
-    let one = single_child(t, t.child(node, "m:e"))
-    base.single = one
     let over = w.sequence(m, host, p.script(false), t.child(node, "m:sup"), depth)?
     let under = w.sequence(m, host, p.script(true), t.child(node, "m:sub"), depth)?
-    if !before { return w.attach(m, p, move base, move over, move under) }
+    if !before { return w.attach(m, p, move base, move over, move under, false) }
     // Scripts in front: an empty base as high as the real one carries them, set to the right.
-    let wide = (over.width + over.lean).max(under.width + under.lean)
-    let (over_at, under_at) = (wide - over.width - over.lean, wide - under.width - under.lean)
+    let wide = over.width.max(under.width)
+    let (over_at, under_at) = (wide - over.width, wide - under.width)
     let ghost = MathBox { ascent: base.ascent, descent: base.descent, single: base.single }
-    let out = w.attach(m, p, move ghost, indented(move over, over_at), indented(move under, under_at))
+    let out = w.attach(m, p, move ghost, indented(move over, over_at), indented(move under, under_at), false)
     out.append(move base)
     out.class = .Ordinary
     out
@@ -56,17 +61,6 @@ priv fn indented(move box: MathBox, by: f64) -> MathBox {
     out.place(move box, by, 0.0)
     out
 }
-/// Whether an argument is one run of one character.
-priv fn single_child(t: office.opc.Tree, node: office.opc.Node) -> bool {
-    let count: u64 = 0
-    for c in t.children(node) {
-        if t.name(c).ends_with("Pr") { continue }
-        if !t.is(c, "m:r") { return false }
-        for s in t.each(c, "m:t") { for _ in t.text(s).trim().chars() { count += 1; if count > 1 { return false } } }
-    }
-    count == 1
-}
-
 fn MathWork.nary<H: MathHost>(
     mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
 ) -> MathBox fails { office.base.Error } {
@@ -77,13 +71,16 @@ fn MathWork.nary<H: MathHost>(
     let size = p.size(c)
     let character = math_character(t, properties, "m:chr", 0x222B)
     let integral = character >= 0x222B && character <= 0x2233
-    let sign = if character == 0 { MathBox {} } else { w.operator(m, c, signs, character, integral) }
+    let rest = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
+    // A sign that grows covers its operand.
+    let reach = if math_flag(t, properties, "m:grow") { rest.ascent + rest.descent } else { 0.0 }
+    let sign = if character == 0 { MathBox {} } else { w.operator(m, c, signs, character, reach) }
     let over = if math_flag(t, properties, "m:supHide") { MathBox {} } else { w.sequence(m, host, p.script(false), t.child(node, "m:sup"), depth)? }
     let under = if math_flag(t, properties, "m:subHide") { MathBox {} } else { w.sequence(m, host, p.script(true), t.child(node, "m:sub"), depth)? }
-    let stacked = match math_value(t, properties, "m:limLoc") { .Some("undOvr") => true, .Some("subSup") => false, _ => !integral && p.level == .Display }
-    let out = if stacked { stack_limits(c, size, move sign, move over, move under) } else { w.attach(m, p, move sign, move over, move under) }
+    // In running text limits always stand beside the sign.
+    let stacked = p.full && match math_value(t, properties, "m:limLoc") { .Some("undOvr") => true, .Some("subSup") => false, _ => !integral }
+    let out = if stacked { stack_limits(c, size, move sign, move over, move under) } else { w.attach(m, p, move sign, move over, move under, true) }
     out.class = .Operator
-    let rest = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
     if !rest.items.is_empty() {
         out.width += 3.0 / 18.0 * size
         out.append(move rest)
@@ -91,45 +88,49 @@ fn MathWork.nary<H: MathHost>(
     out.class = .Applied
     out
 }
-/// A sum, integral or other sign that is larger than text, in the middle between the lines.
-priv fn MathWork.operator(mut w: MathWork, m: MathInput, c: office.font.MathConstants, p: MathPlace, character: u32, integral: bool) -> MathBox {
+/// A sum, integral or other sign that is larger than text, in the middle between the lines, and at least `reach` high.
+priv fn MathWork.operator(mut w: MathWork, m: MathInput, c: office.font.MathConstants, p: MathPlace, character: u32, reach: f64) -> MathBox {
     let size = p.size(c)
     let plain = w.character(m, c, p, character, LetterStyle { italic: false })
-    if p.level == .Display {
-        let wanted = c.display_operator_height * size * if integral { 1.5 } else { 1.0 }
-        let height = plain.ascent + plain.descent
-        if height > 0.0 && height < wanted {
-            let bigger = w.stretched(m, c, p, character, wanted, true)
-            let k = wanted / height
+    let height = plain.ascent + plain.descent
+    let wanted = if p.level == .Display { reach.max(c.display_operator_height * size) } else { reach }
+    if height > 0.0 {
+        let grown = height < wanted
+        let sign = w.grown(m, c, p, character, if grown { wanted } else { height * 0.99 })
+        plain.lean = sign.lean
+        if grown {
             // Stretched upwards alone, a sign looks wrong: enlarge it both ways.
-            let grown = false
-            for item in mut bigger.items {
-                if item is .Glyph(g) { if g.stretch_y > g.stretch_x * 1.01 { item = .Glyph(.{ stretch_x: g.stretch_x * k, x: g.x * k, ..g }); grown = true } }
+            let k = (sign.ascent + sign.descent) / height
+            if sign.width < plain.width * k * 0.7 {
+                for item in mut sign.items { if item is .Glyph(g) { if g.stretch_y > g.stretch_x * 1.01 { item = .Glyph(.{ stretch_x: g.stretch_x * k, x: g.x * k, ..g }) } } }
+                sign.width *= k
             }
-            if grown { bigger.width *= k }
-            plain = move bigger
+            plain = move sign
         }
     }
     let middle = (plain.ascent - plain.descent) / 2.0
+    let (width, lean) = (plain.width, plain.lean)
     let out = raised(move plain, c.axis_height * size - middle)
+    out.width = width
+    out.lean = lean
     out.single = false
     out
 }
 /// Limits above and below a sign, all centred.
 fn stack_limits(c: office.font.MathConstants, size: f64, move base: MathBox, move over: MathBox, move under: MathBox) -> MathBox {
-    let wide = base.width.max(over.width + over.lean).max(under.width + under.lean)
+    let wide = base.width.max(over.width).max(under.width)
     let out = MathBox { width: wide, class: base.class }
     let (ascent, descent) = (base.ascent, base.descent)
     let base_at = (wide - base.width) / 2.0
     out.place(move base, base_at, 0.0)
     if !over.items.is_empty() {
         let up = ascent + (c.upper_limit_gap * size + over.descent).max(c.upper_limit_rise * size)
-        let at = (wide - over.width - over.lean) / 2.0
+        let at = (wide - over.width) / 2.0
         out.place(move over, at, -up)
     }
     if !under.items.is_empty() {
         let down = descent + (c.lower_limit_gap * size + under.ascent).max(c.lower_limit_drop * size)
-        let at = (wide - under.width - under.lean) / 2.0
+        let at = (wide - under.width) / 2.0
         out.place(move under, at, down)
     }
     out

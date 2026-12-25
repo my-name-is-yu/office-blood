@@ -19,8 +19,12 @@ fn MathWork.delimited<H: MathHost>(
     let grows = !t.has(properties, "m:grow") || math_flag(t, properties, "m:grow")
     let reach = if grows { up.max(down) } else { 0.0 }
     let out = MathBox {}
+    // Around low contents the brackets are text, and scripts beside them sit as beside letters.
+    let plain = true
     let between = math_character(t, properties, "m:sepChr", '|')
-    out.append(w.fence(m, c, signs, math_character(t, properties, "m:begChr", '('), reach, .Opening))
+    let opening = w.fence(m, c, signs, math_character(t, properties, "m:begChr", '('), reach, .Opening)
+    plain = opening.single || opening.items.is_empty()
+    out.append(move opening)
     let first = true
     for part in move parts {
         if !first {
@@ -34,8 +38,11 @@ fn MathWork.delimited<H: MathHost>(
         out.append(move part)
         out.width += lean
     }
-    out.append(w.fence(m, c, signs, math_character(t, properties, "m:endChr", ')'), reach, .Closing))
+    let closing = w.fence(m, c, signs, math_character(t, properties, "m:endChr", ')'), reach, .Closing)
+    plain = plain && (closing.single || closing.items.is_empty())
+    out.append(move closing)
     out.lean = 0.0
+    out.single = plain
     out
 }
 /// A bracket or bar that covers `reach` above and below the middle line. Nothing for the character 0.
@@ -47,14 +54,19 @@ fn MathWork.fence(
     plain.class = class
     let axis = c.axis_height * p.size(c)
     let have = (plain.ascent - axis).min(plain.descent + axis)
-    // As in TeX, a sign may fall a little short of what it encloses.
-    let wanted = (2.0 * reach * 0.901).max(2.0 * reach - 0.4 * p.size(c))
-    if MathClass.of(character) == .Punctuation || 2.0 * have >= wanted || plain.ascent + plain.descent < 0.4 * p.size(c) { return plain }
-    let sign = w.stretched(m, c, p, character, wanted, true)
-    let half = sign.ascent / 2.0
-    let out = raised(move sign, axis - half)
-    out.class = class
-    out
+    // A sign may fall short of what it encloses: Office leaves up to 16% uncovered and never 21% (25 brackets in 5 documents).
+    let wanted = 2.0 * reach * 0.81
+    if MathClass.of(character) == .Punctuation || plain.ascent + plain.descent < 0.4 * p.size(c) { return plain }
+    let middle = (plain.ascent - plain.descent) / 2.0
+    let low = 2.0 * have >= wanted
+    let sign = if low { raised(move plain, axis - middle) } else {
+        let grown = w.grown(m, c, p, character, wanted)
+        let middle = (grown.ascent - grown.descent) / 2.0
+        raised(move grown, axis - middle)
+    }
+    sign.class = class
+    sign.single = low
+    sign
 }
 
 /// Rows and columns of boxes around the middle line. `gaps` gives the space before each column but the first, and `sides` where
@@ -111,7 +123,7 @@ fn MathWork.matrix<H: MathHost>(
     let properties = t.child(node, "m:mPr")
     let rows: Vec<Vec<MathBox>> = []
     let columns: u64 = 0
-    let inside = MathPlace { look: p.look.clone(), level: if p.level == .Display { .Text } else { p.level }, cramped: p.cramped }
+    let inside = MathPlace { level: if p.level == .Display { .Text } else { p.level }, ..p.clone() }
     for r in t.each(node, "m:mr") {
         let row: Vec<MathBox> = []
         for e in t.each(r, "m:e") { row.push(w.sequence(m, host, inside, e, depth)?) }

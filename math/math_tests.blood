@@ -35,7 +35,7 @@ test "signs are spaced by what stands beside them" {
         let (between, text) = set(run_xml("x-x"), false, mut w)?
         let (one, _) = set(run_xml("x"), false, mut w)?
         assert between.width - lone.width - one.width > 4.0
-        assert text == "x-x"
+        assert text == "x\u{2212}x"
     }
 }
 test "constructs keep their text and grow with their contents" {
@@ -99,11 +99,58 @@ test "formulas of EQ fields keep their text and take the room that their command
     }
 }
 test "characters of Cambria Math have their own widths" {
-    assert cambria_advance(0x1D465, false) == .Some(0.532) && cambria_advance(0x1D465, true) == .Some(0.591)
-    assert cambria_advance('x', false).is_none() && cambria_advance(0x1D7CF, false) == .Some(0.598)
+    let .Some(x) = cambria_glyph(0x1D465, .Text) else { assert false; return }
+    let .Some(small) = cambria_glyph(0x1D465, .Script) else { assert false; return }
+    assert (x.advance - 0.532).abs() < 0.001 && (small.advance - 0.591).abs() < 0.001
+    assert cambria_glyph(0x1F600, .Text).is_none()
     let b = MathBox { width: 4.0, lean: 2.0 }
     b.widen(6.0, false)
     assert b.width == 6.0 && b.lean == 1.0
     b.widen(9.0, true)
     assert b.width == 9.0 && b.lean == 1.5
+}
+/// The pieces of an equation in a document, with a size of 12.
+priv fn set_word(body: str, display: bool) -> Vec<MathLayout> needs { std.sys.Fs } fails { office.base.Error } {
+    let t = office.opc.Tree.parse("<m:oMath xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math' xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'>$body</m:oMath>", "t.xml", .{})?
+    let fonts = office.font.Db.scan(["/usr/share/fonts"])
+    let look = MathLook { size: 12.0, paint: .Solid(office.base.BLACK), word: true }
+    let w = office.base.Warnings.new()
+    let result = try layout_math_parts(PlainMath {}, fonts, t, t.root(), look, display, .{}, mut w)
+    fonts.close()
+    result?
+}
+test "lines may end before signs between two others and must where a break stands" {
+    provide { std.sys.Host } {
+        assert set_word(run_xml("-a+b=-c"), false)?.len() == 3
+        let half = "<m:f><m:num>${run_xml("a+b")}</m:num><m:den>${run_xml("2")}</m:den></m:f>"
+        assert set_word(half, false)?.len() == 1
+        let broken = set_word("${run_xml("a")}<m:r><w:br/><m:t>b</m:t></m:r>", true)?
+        assert broken.len() == 2 && !broken[0].new_line && broken[1].new_line
+    }
+}
+test "equations of documents have the measures that Word gives them" {
+    provide { std.sys.Host } {
+        // Measured in PDFs of Word, by the dots of 0.12 points that it counts in.
+        let fraction = "<m:f><m:num>${run_xml("2")}</m:num><m:den>${run_xml("a")}</m:den></m:f>"
+        let large = set_word(fraction, true)?
+        assert (large[0].ascent - (9.08 + 8.09 + 1.76)).abs() < 0.2
+        // An upright letter of the usual height does not make the line higher than text does.
+        let plain = set_word(run_xml("x"), false)?
+        assert (plain[0].ascent - 11.4).abs() < 0.01 && (plain[0].descent - 2.66).abs() < 0.01
+        // Limits of a sum stand beside it in running text and below it alone.
+        let sum = "<m:nary><m:naryPr><m:chr m:val='\u{2211}'/><m:limLoc m:val='undOvr'/><m:supHide m:val='1'/></m:naryPr><m:sub>${run_xml("i")}</m:sub><m:e>${run_xml("x")}</m:e></m:nary>"
+        let (beside, below) = (set_word(sum, false)?, set_word(sum, true)?)
+        assert below[0].descent > beside[0].descent + 6.0
+        // The comma of a number has no space behind it, that of a list has.
+        let (number, list) = (set_word(run_xml("1,5"), false)?, set_word(run_xml("a,5"), false)?)
+        assert (number[0].width - (0.554 * 2.0 + 0.205) * 12.0).abs() < 0.1 && list[0].width > number[0].width + 1.0
+    }
+}
+test "brackets take the sizes of Cambria Math and may leave a sixth of their contents uncovered" {
+    let .Some(low) = cambria_size('(', 0.5) else { assert false; return }
+    let .Some(tall) = cambria_size('(', 1.3) else { assert false; return }
+    let .Some(built) = cambria_size('(', 8.0) else { assert false; return }
+    assert low.advance < tall.advance && (low.up + low.down - 0.927).abs() < 0.001
+    assert (tall.up - tall.down - 2.0 * 0.2856).abs() < 0.01 && (built.up + built.down - 8.0).abs() < 0.01
+    assert cambria_size('x', 1.0).is_none()
 }

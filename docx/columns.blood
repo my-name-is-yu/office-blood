@@ -2,7 +2,11 @@
 namespace office.docx
 
 /// Where the columns of a table lie. `edges` has one entry more than there are columns and starts at 0.
-struct TableGrid { edges: Vec<f64> }
+struct TableGrid {
+    edges: Vec<f64>
+    /// The widths are those that Word found, in which every word fits.
+    by_word: bool = false
+}
 fn TableGrid.count(g: TableGrid) -> u64 { g.edges.len() - 1 }
 fn TableGrid.width(g: TableGrid) -> f64 { g.edges[g.edges.len() - 1] }
 /// The room of `span` columns from `at` on.
@@ -37,6 +41,17 @@ fn Engine.table_grid(mut e: Engine, cx: Context, t: Table, room: f64, measured: 
         .Points { points } => if points > 0.0 { .Some(points) } else { .None },
         .Part { part } => if part > 0.0 { .Some(part * room) } else { .None },
     }
+    let saved = !t.fixed && t.grid_by_word && t.grid.len() == count && (widths.all { w => w > 0.0 })
+    // Cells without a width take that of their contents each time anew, so a grid from elsewhere can be too narrow for them.
+    if saved && needs_content(t) { saved = t.spacing == 0.0 && (measured || !e.breaks_words(cx, t, room, widths)?) }
+    if saved {
+        // What the cells ask for is only where Word began.
+        let edges: Vec<f64> = Vec.with_capacity(count + 1)
+        let at: f64 = 0.0
+        edges.push(0.0)
+        for w in widths { at += w; edges.push(at) }
+        return TableGrid { edges: move edges, by_word: true }
+    }
     let from_grid = grid_holds(t, widths)
     let by_content = !t.fixed && (!from_grid || needs_content(t))
     if !by_content {
@@ -51,7 +66,7 @@ fn Engine.table_grid(mut e: Engine, cx: Context, t: Table, room: f64, measured: 
     TableGrid { edges: move edges }
 }
 
-/// Whether the stored grid is one that Word worked out: every column has a width, and the cells agree with it.
+/// Whether the stored grid fits the table: every column has a width, and the cells agree with it.
 priv fn grid_holds(t: Table, widths: [f64]) -> bool {
     if t.grid.len() < widths.len() { return false }
     for w in widths { if w <= 0.0 { return false } }

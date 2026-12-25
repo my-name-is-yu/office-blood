@@ -125,6 +125,11 @@ priv fn Engine.fill_line(
             let room = right - pen
             let force = !narrow && at == from && pen <= start + 0.01 || !narrow && at == from && b.lines.is_empty() && b.label.is_some()
             let fit = if pp.align == .Both && cx.model.settings.mode >= 15 { fit_shrunk(b.shaped, at, room, force) } else { b.shaped.fit(at, room, force) }
+            if force && e.whole_words && fit.reason == .Full && b.shaped.fit(at, room, false).end == at {
+                // Word made the column as wide as this word, to the twentieth of a point.
+                let whole = b.shaped.fit(at, room * 1.012, false)
+                if whole.end > at { fit = whole }
+            }
             if b.divisions.len() > 0 { if b.divide(cx.model.settings.hyphenation, at, fit, room, pp.align == .Both && cx.model.settings.mode >= 15) is .Some(part) { fit = part } }
             text_from = at
             text_x = pen
@@ -397,6 +402,10 @@ priv fn Engine.size_line(
                     let o = b.objects[index.to_u64()]
                     ascent = ascent.max(o.height - o.descent + r.lift)
                     descent = descent.max(o.descent - r.lift)
+                    if o.text_line is .Some((up, down)) {
+                        text_ascent = text_ascent.max(up)
+                        text_descent = text_descent.max(down)
+                    }
                     let (up, down) = p.line.in_word()
                     object_line = object_line.max(up + down)
                     object_up = object_up.max(up)

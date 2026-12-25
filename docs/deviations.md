@@ -38,7 +38,9 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Tables: heading and total rows go over the first and last column, corner styles count only where both are switched on, and rows grow with the text of empty cells; LibreOffice puts columns over rows.
 - Tables: rows with turned text (`vert`, `vert270`) are only as high as the text needs, and its first line is at the top of the turned cell.
 - Tables: borders that are fully transparent are not drawn; LibreOffice draws them opaque.
-- Equations: characters are drawn from a stand-in for Cambria Math of the same widths, with larger brackets and signs from any font with a `MATH` table.
+- Equations: characters are drawn from a stand-in for Cambria Math of the same widths, and larger brackets and signs are stretched to its sizes; distances are those of its `MATH` table, as in PDFs of Office.
+- DOCX equations in running text: limits stand beside sums, and lines may end before signs between two others, as in PDFs of Word.
+- DOCX tables that Word saved last: the columns have the widths of the stored grid, also where the cells ask for others, as in PDFs of Word; LibreOffice goes by the cells.
 - XLSX tables: the table style is drawn (header, stripes, totals); the LibreOffice of the references shows only the cell formats.
 - PPTX insets of vertical text belong to the sides of the shape, as the widths of boxes that PowerPoint saved show; LibreOffice turns them with the text.
 - XLSX numbers that do not fit fill the cell with `#`; LibreOffice prints three.

@@ -12,6 +12,15 @@ test "cells of a table whose grid does not fit them stand where their widths say
     let t = page_texts(lay(m)?.pages[0])
     assert (t[1].1 - 50.0).abs() < 0.2 && (t[3].1 - 40.0).abs() < 0.2
 }
+test "the grid that Word saved counts for more than what the cells ask for" {
+    let cell: Cell = Cell { width: .Points(30.0), blocks: [.Paragraph(words("a", 0))] }
+    let rows: Vec<Row> = [.{ cells: [cell.clone(), cell.clone()] }]
+    let m = sample([.Table(Table { grid: [45.0, 20.0], rows: move rows })])
+    m.paras[0] = even_lines()
+    assert (page_texts(lay(m)?.pages[0])[1].1 - 50.0).abs() < 0.2
+    if m.body[0] is .Table(t) { m.body[0] = .Table(Table { grid_by_word: true, ..t.clone() }) }
+    assert (page_texts(lay(m)?.pages[0])[1].1 - 65.0).abs() < 0.2
+}
 test "text that runs up a merged cell keeps its words whole" {
     let turned = Cell { width: .Points(40.0), merge: .Start, direction: .TurnedLeft, blocks: lines(1, 0) }
     let plain = Cell { width: .Points(40.0), blocks: [.Paragraph(Paragraph { props: 0, mark: 0 })] }
@@ -325,4 +334,27 @@ test "a line at the top of a cell stays with the floating table that begins belo
     m.paras = [even_lines(), ParaProps { keep_next: true, ..even_lines() }]
     let d = lay(m)?
     assert d.pages.len() == 2 && d.pages[0].text.contains("top") && d.pages[0].text.contains("row 1")
+}
+/// The baseline of a text at the bottom of the last row, which asks for 40 points and has a line of `width` below it.
+priv fn bottom_text(width: f64) -> f64 fails { office.base.Error, zip.Error } {
+    let cell = Cell { width: .Points(80.0), align: .Bottom, borders: .{ bottom: .Some(.{ width }) }, blocks: lines(1, 0) }
+    let m = sample([.Table(Table { grid: [80.0], rows: [.{ cells: [move cell], height: .Some(40.0), exact_height: true }] })])
+    m.paras[0] = even_lines()
+    page_texts(lay(m)?.pages[0])[0].2
+}
+test "text at the bottom of the last row stands above the line below it" {
+    // The row grows by the line, and the text does not move.
+    assert (bottom_text(1.0)? - bottom_text(4.0)?).abs() < 0.01
+}
+test "what line spacing adds below a line may reach over an object" {
+    let anchor = Anchor { horizontal: .{ from: .Margin, at: .Low }, vertical: .{ from: .Paragraph, at: .Offset(28.0) }, wrap: .TopAndBottom }
+    let p = Paragraph { props: 0, mark: 0, text: "a\u{2028}b*", runs: [.{ end: 5, props: 0 }, .{ end: 6, props: 0, kind: .Drawing(0) }] }
+    let m = sample([.Paragraph(move p)])
+    m.drawings = [Drawing { width: 40.0, height: 30.0, anchor: .Some(move anchor) }]
+    m.paras[0].line = .Multiple(1.0)
+    let plain = distance(lay(m)?)
+    // Two lines and what stands between them end above the object, and only the space below the second does not.
+    let of = 28.0 / (plain * 2.0) + 0.02
+    m.paras[0].line = .Multiple(of)
+    assert plain * 2.0 < 28.0 && (distance(lay(m)?) - plain * of).abs() < 0.1
 }

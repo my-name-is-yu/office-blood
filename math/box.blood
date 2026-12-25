@@ -9,10 +9,14 @@ struct MathBox {
     /// How far the ink leans out past `width`: superscripts move right by this much.
     lean: f64 = 0.0
     class: MathClass = .Ordinary
-    /// One character, whose scripts sit at fixed heights.
+    /// Text of the usual height, whose scripts sit at fixed heights.
     single: bool = false
+    /// How far below its baseline that of its subscript is.
+    foot: Option<f64> = .None
     /// Where the columns of an equation array meet.
     align_mark: bool = false
+    /// A line ends before it, as its author wants (`w:br`).
+    new_line: bool = false
     items: Vec<MathItem> = []
 }
 enum MathItem {
@@ -77,6 +81,13 @@ fn MathBox.widen(mut b: MathBox, width: f64, sign: bool) {
     b.lean = (b.lean - half).max(0.0)
     b.width = width
 }
+/// The one character that the box holds; 0 for anything else.
+priv fn MathBox.letter(b: MathBox) -> u32 {
+    if b.items.len() != 1 { return 0 }
+    if b.items[0] is .Glyph(g) { g.character } else { 0 }
+}
+fn MathBox.is_digit(b: MathBox) -> bool { let c = b.letter(); c >= '0' && c <= '9' }
+fn MathBox.is_point(b: MathBox) -> bool { let c = b.letter(); c == '.' || c == ',' }
 fn MathBox.rule(mut b: MathBox, rect: office.base.Rect, paint: office.scene.Paint) {
     b.items.push(.Rule { rect, paint })
     b.ascent = b.ascent.max(-rect.y)

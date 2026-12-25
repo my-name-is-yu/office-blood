@@ -226,6 +226,13 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
   leave one line behind (3 page starts); two exported documents of 47 and 26 pages say what we do.
 - **The line above notes** stands in the paragraph of `w:separator`, whose spacing counts, 0.59 down its line (7 documents).
 - **The last line of a page** needs no room for what the document grid puts below it.
+- **Equations** (some 400 in 14 documents) follow the `MATH` table of Cambria Math to a dot of 0.12 pt, and these rules of their own: scripts have whole half points
+  (12 gives 8.5 and 7). Fractions inside a display equation keep the full size, with the shifts of running text; in running text they shrink. `m:limLoc="undOvr"` counts
+  in display equations only. A sum with `m:grow` covers its operand. A subscript beside a letter with a subscript goes down from the baseline of that one. A thin space stands
+  between a letter and a fraction, behind commas and full stops (a space typed there adds nothing), but not inside numbers. Brackets take the smallest size of the font that covers
+  at least 81% of their contents.
+- **Lines with equations** are as high as text in Cambria (0.95 and 0.222 sizes); what is higher gets the `MathLeading` of the font (0.1465 sizes) above it and nothing below.
+- **Grids of tables**: where Word wrote the rows (`w:rsidR`, `w14:paraId`), the columns have the widths of `w:tblGrid` to the twip, also where `w:tcW` asks for others (6 documents).
 - **Theme fonts of Vietnamese** (`w:themeFontLang`) are those that the theme lists for `Viet`, also for Latin letters.
 
 ## PowerPoint

@@ -40,6 +40,9 @@ LibreOffice files consulted, by module.
   `font/symbols_data.blood` by the same script
 - Widths and kerning of characters in fonts that are not here (`font/advances_data.blood`): the `/W` and `/Widths` arrays and the gaps in the
   text of some 5,000 public PDFs that Microsoft Office exported, never the font programs in them, read by `tools/font_advances.py`; the same for the characters of Cambria Math (`math/cambria_data.blood`), read by `tools/math_advances.py`
+- Widths of characters in fonts that are not here (`font/advances_data.blood`): the `/W` and `/Widths` arrays of some 400 public PDFs that Microsoft
+  Office exported, read by `tools/font_advances.py`; the measures of Cambria Math (`math/cambria_data.blood`: advances, boxes of the ink,
+  sizes of brackets; and the distances in `font/math.blood`) from the parts of the font that such PDFs embed, read by `tools/math_advances.py`
 - `vcl/source/font/fontmetric.cxx`: which of the line metrics in a font to trust
 
 ## pdf

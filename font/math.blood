@@ -6,41 +6,53 @@ pub struct MathTable {
     pub constants: MathConstants
     priv variants: u64
 }
-/// Distances for equations as parts of the font size, all counted positive. The defaults are those of a book face.
+/// Distances for equations as parts of the font size, all counted positive. The defaults are those of Cambria Math, as its table in PDFs of Office gives them.
 @derive(Copy, Eq, Show)
 pub struct MathConstants {
     /// The size of scripts, and of scripts in scripts.
     pub script_scale: f64 = 0.73
     pub script_script_scale: f64 = 0.6
-    pub display_operator_height: f64 = 1.3
-    pub axis_height: f64 = 0.28
-    pub accent_base_height: f64 = 0.47
-    pub subscript_shift: f64 = 0.21
-    pub subscript_top_max: f64 = 0.37
-    pub subscript_drop_min: f64 = 0.16
-    pub superscript_shift: f64 = 0.36
-    pub superscript_shift_cramped: f64 = 0.3
-    pub superscript_bottom_min: f64 = 0.12
-    pub superscript_drop_max: f64 = 0.23
-    pub script_gap: f64 = 0.17
-    pub space_after_script: f64 = 0.04
-    pub upper_limit_gap: f64 = 0.11
-    pub upper_limit_rise: f64 = 0.23
-    pub lower_limit_gap: f64 = 0.11
-    pub lower_limit_drop: f64 = 0.6
-    pub numerator_shift: f64 = 0.42
-    pub numerator_shift_display: f64 = 0.6
-    pub denominator_shift: f64 = 0.36
-    pub denominator_shift_display: f64 = 0.65
-    pub numerator_gap: f64 = 0.065
-    pub numerator_gap_display: f64 = 0.13
-    pub denominator_gap: f64 = 0.065
-    pub denominator_gap_display: f64 = 0.13
-    pub rule: f64 = 0.065
-    pub bar_gap: f64 = 0.15
-    pub radical_gap: f64 = 0.08
-    pub radical_gap_display: f64 = 0.15
-    pub radical_rule: f64 = 0.065
+    pub display_operator_height: f64 = 1.2207
+    pub axis_height: f64 = 0.28564
+    pub accent_base_height: f64 = 0.47656
+    pub subscript_shift: f64 = 0.2041
+    pub subscript_top_max: f64 = 0.37109
+    pub subscript_drop_min: f64 = 0.15625
+    pub superscript_shift: f64 = 0.36621
+    pub superscript_shift_cramped: f64 = 0.30029
+    pub superscript_bottom_min: f64 = 0.1167
+    pub superscript_drop_max: f64 = 0.22461
+    pub script_gap: f64 = 0.14648
+    pub superscript_bottom_max: f64 = 0.37354
+    pub space_after_script: f64 = 0.0415
+    pub upper_limit_gap: f64 = 0.06494
+    pub upper_limit_rise: f64 = 0.24414
+    pub lower_limit_gap: f64 = 0.06494
+    pub lower_limit_drop: f64 = 0.60547
+    pub stack_top_shift: f64 = 0.45898
+    pub stack_top_shift_display: f64 = 0.75684
+    pub stack_bottom_shift: f64 = 0.37598
+    pub stack_bottom_shift_display: f64 = 0.66895
+    pub stack_gap: f64 = 0.19531
+    pub stack_gap_display: f64 = 0.32227
+    pub numerator_shift: f64 = 0.58594
+    pub numerator_shift_display: f64 = 0.75684
+    pub denominator_shift: f64 = 0.50293
+    pub denominator_shift_display: f64 = 0.66895
+    pub numerator_gap: f64 = 0.06494
+    pub numerator_gap_display: f64 = 0.12695
+    pub rule: f64 = 0.06494
+    pub denominator_gap: f64 = 0.06494
+    pub denominator_gap_display: f64 = 0.12695
+    pub bar_gap: f64 = 0.16846
+    pub radical_gap: f64 = 0.08105
+    pub radical_gap_display: f64 = 0.16846
+    pub radical_rule: f64 = 0.06494
+    pub radical_extra: f64 = 0.06494
+    pub degree_before: f64 = 0.06494
+    pub degree_after: f64 = -0.3125
+    /// How far the degree of a root stands up its sign.
+    pub degree_raise: f64 = 0.65
 }
 /// A piece of a glyph that can be made any length. Neighbours overlap by up to `start` and `end`, at their joints.
 @derive(Copy, Eq, Show)
@@ -72,11 +84,18 @@ priv fn math_constants(f: Face, at: u64) -> MathConstants {
         superscript_bottom_min: math_value(f, at, 9),
         superscript_drop_max: math_value(f, at, 10),
         script_gap: math_value(f, at, 11),
+        superscript_bottom_max: math_value(f, at, 12),
         space_after_script: math_value(f, at, 13),
         upper_limit_gap: math_value(f, at, 14),
         upper_limit_rise: math_value(f, at, 15),
         lower_limit_gap: math_value(f, at, 16),
         lower_limit_drop: math_value(f, at, 17),
+        stack_top_shift: math_value(f, at, 18),
+        stack_top_shift_display: math_value(f, at, 19),
+        stack_bottom_shift: math_value(f, at, 20),
+        stack_bottom_shift_display: math_value(f, at, 21),
+        stack_gap: math_value(f, at, 22),
+        stack_gap_display: math_value(f, at, 23),
         numerator_shift: math_value(f, at, 28),
         numerator_shift_display: math_value(f, at, 29),
         denominator_shift: math_value(f, at, 30),
@@ -90,6 +109,10 @@ priv fn math_constants(f: Face, at: u64) -> MathConstants {
         radical_gap: math_value(f, at, 45),
         radical_gap_display: math_value(f, at, 46),
         radical_rule: math_value(f, at, 47),
+        radical_extra: math_value(f, at, 48),
+        degree_before: math_value(f, at, 49),
+        degree_after: math_value(f, at, 50),
+        degree_raise: (i16_at(f.data, at + 212) / 100.0).max(0.0).min(1.0),
     }
 }
 /// Record `i` of the value records that follow the first four numbers.

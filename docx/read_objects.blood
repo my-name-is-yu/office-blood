@@ -320,23 +320,28 @@ fn DocReader.read_math(mut r: DocReader, s: StoryPart, node: office.opc.Node, pr
 priv fn set_equation(
     themed: Themed, fonts: office.font.Db, t: office.opc.Tree, node: office.opc.Node, run: RunProps, display: bool, limits: office.base.Limits,
     mut warnings: office.base.Warnings,
-) -> office.math.MathLayout fails { office.base.Error } {
+) -> Vec<office.math.MathLayout> fails { office.base.Error } {
     let look = office.math.MathLook {
         size: run.size, paint: .Solid(run.color ?? office.base.BLACK), text_latin: run.fonts.latin.clone(), text_east_asian: run.fonts.east_asian.clone(),
+        word: true,
     }
-    office.math.layout_math(RunLooks { themed }, fonts, t, node, look, display, limits, mut warnings)?
+    office.math.layout_math_parts(RunLooks { themed }, fonts, t, node, look, display, limits, mut warnings)?
 }
 priv fn DocReader.push_equation(mut r: DocReader, s: StoryPart, node: office.opc.Node, props: u32, display: bool, mut f: RunFlow) fails { office.base.Error } {
     let w = office.base.Warnings.new()
-    let layout = set_equation(r.themed, r.fonts, s.tree, node, r.model.runs[props.to_u64()], display, r.options.limits, mut w)?
+    let parts = set_equation(r.themed, r.fonts, s.tree, node, r.model.runs[props.to_u64()], display, r.options.limits, mut w)?
     r.warnings.merge(w)
-    r.push_math(move layout, props, mut f)
+    for layout in move parts {
+        if layout.new_line { f.push_text("\u{2028}", props) }
+        r.push_math(move layout, props, mut f)
+    }
 }
 /// Puts an equation into the line.
 fn DocReader.push_math(mut r: DocReader, move layout: office.math.MathLayout, props: u32, mut f: RunFlow) {
     let (width, height, descent) = (layout.width, layout.ascent + layout.descent, layout.descent)
+    let text_line = layout.line
     if !(width > 0.0) || !height.is_finite() { return }
     let art = r.media.add(.Math(move layout))
     let place = office.dml.Placement { box: .{ w: width, h: height } }
-    f.push_object(props, .Drawing(r.add_drawing(.{ width, height, descent, parts: [art_part(art, place)] })))
+    f.push_object(props, .Drawing(r.add_drawing(.{ width, height, descent, text_line, parts: [art_part(art, place)] })))
 }

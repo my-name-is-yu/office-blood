@@ -21,6 +21,8 @@ struct MathPlace {
     level: MathLevel
     /// Under a line or a root, where superscripts rise less.
     cramped: bool = false
+    /// Whether fractions keep the size of the text around them, as all do in an equation on a line of its own.
+    full: bool = false
 }
 @derive(Copy, Eq, Show)
 enum MathLevel { Display, Text, Script, ScriptScript }
@@ -52,19 +54,19 @@ fn MathInput.constants(m: MathInput, p: MathPlace) -> office.font.MathConstants 
     office.font.MathConstants {}
 }
 fn MathPlace.size(p: MathPlace, c: office.font.MathConstants) -> f64 {
-    p.look.size * match p.level { .Display | .Text => 1.0, .Script => c.script_scale, .ScriptScript => c.script_script_scale }
+    let size = p.look.size * match p.level { .Display | .Text => return p.look.size, .Script => c.script_scale, .ScriptScript => c.script_script_scale }
+    if p.look.word && size >= 1.0 { (size * 2.0 + 0.001).floor() / 2.0 } else { size }
 }
 fn MathPlace.is_script(p: MathPlace) -> bool { p.level == .Script || p.level == .ScriptScript }
 /// The place of a script beside something that stands here.
 fn MathPlace.script(p: MathPlace, cramped: bool) -> MathPlace {
     MathPlace { look: p.look.clone(), level: match p.level { .Display | .Text => .Script, _ => .ScriptScript }, cramped: cramped || p.cramped }
 }
-fn MathPlace.inside(p: MathPlace, cramped: bool) -> MathPlace { MathPlace { look: p.look.clone(), level: p.level, cramped: cramped || p.cramped } }
+fn MathPlace.inside(p: MathPlace, cramped: bool) -> MathPlace { MathPlace { cramped: cramped || p.cramped, ..p.clone() } }
 /// The place of a numerator or denominator.
 fn MathPlace.fraction(p: MathPlace, cramped: bool) -> MathPlace {
-    MathPlace {
-        look: p.look.clone(), level: match p.level { .Display => .Text, .Text => .Script, _ => .ScriptScript }, cramped: cramped || p.cramped,
-    }
+    let level: MathLevel = match p.level { .Display => .Text, .Text => if p.full { .Text } else { .Script }, _ => .ScriptScript }
+    MathPlace { level, cramped: cramped || p.cramped, ..p.clone() }
 }
 
 /// A glyph with its ink measured.
@@ -111,8 +113,8 @@ fn MathWork.character(mut w: MathWork, m: MathInput, c: office.font.MathConstant
     let size = p.size(c)
     let class = MathClass.of(cp)
     if !style.normal {
-        // Keyboards have the hyphen and the raised star.
-        if cp == '-' { cp = 0x2212 } else if cp == '*' { cp = 0x2217 }
+        // Keyboards have the hyphen, the raised star and the straight quote.
+        if cp == '-' { cp = 0x2212 } else if cp == '*' { cp = 0x2217 } else if cp == '\'' { cp = 0x2032 }
     }
     let family = if style.normal && !p.look.text_latin.is_empty() { p.look.text_latin.clone() } else { p.look.family.clone() }
     if cp >= 0x2E80 && !p.look.text_east_asian.is_empty() { family = p.look.text_east_asian.clone() }
@@ -139,29 +141,81 @@ fn MathWork.character(mut w: MathWork, m: MathInput, c: office.font.MathConstant
         w.warnings.add(.GlyphMissing, "character $cp")
         return MathBox {}
     }
-    let out = w.glyph(m, face, gid, written, size, p.look.paint)
+    let out = w.glyph(m, face, gid, if plain_letter(written).is_some() { written } else { cp }, size, p.look.paint)
     if own.substituted && !style.normal && p.look.family == "Cambria Math" {
-        if cambria_advance(math_letter(cp, style.alphabet, style.bold, style.italic), p.is_script()) is .Some(width) {
-            out.widen(width * size, class == .Relation || class == .Binary)
+        if cambria_glyph(math_letter(cp, style.alphabet, style.bold, style.italic), p.level) is .Some(known) {
+            out.widen(known.advance * size, class == .Relation || class == .Binary)
+            if known.up != 0.0 || known.down != 0.0 {
+                out.ascent = known.up * size
+                out.descent = known.down * size
+            }
+            out.lean = known.lean * size
         }
     }
     out.class = class
     out
 }
-/// The width of a character of Cambria Math, in parts of the type size, for when another font stands in for it.
-fn cambria_advance(cp: u32, script: bool) -> Option<f64> {
-    let (from, to): (u64, u64) = (0, CAMBRIA_ADVANCES.len())
+/// The measures of a sign, as parts of the type size. `up` and `down` are both 0 where they are not known.
+@derive(Copy, Eq, Show)
+struct SignSize { advance: f64, up: f64, down: f64, lean: f64 }
+fn SignSize.from_units(advance: u16, up: i16, down: i16, lean: u16) -> SignSize {
+    SignSize { advance: advance.to_f64() / 2048.0, up: up.to_f64() / 2048.0, down: down.to_f64() / 2048.0, lean: lean.to_f64() / 2048.0 }
+}
+/// The measures of a character of Cambria Math, for when another font stands in for it.
+fn cambria_glyph(cp: u32, level: MathLevel) -> Option<SignSize> {
+    let own = match level {
+        .Display | .Text => return cambria_find(CAMBRIA_PLAIN, cp), .Script => cambria_find(CAMBRIA_SCRIPT, cp), .ScriptScript => cambria_find(CAMBRIA_SCRIPTSCRIPT, cp),
+    }
+    if own.is_some() { own } else { cambria_find(CAMBRIA_PLAIN, cp) }
+}
+priv fn cambria_find(rows: [(u32, u16, i16, i16, u16)], cp: u32) -> Option<SignSize> {
+    let (from, to): (u64, u64) = (0, rows.len())
     while from < to {
         let middle = (from + to) / 2
-        let (at, plain, small) = CAMBRIA_ADVANCES[middle]
-        if at == cp {
-            // The forms for scripts are wider: by a tenth where only one of them is known.
-            let known = if script && small == 0 { plain.to_f64() * 1.1 } else if !script && plain == 0 { small.to_f64() / 1.1 } else if script { small.to_f64() } else { plain.to_f64() }
-            return .Some(known / 1000.0)
-        }
+        let (at, advance, up, down, lean) = rows[middle]
+        if at == cp { return .Some(SignSize.from_units(advance, up, down, lean)) }
         if at < cp { from = middle + 1 } else { to = middle }
     }
     .None
+}
+/// The smallest size of a sign of Cambria Math that is at least `height` high, or one put together from pieces.
+priv fn cambria_size(cp: u32, height: f64) -> Option<SignSize> {
+    let last: Option<SignSize> = .None
+    for (at, advance, up, down, lean) in CAMBRIA_SIZES {
+        if at != cp { continue }
+        let one = SignSize.from_units(advance, up, down, lean)
+        if one.up + one.down >= height { return .Some(one) }
+        last = .Some(one)
+    }
+    for (at, advance, least) in CAMBRIA_BUILT {
+        if at != cp { continue }
+        let whole = height.max(least.to_f64() / 2048.0)
+        let up = 585.0 / 2048.0 + whole / 2.0
+        return .Some(SignSize { advance: advance.to_f64() / 2048.0, up, down: whole - up, lean: if last is .Some(l) { l.lean } else { 0.0 } })
+    }
+    last
+}
+/// A sign at least `height` points high, where its font puts it beside the baseline. `lean` is how far a superscript stands beyond a subscript.
+fn MathWork.grown(mut w: MathWork, m: MathInput, c: office.font.MathConstants, p: MathPlace, cp: u32, height: f64) -> MathBox {
+    let size = p.size(c)
+    if p.look.family == "Cambria Math" && m.face(p.look, false, false).substituted {
+        if cambria_size(cp, height / size) is .Some(known) {
+            let whole = (known.up + known.down) * size
+            let sign = w.stretched(m, c, p, cp, whole, true)
+            let (tall, wide) = (whole / sign.ascent.max(0.01), known.advance * size / sign.width.max(0.01))
+            for item in mut sign.items {
+                if item is .Glyph(g) { item = .Glyph(.{ x: g.x * wide, y: g.y * tall, stretch_x: g.stretch_x * wide, stretch_y: g.stretch_y * tall, ..g }) }
+            }
+            sign.ascent = whole
+            sign.descent = 0.0
+            let out = MathBox { width: known.advance * size, lean: known.lean * size }
+            out.place(move sign, 0.0, known.down * size)
+            return out
+        }
+    }
+    let sign = w.stretched(m, c, p, cp, height, true)
+    let half = sign.ascent / 2.0
+    raised(move sign, c.axis_height * size - half)
 }
 
 /// A character made `height` points high or, when not `upright`, wide: a larger form or a composed one if the font has them,

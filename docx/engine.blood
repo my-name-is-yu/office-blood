@@ -53,6 +53,8 @@ struct Engine {
     /// Nesting of tables, boxes and notes.
     depth: u64 = 0
     in_table: bool = false
+    /// See `Within.whole_words`.
+    whole_words: bool = false
     /// Cutting a floating table, whose cells keep widows and orphans together. Those of other tables do so from Word 2013 on.
     cuts_float: bool = false
     /// The body is being drawn, so bookmarks and headings are noted.

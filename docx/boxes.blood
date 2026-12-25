@@ -61,7 +61,7 @@ enum BoxKind {
 }
 struct LabelBox { shaped: office.text.Shaped, props: u32, x: f64, width: f64, picture: Option<u32>, picture_size: (f64, f64), suffix: LabelSuffix, legacy: Option<LegacyLabel> }
 /// `width` and `height` are the room it takes; the drawing itself is `size` and starts at `inset`.
-struct ObjectBox { drawing: u32, width: f64, height: f64, descent: f64, size: (f64, f64), inset: (f64, f64), stories: Vec<Story> }
+struct ObjectBox { drawing: u32, width: f64, height: f64, descent: f64, size: (f64, f64), inset: (f64, f64), stories: Vec<Story>, text_line: Option<(f64, f64)> }
 struct MiniBox { parts: Vec<MiniPart>, width: f64, ascent: f64, descent: f64 }
 /// One line of text inside a mini box; `at` is the start of its baseline from that of the box.
 struct MiniPart { shaped: office.text.Shaped, props: u32, x: f64, y: f64, width: f64, letter: f64 }
