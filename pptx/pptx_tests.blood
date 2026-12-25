@@ -16,3 +16,59 @@ test "embedded fonts are unwrapped" {
     assert eot_font(d).is_none()
     assert eot_font([1, 2]).is_none()
 }
+
+priv const NAMESPACES: str = "xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'"
+priv const RELATED: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+priv fn relations(list: [(str, str, str)]) -> str {
+    let out = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>"
+    for (id, kind, target) in list { out.push("<Relationship Id='$id' Type='$RELATED/$kind' Target='$target'/>") }
+    out.push("</Relationships>")
+    out
+}
+/// A placeholder with a filled box, so that its place shows in the page.
+priv fn title_box(place: str, text: str, color: str) -> str {
+    let fill = if color.is_empty() { "" } else { "<a:solidFill><a:srgbClr val='$color'/></a:solidFill>" }
+    "<p:sp><p:nvSpPr><p:cNvPr id='2' name='t'/><p:cNvSpPr/><p:nvPr><p:ph type='title'/></p:nvPr></p:nvSpPr><p:spPr>$place$fill</p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>$text</a:t></a:r></a:p></p:txBody></p:sp>"
+}
+priv fn tiny_deck() -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    let main = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+    a.put("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Default Extension='xml' ContentType='application/xml'/><Override PartName='/ppt/presentation.xml' ContentType='$main'/></Types>", .Deflated)?
+    a.put("_rels/.rels", relations([("r1", "officeDocument", "ppt/presentation.xml")]), .Deflated)?
+    a.put("ppt/presentation.xml", "<p:presentation $NAMESPACES firstSlideNum='5'><p:sldIdLst><p:sldId r:id='s1'/><p:sldId r:id='s2'/><p:sldId r:id='s3'/><p:sldId r:id='gone'/></p:sldIdLst><p:sldSz cx='5080000' cy='2540000'/></p:presentation>", .Deflated)?
+    a.put("ppt/_rels/presentation.xml.rels", relations([("s1", "slide", "slides/s1.xml"), ("s2", "slide", "slides/s2.xml"), ("s3", "slide", "slides/s3.xml")]), .Deflated)?
+    let place = "<a:xfrm><a:off x='127000' y='254000'/><a:ext cx='1270000' cy='381000'/></a:xfrm>"
+    a.put("ppt/m.xml", "<p:sldMaster $NAMESPACES><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val='0000FF'/></a:solidFill></p:bgPr></p:bg><p:spTree>${title_box(place, "master prompt", "FF0000")}</p:spTree></p:cSld></p:sldMaster>", .Deflated)?
+    a.put("ppt/l.xml", "<p:sldLayout $NAMESPACES><p:cSld><p:spTree>${title_box("", "layout prompt", "")}</p:spTree></p:cSld></p:sldLayout>", .Deflated)?
+    a.put("ppt/_rels/l.xml.rels", relations([("m", "slideMaster", "m.xml")]), .Deflated)?
+    for (name, show) in [("s1", "1"), ("s2", "0"), ("s3", "1")] {
+        a.put("ppt/slides/$name.xml", "<p:sld $NAMESPACES show='$show'><p:cSld><p:spTree>${title_box("", "Title $name", "")}</p:spTree></p:cSld></p:sld>", .Deflated)?
+        a.put("ppt/slides/_rels/$name.xml.rels", relations([("l", "slideLayout", "../l.xml")]), .Deflated)?
+    }
+    zip.Archive.to_bytes(a)
+}
+test "slides follow their layout and master" {
+    let package = office.opc.Package.open(tiny_deck()?, .{})?
+    let fonts = office.font.Db.empty()
+    let w = office.base.Warnings.new()
+    let made = provide { std.tasks.PoolTasks } { try convert(package, "ppt/presentation.xml", mut fonts, .{}, mut w) }
+    fonts.close()
+    let d = made?
+    // The hidden slide is left out, and the one that is not there gives a warning.
+    assert d.pages.len() == 2 && w.has(.MissingPart)
+    assert d.pages[0].width == 400.0 && d.pages[0].height == 200.0
+    assert d.bookmarks[1].title == "Title s3" && d.bookmarks[1].dest.page == 1
+    // White paper, the background of the master, and the box of its title with its fill; no prompts.
+    let boxes: Vec<office.scene.RectF> = []
+    let red = false
+    for op in d.pages[0].ops {
+        if op is .FillRect { rect, .. } { boxes.push(rect) }
+        if op is .Fill { path, paint, .. } {
+            if paint == .Solid(office.base.Color.from_rgb24(0xFF0000)) {
+                red = d.pages[0].geometry.range_bounds(d.pages[0].range(path)) == .Some(.{ x: 10.0, y: 20.0, w: 100.0, h: 30.0 })
+            }
+        }
+    }
+    assert red
+    assert !d.pages[0].text.contains("prompt")
+}

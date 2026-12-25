@@ -8,7 +8,7 @@
     "vertical-body":         {"kinds": ["VerticalBody"], "office-blood": false, "soffice": true},
     "embedded-document":     {"kinds": ["EmbeddedDocument"], "office-blood": false, "soffice": true},
     "shape-3d":              {"kinds": ["Shape3d"], "office-blood": false, "soffice": true},
-    "text-warp":             {"kinds": ["TextWarp"], "office-blood": false, "soffice": true},
+    "text-warp":             {"kinds": ["TextWarp"], "office-blood": true, "soffice": true},
     "smartart-not-stored":   {"kinds": ["SmartArtNotStored"], "office-blood": true, "soffice": true},
     "chart-3d":              {"kinds": ["Chart3d"], "office-blood": false, "soffice": true},
     "chart-radar":           {"kinds": ["ChartRadar", "ChartType"], "office-blood": false, "soffice": true},

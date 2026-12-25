@@ -89,8 +89,9 @@ priv fn TextLayout.draw_line(
         if i < first { paints.push(.{ paint: .None }); marks.push(.{}); continue }
         let r = p.runs[i]
         let paint = r.paint(mut page, area)
-        paints.push(paint)
-        marks.push(r.marks(paint.paint))
+        let moved = p.shift_in_line(i, line)
+        paints.push(.{ raise: paint.raise + moved, ..paint })
+        marks.push(.{ raise: r.raise + moved, ..r.marks(paint.paint) })
         if r.effects != (Effects {}) { effects = true }
         if r.fill is .Picture(_) { pictured = true }
     }
@@ -103,6 +104,19 @@ priv fn TextLayout.draw_line(
     p.draw_equations(mut page, line, at)
     p.shaped.draw_lines(mut page, part.fonts, line.from, line.to, at, line.gaps, marks)
     if !l.links.is_empty() { l.add_links(mut page, p, line, at, above, below) }
+}
+/// How far run `i` is raised to stand at the top, the middle or the bottom of a line with larger text: `fontAlgn`.
+priv fn SetParagraph.shift_in_line(p: SetParagraph, i: u64, line: SetLine) -> f64 {
+    if p.font_align == .Auto || p.font_align == .Baseline { return 0.0 }
+    let (own, most): (f64, f64) = (0.0, 0.0)
+    for piece in p.shaped.pieces {
+        if piece.cluster.to_u64() >= line.to || piece.cluster_end.to_u64() <= line.from { continue }
+        most = most.max(piece.size)
+        if piece.run.to_u64() == i { own = own.max(piece.size) }
+    }
+    if !(own > 0.0) || own >= most { return 0.0 }
+    let (up, down) = (line.ascent * (1.0 - own / most), line.descent * (1.0 - own / most))
+    match p.font_align { .Top => up, .Bottom => -down, _ => (up - down) / 2.0 }
 }
 /// The first and the last run with clusters in `from..to`.
 priv fn SetParagraph.runs_of(p: SetParagraph, from: u64, to: u64) -> (u64, u64) {

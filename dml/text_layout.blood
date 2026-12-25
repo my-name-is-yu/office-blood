@@ -24,6 +24,7 @@ struct SetParagraph {
     /// Each with the number of the run that stands for it.
     equations: Vec<(u64, office.math.MathLayout)>
     bullet: Option<SetBullet>
+    font_align: FontAlign
 }
 /// The look of a run when it is drawn; the glyphs know the rest.
 struct SetRun {
@@ -227,7 +228,7 @@ priv fn TextLayout.set_paragraph(
         },
         hanging_punctuation: p.look.hanging_punctuation,
     }
-    let set = SetParagraph { shaped: .new(), runs: [], equations: [], bullet: .None }
+    let set = SetParagraph { shaped: .new(), runs: [], equations: [], bullet: .None, font_align: p.look.font_align }
     let runs: Vec<office.text.Run> = []
     for i in 0..p.runs.len() {
         let r = p.runs[i]

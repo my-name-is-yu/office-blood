@@ -255,12 +255,16 @@ priv fn draw_reflection(mut page: office.scene.PageBuilder, shape: office.scene.
     if shape.ops.is_empty() || !(high > 0.0) || to <= from { return }
     let edge = box.bottom() + r.distance
     let step = (to - from) / REFLECTION_STEPS.to_f64()
-    for i in 0..REFLECTION_STEPS {
-        let at = from + step * i.to_f64()
+    // Copies that all begin at the edge and end ever nearer to it add up to the fading, without seams between steps.
+    let left: f64 = 1.0
+    for n in 0..REFLECTION_STEPS {
+        let i = REFLECTION_STEPS - 1 - n
         let part = (i.to_f64() + 0.5) / REFLECTION_STEPS.to_f64()
-        let opacity = r.start_alpha + (r.end_alpha - r.start_alpha) * part
-        if opacity <= 0.004 { continue }
-        page.push_clip_rect(.{ x: box.x - box.w, y: edge + at * high, w: box.w * 3.0, h: step * high })
+        let wanted = (r.start_alpha + (r.end_alpha - r.start_alpha) * part).max(0.0).min(0.996)
+        let opacity = 1.0 - (1.0 - wanted) / left
+        if opacity <= 0.002 { continue }
+        left = 1.0 - wanted
+        page.push_clip_rect(.{ x: box.x - box.w, y: edge + from * high, w: box.w * 3.0, h: step * (i + 1).to_f64() * high })
         page.push_layer(.{ opacity })
         page.save()
         page.concat(.{ a: 1.0, b: 0.0, c: 0.0, d: -r.scale_y.abs(), e: 0.0, f: edge + box.bottom() * r.scale_y.abs() })
