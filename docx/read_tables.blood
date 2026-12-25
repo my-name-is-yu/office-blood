@@ -24,7 +24,7 @@ priv struct TableBorders { edges: CellBorders = CellBorders {}, inside_h: Option
 @derive(Copy)
 priv struct Region { top: bool, bottom: bool, left: bool, right: bool }
 
-fn DocReader.read_table(mut r: DocReader, s: Story, node: office.opc.Node, depth: u64, mut f: Flow) -> Table fails { office.base.Error } {
+fn DocReader.read_table(mut r: DocReader, s: StoryPart, node: office.opc.Node, depth: u64, mut f: RunFlow) -> Table fails { office.base.Error } {
     r.options.limits.check_depth(depth)?
     let t = s.tree
     let pr = t.child(node, "w:tblPr")
@@ -176,7 +176,7 @@ priv fn read_cell_borders(t: office.opc.Tree, n: office.opc.Node, themed: Themed
 }
 
 
-priv fn DocReader.read_row(mut r: DocReader, s: Story, node: office.opc.Node, index: u64, base: TableContext, depth: u64, mut f: Flow) -> Row fails { office.base.Error } {
+priv fn DocReader.read_row(mut r: DocReader, s: StoryPart, node: office.opc.Node, index: u64, base: TableContext, depth: u64, mut f: RunFlow) -> Row fails { office.base.Error } {
     let t = s.tree
     let pr = t.child(node, "w:trPr")
     let row = Row {}
@@ -233,7 +233,7 @@ priv fn collect_cells(t: office.opc.Tree, node: office.opc.Node, mut cells: Vec<
 }
 
 priv fn DocReader.read_cell(
-    mut r: DocReader, s: Story, node: office.opc.Node, row: u64, column: u64, columns: u64, header: bool, c: TableContext, depth: u64, mut f: Flow,
+    mut r: DocReader, s: StoryPart, node: office.opc.Node, row: u64, column: u64, columns: u64, header: bool, c: TableContext, depth: u64, mut f: RunFlow,
 ) -> Cell fails { office.base.Error } {
     let t = s.tree
     let pr = t.child(node, "w:tcPr")

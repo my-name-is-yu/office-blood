@@ -2,11 +2,11 @@ namespace office.docx
 
 /// Word shows the saved result of most fields when it prints or exports. It works out again those that depend on pages,
 /// dates and the state of form fields, and those that never save a result.
-fn DocReader.begin_field(mut r: DocReader, s: Story, node: office.opc.Node, props: u32, mut f: Flow) {
+fn DocReader.begin_field(mut r: DocReader, s: StoryPart, node: office.opc.Node, props: u32, mut f: RunFlow) {
     if f.fields.len() >= 100 { r.warnings.add(.LimitReached, "nested fields"); return }
     f.fields.push(.{ props, outer_link: f.link, form: s.tree.child(node, "w:ffData") })
 }
-fn DocReader.separate_field(mut r: DocReader, s: Story, mut f: Flow) {
+fn DocReader.separate_field(mut r: DocReader, s: StoryPart, mut f: RunFlow) {
     let n = f.fields.len()
     if n == 0 || f.fields[n - 1].in_result { return }
     let code = FieldCode.parse(f.fields[n - 1].code)
@@ -16,7 +16,7 @@ fn DocReader.separate_field(mut r: DocReader, s: Story, mut f: Flow) {
     f.fields[n - 1].mode = move mode
     f.fields[n - 1].in_result = true
 }
-fn DocReader.end_field(mut r: DocReader, s: Story, mut f: Flow) {
+fn DocReader.end_field(mut r: DocReader, s: StoryPart, mut f: RunFlow) {
     let field = f.fields.try_pop() ?? return
     let props = field.result_props ?? field.props
     if !field.in_result {
@@ -39,7 +39,7 @@ fn DocReader.end_field(mut r: DocReader, s: Story, mut f: Flow) {
     }
     f.link = field.outer_link
 }
-priv fn DocReader.field_text(mut r: DocReader, code: FieldCode, text: str, props: u32, mut f: Flow) {
+priv fn DocReader.field_text(mut r: DocReader, code: FieldCode, text: str, props: u32, mut f: RunFlow) {
     let look = props
     if code.name == "SYMBOL" {
         // The font and the size of the switches, over the format of the field.
@@ -53,7 +53,7 @@ priv fn DocReader.field_text(mut r: DocReader, code: FieldCode, text: str, props
     f.push_text(code.change_case(text), look)
 }
 /// Where the text of a field leads.
-priv fn field_link(mut r: DocReader, s: Story, code: FieldCode) -> Option<u32> {
+priv fn field_link(mut r: DocReader, s: StoryPart, code: FieldCode) -> Option<u32> {
     match code.name {
         "HYPERLINK" => {
             let place = code.value("l") ?? ""
@@ -69,7 +69,7 @@ priv fn field_link(mut r: DocReader, s: Story, code: FieldCode) -> Option<u32> {
 }
 
 /// What to do with a field. `saved` tells whether a result follows.
-priv fn DocReader.field_mode(mut r: DocReader, s: Story, code: FieldCode, form: office.opc.Node, props: u32, saved: bool) -> FieldMode {
+priv fn DocReader.field_mode(mut r: DocReader, s: StoryPart, code: FieldCode, form: office.opc.Node, props: u32, saved: bool) -> FieldMode {
     let format = code.number_format()
     match code.name {
         "PAGE" => return .Page(.Page { format }),

@@ -138,7 +138,7 @@ fn tab_leader(name: view str) -> TabLeader {
 priv fn ParaState.apply_borders(mut s: ParaState, t: office.opc.Tree, node: office.opc.Node, themed: Themed) {
     let b = s.props.borders ?? ParaBorders {}
     for c in t.children(node) {
-        let line = visible(read_border(t, c, themed))
+        let line = shown_border(read_border(t, c, themed))
         match t.name(c) {
             "w:top" => b.top = line,
             "w:bottom" => b.bottom = line,

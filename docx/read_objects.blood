@@ -1,15 +1,15 @@
 namespace office.docx
 
-fn DocReader.push_drawing(mut r: DocReader, s: Story, node: office.opc.Node, look: u32, depth: u64, props: u32, mut f: Flow) fails { office.base.Error } {
+fn DocReader.push_drawing(mut r: DocReader, s: StoryPart, node: office.opc.Node, look: u32, depth: u64, props: u32, mut f: RunFlow) fails { office.base.Error } {
     r.warnings.add(.CustomGeometry, "drawing")
 }
-fn DocReader.push_vml(mut r: DocReader, s: Story, node: office.opc.Node, look: u32, depth: u64, props: u32, mut f: Flow) fails { office.base.Error } {
+fn DocReader.push_vml(mut r: DocReader, s: StoryPart, node: office.opc.Node, look: u32, depth: u64, props: u32, mut f: RunFlow) fails { office.base.Error } {
     r.warnings.add(.VmlShape, "shape")
 }
 /// The picture with a `w:numPicBulletId`, in `Model.drawings`.
 fn DocReader.picture_bullet(mut r: DocReader, id: Option<i64>) -> Option<u32> { .None }
 /// The letters of a formula one after the other.
-fn DocReader.read_math(mut r: DocReader, s: Story, node: office.opc.Node, props: u32, mut f: Flow) {
+fn DocReader.read_math(mut r: DocReader, s: StoryPart, node: office.opc.Node, props: u32, mut f: RunFlow) {
     r.warnings.add(.Math, "equation")
     for n in s.tree.descendants(node, "m:t") { f.push_text(s.tree.text(n), props) }
 }

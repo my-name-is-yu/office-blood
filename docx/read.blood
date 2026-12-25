@@ -43,9 +43,9 @@ pub fn read_model(
     r.warnings.set_location(main)
 
     let index = r.media.reserve(main)
-    let story = Story { tree, rels, part: main, index, running: false }
+    let story = StoryPart { tree, rels, part: main, index, running: false }
     let blocks: Vec<Block> = []
-    let f = Flow { is_body: true }
+    let f = RunFlow { is_body: true }
     r.read_blocks(story, body, 0, 0, mut f, mut blocks)?
     r.finish_line(0, mut f, mut blocks)
     r.read_section(story, last_section(tree, body), blocks.len())?

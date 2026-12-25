@@ -2,7 +2,7 @@ namespace office.docx
 
 /// A part of the package that holds text.
 @derive(Copy)
-struct Story {
+struct StoryPart {
     tree: view office.opc.Tree
     rels: view office.opc.Rels
     part: view str
@@ -13,7 +13,7 @@ struct Story {
 }
 /// The paragraph being built and the fields that are open in it. A field can go over many paragraphs, so this goes on from one
 /// to the next.
-struct Flow {
+struct RunFlow {
     text: str = ""
     runs: Vec<TextRun> = []
     bookmarks: Vec<BookmarkStart> = []
@@ -55,7 +55,7 @@ enum FieldMode {
 @derive(Copy, Eq, Show)
 priv enum Sink { Paragraph, Code { field: u64 }, Result { field: u64 }, Nowhere }
 
-priv fn Flow.sink(f: Flow) -> Sink {
+priv fn RunFlow.sink(f: RunFlow) -> Sink {
     let i = f.fields.len()
     while i > 0 {
         i -= 1
@@ -66,10 +66,10 @@ priv fn Flow.sink(f: Flow) -> Sink {
     .Paragraph
 }
 /// Whether objects and breaks read now come out on the page.
-fn Flow.is_visible(f: Flow) -> bool { f.sink() == .Paragraph }
+fn RunFlow.is_visible(f: RunFlow) -> bool { f.sink() == .Paragraph }
 
 /// Adds text in a format. Neighbours alike become one run.
-fn Flow.push_text(mut f: Flow, text: view str, props: u32) {
+fn RunFlow.push_text(mut f: RunFlow, text: view str, props: u32) {
     if text.is_empty() { return }
     let own = text.to_owned()
     if f.substitute is .Some(s) {
@@ -95,7 +95,7 @@ fn Flow.push_text(mut f: Flow, text: view str, props: u32) {
 }
 priv fn is_plain(k: RunKind) -> bool { if k is .Text { true } else { false } }
 /// Adds a run of its own: an object, a break or a field. `text` is what stands for it.
-fn Flow.push_run(mut f: Flow, text: str, props: u32, move kind: RunKind) {
+fn RunFlow.push_run(mut f: RunFlow, text: str, props: u32, move kind: RunKind) {
     if !f.is_visible() {
         if kind is .Field { .. } { f.push_text(text, props) }
         return
@@ -103,7 +103,7 @@ fn Flow.push_run(mut f: Flow, text: str, props: u32, move kind: RunKind) {
     f.text.push(text)
     f.runs.push(.{ end: f.text.len().to_u32(), props, kind: move kind, link: f.link })
 }
-fn Flow.push_object(mut f: Flow, props: u32, move kind: RunKind) { f.push_run("\u{FFFC}", props, move kind) }
-fn Flow.bookmark(mut f: Flow, name: view str) {
+fn RunFlow.push_object(mut f: RunFlow, props: u32, move kind: RunKind) { f.push_run("\u{FFFC}", props, move kind) }
+fn RunFlow.bookmark(mut f: RunFlow, name: view str) {
     if !name.is_empty() && f.bookmarks.len() < 10_000 { f.bookmarks.push(.{ name: name.to_owned(), at: f.text.len().to_u32() }) }
 }

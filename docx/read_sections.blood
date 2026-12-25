@@ -1,7 +1,7 @@
 namespace office.docx
 
 /// Adds the section that a `w:sectPr` describes; `end` is where it ends in the body.
-fn DocReader.read_section(mut r: DocReader, s: Story, node: office.opc.Node, end: u64) fails { office.base.Error } {
+fn DocReader.read_section(mut r: DocReader, s: StoryPart, node: office.opc.Node, end: u64) fails { office.base.Error } {
     if r.model.sections.len() >= 20_000 { fail .LimitExceeded(.Items) }
     let t = s.tree
     let out = Section { end }
@@ -125,13 +125,13 @@ priv fn DocReader.page_borders(r: DocReader, t: office.opc.Tree, node: office.op
         behind: t.attr(node, "w:zOrder") == .Some("back"),
     }
     for c in t.children(node) {
-        let line = visible(read_border(t, c, r.themed))
+        let line = shown_border(read_border(t, c, r.themed))
         match t.name(c) { "w:top" => b.top = line, "w:bottom" => b.bottom = line, "w:left" => b.left = line, "w:right" => b.right = line, _ => {} }
     }
     if b.top.is_none() && b.bottom.is_none() && b.left.is_none() && b.right.is_none() { .None } else { .Some(b) }
 }
 /// Reads the header or footer with this relationship once and gives its number in `Model.stories`.
-priv fn DocReader.read_running(mut r: DocReader, s: Story, id: view str, is_header: bool) -> Option<u32> fails { office.base.Error } {
+priv fn DocReader.read_running(mut r: DocReader, s: StoryPart, id: view str, is_header: bool) -> Option<u32> fails { office.base.Error } {
     let rel = s.rels.by_id(id) ?? {
         r.warnings.add(.MissingPart, if is_header { "header" } else { "footer" })
         return .None
@@ -153,8 +153,8 @@ priv fn DocReader.read_running(mut r: DocReader, s: Story, id: view str, is_head
     .Some(i)
 }
 /// Reads everything below `node` as a text of its own.
-fn DocReader.read_story(mut r: DocReader, s: Story, node: office.opc.Node, mut out: Vec<Block>) fails { office.base.Error } {
-    let f = Flow {}
+fn DocReader.read_story(mut r: DocReader, s: StoryPart, node: office.opc.Node, mut out: Vec<Block>) fails { office.base.Error } {
+    let f = RunFlow {}
     r.read_blocks(s, node, 0, 0, mut f, mut out)?
     r.finish_line(0, mut f, mut out)
 }
@@ -175,7 +175,7 @@ fn DocReader.read_notes(mut r: DocReader, part: str, ends: bool) fails { office.
     let t = r.package.tree_or_empty(part, mut r.warnings)
     let rels = r.package.rels_or_empty(part, mut r.warnings)
     let index = r.media.reserve(part)
-    let s = Story { tree: t, rels, part, index, running: false }
+    let s = StoryPart { tree: t, rels, part, index, running: false }
     for n in t.children(t.root()) {
         r.options.limits.check_time()?
         let blocks: Vec<Block> = []

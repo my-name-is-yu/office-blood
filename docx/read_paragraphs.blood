@@ -2,7 +2,7 @@ namespace office.docx
 
 /// Reads paragraphs, tables and what goes around them into `out`. `look` is the table look of a cell.
 fn DocReader.read_blocks(
-    mut r: DocReader, s: Story, node: office.opc.Node, look: u32, depth: u64, mut f: Flow, mut out: Vec<Block>,
+    mut r: DocReader, s: StoryPart, node: office.opc.Node, look: u32, depth: u64, mut f: RunFlow, mut out: Vec<Block>,
 ) fails { office.base.Error } {
     r.options.limits.check_depth(depth)?
     let t = s.tree
@@ -42,7 +42,7 @@ fn DocReader.plain_run(mut r: DocReader, look: u32) -> u32 {
     r.resolve_run(none, office.opc.NIL, .{ look, style: r.styles.paragraph }, "")
 }
 /// Ends a paragraph whose own mark is gone, where no other follows that could take its text.
-fn DocReader.finish_line(mut r: DocReader, look: u32, mut f: Flow, mut out: Vec<Block>) {
+fn DocReader.finish_line(mut r: DocReader, look: u32, mut f: RunFlow, mut out: Vec<Block>) {
     if f.text.is_empty() { return }
     let none = office.opc.Tree.empty()
     let place = TextPlace { look, style: r.styles.paragraph }
@@ -51,14 +51,14 @@ fn DocReader.finish_line(mut r: DocReader, look: u32, mut f: Flow, mut out: Vec<
     f.take_line(mut p)
     out.push(.Paragraph(move p))
 }
-priv fn Flow.take_line(mut f: Flow, mut p: Paragraph) {
+priv fn RunFlow.take_line(mut f: RunFlow, mut p: Paragraph) {
     p.text = std.mem.take(mut f.text)
     p.runs = std.mem.take(mut f.runs)
     p.bookmarks = std.mem.take(mut f.bookmarks)
 }
 
 priv fn DocReader.read_paragraph(
-    mut r: DocReader, s: Story, node: office.opc.Node, look: u32, depth: u64, mut f: Flow, mut out: Vec<Block>,
+    mut r: DocReader, s: StoryPart, node: office.opc.Node, look: u32, depth: u64, mut f: RunFlow, mut out: Vec<Block>,
 ) fails { office.base.Error } {
     let t = s.tree
     let ppr = t.child(node, "w:pPr")
@@ -83,7 +83,7 @@ priv fn DocReader.read_paragraph(
 }
 
 /// Reads what stands inside a paragraph, a hyperlink or another element around runs.
-fn DocReader.read_inline(mut r: DocReader, s: Story, node: office.opc.Node, place: TextPlace, depth: u64, mut f: Flow) fails { office.base.Error } {
+fn DocReader.read_inline(mut r: DocReader, s: StoryPart, node: office.opc.Node, place: TextPlace, depth: u64, mut f: RunFlow) fails { office.base.Error } {
     r.options.limits.check_depth(depth)?
     let t = s.tree
     let count: u64 = 0
@@ -121,11 +121,11 @@ fn DocReader.read_inline(mut r: DocReader, s: Story, node: office.opc.Node, plac
     }
 }
 /// The format of the first run inside an element.
-priv fn first_run(mut r: DocReader, s: Story, node: office.opc.Node, place: TextPlace, or: u32) -> u32 {
+priv fn first_run(mut r: DocReader, s: StoryPart, node: office.opc.Node, place: TextPlace, or: u32) -> u32 {
     let run = s.tree.child(node, "w:r")
     if run.exists() { r.resolve_run(s.tree, s.tree.child(run, "w:rPr"), place, "") } else { or }
 }
-priv fn DocReader.hyperlink(mut r: DocReader, s: Story, node: office.opc.Node) -> Option<u32> {
+priv fn DocReader.hyperlink(mut r: DocReader, s: StoryPart, node: office.opc.Node) -> Option<u32> {
     let anchor = s.tree.attr(node, "w:anchor") ?? ""
     let tip = s.tree.attr(node, "w:tooltip") ?? ""
     if s.tree.attr(node, "r:id") is .Some(id) {
@@ -138,7 +138,7 @@ priv fn DocReader.hyperlink(mut r: DocReader, s: Story, node: office.opc.Node) -
     if anchor.is_empty() { .None } else { .Some(r.add_link(.Named(anchor.to_owned()), tip)) }
 }
 
-priv fn DocReader.read_run(mut r: DocReader, s: Story, node: office.opc.Node, place: TextPlace, depth: u64, mut f: Flow) fails { office.base.Error } {
+priv fn DocReader.read_run(mut r: DocReader, s: StoryPart, node: office.opc.Node, place: TextPlace, depth: u64, mut f: RunFlow) fails { office.base.Error } {
     let t = s.tree
     let rpr = t.child(node, "w:rPr")
     let props = r.resolve_run(t, rpr, place, "")
@@ -226,7 +226,7 @@ priv fn blank_trimmed(s: view str) -> str {
     while to > from && s.byte(to - 1) <= ' ' { to -= 1 }
     s[from..to].clone()
 }
-priv fn DocReader.read_symbol(mut r: DocReader, s: Story, node: office.opc.Node, rpr: office.opc.Node, place: TextPlace, props: u32, mut f: Flow) {
+priv fn DocReader.read_symbol(mut r: DocReader, s: StoryPart, node: office.opc.Node, rpr: office.opc.Node, place: TextPlace, props: u32, mut f: RunFlow) {
     let hex = (s.tree.attr(node, "w:char") ?? "").to_owned()
     let v: u32 = 0
     for c in hex.lower().chars() {
@@ -238,7 +238,7 @@ priv fn DocReader.read_symbol(mut r: DocReader, s: Story, node: office.opc.Node,
     if text.is_empty() { return }
     f.push_text(text, if font.is_empty() { props } else { r.resolve_run(s.tree, rpr, place, font) })
 }
-priv fn DocReader.read_ruby(mut r: DocReader, s: Story, node: office.opc.Node, place: TextPlace, props: u32, mut f: Flow) {
+priv fn DocReader.read_ruby(mut r: DocReader, s: StoryPart, node: office.opc.Node, place: TextPlace, props: u32, mut f: RunFlow) {
     let t = s.tree
     let pr = t.child(node, "w:rubyPr")
     let (base, base_props) = r.ruby_text(s, t.child(node, "w:rubyBase"), place, props)
@@ -262,7 +262,7 @@ priv fn DocReader.read_ruby(mut r: DocReader, s: Story, node: office.opc.Node, p
         raise: measure(t, t.child(pr, "w:hpsRaise"), "w:val", 0.5) ?? r.model.runs[base_props.to_u64()].size * 0.9,
     }))
 }
-priv fn DocReader.ruby_text(mut r: DocReader, s: Story, node: office.opc.Node, place: TextPlace, or: u32) -> (str, u32) {
+priv fn DocReader.ruby_text(mut r: DocReader, s: StoryPart, node: office.opc.Node, place: TextPlace, or: u32) -> (str, u32) {
     let t = s.tree
     let (out, props) = ("", or)
     for run in t.descendants(node, "w:r") {
@@ -273,7 +273,7 @@ priv fn DocReader.ruby_text(mut r: DocReader, s: Story, node: office.opc.Node, p
 }
 
 /// A content control bound to a custom XML part shows what the part holds, not what the document saved.
-priv fn DocReader.begin_control(mut r: DocReader, s: Story, pr: office.opc.Node, content: office.opc.Node, mut f: Flow) {
+priv fn DocReader.begin_control(mut r: DocReader, s: StoryPart, pr: office.opc.Node, content: office.opc.Node, mut f: RunFlow) {
     let t = s.tree
     let binding = t.child(pr, "w:dataBinding")
     if !binding.exists() || t.has(pr, "w:richText") || t.has(pr, "w:picture") || t.has(pr, "w14:checkbox") || t.has(pr, "w15:repeatingSection") { return }
@@ -294,7 +294,7 @@ priv fn DocReader.begin_control(mut r: DocReader, s: Story, pr: office.opc.Node,
     if saved == value { return }
     f.substitute = .Some(value.replace("\r\n", "\u{2028}").replace("\n", "\u{2028}"))
 }
-priv fn DocReader.read_chunk(mut r: DocReader, s: Story, node: office.opc.Node) {
+priv fn DocReader.read_chunk(mut r: DocReader, s: StoryPart, node: office.opc.Node) {
     let rel = s.rels.by_id(s.tree.attr(node, "r:id") ?? "")
     let name = if rel is .Some(x) { x.target.clone() } else { "" }
     r.warnings.add(.EmbeddedDocument, if name.is_empty() { "altChunk" } else { "altChunk ${r.package.content_type(name)}" })
