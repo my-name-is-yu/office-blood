@@ -69,9 +69,15 @@ fn BarRule.read(t: office.opc.Tree, n: office.opc.Node, prefix: str, colors: Col
         right_to_left: t.attr(n, "direction") is .Some("rightToLeft"),
     }
 }
-/// The bar with the colour of the older description when it has none of its own.
+/// Whether a limit of the newer description names the kind of the older one and leaves out its value.
+priv fn Limit.is_empty_of(l: Limit, older: Limit) -> bool {
+    l.kind == older.kind && l.formula.is_none() && l.value == 0.0 && (l.kind == .Number || l.kind == .Percent || l.kind == .Percentile || l.kind == .Formula)
+}
+/// The bar with the colour and the limits of the older description where it has none of its own.
 fn BarRule.over(b: BarRule, older: BarRule) -> BarRule {
     let out = b.clone()
+    if out.low.is_empty_of(older.low) { out.low = older.low.clone() }
+    if out.high.is_empty_of(older.high) { out.high = older.high.clone() }
     if !b.colorless { return out }
     if b.negative == b.color { out.negative = older.color }
     if b.border == .Some(b.color) { out.border = .Some(older.color) }
@@ -88,14 +94,15 @@ fn BarRule.bar(b: BarRule, x: f64, facts: RangeFacts, mut e: office.formula.Eval
     // Where the bars start, and how much of the width a unit takes.
     let (origin, length): (f64, f64) = if b.axis == .Old || b.axis == .None || low >= 0.0 {
         let part = if high > low { (v - low) / (high - low) } else { 1.0 }
-        (0.0, b.shortest + part * (b.longest - b.shortest))
+        let size = b.shortest + part * (b.longest - b.shortest)
+        if b.axis == .Middle { (0.5, size / 2.0) } else { (0.0, size) }
     } else if b.axis == .Middle {
         let size = high.abs().max(low.abs())
         (0.5, if size > 0.0 { v / size * 0.5 * b.longest } else { 0.0 })
     } else if high <= 0.0 {
         (1.0, if low < 0.0 { v / -low * b.longest } else { 0.0 })
     } else { (-low / (high - low), v / (high - low) * b.longest) }
-    let shows_axis = (b.axis == .Automatic || b.axis == .Middle) && low < 0.0
+    let shows_axis = b.axis == .Automatic && low < 0.0 || b.axis == .Middle
     let (start, end, axis) = if b.right_to_left { (1.0 - origin, 1.0 - origin - length, 1.0 - origin) } else { (origin, origin + length, origin) }
     .Some(DataBar {
         start, end, color: if negative { b.negative } else { b.color }, gradient: b.gradient, border: if negative { b.negative_border } else { b.border },

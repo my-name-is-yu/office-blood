@@ -89,7 +89,7 @@ Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. N
 
 ## xlsx styles, formats and sparklines
 
-- `sc/source/filter/oox/stylesbuffer.cxx`: which colour a solid fill of a differential format has
+- `sc/source/filter/oox/stylesbuffer.cxx`: which colour a solid fill of a differential format has, and on which side turned text without an alignment stands
 - `sc/source/filter/oox/condformatbuffer.cxx`: the cell that formulas of conditional formats are relative to
 - `sc/source/core/data/defaulttablestyles.inc`: the built-in table styles, compiled into `xlsx/table_styles_data.blood` by
   `tools/gen_table_styles.py`

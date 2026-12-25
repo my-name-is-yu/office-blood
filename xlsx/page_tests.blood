@@ -92,6 +92,27 @@ test "text spills over empty cells only, and numbers that do not fit show as has
     }
 }
 
+test "blanks at the end of a cell count, and a tab does not start a line" {
+    let warnings = office.base.Warnings.new()
+    let book = Workbook.load(workbook_of("", "", "<numFmts><numFmt numFmtId='165' formatCode='0_)'/></numFmts><cellXfs><xf/><xf numFmtId='165'/></cellXfs>")?, "xl/workbook.xml", .{}, mut warnings)?
+    let w = CellWriter.new()
+    let kit = office.dml.DrawingKit.new()
+    let fonts = office.font.Db.empty()
+    let cells = Cells.new()
+    let id = cells.strings.add(b"a b  ").to_f64()
+    let tabbed = cells.strings.add(b"a\tb").to_f64()
+    let widths: Vec<f64> = []
+    for (value, style, kind) in [(7.0f64, 0u32, CellKind.Number), (7.0f64, 1, .Number), (id, 0, .Inline), (tabbed, 0, .Inline)] {
+        let c = Cell { value, style, column: 0, kind, phonetic: false, formula: false }
+        assert w.load(mut kit, fonts, book, cells, c, style, book.styles.cell(style), 9, .Displayed, .None)
+        w.break_lines(.None)
+        assert w.lines.len() == 1
+        widths.push(w.width)
+    }
+    fonts.close()
+    assert widths[1] > widths[0] && widths[2] > widths[3]
+}
+
 test "headers show their fields and fonts" {
     provide { std.tasks.PoolTasks } {
         let head = "<headerFooter differentFirst='1'><oddHeader>&amp;L&amp;A&amp;R&amp;P+1 of &amp;N</oddHeader><firstHeader>&amp;C&amp;\"Arial,Bold\"&amp;18first &amp;&amp;</firstHeader></headerFooter>"

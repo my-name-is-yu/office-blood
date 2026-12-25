@@ -57,7 +57,15 @@ fn CellWriter.load(
     w.marks.clear()
     w.stacked = look.align.stacked
     w.is_number = cell.kind == .Number
-    w.usual = match cell.kind { .Number => .Right, .Bool | .Error => .Center, _ => .Left }
+    w.usual = match cell.kind {
+        // Numbers in the format `@` stand where text does.
+        .Number => if look.own_format.is_none() && workbook.styles.number_format(look.number_format).is_text { .Left } else { .Right },
+        .Bool | .Error => .Center,
+        _ => .Left,
+    }
+    // Turned text starts or ends where it touches the edge of the cell.
+    let turn = look.align.rotation
+    if turn != 0 && !look.align.stacked { w.usual = if turn > 0 && turn < 90 || turn == -90 { .Left } else { .Right } }
     let shown = show_cell(workbook, cells, cell, look, digits)
     w.color = ink ?? (shown.color ?? (w.shelf.fonts[w.font].color ?? office.base.BLACK))
     if cell.kind == .Error && errors != .Displayed {
@@ -70,10 +78,12 @@ fn CellWriter.load(
         let strings = cells.strings_of(cell, workbook)
         let runs = strings.runs(cell.text_id())
         if runs.len() > 0 && std.slice.eq(strings.get(cell.text_id()), shown.text) {
-            w.load_runs(mut kit, fonts, strings, runs, shown.text, cell.kind == .Shared, wraps, ink)
+            w.load_runs(mut kit, fonts, strings, runs, shown.text.replace("\t", " "), cell.kind == .Shared, wraps, ink)
             return true
         }
     }
+    // A tab does not start a new line here: it is as wide as a space.
+    if shown.text.contains("\t") { shown.text = shown.text.replace("\t", " ") }
     let f = w.shelf.fonts[w.font]
     w.paints.push(f.paint(w.color))
     w.marks.push(f.marks(w.color))
@@ -91,7 +101,7 @@ fn CellWriter.load(
     }
     for m in shown.gaps { w.widen_space(fonts, m) }
     if shown.fill is .Some(m) { w.fill = .Some((w.shaped.cluster_at(m.at), m.ch)) }
-    if w.shaped.level % 2 == 1 && w.usual == .Left { w.usual = .Right }
+    if w.shaped.level % 2 == 1 && w.usual == .Left && look.align.rotation == 0 { w.usual = .Right }
     true
 }
 priv fn cell_options(a: Alignment) -> office.text.ShapeOptions {
@@ -158,13 +168,18 @@ fn CellWriter.break_lines(mut w: CellWriter, room: Option<f64>) {
     let n = w.shaped.len()
     loop {
         let fit = w.shaped.fit(from, (room ?? 1e9).max(1.0), true)
-        // A tab is as wide as a space here.
-        let end = if fit.reason == .Tab { fit.end + 1 } else { fit.end }
-        let m = w.shaped.line_metrics(from, fit.visible_end)
-        let line = TextLine {
-            from, to: fit.visible_end, end, width: fit.width - fit.hanging, ascent: m.ascent, height: m.height(),
-            last: end >= n || fit.reason == .Newline,
+        let end = fit.end
+        let last = end >= n || fit.reason == .Newline
+        let line = TextLine { from, to: fit.visible_end, end, width: fit.width - fit.hanging, ascent: 0.0, height: 0.0, last }
+        if last && !w.stacked {
+            // Blanks at the end count, and those that number formats leave, unless the cell is too narrow for them.
+            let to = if fit.reason == .Newline { end - 1 } else { end }
+            let width = if to > fit.visible_end { w.shaped.width(from, to, .{}) } else { 0.0 }
+            if width > line.width && width <= (room ?? 1e9) { line.to = to; line.width = width }
         }
+        let m = w.shaped.line_metrics(from, line.to)
+        line.ascent = m.ascent
+        line.height = m.height()
         if w.stacked { line.ascent = line.height / 2.0 }
         w.lines.push(line)
         w.width = w.width.max(line.width)
