@@ -22,6 +22,8 @@ pub struct GradientFill {
     pub flip_y: bool
     /// Whether it turns with the shape.
     pub rotate_with_shape: bool
+    /// Whether the file says which way it goes. Without that the gradient of the style below gives its way.
+    pub directed: bool = true
 }
 @derive(Copy, Eq, Show)
 pub enum GradientKind {
@@ -135,6 +137,13 @@ priv fn child_of(t: office.opc.Tree, n: office.opc.Node, name: str) -> office.op
     for c in t.children(n) { if local_name(t.name(c)) == name { return c } }
     office.opc.NIL
 }
+/// The fill over the one of the style below it: colours alone keep the way that the gradient there has.
+fn Fill.over_style(move f: Fill, below: Option<Fill>) -> Fill {
+    if below is .Some(.Gradient(b)) {
+        if f is .Gradient(g) { if !g.directed { return .Gradient(GradientFill { kind: b.kind, directed: true, ..g.clone() }) } }
+    }
+    f
+}
 /// More stops than this are left out.
 priv const MAX_STOPS: u64 = 1000
 priv fn read_gradient(t: office.opc.Tree, node: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> Fill {
@@ -173,6 +182,7 @@ priv fn read_gradient(t: office.opc.Tree, node: office.opc.Node, palette: Palett
         flip_x: flip == "x" || flip == "xy",
         flip_y: flip == "y" || flip == "xy",
         rotate_with_shape: flag_attr(t, node, "rotWithShape", true),
+        directed: path.exists() || line.exists(),
     })
 }
 priv fn read_pattern(t: office.opc.Tree, node: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> Fill {

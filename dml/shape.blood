@@ -308,7 +308,7 @@ priv fn draw_outside(
             let outline = outside.outline()
             outline.transform(mirror)
             let line: Option<office.base.Color> = if look.line.is_visible() { if look.line.fill is .Some(.Solid(c)) { .Some(c) } else { .None } } else { .None }
-            kit.draw_solid(mut page, part, look.solid, .{ drawing: alone.finish(), outline: move outline, w, h, line }, given_turn)?
+            kit.draw_solid(mut page, part, look.solid, .{ drawing: alone.finish(), outline: move outline, w, h, line, rim: if line.is_some() && !(look.line.inset ?? false) { look.line.stroke().width / 2.0 } else { 0.0 } }, given_turn)?
         } else if through {
             show_background(kit, mut page, geometry)
             stroke_geometry(mut kit, mut page, geometry, look.line, area)

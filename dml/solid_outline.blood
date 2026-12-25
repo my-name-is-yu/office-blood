@@ -131,6 +131,16 @@ fn EdgeField.new(o: SolidOutline, w: u64, h: u64, origin: office.base.Point, ste
     }
     f
 }
+/// Moves the outline out by `d`, as a line around it does.
+fn EdgeField.grow(mut f: EdgeField, d: f64) {
+    for i in 0..f.far.len() {
+        let far = f.far[i].to_f64()
+        if far > FAR_AWAY { continue }
+        let now = d + if f.inside[i] { far } else { -far }
+        f.inside[i] = now > 0.0
+        f.far[i] = now.abs().to_f32()
+    }
+}
 priv fn EdgeField.fill_inside(mut f: EdgeField, o: SolidOutline) {
     let cuts: Vec<f64> = []
     for y in 0..f.h {

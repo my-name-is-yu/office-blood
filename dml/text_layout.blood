@@ -205,13 +205,18 @@ priv fn TextLayout.set(
     l.from_edge = std.f64.INFINITY
     l.to_edge = -std.f64.INFINITY
     for line in l.lines {
-        // Below the last line PowerPoint keeps only the descent of its fonts, whatever the spacing.
-        l.depth = l.depth.max(line.top + if s.rule == .Font { line.height } else { line.height.min(line.y - line.top + line.descent) })
+        // Below the last line PowerPoint keeps only the descent of its fonts, however far it spaces them, but not below equations.
+        let short = s.rule != .Font && !paragraphs[line.paragraph.to_u64()].has_equation()
+        l.depth = l.depth.max(line.top + if short { line.height.min(line.y - line.top + line.descent) } else { line.height })
         let shift = line.column.to_f64() * (width + l.frame.column_gap)
         l.from_edge = l.from_edge.min(line.x + shift)
         l.to_edge = l.to_edge.max(line.x + line.width + shift)
     }
     if l.lines.is_empty() { l.from_edge = 0.0; l.to_edge = 0.0 }
+}
+priv fn ParagraphText.has_equation(p: ParagraphText) -> bool {
+    for r in p.runs { if r.equation.exists() { return true } }
+    false
 }
 priv fn ParagraphText.largest_size(p: ParagraphText) -> f64 {
     let size: f64 = 0.0

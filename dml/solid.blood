@@ -1,8 +1,9 @@
 namespace office.dml
 
 /// A flat drawing that is to become solid, in points from the top left corner of a box of `w` by `h`: the finished drawing, the
-/// outline that sides and bevels follow, and the colour of its line, which the sides take when the file names none.
-struct FlatFront { drawing: office.scene.Page, outline: office.base.Path, w: f64, h: f64, line: Option<office.base.Color> }
+/// outline that sides and bevels follow, the colour of its line, which the sides take when the file names none, and how far that
+/// line reaches beyond the outline.
+struct FlatFront { drawing: office.scene.Page, outline: office.base.Path, w: f64, h: f64, line: Option<office.base.Color>, rim: f64 = 0.0 }
 
 /// Pixels to a point of solid shapes, before four of them become one, and of bevels.
 priv const SOLID_SCALE: f64 = 400.0 / 72.0
@@ -62,34 +63,35 @@ priv fn Solid.warn(s: Solid, view: SolidView, mut warnings: office.base.Warnings
 priv fn DrawingKit.draw_front(
     mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, body: SolidBody, move front: FlatFront, outline: Option<SolidOutline>, light: SolidLight,
 ) fails { office.base.Error } {
-    let FlatFront { drawing, outline: path, line, .. } = move front
+    let FlatFront { drawing, outline: path, line, rim, .. } = move front
     let lit = light.on(.{ z: 1.0 })
     if body.contour > 0.0 {
         let c = body.contour_color ?? line ?? office.base.BLACK
-        page.stroke(path, .{ width: body.contour * 2.0, join: .Round }, .Solid(lit.recolor().color(c)))
+        page.stroke(path, .{ width: (rim + body.contour) * 2.0, join: .Round }, .Solid(lit.recolor().color(c)))
     }
-    let bevel: Vec<BevelPicture> = if body.top is .Some(b) && outline is .Some(o) { kit.bevel_pictures(part, drawing, o, b, light)? } else { [] }
+    let bevel: Vec<BevelPicture> = if body.top is .Some(b) && outline is .Some(o) { kit.bevel_pictures(part, drawing, o, rim, b, light)? } else { [] }
     if bevel.len() == 1 && bevel[0].whole { return page.image_in(bevel[0].id, bevel[0].at) }
     if !lit.is_plain() { drawing.recolor(lit.recolor()) }
     page.append(drawing)
     if !bevel.is_empty() {
-        page.push_clip(path, .EvenOdd)
+        // A line around the shape belongs to the bevel, whose pictures then end where it ends.
+        if rim == 0.0 { page.push_clip(path, .EvenOdd) }
         for b in bevel { page.image_in(b.id, b.at) }
-        page.pop_clip()
+        if rim == 0.0 { page.pop_clip() }
     }
 }
 /// A bevel to lay over the front of a shape, or the front with its bevel when what is behind shows through it.
 struct BevelPicture { id: office.base.ImageId, at: office.base.Rect, whole: bool }
-/// The bevel in one picture, or in four around a middle that it leaves free.
+/// The bevel in one picture, or in four around a middle that it leaves free. It begins `rim` points outside the outline.
 priv fn DrawingKit.bevel_pictures(
-    mut kit: DrawingKit, part: DrawingPart, drawing: office.scene.Page, outline: SolidOutline, bevel: SolidBevel, light: SolidLight,
+    mut kit: DrawingKit, part: DrawingPart, drawing: office.scene.Page, outline: SolidOutline, rim: f64, bevel: SolidBevel, light: SolidLight,
 ) -> Vec<BevelPicture> fails { office.base.Error } {
-    let box = outline.bounds().outset(1.0)
+    let box = outline.bounds().outset(rim + 1.0)
     let wide = bevel.w.min(box.w.min(box.h))
     // Narrow bevels need finer pixels.
     let q = fitting_scale(BEVEL_SCALE.max(4.0 / wide).min(BEVEL_SCALE * 3.0), box)
     let out: Vec<BevelPicture> = []
-    if outline.free_middle(box, wide + 3.0 / q, q) is .Some(m) {
+    if outline.free_middle(box, (wide - rim).max(0.0) + 3.0 / q, q) is .Some(m) {
         // The parts share their pixels and lap over by one, so that no seam shows.
         let lap = 1.0 / q
         let parts = [
@@ -97,12 +99,12 @@ priv fn DrawingKit.bevel_pictures(
             .{ x: box.x, y: m.y - lap, w: m.x - box.x, h: m.h + 2.0 * lap }, .{ x: m.right(), y: m.y - lap, w: box.right() - m.right(), h: m.h + 2.0 * lap },
         ]
         for r in parts {
-            let made = kit.bevel_picture(part, drawing, outline, bevel, light, r, wide, q)?
+            let made = kit.bevel_picture(part, drawing, outline, rim, bevel, light, r, wide, q)?
             if made is .Some(p) && !p.whole { out.push(p) } else { out.clear(); break }
         }
         if !out.is_empty() { return out }
     }
-    if kit.bevel_picture(part, drawing, outline, bevel, light, box, wide, q)? is .Some(p) { out.push(p) }
+    if kit.bevel_picture(part, drawing, outline, rim, bevel, light, box, wide, q)? is .Some(p) { out.push(p) }
     out
 }
 /// The largest rectangle in the middle of `box` that lies more than `away` from every edge, on whole pixels. `.None` when it is too small
@@ -147,13 +149,14 @@ priv fn SolidOutline.crosses(o: SolidOutline, r: office.base.Rect) -> bool {
 }
 /// The bevel within `box`, with `q` pixels to a point.
 priv fn DrawingKit.bevel_picture(
-    mut kit: DrawingKit, part: DrawingPart, drawing: office.scene.Page, outline: SolidOutline, bevel: SolidBevel, light: SolidLight, box: office.base.Rect,
-    wide: f64, q: f64,
+    mut kit: DrawingKit, part: DrawingPart, drawing: office.scene.Page, outline: SolidOutline, rim: f64, bevel: SolidBevel, light: SolidLight,
+    box: office.base.Rect, wide: f64, q: f64,
 ) -> Option<BevelPicture> fails { office.base.Error } {
     let skin = kit.skin(part, drawing, box, q)?
     let (w, h) = (skin.w.to_u64(), skin.h.to_u64())
     part.options.limits.check_room(w * h * 20)?
-    let field = EdgeField.new(outline, w, h, .{ x: box.x + 0.5 / q, y: box.y + 0.5 / q }, 1.0 / q, wide + 1.5 / q, part.options.limits)?
+    let field = EdgeField.new(outline, w, h, .{ x: box.x + 0.5 / q, y: box.y + 0.5 / q }, 1.0 / q, (wide - rim).max(rim) + 1.5 / q, part.options.limits)?
+    if rim > 0.0 { field.grow(rim) }
     let front = light.on(.{ z: 1.0 })
     let whole = false
     for i in 0..w * h { let a = skin.pixels[i * 4 + 3]; if a > 5 && a < 250 && field.inside[i] && field.far[i] > 1.0f32 { whole = true; break } }
@@ -175,7 +178,7 @@ priv fn DrawingKit.bevel_picture(
             pixels[at] = office.base.unit_to_byte(color.x / alpha * lit.gain.x + lit.glare.x)
             pixels[at + 1] = office.base.unit_to_byte(color.y / alpha * lit.gain.y + lit.glare.y)
             pixels[at + 2] = office.base.unit_to_byte(color.z / alpha * lit.gain.z + lit.glare.z)
-            pixels[at + 3] = if whole { office.base.unit_to_byte(alpha) } else if sloped { 255 } else { 0 }
+            pixels[at + 3] = if whole || sloped && rim > 0.0 { office.base.unit_to_byte(alpha) } else if sloped { 255 } else { 0 }
         }
     }
     let id = kit.images.add_rgba(skin.w, skin.h, move pixels) ?? { kit.warnings.add(.Shape3d, "bevel too large"); return .None }

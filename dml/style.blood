@@ -277,7 +277,7 @@ pub fn camera_turn(t: office.opc.Tree, properties: office.opc.Node) -> f64 {
 }
 /// Puts the fill, line and effects of an `spPr` node, or another with such children, over the look.
 pub fn Look.apply(mut look: Look, t: office.opc.Tree, properties: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) {
-    if read_fill(t, properties, palette, mut warnings) is .Some(f) { look.fill = .Some(move f) }
+    if read_fill(t, properties, palette, mut warnings) is .Some(f) { look.fill = .Some(Fill.over_style(move f, look.fill)) }
     let line = t.child(properties, "a:ln")
     if line.exists() { look.line = LineStyle.read(t, line, palette, mut warnings).over(look.line) }
     if read_effects(t, properties, palette, mut warnings) is .Some(e) { look.effects = e }

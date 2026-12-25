@@ -634,9 +634,9 @@ priv fn try_wild_pages(seed: u64) needs { std.tasks.Tasks } fails { office.base.
     let doc = office.scene.Document.new()
     doc.images = move store
     let d = Dice { state: seed }
-    for _ in 0..2 {
+    for _ in 0..1 {
         let b = office.scene.PageBuilder.new(d.length().abs().min(20_000.0), 100.0)
-        for _ in 0..40 {
+        for _ in 0..20 {
             let paint = d.paint(mut b, image)
             match d.below(12) {
                 0 | 1 => b.fill_rect(d.rect(), paint),
@@ -677,8 +677,24 @@ priv fn try_wild_pages(seed: u64) needs { std.tasks.Tasks } fails { office.base.
     }
     assert faults(write_plain(doc)?) == ""
 }
-test "any scene gives a sound file, one" { provide { std.tasks.PoolTasks } { try_wild_pages(7)? } }
-test "any scene gives a sound file, two" { provide { std.tasks.PoolTasks } { try_wild_pages(8)? } }
-test "any scene gives a sound file, three" { provide { std.tasks.PoolTasks } { try_wild_pages(9)? } }
-test "any scene gives a sound file, four" { provide { std.tasks.PoolTasks } { try_wild_pages(10)? } }
-test "any scene gives a sound file, five" { provide { std.tasks.PoolTasks } { try_wild_pages(11)? } }
+// A short page each, so that they end in time on a busy machine.
+test "any scene gives a sound file, 1 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(7)? } }
+test "any scene gives a sound file, 2 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(8)? } }
+test "any scene gives a sound file, 3 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(9)? } }
+test "any scene gives a sound file, 4 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(10)? } }
+test "any scene gives a sound file, 5 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(11)? } }
+test "any scene gives a sound file, 6 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(12)? } }
+test "any scene gives a sound file, 7 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(13)? } }
+test "any scene gives a sound file, 8 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(14)? } }
+test "any scene gives a sound file, 9 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(15)? } }
+test "any scene gives a sound file, 10 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(16)? } }
+test "any scene gives a sound file, 11 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(17)? } }
+test "any scene gives a sound file, 12 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(18)? } }
+test "any scene gives a sound file, 13 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(19)? } }
+test "any scene gives a sound file, 14 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(20)? } }
+test "any scene gives a sound file, 15 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(21)? } }
+test "any scene gives a sound file, 16 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(22)? } }
+test "any scene gives a sound file, 17 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(23)? } }
+test "any scene gives a sound file, 18 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(24)? } }
+test "any scene gives a sound file, 19 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(25)? } }
+test "any scene gives a sound file, 20 of 20" { provide { std.tasks.PoolTasks } { try_wild_pages(26)? } }

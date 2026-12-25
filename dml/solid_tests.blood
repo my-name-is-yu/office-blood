@@ -52,6 +52,8 @@ test "an outline knows its inside, its way out and its round corners" {
     }
     let f = EdgeField.new(o, 40, 40, .{ x: 0.5, y: 0.5 }, 1.0, 5.0, office.base.Limits.starting_now(10))?
     assert f.inside[20 * 40 + 2] && solid_near(f.far[20 * 40 + 2].to_f64(), 2.5) && f.out_x[20 * 40 + 2] < -0.99f32 && !f.inside[20 * 40 + 20]
+    f.grow(1.0)
+    assert solid_near(f.far[20 * 40 + 2].to_f64(), 3.5) && f.inside[20 * 40 + 10] && (f.far[20 * 40 + 10].to_f64() - 0.5).abs() < 0.1
 }
 test "the nearest triangle stays on top" {
     let c = SolidCanvas.new(4, 4)

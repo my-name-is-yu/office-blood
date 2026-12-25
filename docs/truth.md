@@ -221,9 +221,10 @@ believing a number: some files were changed by a program after PowerPoint had sa
 - **Fonts that nobody knows** become Arial in decks saved by PowerPoint 2010 and 2013 (3 decks), Calibri since 2016 (6), and SimSun where the presentation is Chinese (2). PowerPoint knows
   relatives of some names, such as Arial for Helvetica Neue and Segoe UI for Open Sans (`4c95db1124`), which other decks show in the real font.
 - **Tables** start from `p:otherStyle` of the master, text boxes from `p:defaultTextStyle` of the presentation (`4c95db1124`: 22 and 32 pt), and shapes of diagrams from neither.
-- **Below the last line** of a text in the middle or at the bottom of its box stands only the descent of the fonts, a share of 1.2 sizes, however wide the lines are spaced: single
-  lines of Segoe UI and Meiryo at 105%, Calibri at 110% and Malgun Gothic at 125% (six decks, 160 boxes within 0.02 sizes). The descent also bounds the baseline: Meiryo at 105%
-  stands at 0.908 sizes and not at 0.945.
+- **Below the last line** of a text stands only the descent of its fonts, a share of 1.2 sizes, however wide the lines are spaced, in percent or in points, which moves text in
+  the middle or at the bottom of its box and makes rows of tables lower. That is what PowerPoint 2019, 2021, 2024 and 365 do (15 decks, 600 boxes within 0.02 sizes); 2013 and 2016
+  keep the whole line (6 decks, two of them with the very master of one of the others). We follow the newer ones. Below equations the line stays whole in all.
+  The descent also bounds the baseline: Meiryo at 105% stands at 0.908 sizes and not at 0.945.
 - **Text in diagrams** is the exception: its lines have the height of the font, 1.035 sizes for Arial at 90% (`0b70897cde`, `cc4c59cdb4`), where a text box has 1.08.
   The gap between lines that the font asks for stands above the text, and spacing below 100% comes off there too: the first baseline of Arial at 90% is 0.823 sizes
   down (105 words within 0.1 pt), and that of Calibri 0.83 (32 lines in 13 slide pictures are 1.3 pt off, 1.6 with the

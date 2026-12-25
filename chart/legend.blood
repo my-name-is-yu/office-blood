@@ -117,6 +117,8 @@ priv const ENTRY_SPACE: f64 = 13.3
 priv const ENTRY_SHARE: f64 = 0.28
 priv const KEY_SIZE: f64 = 0.55
 priv const KEY_GAP: f64 = 0.26
+/// The least space between entries, in type sizes, as charts show that Excel printed.
+priv const CLOSE_ENTRIES: f64 = 0.77
 /// The part of the free room of a cell that lies before its entry.
 priv const CELL_BEFORE: f64 = 0.6
 
@@ -132,7 +134,7 @@ fn LegendBox.lay(
     let (pad_y, gap_y) = (2.83f64.max(font * 0.2), 2.83f64.max(font * 0.2))
     let key_height = font * KEY_SIZE
     let key_width = key_height
-    for e in entries { if e.key is .Line { line, .. } { if line.is_visible() { key_width = key_width.max(if is_dashed(line) { 45.35 } else { 22.7 }) } } }
+    for e in entries { if e.key is .Line { line, .. } { if line.is_visible() { key_width = key_width.max(if is_dashed(line) { 27.6 } else { 22.7 }) } } }
     key_width = key_width.min(room.w / 3.0)
     let key = key_width + font * KEY_GAP
     let (width, height) = if size is .Some(s) { s } else { (room.w, room.h) }
@@ -157,11 +159,16 @@ fn LegendBox.lay(
         let rows = ((height - 2.0 * pad_y) / (tallest + gap_y)).floor().max(1.0).to_u64()
         columns = (n + rows - 1) / rows
     } else {
+        // Where there is less room the entries move together, before they take another row.
+        let close = font * CLOSE_ENTRIES
         let row: f64 = 0.0
-        for b in blocks { row += b.width + key + gap_x }
-        let most = if row <= width { n } else { std.num.max(((width - 2.0 * pad_x) / (gap_x + key + widest)).floor().max(1.0).to_u64(), 1) }
+        for b in blocks { row += b.width + key }
+        let most = if row + close * n.to_f64() <= width { n } else { (width / (close + key + widest)).floor().max(1.0).to_u64() }
         let rows = (n + most - 1) / most
         columns = (n + rows - 1) / rows
+        let free = if rows == 1 { (width - row) / n.to_f64() } else { width / columns.to_f64() - key - widest }
+        gap_x = gap_x.min(free.max(0.0))
+        pad_x = gap_x / 2.0
     }
     let rows = (n + columns - 1) / columns
     let widths = column_widths(blocks, columns, key)
