@@ -36,7 +36,7 @@ pub fn Db.knows(db: Db, family: view str) -> bool { db.has(family) || known_font
 pub fn Db.recognizes(db: Db, family: view str) -> bool {
     let base = english_key(name_key(family))
     loop {
-        if base.is_empty() || db.named(base, Style {}).is_some() || known_font(base).is_some() || listed_substitutes(base).is_some() || guess_group(base).is_east_asian() { return true }
+        if base.is_empty() || db.named(base, Style {}).is_some() || known_font(base).is_some() || listed_substitutes(base).is_some() || advances_of(base, Style {}) != 0 || guess_group(base).is_east_asian() { return true }
         let .Some(w) = name_without_style(base) else { break }
         base = english_key(w.0)
     }

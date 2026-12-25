@@ -97,6 +97,7 @@ pub fn LineStyle.stroke(s: LineStyle) -> office.scene.StrokeStyle {
 pub struct Effects {
     pub shadow: Option<ShadowEffect> = .None
     pub glow: Option<office.scene.Glow> = .None
+    pub inner_shadow: Option<ShadowEffect> = .None
     pub soft_edge: f64 = 0.0
     pub reflection: Option<ReflectionEffect> = .None
 }
@@ -166,7 +167,11 @@ pub fn effects_of(t: office.opc.Tree, list: office.opc.Node, palette: Palette, m
                     scale_y: percent_attr(t, c, "sy", 1.0),
                 })
             },
-            "innerShdw" | "blur" | "fillOverlay" => warnings.add(.ShapeEffect, local_name(t.name(c)).to_owned()),
+            "innerShdw" => if read_shadow(t, c, palette) is .Some(s) {
+                // The shade lies on the side that `dir` names, so what throws it moves the other way.
+                out.inner_shadow = .Some(.{ distance: -s.distance, ..s })
+            },
+            "blur" | "fillOverlay" => warnings.add(.ShapeEffect, local_name(t.name(c)).to_owned()),
             _ => {},
         }
     }
@@ -204,15 +209,17 @@ pub fn ShadowEffect.matrix(s: ShadowEffect, box: office.base.Rect, turn: f64) ->
     let m = office.base.Matrix.translation(at.x + step.x, at.y + step.y).concat(form).concat(office.base.Matrix.translation(-at.x, -at.y))
     if m.is_finite() { m } else { office.base.Matrix {} }
 }
+priv fn ShadowEffect.on_page(s: ShadowEffect, box: office.base.Rect, turn: f64, scale: f64) -> office.scene.Shadow {
+    let sized = ShadowEffect { distance: s.distance * scale, ..s }
+    .{ matrix: sized.matrix(box, turn), blur: s.blur * scale, color: s.color }
+}
 /// The layer to draw a shape in, or `.None` when it needs none. `box` and `turn` are as in `ShadowEffect.matrix`;
 /// `scale` is the size of a point of the shape on the page. The reflection is not part of it.
 pub fn Effects.layer(e: Effects, box: office.base.Rect, turn: f64, scale: f64) -> Option<office.scene.Layer> {
-    if e.shadow.is_none() && e.glow.is_none() && e.soft_edge <= 0.0 { return .None }
+    if e.shadow.is_none() && e.glow.is_none() && e.inner_shadow.is_none() && e.soft_edge <= 0.0 { return .None }
     .Some(.{
-        shadow: if e.shadow is .Some(s) {
-            let sized = ShadowEffect { distance: s.distance * scale, ..s }
-            .Some(.{ matrix: sized.matrix(box, turn), blur: s.blur * scale, color: s.color })
-        } else { .None },
+        shadow: if e.shadow is .Some(s) { .Some(s.on_page(box, turn, scale)) } else { .None },
+        inner_shadow: if e.inner_shadow is .Some(s) { .Some(s.on_page(box, turn, scale)) } else { .None },
         glow: if e.glow is .Some(g) { .Some(.{ radius: g.radius * scale, color: g.color }) } else { .None },
         soft_edge: e.soft_edge * scale,
     })

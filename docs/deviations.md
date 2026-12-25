@@ -99,3 +99,6 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX numbers of paragraphs that begin with a page break stand on the next page with the text, in files of every Word version; LibreOffice leaves them before the break from Word 2013 on (two PDFs of Word 2016 and later say otherwise).
 - Solid shapes (extrusion, bevel, camera, light, material): drawn as PowerPoint does, see `docs/solids.md`; LibreOffice 24.2 draws them flat.
 - Solid shapes seen by the old perspective cameras: the eye stands before the middle of the shape, as in the one picture that PowerPoint saved; newer LibreOffice moves it aside.
+- Ink on slides: drawn from its strokes, as wide as the pen was pressed and half transparent for markers, as in PDFs that PowerPoint exported; LibreOffice shows the opaque picture saved beside it.
+- Inner shadows: drawn on the side that `dir` names, as PowerPoint does; LibreOffice leaves them out.
+- A fill or line whose `a:solidFill` names no colour: black, as PowerPoint exports it; LibreOffice draws nothing.

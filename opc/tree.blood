@@ -345,6 +345,7 @@ priv fn TreeBuilder.resolve_alternate(mut b: TreeBuilder, index: u32) {
         } else if fallback == 0 { fallback = at }
         at = e.next
     }
+    if chosen != 0 && fallback != 0 && b.nodes[b.nodes[chosen.to_u64()].first.to_u64()].key == INK { b.move_children(fallback, b.nodes[chosen.to_u64()].first) }
     if chosen == 0 || (fallback != 0 && (b.is_math_only(chosen) || b.is_bare_object(chosen))) { chosen = fallback }
     let top = b.open.len() - 1
     let (parent, before) = (b.open[top].index.to_u64(), b.open[top].prev)
@@ -357,6 +358,22 @@ priv fn TreeBuilder.resolve_alternate(mut b: TreeBuilder, index: u32) {
         b.link(child)
         child = next
     }
+}
+/// Puts the children of `from` behind those of `to`: the picture of ink, for when the ink itself cannot be read.
+priv fn TreeBuilder.move_children(mut b: TreeBuilder, from: u32, to: u32) {
+    let first = b.nodes[from.to_u64()].first
+    if first == 0 { return }
+    let last = b.nodes[to.to_u64()].first
+    if last == 0 { b.nodes[to.to_u64()].first = first } else {
+        while b.nodes[last.to_u64()].next != 0 { last = b.nodes[last.to_u64()].next }
+        b.nodes[last.to_u64()].next = first
+    }
+    let child = first
+    while child != 0 {
+        b.nodes[child.to_u64()].parent = to
+        child = b.nodes[child.to_u64()].next
+    }
+    b.nodes[from.to_u64()].first = 0
 }
 priv fn TreeBuilder.choice_is_understood(b: TreeBuilder, e: Element) -> bool {
     for i in e.attr.to_u64()..e.attr_end.to_u64() {
@@ -374,12 +391,12 @@ priv fn TreeBuilder.is_math_only(b: TreeBuilder, choice: u32) -> bool {
     }
     false
 }
-/// Whether the branch is ink, or an embedded object or control of a slide without its picture: the fallback has one.
+/// Whether the branch is ink of Word or Excel, or an embedded object or control of a slide without its picture: the fallback has one.
 priv fn TreeBuilder.is_bare_object(b: TreeBuilder, choice: u32) -> bool {
     let first = b.nodes[choice.to_u64()].first
     if first == 0 { return false }
     let e = b.nodes[first.to_u64()]
-    if e.key == INK || e.key == WORD_INK || e.key == SHEET_INK { return true }
+    if e.key == WORD_INK || e.key == SHEET_INK { return true }
     if e.key != OBJECT && e.key != CONTROL { return false }
     let at = e.first
     while at != 0 {

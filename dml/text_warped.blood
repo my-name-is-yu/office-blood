@@ -30,7 +30,7 @@ fn draw_warped(
         let layer = run.effects.layer(m.apply_rect(s.path.bounds() ?? area), m.b.atan2(m.a) / office.base.RADIANS, m.mean_scale())
         if layer is .Some(e) { page.push_layer(e) }
         if run.fill is .Picture(p) {
-            if kit.picture(part, if p.from_theme { part.theme.part } else { part.name }, p.embed) is .Some(picture) {
+            if kit.picture(part, p.source(part), p.embed) is .Some(picture) {
                 kit.fill_with_picture(mut page, part, picture, p, s.path, .NonZero, area, 0.0)
             }
         } else { let paint = run.fill.paint(mut page, area, 0.0); page.fill(s.path, .NonZero, paint) }

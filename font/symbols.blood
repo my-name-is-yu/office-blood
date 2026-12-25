@@ -52,7 +52,7 @@ fn symbol_set(key: str) -> SymbolSet {
     }
 }
 /// The same set for a stand-in with ordinary Unicode characters.
-fn SymbolSet.as_unicode(s: SymbolSet) -> SymbolSet {
+pub fn SymbolSet.as_unicode(s: SymbolSet) -> SymbolSet {
     match s {
         .StarWingdings => .Wingdings,
         .StarWingdings2 => .Wingdings2,

@@ -187,7 +187,10 @@ priv fn Shaper.advance(
     let how = Setting { font: asked, size: style.size, level, upright: options.stacked }
     let before = s.breaks[i]
     if asked.symbols != .Unicode && (cp > 32 && cp < 256 || cp >= 0xF020 && cp <= 0xF0FF) {
-        s.symbol(fonts, style, options, job, how, i, asked.character(cp), before, mut out, mut warnings)
+        // An OpenSymbol of another version may lack a character of its own; the Unicode one is close.
+        let mark = asked.character(cp)
+        if fonts.face(asked.id).glyph(mark) == 0 { mark = asked.symbols.as_unicode().character(cp) }
+        s.symbol(fonts, style, options, job, how, i, mark, before, mut out, mut warnings)
         return end
     }
     if cp <= 32 || cp >= 0x7F && cp <= 0x9F || cp == 0x2028 || cp == 0x2029 {

@@ -730,6 +730,9 @@ priv fn Canvas.push_layer(mut c: Canvas, l: office.scene.Layer, index: u64) -> b
         if c.shadow_matrix(s).invert() is .Some(back) { wanted = wanted.union(back.apply_rect(need.outset(s.blur.max(0.0) * scale * 1.5 + 2.0))) }
     }
     if l.glow is .Some(g) { wanted = wanted.union(need.outset(g.radius.max(0.0) * scale + 2.0)) }
+    if l.inner_shadow is .Some(s) {
+        if c.shadow_matrix(s).invert() is .Some(back) { wanted = wanted.union(back.apply_rect(need.outset(s.blur.max(0.0) * scale * 1.5 + 2.0))) }
+    }
     if l.soft_edge > 0.0 { wanted = wanted.outset(l.soft_edge * scale + 2.0) }
     let area = Area.around(m.apply_rect(l.bounds).outset(2.0)).intersect(Area.around(wanted))
     // Content far outside the page for the sake of its shadow has to stay within bounds too.
@@ -782,9 +785,9 @@ priv fn Canvas.blank(mut c: Canvas, area: Area) -> Vec<u8> {
     pixels.resize_u8(area.width() * area.height() * 4, 0)
     pixels
 }
-/// Paints the shadow and glow of a layer at full strength and softens the edge of its content.
+/// Paints the shadow and glow of a layer at full strength, shades its content from the edge and softens that edge.
 priv fn Canvas.add_effects(mut c: Canvas, mut content: Surface, l: office.scene.Layer) {
-    if l.shadow.is_none() && l.glow.is_none() && !(l.soft_edge > 0.0) { return }
+    if l.shadow.is_none() && l.glow.is_none() && l.inner_shadow.is_none() && !(l.soft_edge > 0.0) { return }
     let scale = c.scale()
     let within = c.clip().area
     let alpha = Mask.of_surface(content)
@@ -796,10 +799,24 @@ priv fn Canvas.add_effects(mut c: Canvas, mut content: Surface, l: office.scene.
         let mask = alpha.glow(effect_size(g.radius * scale), within)
         c.paint_mask(mask.data, mask.area, .Flat(premultiply(g.color)))
     }
+    if l.inner_shadow is .Some(s) { content.shade(alpha.inner_shadow(c.shadow_matrix(s), effect_size(s.blur * scale)), s.color) }
     if l.soft_edge > 0.0 { content.multiply(alpha.softened(effect_size(l.soft_edge * scale))) }
 }
 /// A blur or radius in pixels that the arithmetic of masks can hold.
 fn effect_size(v: f64) -> f64 { if v > 0.0 { v.min(10_000.0) } else { 0.0 } }
+/// Paints a colour over the pixels as strongly as the mask says, which has the same area and holds no more than they do.
+fn Surface.shade(mut s: Surface, m: Mask, color: office.base.Color) {
+    let paint = premultiply(color)
+    for i in 0..std.num.min(m.data.len(), s.pixels.len() / 4) {
+        if m.data[i] == 0 { continue }
+        let below = std.bytes.load_u32_le(s.pixels, i * 4)
+        // The mask counts what the pixel holds, so that the colour covers a share of just that.
+        let held = below >> 24
+        let share = scale_pixel(paint, m.data[i].to_u32())
+        let rest = if held == 0 { 0 } else { 255 - std.num.min((share >> 24) * 255 / held, 255) }
+        std.bytes.store_u32_le_slice(mut s.pixels, i * 4, share + scale_pixel(below, rest))
+    }
+}
 /// Multiplies every pixel by the mask, which counts as 0 outside its area.
 fn Surface.multiply(mut s: Surface, m: Mask) {
     let width = s.area.width()

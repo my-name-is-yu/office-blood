@@ -3,7 +3,7 @@ namespace office.pdf
 /// Draws a layer with the operations `from` up to `end`.
 fn Canvas.draw_layer(mut c: Canvas, shared: Shared, layer: office.scene.Layer, from: u64, end: u64) {
     if layer.opacity <= 0.0 || from >= end { return }
-    let plain = layer.shadow.is_none() && layer.glow.is_none() && !(layer.soft_edge > 0.0)
+    let plain = layer.shadow.is_none() && layer.glow.is_none() && layer.inner_shadow.is_none() && !(layer.soft_edge > 0.0)
     if plain && layer.opacity >= 1.0 { c.draw(shared, from, end); return }
     if plain && c.can_fade(shared, from, end) {
         let before = c.opacity
@@ -70,11 +70,11 @@ priv fn Canvas.draw_effects(mut c: Canvas, shared: Shared, layer: office.scene.L
             c.draw_effect(shared, layer, .Glow(glow), glow.color, (12.0 / glow.radius).max(0.75).min(FINEST), from, end)
         }
     }
-    if !(layer.soft_edge > 0.0) { c.draw(shared, from, end); return }
+    if !(layer.soft_edge > 0.0) { c.draw_shaded(shared, layer, from, end); return }
     let scale = (12.0 / layer.soft_edge).max(0.75).min(FINEST)
     let .Some(mask) = c.effect(shared, layer, .SoftEdge(layer.soft_edge), scale, from, end) else { return }
     let outer = std.mem.replace(mut c.s, Stream.for_form())
-    c.draw(shared, from, end)
+    c.draw_shaded(shared, layer, from, end)
     let content = c.finish_form(move outer, layer.bounds.outset(1.0).intersect(c.page_box) ?? c.page_box, false)
     let rect = mask.rect
     let picture = c.mask_object(move mask)
@@ -86,6 +86,16 @@ priv fn Canvas.draw_effects(mut c: Canvas, shared: Shared, layer: office.scene.L
     c.use_mask(form)
     c.show_form(content, 1.0)
     c.s.restore()
+}
+
+/// The content with the shadow that falls on it.
+priv fn Canvas.draw_shaded(mut c: Canvas, shared: Shared, layer: office.scene.Layer, from: u64, end: u64) {
+    c.draw(shared, from, end)
+    if layer.inner_shadow is .Some(shadow) {
+        if shadow.color.a != 0 {
+            c.draw_effect(shared, layer, .InnerShadow(shadow), shadow.color, (12.0 / shadow.blur.max(0.01)).max(1.0).min(FINEST), from, end)
+        }
+    }
 }
 
 /// Whether the silhouette of the operations follows from their shapes: no picture with holes, no paint that fades,

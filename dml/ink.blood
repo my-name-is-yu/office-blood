@@ -1,0 +1,251 @@
+namespace office.dml
+
+// Ink of slides: the strokes of a pen, in InkML. PowerPoint draws each as wide as the pressure on the pen says, and those of a
+// marker half transparent (seen in PDFs that it exported).
+
+/// What draws a stroke.
+@derive(Copy)
+struct Brush {
+    /// In points.
+    width: f64 = 1.0
+    height: f64 = 1.0
+    is_rectangle: bool = false
+    ignores_pressure: bool = false
+    is_smooth: bool = false
+    color: office.base.Color = office.base.BLACK
+}
+/// Where the values of a trace stand, and what they mean.
+@derive(Copy)
+priv struct Channels { count: u64 = 2, x: u64 = 0, y: u64 = 1, force: Option<u64> = .None, force_max: f64 = 1.0 }
+/// A point of a stroke, with how much wider than the brush it is there.
+@derive(Copy, Eq, Show)
+struct InkPoint { x: f64, y: f64, weight: f64 }
+struct InkStroke { points: Vec<InkPoint>, brush: Brush }
+
+/// The most values of one point that are kept.
+priv const MAX_CHANNELS: u64 = 16
+priv const POINTS_PER_CM: f64 = 72.0 / 2.54
+
+/// Draws the ink that a `p:contentPart` names, into its box. False when there is none that can be read.
+priv fn draw_ink(
+    mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node, own: Placement,
+) -> bool fails { office.base.Error } {
+    let limits = part.options.limits
+    let rel = part.rels.by_id(part.tree.attr(node, "r:id") ?? "") ?? { return false }
+    if rel.external { return false }
+    let tree = (try part.package.tree(rel.target)).ok() ?? { return false }
+    let strokes = read_ink(tree, limits)?
+    let (low, high): (office.base.Point, office.base.Point) = (.{ x: 1e300, y: 1e300 }, .{ x: -1e300, y: -1e300 })
+    for s in strokes {
+        for p in s.points {
+            low = .{ x: low.x.min(p.x), y: low.y.min(p.y) }
+            high = .{ x: high.x.max(p.x), y: high.y.max(p.y) }
+        }
+    }
+    if low.x > high.x { return false }
+    let scale_x = if high.x > low.x { own.box.w / (high.x - low.x) } else { 0.0 }
+    let scale_y = if high.y > low.y { own.box.h / (high.y - low.y) } else { 0.0 }
+    page.save()
+    page.concat(own.matrix())
+    for s in mut strokes {
+        limits.check_time()?
+        for p in mut s.points { p.x = (p.x - low.x) * scale_x; p.y = (p.y - low.y) * scale_y }
+        if s.brush.is_smooth { s.points = smoothed(s.points) }
+        page.fill(s.outline(), .NonZero, .Solid(s.brush.color))
+    }
+    page.restore()
+    true
+}
+
+fn read_ink(t: office.opc.Tree, limits: office.base.Limits) -> Vec<InkStroke> fails { office.base.Error } {
+    let brushes: Map<str, Brush> = Map.new()
+    let contexts: Map<str, Channels> = Map.new()
+    let out: Vec<InkStroke> = []
+    let (brush, channels): (Brush, Channels) = (Brush {}, Channels {})
+    let open: Vec<office.opc.Node> = [t.root()]
+    while open.try_pop() is .Some(node) {
+        limits.check_time()?
+        match local_name(t.name(node)) {
+            "brush" => {
+                let b = read_brush(t, node)
+                if brushes.is_empty() { brush = b }
+                brushes.insert("#${t.attr(node, "xml:id") ?? ""}", b)
+            },
+            "context" => {
+                let c = read_channels(t, node)
+                if contexts.is_empty() { channels = c }
+                contexts.insert("#${t.attr(node, "xml:id") ?? ""}", c)
+            },
+            "trace" => if t.attr(node, "type") != .Some("penUp") {
+                let c = if contexts.get_view((t.attr(node, "contextRef") ?? "").to_owned()) is .Some(own) { own.to_owned() } else { channels }
+                let b = if brushes.get_view((t.attr(node, "brushRef") ?? "").to_owned()) is .Some(own) { own.to_owned() } else { brush }
+                let points = read_trace(t.text(node), c, b.ignores_pressure)
+                if !points.is_empty() { out.push(.{ points: move points, brush: b }) }
+            },
+            "annotationXML" => {},
+            _ => {
+                // The first child comes off last in, so that strokes keep their order.
+                let below: Vec<office.opc.Node> = []
+                for c in t.children(node) { below.push(c) }
+                while below.try_pop() is .Some(c) { open.push(c) }
+            },
+        }
+    }
+    out
+}
+priv fn read_brush(t: office.opc.Tree, node: office.opc.Node) -> Brush {
+    let b = Brush {}
+    let (clear, is_marker): (f64, bool) = (0.0, false)
+    for p in t.children(node) {
+        let value = t.attr(p, "value") ?? ""
+        let number = (try std.num.parse_f64(value)).ok() ?? 0.0
+        let points = match t.attr(p, "units") ?? "cm" { "mm" => POINTS_PER_CM / 10.0, "in" => 72.0, "pt" => 1.0, "himetric" => POINTS_PER_CM / 1000.0, _ => POINTS_PER_CM }
+        let size = std.num.clamp(number * points, 0.05, 1000.0)
+        match t.attr(p, "name") ?? "" {
+            "width" => b.width = size,
+            "height" => b.height = size,
+            "tip" => b.is_rectangle = value == "rectangle",
+            "ignorePressure" => b.ignores_pressure = value == "1" || value == "true",
+            "fitToCurve" => b.is_smooth = value == "1" || value == "true",
+            "rasterOp" => is_marker = value == "maskPen",
+            "transparency" => clear = std.num.clamp(number / 255.0, 0.0, 1.0),
+            "color" => if office.base.Color.from_hex(value.strip_prefix("#") ?? value) is .Some(c) { b.color = c },
+            _ => {},
+        }
+    }
+    b.color = b.color.with_opacity((1.0 - clear) * (if is_marker { 0.5 } else { 1.0 }))
+    b
+}
+priv fn read_channels(t: office.opc.Tree, context: office.opc.Node) -> Channels {
+    let format = child_named(t, child_named(t, context, "inkSource"), "traceFormat")
+    let c = Channels { count: 0 }
+    for channel in t.children(format) {
+        if local_name(t.name(channel)) != "channel" { continue }
+        match t.attr(channel, "name") ?? "" {
+            "X" => c.x = c.count,
+            "Y" => c.y = c.count,
+            "F" => { c.force = .Some(c.count); c.force_max = ((try std.num.parse_f64(t.attr(channel, "max") ?? "")).ok() ?? 1.0).max(1.0) },
+            _ => {},
+        }
+        c.count += 1
+    }
+    if c.count == 0 { Channels {} } else { c }
+}
+
+/// The points of a trace: values after `!` stand for themselves, after `'` they are steps, and after `"` steps of the steps.
+/// Each way holds for its channel until another is named.
+fn read_trace(text: view str, channels: Channels, ignores_pressure: bool) -> Vec<InkPoint> {
+    let out: Vec<InkPoint> = []
+    let way: [u8; 16] = ['!'; 16]
+    let (value, step): ([f64; 16], [f64; 16]) = ([0.0; 16], [0.0; 16])
+    let bytes = std.bytes.of_str(text)
+    let (i, channel, next): (u64, u64, u8) = (0, 0, 0)
+    while i <= bytes.len() {
+        let b = if i < bytes.len() { bytes[i] } else { ',' }
+        if b == ',' {
+            if channel > 0 {
+                let weight = if ignores_pressure || channels.force.is_none() { 1.0 } else {
+                    // As the ink of Windows does.
+                    let force = std.num.clamp(value[std.num.min(channels.force ?? 0, MAX_CHANNELS - 1)] / channels.force_max, 0.0, 1.0)
+                    force * 1.5 + 0.25
+                }
+                let p = InkPoint { x: value[std.num.min(channels.x, MAX_CHANNELS - 1)], y: value[std.num.min(channels.y, MAX_CHANNELS - 1)], weight }
+                if p.x.abs() < 1e12 && p.y.abs() < 1e12 { out.push(p) }
+            }
+            channel = 0
+            i += 1
+        } else if b == '!' || b == '\'' || b == '"' { next = b; i += 1 }
+        else if b == '-' || b == '.' || b >= '0' && b <= '9' || b == '*' || b == 'T' || b == 'F' {
+            let start = i
+            i += 1
+            if b == '-' || b == '.' || b >= '0' && b <= '9' { while i < bytes.len() && (bytes[i] == '.' || bytes[i] >= '0' && bytes[i] <= '9') { i += 1 } }
+            if channel < MAX_CHANNELS {
+                if next != 0 { way[channel] = next }
+                let n = if b == '*' { if way[channel] == '!' { value[channel] } else if way[channel] == '"' { 0.0 } else { step[channel] } }
+                    else { (try std.num.parse_f64(text[start..i])).ok() ?? 0.0 }
+                match way[channel] {
+                    '!' => { value[channel] = n; step[channel] = 0.0 },
+                    '\'' => { step[channel] = n; value[channel] += n },
+                    _ => { step[channel] += n; value[channel] += step[channel] },
+                }
+            }
+            next = 0
+            channel += 1
+        } else { i += 1 }
+    }
+    out
+}
+
+/// The points with three between each two, on a curve through them all.
+priv fn smoothed(points: [InkPoint]) -> Vec<InkPoint> {
+    if points.len() < 3 { return points.to_vec() }
+    let out: Vec<InkPoint> = Vec.with_capacity(points.len() * 4)
+    let last = points.len() - 1
+    for i in 0..last {
+        let (a, b, c, d) = (points[if i == 0 { 0 } else { i - 1 }], points[i], points[i + 1], points[std.num.min(i + 2, last)])
+        for k in 0..4 {
+            let s = k.to_f64() / 4.0
+            let (wa, wb) = (((2.0 - s) * s - 1.0) * s / 2.0, ((3.0 * s - 5.0) * s * s + 2.0) / 2.0)
+            let (wc, wd) = (((4.0 - 3.0 * s) * s + 1.0) * s / 2.0, (s - 1.0) * s * s / 2.0)
+            out.push(.{ x: a.x * wa + b.x * wb + c.x * wc + d.x * wd, y: a.y * wa + b.y * wb + c.y * wc + d.y * wd, weight: b.weight + (c.weight - b.weight) * s })
+        }
+    }
+    out.push(points[last])
+    out
+}
+
+/// All that the brush touches. Every piece runs clockwise, so that overlaps count once.
+fn InkStroke.outline(s: InkStroke) -> office.base.Path {
+    let path = office.base.Path.new()
+    let (w, h) = (s.brush.width / 2.0, s.brush.height / 2.0)
+    let before: Option<InkPoint> = .None
+    for p in s.points {
+        if before is .Some(b) {
+            // Points nearer than this show nothing.
+            if (p.x - b.x).abs() + (p.y - b.y).abs() < 0.02 && (p.weight - b.weight).abs() < 0.02 { continue }
+            if s.brush.is_rectangle { sweep_box(mut path, b, p, w, h) } else { sweep_disc(mut path, b, p, w, h) }
+        }
+        let (rx, ry) = (w * p.weight, h * p.weight)
+        let around = office.base.Rect { x: p.x - rx, y: p.y - ry, w: 2.0 * rx, h: 2.0 * ry }
+        if s.brush.is_rectangle { path.rect(around) } else { path.ellipse(around) }
+        before = .Some(p)
+    }
+    path
+}
+/// The space between two ellipses of one shape, by the lines that touch both.
+priv fn sweep_disc(mut path: office.base.Path, a: InkPoint, b: InkPoint, w: f64, h: f64) {
+    // In the space where the brush is a circle of radius 1.
+    let (dx, dy) = ((b.x - a.x) / w, (b.y - a.y) / h)
+    let far = (dx * dx + dy * dy).sqrt()
+    let lean = a.weight - b.weight
+    // One lies inside the other.
+    if far <= lean.abs() || far < 1e-9 { return }
+    let (ux, uy) = (dx / far, dy / far)
+    let along = lean / far
+    let across = (1.0 - along * along).max(0.0).sqrt()
+    let (lx, ly) = (ux * along + uy * across, uy * along - ux * across)
+    let (rx, ry) = (ux * along - uy * across, uy * along + ux * across)
+    path.move_to(.{ x: a.x + lx * a.weight * w, y: a.y + ly * a.weight * h })
+    path.line_to(.{ x: b.x + lx * b.weight * w, y: b.y + ly * b.weight * h })
+    path.line_to(.{ x: b.x + rx * b.weight * w, y: b.y + ry * b.weight * h })
+    path.line_to(.{ x: a.x + rx * a.weight * w, y: a.y + ry * a.weight * h })
+    path.close()
+}
+/// The space between two boxes: the band between the corners that lie farthest from the way.
+priv fn sweep_box(mut path: office.base.Path, a: InkPoint, b: InkPoint, w: f64, h: f64) {
+    // Going right and down or left and up, those are the upper right and lower left corners, else the other two.
+    let falls = (b.x - a.x) * (b.y - a.y) >= 0.0
+    let (sx, sy) = if falls { (w, -h) } else { (w, h) }
+    let corners = [
+        (a.x + sx * a.weight, a.y + sy * a.weight), (b.x + sx * b.weight, b.y + sy * b.weight),
+        (b.x - sx * b.weight, b.y - sy * b.weight), (a.x - sx * a.weight, a.y - sy * a.weight),
+    ]
+    let area = 0.0
+    for k in 0..4 { let (p, q) = (corners[k], corners[(k + 1) % 4]); area += p.0 * q.1 - q.0 * p.1 }
+    // Boxes and discs run with y down to a positive area.
+    for k in 0..4 {
+        let (x, y) = corners[if area >= 0.0 { k } else { 3 - k }]
+        if k == 0 { path.move_to(.{ x, y }) } else { path.line_to(.{ x, y }) }
+    }
+    path.close()
+}

@@ -1,0 +1,26 @@
+namespace office.dml
+
+test "traces count from the values before" {
+    let of: Channels = .{ count: 3, force: .Some(2), force_max: 100.0 }
+    // Plain values, then steps, then steps of the steps, each until another way is named.
+    let p = read_trace("10 -20 100,'5'5'-50,1-2 0,\"1\"1\"0,1 1 0", of, false)
+    assert p.map { a => a.x } == [10.0, 15.0, 16.0, 18.0, 21.0]
+    assert p.map { a => a.y } == [-20.0, -15.0, -17.0, -18.0, -18.0]
+    assert p[0].weight == 1.75 && p[1].weight == 1.0
+    assert read_trace("1 2 0,* 3 *", of, true) == [InkPoint { x: 1.0, y: 2.0, weight: 1.0 }, InkPoint { x: 1.0, y: 3.0, weight: 1.0 }]
+    assert read_trace("", of, false).is_empty() && read_trace("a,,;", of, false).is_empty() && read_trace("7", .{}, false).len() == 1
+}
+test "ink knows its brushes" {
+    let t = test_tree("<definitions><context xml:id='c'><inkSource><traceFormat><channel name='Y'/><channel name='X'/></traceFormat></inkSource></context><brush xml:id='a'><brushProperty name='width' value='0.1' units='cm'/><brushProperty name='color' value='#FF0000'/></brush><brush xml:id='b'><brushProperty name='tip' value='rectangle'/><brushProperty name='rasterOp' value='maskPen'/></brush></definitions><traceGroup><trace contextRef='#c' brushRef='#b'>1 2</trace><trace>3 4</trace></traceGroup><trace type='penUp'>5 6</trace>")?
+    let s = read_ink(t, .{})?
+    assert s.len() == 2 && s[0].points[0].x == 2.0 && s[0].brush.is_rectangle && s[0].brush.color.a == 128
+    assert s[1].points[0].y == 3.0 && s[1].brush.color.r == 255 && (s[1].brush.width - 2.8346).abs() < 0.001
+}
+test "a stroke covers the way of its brush" {
+    let way = [InkPoint { x: 0.0, y: 0.0, weight: 1.0 }, InkPoint { x: 10.0, y: 0.0, weight: 1.0 }]
+    for is_rectangle in [false, true] {
+        let brush = Brush { width: 2.0, height: 4.0, is_rectangle }
+        let box = InkStroke { points: way.to_vec(), brush }.outline().tight_bounds() ?? .{}
+        assert (box.x + 1.0).abs() < 0.01 && (box.w - 12.0).abs() < 0.01 && (box.h - 4.0).abs() < 0.01
+    }
+}

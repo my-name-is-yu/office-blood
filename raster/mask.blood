@@ -327,6 +327,20 @@ fn Mask.softened(content: Mask, radius: f64) -> Mask {
     let r = radius / f.to_f64()
     small.padded(1, small.area.outset(1)).grown(-r / 2.0).blurred(r / 4.0, small.area).enlarged(f, m.area, m.area)
 }
+/// Where the content is but its silhouette, moved and blurred as in `shadow`, is not: at each place no more than the content.
+fn Mask.inner_shadow(m: Mask, move_by: office.base.Matrix, blur: f64) -> Mask {
+    let lit = m.shadow(move_by, blur, m.area)
+    let out = m.clone()
+    let common = m.area.intersect(lit.area)
+    if common.is_empty() { return move out }
+    let width = m.area.width()
+    for y in common.y0..common.y1 {
+        let row = lit.row(y, common.x0, common.x1)
+        let at = (y - m.area.y0).to_u64() * width + (common.x0 - m.area.x0).to_u64()
+        for i in 0..row.len() { out.data[at + i] = (out.data[at + i].to_u32() * (255 - row[i].to_u32()) / 255).to_u8() }
+    }
+    out
+}
 /// The silhouette moved by `move_by`, a map of device pixels, and blurred over `blur` pixels, as far as it can be
 /// seen in `within`.
 fn Mask.shadow(m: Mask, move_by: office.base.Matrix, blur: f64, within: Area) -> Mask {

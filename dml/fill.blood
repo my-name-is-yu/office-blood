@@ -48,12 +48,19 @@ pub struct PictureFill {
     /// The SVG original of the picture in `embed`.
     pub svg: str = ""
     pub from_theme: bool = false
+    /// The part of a fill that travels further than others, such as that of text which a layout or master styles; empty for
+    /// the part at hand.
+    pub part: str = ""
     /// The parts of the picture that are cut away; negative ones add empty space.
     pub crop: Insets = Insets {}
     pub mode: PictureMode = .Stretch(Insets {})
     pub opacity: f64 = 1.0
     pub recolor: office.scene.Recolor = office.scene.Recolor {}
     pub rotate_with_shape: bool = true
+}
+/// Where to look up its relationships when `part` is at hand.
+fn PictureFill.source(p: PictureFill, part: DrawingPart) -> str {
+    if p.from_theme { part.theme.part.clone() } else if p.part.is_empty() { part.name.clone() } else { p.part.clone() }
 }
 @derive(Copy, Eq, Show)
 pub enum PictureMode {
@@ -114,7 +121,8 @@ pub fn read_fill(t: office.opc.Tree, parent: office.opc.Node, palette: Palette, 
 pub fn fill_of(t: office.opc.Tree, node: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> Option<Fill> {
     match local_name(t.name(node)) {
         "noFill" => .Some(.None),
-        "solidFill" => .Some(if read_color(t, node, palette) is .Some(c) { Fill.Solid(c) } else { Fill.None }),
+        // PowerPoint paints a fill that names no colour black.
+        "solidFill" => .Some(if read_color(t, node, palette) is .Some(c) { Fill.Solid(c) } else if t.first_child(node).exists() { Fill.None } else { Fill.Solid(office.base.BLACK) }),
         "gradFill" => .Some(read_gradient(t, node, palette, mut warnings)),
         "pattFill" => .Some(read_pattern(t, node, palette, mut warnings)),
         "blipFill" => .Some(Fill.Picture(read_picture(t, node, palette, mut warnings))),

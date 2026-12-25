@@ -257,7 +257,9 @@ pub fn RunLook.apply(
                 r.effects = effects_of(t, c, palette, mut warnings)
                 if r.effects.reflection.is_some() { warnings.add(.TextEffect, "reflection") }
             },
-            _ => if fill_of(t, c, palette, mut warnings) is .Some(f) { r.fill = move f },
+            _ => if fill_of(t, c, palette, mut warnings) is .Some(f) {
+                r.fill = if f is .Picture(p) { Fill.Picture(.{ part: part.name.clone(), ..p.clone() }) } else { f.clone() }
+            },
         }
     }
 }

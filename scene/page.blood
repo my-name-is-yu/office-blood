@@ -209,13 +209,15 @@ pub struct ImageDraw {
     pub recolor: Recolor = Recolor {}
 }
 
-/// A group drawn as one picture. The order is shadow, glow, content.
+/// A group drawn as one picture. The order is shadow, glow, content, inner shadow.
 @derive(Copy, Eq, Show)
 pub struct Layer {
     /// Of the content and of its effects.
     pub opacity: f64 = 1.0
     pub shadow: Option<Shadow> = .None
     pub glow: Option<Glow> = .None
+    /// Falls on the content from its own edge: the colour lies where the moved and blurred content does not reach.
+    pub inner_shadow: Option<Shadow> = .None
     /// Fades the content out over this many points inside its edge. 0 is none.
     pub soft_edge: f64 = 0.0
     /// A box on the page around everything the content draws, without shadow and glow. `PageBuilder` fills it

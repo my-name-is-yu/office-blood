@@ -560,6 +560,7 @@ test "effects are pictures and sharp shadows are shapes" {
             (office.scene.Layer { shadow: .Some(shadow) }, 0u64, 1u64),
             (.{ shadow: .Some(.{ blur: 4.0, ..shadow }) }, 2, 0),
             (.{ glow: .Some(.{ radius: 4.0, color: office.base.BLACK }), opacity: 0.5 }, 2, 1),
+            (.{ inner_shadow: .Some(.{ blur: 4.0, ..shadow }) }, 2, 0),
             (.{ soft_edge: 3.0 }, 1, 2),
         ] {
             let b = page()

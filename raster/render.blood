@@ -177,6 +177,7 @@ priv struct SeenDraw { draw: office.scene.ImageDraw, sheet: Sheet, pages: u64, l
 pub enum Effect {
     Shadow { shadow: office.scene.Shadow }
     Glow { glow: office.scene.Glow }
+    InnerShadow { shadow: office.scene.Shadow }
     /// The share of the content that stays under a soft edge of this many points.
     SoftEdge { radius: f64 }
 }
@@ -206,7 +207,7 @@ pub fn effect_mask(
     let (reach, target): (f64, office.base.Rect) = match effect {
         .Shadow { shadow } => (shadow.blur.max(0.0) * 1.5, shadow.matrix.apply_rect(bounds)),
         .Glow { glow } => (glow.radius.max(0.0), bounds),
-        .SoftEdge { .. } => (0.0, bounds),
+        .InnerShadow { .. } | .SoftEdge { .. } => (0.0, bounds),
     }
     let sheet = office.base.Rect { x: 0.0, y: 0.0, w: page.width, h: page.height }
     let .Some(result) = target.outset(reach).intersect(sheet) else { return .None }
@@ -215,6 +216,10 @@ pub fn effect_mask(
     let source: Option<office.base.Rect> = match effect {
         .Shadow { shadow } => match shadow.matrix.invert() {
             .Some(back) => bounds.intersect(back.apply_rect(result.outset(reach))),
+            .None => .None,
+        },
+        .InnerShadow { shadow } => match shadow.matrix.invert() {
+            .Some(back) => bounds.intersect(result.union(back.apply_rect(result.outset(shadow.blur.max(0.0) * 1.5)))),
             .None => .None,
         },
         .Glow { .. } => bounds.intersect(result.outset(reach)),
@@ -230,10 +235,8 @@ pub fn effect_mask(
     let alpha = Mask.of_surface(canvas.surface)
     let within = Area.around(m.apply_rect(result))
     let mask = match effect {
-        .Shadow { shadow } => {
-            let moved = m.concat(shadow.matrix).concat(office.base.Matrix.scaling(1.0 / scale, 1.0 / scale))
-            alpha.shadow(moved, effect_size(shadow.blur * scale), within)
-        },
+        .Shadow { shadow } => alpha.shadow(m.concat(shadow.matrix).concat(office.base.Matrix.scaling(1.0 / scale, 1.0 / scale)), effect_size(shadow.blur * scale), within),
+        .InnerShadow { shadow } => alpha.inner_shadow(m.concat(shadow.matrix).concat(office.base.Matrix.scaling(1.0 / scale, 1.0 / scale)), effect_size(shadow.blur * scale)).cropped(within),
         .Glow { glow } => alpha.glow(effect_size(glow.radius * scale), within),
         .SoftEdge { radius } => if radius > 0.0 { alpha.softened(effect_size(radius * scale)).cropped(within) } else { alpha.cropped(within) },
     }

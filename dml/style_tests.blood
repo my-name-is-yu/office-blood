@@ -160,7 +160,7 @@ test "picture fills are stretched, tiled and recoloured" {
 
 test "shadows move, scale and lean about their anchor" {
     let w = office.base.Warnings.new()
-    let t = test_tree("<effectLst><outerShdw blurRad='12700' dist='127000' dir='0' sx='200000' sy='50000' algn='tl'><prstClr val='black'/></outerShdw><glow rad='25400'><srgbClr val='FF0000'/></glow><softEdge rad='12700'/><reflection stA='50000' endPos='35000'/></effectLst><effectLst><innerShdw><prstClr val='black'/></innerShdw></effectLst><other/>")?
+    let t = test_tree("<effectLst><outerShdw blurRad='12700' dist='127000' dir='0' sx='200000' sy='50000' algn='tl'><prstClr val='black'/></outerShdw><glow rad='25400'><srgbClr val='FF0000'/></glow><softEdge rad='12700'/><reflection stA='50000' endPos='35000'/></effectLst><effectLst><innerShdw dist='12700' blurRad='12700'><prstClr val='black'/></innerShdw></effectLst><other/>")?
     let first = t.first_child(t.root())
     let e = effects_of(t, first, test_palette(), mut w)
     let box = office.base.Rect.new(10.0, 10.0, 20.0, 20.0)
@@ -171,7 +171,8 @@ test "shadows move, scale and lean about their anchor" {
     let .Some(r) = e.reflection else { assert false; return }
     assert r.start_alpha == 0.5 && r.end == 0.35 && w.items.is_empty()
     let inner = effects_of(t, child_after(t, first), test_palette(), mut w)
-    assert w.items.any { x => x.kind == .ShapeEffect } && inner.layer(box, 0.0, 1.0).is_none()
+    let .Some(fall) = (inner.layer(box, 0.0, 2.0) ?? .{}).inner_shadow else { assert false; return }
+    assert w.items.is_empty() && fall.blur == 2.0 && fall.matrix.e == -2.0
     assert read_effects(t, t.root(), test_palette(), mut w).is_some() && read_effects(t, first, test_palette(), mut w).is_none()
 }
 
@@ -184,5 +185,5 @@ test "lines read every attribute and tolerate nonsense" {
     let .Some(tail) = a.tail else { assert false; return }
     assert tail.kind == .Triangle && tail.width == .Large && a.head.is_none() && a.stroke().dash.len() == 2
     let b = LineStyle.read(t, child_after(t, first), test_palette(), mut w)
-    assert b.width == .Some(0.0) && !b.is_visible() && b.stroke().dash.is_empty() && b.over(a).width == .Some(0.0) && b.over(a).cap == .Some(.Square)
+    assert b.width == .Some(0.0) && b.is_visible() && b.stroke().dash.is_empty() && b.over(a).width == .Some(0.0) && b.over(a).cap == .Some(.Square)
 }

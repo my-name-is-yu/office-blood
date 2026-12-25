@@ -29,8 +29,7 @@ priv fn draw_in<H: DrawingHost>(
     let t = part.tree
     let kind = local_name(t.name(node))
     match kind {
-        "sp" | "cxnSp" | "pic" | "wsp" | "grpSp" | "wgp" | "wpc" | "graphicFrame" => {},
-        "contentPart" => { kit.warnings.add(.Ink, "ink without a picture"); return },
+        "sp" | "cxnSp" | "pic" | "wsp" | "grpSp" | "wgp" | "wpc" | "graphicFrame" | "contentPart" => {},
         _ => return,
     }
     let named = non_visual(t, node)
@@ -47,6 +46,12 @@ priv fn draw_in<H: DrawingHost>(
             // Frames are never turned, but groups around them can be.
             host.frame(mut kit, mut page, part, node, .{ w: own.box.w, h: own.box.h })?
             page.restore()
+        },
+        "contentPart" => if !draw_ink(mut page, part, node, own)? {
+            let picture = child_named(t, node, "pic")
+            if picture.exists() { draw_in(mut kit, mut host, mut page, part, picture, .None, around)? } else {
+                kit.warnings.add(.Ink, "ink without a picture")
+            }
         },
         _ => draw_shape(mut kit, mut host, mut page, part, node, own, bases, around)?,
     }

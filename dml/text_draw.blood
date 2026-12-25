@@ -204,7 +204,8 @@ priv fn SetParagraph.fill_with_pictures(
         let face = part.fonts.face(r.font)
         for g in drawn.glyphs_of(r) { let _ = face.outline(g.id, glyph_matrix(r, g), mut path) }
         if path.is_empty() { continue }
-        let picture = kit.picture(part, if fill.from_theme { part.theme.part } else { part.name }, fill.embed) ?? continue
+        // Letters stay readable without their picture.
+        let picture = kit.picture(part, fill.source(part), fill.embed) ?? { page.fill(path, .NonZero, .Solid(office.base.BLACK)); continue }
         kit.fill_with_picture(mut page, part, picture, fill, path, .NonZero, area, 0.0)
     }
 }
