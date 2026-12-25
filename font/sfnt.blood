@@ -61,35 +61,35 @@ struct Tables {
     charmap: Charmap = Charmap {}
 }
 
-priv const TAG_HEAD: u64 = 0x68656164
-priv const TAG_HHEA: u64 = 0x68686561
-priv const TAG_HMTX: u64 = 0x686d7478
-priv const TAG_VHEA: u64 = 0x76686561
-priv const TAG_VMTX: u64 = 0x766d7478
-priv const TAG_VORG: u64 = 0x564f5247
-priv const TAG_OS2: u64 = 0x4f532f32
-priv const TAG_POST: u64 = 0x706f7374
-priv const TAG_NAME: u64 = 0x6e616d65
-priv const TAG_MAXP: u64 = 0x6d617870
-priv const TAG_CMAP: u64 = 0x636d6170
-priv const TAG_GLYF: u64 = 0x676c7966
-priv const TAG_LOCA: u64 = 0x6c6f6361
-priv const TAG_CFF: u64 = 0x43464620
-priv const TAG_CFF2: u64 = 0x43464632
-priv const TAG_KERN: u64 = 0x6b65726e
-priv const TAG_GDEF: u64 = 0x47444546
-priv const TAG_GSUB: u64 = 0x47535542
-priv const TAG_GPOS: u64 = 0x47504f53
-priv const TAG_CBLC: u64 = 0x43424c43
-priv const TAG_CBDT: u64 = 0x43424454
-priv const TAG_SBIX: u64 = 0x73626978
-priv const TAG_COLR: u64 = 0x434f4c52
-priv const TAG_CPAL: u64 = 0x4350414c
-priv const TAG_FVAR: u64 = 0x66766172
-priv const TAG_CVT: u64 = 0x63767420
-priv const TAG_FPGM: u64 = 0x6670676d
-priv const TAG_PREP: u64 = 0x70726570
-priv const TAG_TTCF: u64 = 0x74746366
+const TAG_HEAD: u64 = 0x68656164
+const TAG_HHEA: u64 = 0x68686561
+const TAG_HMTX: u64 = 0x686d7478
+const TAG_VHEA: u64 = 0x76686561
+const TAG_VMTX: u64 = 0x766d7478
+const TAG_VORG: u64 = 0x564f5247
+const TAG_OS2: u64 = 0x4f532f32
+const TAG_POST: u64 = 0x706f7374
+const TAG_NAME: u64 = 0x6e616d65
+const TAG_MAXP: u64 = 0x6d617870
+const TAG_CMAP: u64 = 0x636d6170
+const TAG_GLYF: u64 = 0x676c7966
+const TAG_LOCA: u64 = 0x6c6f6361
+const TAG_CFF: u64 = 0x43464620
+const TAG_CFF2: u64 = 0x43464632
+const TAG_KERN: u64 = 0x6b65726e
+const TAG_GDEF: u64 = 0x47444546
+const TAG_GSUB: u64 = 0x47535542
+const TAG_GPOS: u64 = 0x47504f53
+const TAG_CBLC: u64 = 0x43424c43
+const TAG_CBDT: u64 = 0x43424454
+const TAG_SBIX: u64 = 0x73626978
+const TAG_COLR: u64 = 0x434f4c52
+const TAG_CPAL: u64 = 0x4350414c
+const TAG_FVAR: u64 = 0x66766172
+const TAG_CVT: u64 = 0x63767420
+const TAG_FPGM: u64 = 0x6670676d
+const TAG_PREP: u64 = 0x70726570
+const TAG_TTCF: u64 = 0x74746366
 
 /// The offsets of the faces in a file: several for a collection, none when it is no font.
 fn sfnt_faces(d: [u8]) -> Vec<u64> {

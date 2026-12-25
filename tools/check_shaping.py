@@ -78,6 +78,10 @@ def lines(font):
         if script == "kana":
             for i in range(300):
                 out.append((script, "v", "".join(rnd.choice(rnd.choice(chars)) for _ in range(6))))
+    marks = [c for c in map(chr, range(0x300, 0x36F)) if has(c)]
+    bases = [c for c in "xqwtXQWThnv" if has(c)]
+    if marks and bases:
+        out += [("latn", "m", rnd.choice(bases) + rnd.choice(marks)) for _ in range(500)]
     return out
 
 
@@ -87,16 +91,16 @@ def check(scan, work, path):
     todo = lines(font)
     src, dst = os.path.join(work, "text.txt"), os.path.join(work, "shaped.txt")
     with open(src, "w", encoding="utf-8") as f:
-        f.writelines(f"{s} {d} {t}\n" for s, d, t in todo)
+        f.writelines(f"{s} {d.replace('m', 'h')} {t}\n" for s, d, t in todo)
     subprocess.run([scan, "shape", path, src, dst], check=True)
     got = open(dst).read().split("\n")
-    bad_glyphs = bad_kern = 0
+    bad_glyphs = bad_kern = bad_marks = 0
     note = ""
     off = (Feature * 1)(Feature(tag("curs"), 0, 0, 0xFFFFFFFF))
     for (script, d, text), line in zip(todo, got):
         b = hb.hb_buffer_create()
         hb.hb_buffer_add_utf8(b, text.encode(), -1, 0, -1)
-        hb.hb_buffer_set_direction(b, 4 if d == "h" else 6)
+        hb.hb_buffer_set_direction(b, 6 if d == "v" else 4)
         hb.hb_buffer_set_script(b, hb.hb_ot_tag_to_script(tag(script)))
         hb.hb_buffer_set_cluster_level(b, 1)
         hb.hb_shape(font, b, off, 1)
@@ -105,15 +109,26 @@ def check(scan, work, path):
         pos = hb.hb_buffer_get_glyph_positions(b, C.byref(n))
         want = [(infos[i].codepoint, infos[i].cluster) for i in range(n.value)]
         kern = [pos[i].xa - hb.hb_font_get_glyph_h_advance(font, infos[i].codepoint) if d == "h" else 0 for i in range(n.value)]
+        moved = [(pos[i].xo, pos[i].yo) for i in range(n.value)]
         hb.hb_buffer_destroy(b)
         mine = [x.split(":") for x in line.split()]
+        if d == "m" and len(want) < 2:
+            continue  # HarfBuzz composed the pair, which is left to office.text here.
         if [int(m[0]) for m in mine] != [w[0] for w in want]:
             bad_glyphs += 1
             note = note or f"{script} {d} {text!r} {want} {line}"
         elif d == "h" and any(abs(float(m[2]) - k) > 1 for m, k in zip(mine, kern)):
             bad_kern += 1
             note = note or f"{script} kern {text!r} {kern} {line}"
-    print("ok" if not note else "DIFFERS", os.path.basename(path), len(todo), "glyphs", bad_glyphs, "kern", bad_kern, note[:600], flush=True)
+        elif d == "m" and len(mine) == 2 and len(mine[1]) == 5:
+            x = float(mine[1][3]) - hb.hb_font_get_glyph_h_advance(font, int(mine[0][0]))
+            if abs(x - moved[1][0]) > 1 or abs(float(mine[1][4]) - moved[1][1]) > 1:
+                bad_marks += 1
+                note = note or f"mark {text!r} {want} {moved} {line}"
+        elif d == "m" and len(mine) == 2 and moved[1][1] != 0:
+            bad_marks += 1
+            note = note or f"mark {text!r} {want} {moved} {line}"
+    print("ok" if not note else "DIFFERS", os.path.basename(path), len(todo), "glyphs", bad_glyphs, "kern", bad_kern, "marks", bad_marks, note[:600], flush=True)
 
 
 for p in sys.argv[3:]:

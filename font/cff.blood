@@ -219,7 +219,7 @@ priv fn cff_range(d: [u8], at: u64, count: u64, step: u64, gid: u64) -> u64 {
 priv const CFF_DEPTH: u64 = 12
 priv const CFF_STACK: u64 = 513
 /// Bytes run for one glyph. Real glyphs stay far below it.
-priv const CFF_STEPS: u64 = 2_000_000
+priv const CFF_STEPS: u64 = 500_000
 
 /// The state of the Type 2 charstring interpreter.
 priv struct CffRun {

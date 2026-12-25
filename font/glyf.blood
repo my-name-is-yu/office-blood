@@ -20,6 +20,8 @@ priv struct GlyfRun { points: Vec<GlyfPoint> = [], parts: u64 = 0 }
 
 priv const GLYF_DEPTH: u64 = 8
 priv const GLYF_PARTS: u64 = 256
+/// Far above any real glyph, so that a hostile composite cannot fill the memory.
+priv const GLYF_POINTS: u64 = 200_000
 
 /// Adds the outline of a TrueType glyph. False when it is empty or damaged.
 fn glyf_outline(d: [u8], t: Tables, gid: u64, m: office.base.Matrix, mut out: office.base.Path) -> bool {
@@ -89,7 +91,7 @@ priv fn glyf_collect(d: [u8], t: Tables, gid: u64, depth: u64, mut run: GlyfRun)
     let it = GlyfParts.new(s)
     while it.next(d) {
         run.parts += 1
-        if run.parts > GLYF_PARTS { return false }
+        if run.parts > GLYF_PARTS || run.points.len() > GLYF_POINTS { return false }
         let from = run.points.len()
         if !glyf_collect(d, t, it.gid, depth + 1, mut run) { return false }
         let dx = it.x

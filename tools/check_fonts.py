@@ -114,10 +114,13 @@ def check(scan, work, path):
     subprocess.run([scan, "dump", path, out], check=True)
     rows = {}
     maps = {}
+    pictures = {}
     for line in open(out):
         f = line.split()
         if f[0] == "g":
-            rows.setdefault(int(f[1]), []).append([float(v) for v in f[3:]])
+            rows.setdefault(int(f[1]), []).append([float(v) for v in f[3:5] + f[6:]])
+        elif f[0] == "b":
+            pictures.setdefault(int(f[1]), {})[int(f[2])] = [float(v) for v in f[3:]]
         else:
             maps.setdefault(int(f[1]), {})[int(f[2])] = int(f[3])
     total = [0, 0, 0, 0]
@@ -145,6 +148,17 @@ def check(scan, work, path):
             if abs(s[0] - r[6]) > 4 * size + 4 or abs(s[1] - r[7]) > 4 * size * f.upem or abs(s[2] - r[8]) > 4 * size * f.upem:
                 bad_area += 1
                 note = note or f"glyph {g} area {s} {r[6:]}"
+        if f.nfixed and pictures:
+            ft.FT_Select_Size(face, 0)
+            size = f.size and C.cast(f.size + 24, C.POINTER(C.c_ushort)).contents.value
+            for g, p in pictures[key].items():
+                if ft.FT_Load_Glyph(face, g, 1 << 20):
+                    continue
+                s = f.glyph.contents
+                want = [s.bl / size, s.bt / size, s.bitmap.width / size, s.bitmap.rows / size]
+                if max(abs(a - b) for a, b in zip(want, p)) > 1e-6:
+                    bad_box += 1
+                    note = note or f"picture {g} {want} {p}"
         bad_map = 0
         cm = f.charmap
         symbol = bool(cm) and cm.contents.encoding == 0x73796D62

@@ -7,41 +7,43 @@
 ///     ./font_scan dump FILE OUT
 ///     ./font_scan shape FILE TEXT OUT
 ///     ./font_scan subset FILE FACE GLYPHS OUT
+///     ./font_scan fuzz FILE SEED COUNT
 ///
-/// OUT has a line for each glyph (`g` face glyph advance vertical-advance left top right bottom area mx my) and for
-/// each character (`c` face code glyph). TEXT has lines of a script tag, `h` or `v`, and a string; the answer has a
-/// line for each with glyph:cluster:kerning for the first face. GLYPHS are numbers with commas between them; the
-/// numbers of the glyphs in the subset go to the standard output.
+/// OUT has a line for each glyph (`g` face glyph advance vertical-advance vertical-origin left top right bottom area mx my) and for
+/// each character (`c` face code glyph) and colour picture (`b` face glyph left top width height bytes). TEXT has lines of a script tag, `h` or `v`, and a string; the answer has a
+/// line for each with glyph:cluster:kerning, and the place of a mark on the glyph before it, for the first face. GLYPHS are numbers with commas between them; the
+/// numbers of the glyphs in the subset go to the standard output. `fuzz` damages the file in COUNT ways and calls
+/// every function on it; it is fine when it comes to an end.
 namespace office.tools.font_scan
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() < 2 { std.sys.Stdio.eprintln("usage: font_scan list DIR... | find FAMILY DIR... | dump FILE OUT | shape FILE TEXT OUT | subset FILE FACE GLYPHS OUT"); return 2 }
+    if args.len() < 2 { std.sys.Stdio.eprintln("usage: font_scan list DIR... | find FAMILY DIR... | dump FILE OUT | shape FILE TEXT OUT | subset FILE FACE GLYPHS OUT | fuzz FILE SEED COUNT"); return 2 }
     let out = std.bytes.Bytes.new()
     match args[0] {
         "list" => list(args.view_of()[1..args.len()], mut out),
         "find" => find(args[1], args.view_of()[2..args.len()], mut out),
         "dump" => {
             let db = office.font.Db.empty()
-            let data = std.sys.Fs.read(args[1]) catch { _ => { db.close(); return 1 } }
+            let data = std.sys.Fs.read(args[1]) catch { std.sys.IoError { .. } => { db.close(); return 1 } }
             for id in db.add(move data) { dump(db.face(id), mut out) }
             db.close()
-            std.sys.Fs.write(args[2], out.into_vec()) catch { _ => return 1 }
+            std.sys.Fs.write(args[2], out.into_vec()) catch { std.sys.IoError { .. } => return 1 }
             return 0
         }
         "shape" => {
             let db = office.font.Db.empty()
-            let data = std.sys.Fs.read(args[1]) catch { _ => { db.close(); return 1 } }
-            let text = std.sys.Fs.read_text(args[2]) catch { _ => { db.close(); return 1 } }
+            let data = std.sys.Fs.read(args[1]) catch { std.sys.IoError { .. } => { db.close(); return 1 } }
+            let text = std.sys.Fs.read_text(args[2]) catch { std.sys.IoError { .. } | std.Malformed { .. } => { db.close(); return 1 } }
             let ids = db.add(move data)
             if ids.len() > 0 { for line in text.lines() { shape(db.face(ids[0]), line, mut out) } }
             db.close()
-            std.sys.Fs.write(args[3], out.into_vec()) catch { _ => return 1 }
+            std.sys.Fs.write(args[3], out.into_vec()) catch { std.sys.IoError { .. } => return 1 }
             return 0
         }
         "subset" => {
             let db = office.font.Db.empty()
-            let data = std.sys.Fs.read(args[1]) catch { _ => { db.close(); return 1 } }
+            let data = std.sys.Fs.read(args[1]) catch { std.sys.IoError { .. } => { db.close(); return 1 } }
             let ids = db.add(move data)
             let gids: Vec<u16> = []
             for g in std.text.split_views(args[3], ",") { gids.push((std.num.parse_u64(g) ?? 0).to_u16()) }
@@ -53,11 +55,23 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
             db.close()
             out.push_str("${s.format} ${took / 1000}")
             for g in s.glyphs { out.push_str(" ${g.to_u64()}") }
-            std.sys.Fs.write(args[4], s.data) catch { _ => return 1 }
+            std.sys.Fs.write(args[4], s.data) catch { std.sys.IoError { .. } => return 1 }
+        }
+        "fuzz" => {
+            let data = std.sys.Fs.read(args[1]) catch { std.sys.IoError { .. } => return 1 }
+            let drawn: u64 = 0
+            let seed = std.num.parse_u64(args[2]) ?? 0
+            for i in 0..std.num.parse_u64(args[3]) ?? 0 {
+                let start = std.perf.now_ns()
+                drawn += fuzz(data, seed + i)
+                let took = (std.perf.now_ns() - start) / 1_000_000
+                if took > 400 { out.push_str("seed ${seed + i} took $took ms\n") }
+            }
+            out.push_str("$drawn outlines\n")
         }
         _ => return 2,
     }
-    std.sys.Stdio.write_out(out) catch { _ => return 1 }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
     0
 }
 
@@ -103,9 +117,69 @@ fn shape(f: office.font.Face, line: str, mut out: std.bytes.Bytes) {
     let em = f.metrics().units_per_em
     for i in 0..glyphs.len() {
         let k: f64 = if vertical || i + 1 == glyphs.len() { 0.0 } else { f.kern(glyphs[i].gid, glyphs[i + 1].gid) * em }
-        out.push_str("${glyphs[i].gid.to_u64()}:${glyphs[i].cluster.to_u64()}:$k ")
+        out.push_str("${glyphs[i].gid.to_u64()}:${glyphs[i].cluster.to_u64()}:$k")
+        if i > 0 && f.mark_offset(glyphs[i - 1].gid, glyphs[i].gid) is .Some(p) { out.push_str(":${p.x * em}:${p.y * em}") }
+        out.push_byte(32)
     }
     out.push_str("\n")
+}
+
+fn next(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x
+}
+/// Returns how many outlines came out, as a sign that the damage leaves something to read.
+fn fuzz(data: Vec<u8>, seed: u64) -> u64 {
+    let drawn: u64 = 0
+    let d = data.clone()
+    let x = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1
+    // Half of the damage goes to the tables that are small and near a header.
+    let tables = std.bytes.load_u16_be(d, 4).to_u64()
+    for i in 0..1 + next(mut x) % 12 {
+        let at = next(mut x) % d.len()
+        if next(mut x) % 4 != 0 && tables > 0 {
+            let r = 12 + 16 * (next(mut x) % tables)
+            if r + 16 <= d.len() {
+                let start = std.bytes.load_u32_be(d, r + 8).to_u64()
+                let size = std.bytes.load_u32_be(d, r + 12).to_u64()
+                if size > 0 && start + size <= d.len() {
+                    at = start + next(mut x) % (if next(mut x) % 2 == 0 { size } else { std.num.min(size, 64) })
+                }
+            }
+        }
+        d[at] = match next(mut x) % 4 { 0 => 0xFF, 1 => 0, 2 => 0x7F, _ => (next(mut x) & 0xFF).to_u8() }
+    }
+    if next(mut x) % 8 == 0 { d.truncate(next(mut x) % d.len()) }
+    let db = office.font.Db.empty()
+    let path = office.base.Path.new()
+    for id in db.add(move d) {
+        let f = db.face(id)
+        let gids: Vec<u16> = []
+        let glyphs: Vec<office.font.GlyphRef> = []
+        let layers: Vec<office.font.ColorLayer> = []
+        for i in 0..120u64 {
+            let gid = if i < 100 { (next(mut x) % std.num.max(f.glyph_count().to_u64(), 1)).to_u16() } else { (next(mut x) & 0xFFFF).to_u16() }
+            gids.push(gid)
+            path.clear()
+            if f.outline(gid, .{}, mut path) { drawn += 1 }
+            let _ = f.advance(gid) + f.vertical_advance(gid) + f.vertical_origin(gid).y + f.proportional(gid, i % 2 == 0).0
+            let _ = f.bitmap(gid, 20.0).is_some() || f.color_layers(gid, mut layers) || f.is_mark(gid)
+            let c = (0x20 + next(mut x) % 0x3000).to_u32()
+            glyphs.push(.{ gid: if i % 3 == 0 { gid } else { f.glyph(c % 0x250) }, cluster: i.to_u32() })
+            let _ = f.glyph_variant(c, 0xFE00 + (i % 16).to_u32())
+        }
+        for i in 1..glyphs.len() {
+            let _ = f.kern(glyphs[i - 1].gid, glyphs[i].gid)
+            let _ = f.mark_offset(glyphs[i - 1].gid, glyphs[i].gid)
+        }
+        let all = office.font.Features { ligatures: true, contextual: true, vertical: true, small_caps: true, old_style_figures: true, tabular_figures: true, han: .Some(.Korean) }
+        f.substitute(all, "latn", mut glyphs)
+        try { let _ = f.subset(gids)? } catch { e => assert !e.message().is_empty() }
+    }
+    db.close()
+    drawn
 }
 
 fn dump(f: office.font.Face, mut out: std.bytes.Bytes) {
@@ -118,7 +192,10 @@ fn dump(f: office.font.Face, mut out: std.bytes.Bytes) {
         let _ = f.outline(gid, office.base.Matrix.scaling(em, em), mut path)
         let s = measure(path)
         let b = path.bounds() ?? office.base.Rect {}
-        out.push_str("g $face $g ${f.advance(gid) * em} ${f.vertical_advance(gid) * em} ${b.x} ${b.y} ${b.right()} ${b.bottom()} ${s.0} ${s.1} ${s.2}\n")
+        out.push_str("g $face $g ${f.advance(gid) * em} ${f.vertical_advance(gid) * em} ${f.vertical_origin(gid).y * em} ${b.x} ${b.y} ${b.right()} ${b.bottom()} ${s.0} ${s.1} ${s.2}\n")
+        if f.bitmap(gid, 100.0) is .Some(p) {
+            out.push_str("b $face $g ${p.left} ${p.top} ${p.width} ${p.height} ${f.data_at(p.at, p.end).len()}\n")
+        }
     }
     for c in 0..0x30000u32 {
         let g = f.glyph(c)

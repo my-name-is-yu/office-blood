@@ -33,7 +33,7 @@ pub fn Face.subset(f: Face, gids: [u16]) -> Subset fails { office.base.Error } {
 }
 
 /// Puts tables together to a font file. `head` comes with its checksum field set to 0.
-priv fn sfnt_build(tables: [(u64, std.bytes.Bytes)]) -> Vec<u8> {
+fn sfnt_build(tables: [(u64, std.bytes.Bytes)]) -> Vec<u8> {
     let size = 12 + 16 * tables.len()
     let total = size
     for t in tables { total += (t.1.len() + 3) / 4 * 4 }
@@ -69,7 +69,7 @@ priv fn sfnt_build(tables: [(u64, std.bytes.Bytes)]) -> Vec<u8> {
     }
     move data
 }
-priv fn sfnt_checksum(d: [u8]) -> u32 {
+fn sfnt_checksum(d: [u8]) -> u32 {
     let sum: u32 = 0
     let i: u64 = 0
     while i + 4 <= d.len() { sum = sum.wrapping_add(std.bytes.load_u32_be(d, i)); i += 4 }
