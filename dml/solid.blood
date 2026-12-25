@@ -167,6 +167,7 @@ priv fn DrawingKit.draw_space(
     if !(bounds.w + bounds.h).is_finite() || bounds.is_empty() { return }
     let q = fitting_scale(SOLID_SCALE, bounds).min(fitting_scale(SOLID_SCALE, box))
     let skin = kit.skin(part, front.drawing, box, q)?
+    if outline is .Some(o) && body.thick > 0.0 && o.has_holes_in(skin, box, q) { kit.warnings.add(.Shape3d, "depth behind a picture with clear parts") }
     let (cw, ch) = ((bounds.w * q).ceil().max(1.0).to_u64(), (bounds.h * q).ceil().max(1.0).to_u64())
     limits.check_room(cw * ch * 12)?
     let canvas = SolidCanvas.new(cw, ch)
@@ -191,6 +192,21 @@ priv fn DrawingKit.draw_space(
     let (w, h, pixels) = canvas.halved()
     let id = kit.images.add_rgba(w, h, move pixels) ?? { kit.warnings.add(.Shape3d, "too large"); return }
     page.image_in(id, .{ x: bounds.x, y: bounds.y, w: w.to_f64() * 2.0 / q, h: h.to_f64() * 2.0 / q })
+}
+/// Whether much of a drawing lets through what is behind it, inside the outline. What Office makes the sides of then is not known.
+fn SolidOutline.has_holes_in(o: SolidOutline, skin: image.Image, box: office.base.Rect, q: f64) -> bool {
+    let area = o.bounds()
+    let (inside, clear) = (0u64, 0u64)
+    for y in 0..12u64 {
+        for x in 0..12u64 {
+            let p = office.base.Point { x: area.x + area.w * (x.to_f64() + 0.5) / 12.0, y: area.y + area.h * (y.to_f64() + 0.5) / 12.0 }
+            if !o.contains(p) { continue }
+            inside += 1
+            let (alpha, _) = sample_pixels(skin, (p.x - box.x) * q, (p.y - box.y) * q)
+            if alpha < 0.02 { clear += 1 }
+        }
+    }
+    clear * 20 > inside
 }
 priv fn rect_corners(r: office.base.Rect) -> [office.base.Point; 4] {
     [.{ x: r.x, y: r.y }, .{ x: r.right(), y: r.y }, .{ x: r.right(), y: r.bottom() }, .{ x: r.x, y: r.bottom() }]

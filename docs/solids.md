@@ -31,3 +31,4 @@ then `lon`, or else by `dir`. Predicted and measured colours of 17 faces under t
 - The outlines of the bevels other than `circle`, `angle` and `relaxedInset`: drawn round, with the warning `Shape3d`.
 - Transparent materials, wireframes, contours and back bevels seen from the side: roughly drawn, with the same warning.
 - The size of what cameras with perspective show rests on LibreOffice's measurements.
+- What the sides of a picture with clear parts are: those of its frame here, with the same warning.

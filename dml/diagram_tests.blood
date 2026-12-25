@@ -40,3 +40,37 @@ test "broken data makes no endless walks" {
     assert diagram_nodes(office.opc.Tree.empty(), "")? == ""
     assert Diagram.build(office.opc.Tree.empty(), office.opc.Tree.empty(), .{})?.ranks(office.opc.Tree.empty()).is_empty()
 }
+/// The boxes that a ring makes of four points, in a room of 400 by 400, with `more` as a further constraint.
+priv fn ring_of_four(more: str) -> Vec<office.base.Rect> fails { office.base.Error } {
+    let fonts = office.font.Db.empty()
+    let boxes = try ring_with(fonts, more)
+    fonts.close()
+    match move boxes { .Ok(b) => b, .Err(e) => fail e }
+}
+priv fn ring_with(fonts: office.font.Db, more: str) -> Vec<office.base.Rect> fails { office.base.Error } {
+    let src = TestPart.new("")
+    let package = lone_package()?
+    let data = diagram_data("r:a,b,c,d")?
+    let rules = "<dgm:constr type='w' for='ch' forName='box' val='20'/><dgm:constr type='h' for='ch' forName='box' val='20'/><dgm:constr type='sibSp' val='5'/>$more"
+    let body = "<dgm:alg type='cycle'/><dgm:constrLst>$rules</dgm:constrLst><dgm:forEach axis='ch' ptType='node'><dgm:layoutNode name='box'><dgm:alg type='tx'/></dgm:layoutNode></dgm:forEach>"
+    let layout = office.opc.Tree.parse("<dgm:layoutDef $DIAGRAM><dgm:layoutNode name='root'>$body</dgm:layoutNode></dgm:layoutDef>", "layout.xml", .{})?
+    let (d, none) = (Diagram.build(data, layout, .{})?, office.opc.Tree.empty())
+    let part = DrawingPart {
+        package, tree: src.tree, name: "test", rels: src.rels, theme: src.theme, palette: src.theme.palette(.standard()), fonts, options: src.options,
+    }
+    let kit = DrawingKit.new()
+    d.nodes[0].w = 400.0
+    d.nodes[0].h = 400.0
+    d.place(mut kit, DiagramSource { part, data, layout, colors: none, styles: none }, 0, 0)?
+    let out: Vec<office.base.Rect> = []
+    for n in d.nodes { if n.name == "box" { out.push(.{ x: n.x, y: n.y, w: n.w, h: n.h }) } }
+    out
+}
+test "a ring leaves its boxes the space that they ask for, whatever diameter it states" {
+    for more in ["", "<dgm:constr type='diam' val='10'/>"] {
+        let boxes = ring_of_four(more)?
+        assert boxes.len() == 4 && (boxes[0].center().distance(boxes[1].center()) - boxes[0].w * 1.25).abs() < 1e-6
+    }
+    let wide = ring_of_four("<dgm:constr type='diam' val='100'/>")?
+    assert (wide[0].center().distance(wide[2].center()) - wide[0].w * 5.0).abs() < 1e-6
+}

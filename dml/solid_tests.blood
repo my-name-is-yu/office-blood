@@ -75,3 +75,13 @@ test "bevels rise from the edge, and the slope is that of the height" {
         }
     }
 }
+test "a drawing with clear parts inside its outline is told from a full one" {
+    let p = office.base.Path.new()
+    p.rect(.{ w: 20.0, h: 20.0 })
+    let o = SolidOutline.new(p) ?? { assert false; return }
+    for (clear, told) in [(0u64, false), (8, true)] {
+        let pixels: Vec<u8> = []
+        for _ in 0..20u64 { for x in 0..20u64 { for v in [0u8, 0, 0, if x < clear { 0u8 } else { 255 }] { pixels.push(v) } } }
+        assert o.has_holes_in(image.Image { w: 20, h: 20, pixels: move pixels }, .{ w: 20.0, h: 20.0 }, 1.0) == told
+    }
+}

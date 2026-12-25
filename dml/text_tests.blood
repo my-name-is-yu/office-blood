@@ -1,13 +1,13 @@
 namespace office.dml
 
 /// A part made of `xml`, for tests: `use_part` lends it with the standard theme.
-priv struct TestPart { tree: office.opc.Tree, theme: Theme, rels: office.opc.Rels, options: office.base.Options }
-priv fn TestPart.new(xml: str) -> TestPart {
+struct TestPart { tree: office.opc.Tree, theme: Theme, rels: office.opc.Rels, options: office.base.Options }
+fn TestPart.new(xml: str) -> TestPart {
     let ns = "xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'"
     let (tree, _) = office.opc.Tree.parse_prefix("<p:sld $ns>$xml</p:sld>", "test", .{})
     TestPart { tree, theme: Theme.standard(), rels: .empty(), options: .{} }
 }
-priv fn lone_package() -> office.opc.Package fails { office.base.Error } {
+fn lone_package() -> office.opc.Package fails { office.base.Error } {
     let a = zip.Archive.new()
     a.put("[Content_Types].xml", "<Types/>", .Stored) catch { e => fail .Io { path: "test", reason: "$e" } }
     office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
