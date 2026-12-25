@@ -179,6 +179,13 @@ def check(*args):
         return None
 
 
+def names_office(path):
+    """Whether the bytes of a PDF name one of the programs: most PDFs are sorted out by this, without reading them."""
+    with open(path, "rb") as f:
+        data = f.read()
+    return any(word in data for word in (b"Microsoft", b"M\0i\0c\0r\0o\0s", b"PDFMaker", b"Quartz"))
+
+
 def half(repo):
     return "private" if hashlib.sha256(b"split" + repo.lower().encode()).digest()[0] & 1 else "dev"
 
@@ -189,7 +196,7 @@ def keep(out, repo, commit, ext, names, room):
     source, pdf = os.path.join(room, "source"), os.path.join(room, "pdf")
     if not pairs.download(repo, commit, pdf_path, pdf):
         return "not fetched"
-    made = check("origin", pdf)
+    made = names_office(pdf) and check("origin", pdf)
     if not made or not made["class"] or made["ext"] != ext:
         return "PDF of another program"
     if not pairs.download(repo, commit, path, source):
