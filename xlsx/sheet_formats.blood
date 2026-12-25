@@ -134,7 +134,9 @@ priv fn SheetFormats.apply_rules(mut f: SheetFormats, workbook: Workbook, sheets
     f.counts = std.mem.replace(mut e.counts, office.formula.CountCache.new())
     paint
 }
-priv fn SheetFormats.plain_look(mut f: SheetFormats, workbook: Workbook, style: u32) -> u32 {
+/// The look of a cell style without anything over it. Tables and conditional formats never change the size of the text, so
+/// that it is enough for the heights of rows.
+fn SheetFormats.plain_look(mut f: SheetFormats, workbook: Workbook, style: u32) -> u32 {
     let i = if style.to_u64() < workbook.styles.looks.len() { style.to_u64() } else { 0 }
     while f.plain.len() <= i { f.plain.push(0) }
     if f.plain[i] == 0 {
