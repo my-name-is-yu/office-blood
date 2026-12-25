@@ -71,7 +71,7 @@ fn CellWriter.draw_long(
     w.paints.push(f.paint(t.color))
     w.marks.push(f.marks(t.color))
     kit.shaper.shape(fonts, t.text[from..end], f.runs, .{}, mut w.shaped, mut kit.warnings)
-    w.shaped.snap(w.shelf.step)
+    w.snap()
     page.push_clip_rect(t.clip)
     w.draw_part(mut page, fonts, 0, w.shaped.len(), .{ x, y: t.at.y }, size, left, right)
     page.pop_clip()

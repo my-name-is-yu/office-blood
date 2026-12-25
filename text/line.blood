@@ -123,13 +123,15 @@ pub fn Shaped.width(s: Shaped, from: u64, to: u64, gaps: Gaps) -> f64 {
     for i in from..std.num.max(end, from) { sum += s.step(i, end, gaps) }
     sum
 }
-/// Rounds the widths of all letters to multiples of `step`, as a device with dots of that size sets them.
-pub fn Shaped.snap(mut s: Shaped, step: f64) {
+/// Rounds the widths of all letters to multiples of `step`, as a device with dots of that size sets them. With `paired`, for fonts with
+/// letters of two widths only, the wide ones stay twice as wide as the others.
+pub fn Shaped.snap(mut s: Shaped, step: f64, paired: bool) {
     if step <= 0.0 { return }
     for i in 0..s.len() {
         let c = s.clusters[i]
         if !(c.advance > 0.0) { continue }
-        let snapped = ((c.advance.to_f64() / step).round() * step).to_f32()
+        let dots = c.advance.to_f64() / step
+        let snapped = ((if paired && (c.kind == .Ideograph || c.kind == .WideSpace) { 2.0 * (dots / 2.0).round() } else { dots.round() }) * step).to_f32()
         s.clusters[i].advance = snapped
         let g = c.glyph.to_u64()
         if s.clusters[i + 1].glyph.to_u64() == g + 1 { s.glyphs[g].advance = snapped }

@@ -10,6 +10,8 @@ struct ReadyFont {
     raise: f64
     /// How many times as large the letters are printed as the file says, for sizes of whole dots.
     stretch: f64
+    /// All letters are one or two halves of the size wide, as in MS Mincho: Excel prints the wide ones two rounded halves wide, 9 pt as 76 dots.
+    paired: bool
 }
 /// How far superscripts stand above the line, in sizes of the text: 0.48 to 0.53 in three workbooks that Excel exported.
 priv const SUPERSCRIPT: f64 = 0.5
@@ -57,8 +59,12 @@ fn FontShelf.of(mut s: FontShelf, fonts: office.font.Db, font: CellFont, mut war
         fonts, .{ latin: font.name.clone(), east_asian: font.name.clone() }, .new(font.bold, font.italic),
         if small { size * 2.0 / 3.0 } else { size }, mut warnings,
     )
+    let paired = {
+        let (m, face) = (style.latin, fonts.face(style.latin.id))
+        m.id == style.east_asian.id && (m.advance(face, 'i') - 0.5).abs() < 0.001 && (m.advance(face, 'W') - 0.5).abs() < 0.001
+    }
     s.fonts.push(.{
-        runs: [.{ end: 0, style: move style }], color: font.color, underline: font.underline, strike: font.strike, stretch: size / natural,
+        runs: [.{ end: 0, style: move style }], color: font.color, underline: font.underline, strike: font.strike, stretch: size / natural, paired,
         raise: match font.script { .Superscript => size * SUPERSCRIPT, .Subscript => size * -0.14, .Baseline => 0.0 },
     })
     s.known.insert(move key, (s.fonts.len() - 1).to_u32())
