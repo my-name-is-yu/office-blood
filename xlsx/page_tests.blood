@@ -115,7 +115,7 @@ test "blanks at the end of a cell count, and a tab does not start a line" {
 }
 
 test "subtotals leave out other subtotals and rows that a filter hides" {
-    let rows = "<sheetData><row r='1'><c r='A1'><f>SUBTOTAL(9,A3:A8)</f></c><c r='B1'><f>SUBTOTAL(109,A3:A8)</f></c></row><row r='3'><c r='A3'><v>1</v></c></row><row r='4' hidden='1'><c r='A4'><v>10</v></c></row><row r='5'><c r='A5'><f>SUBTOTAL(9,A3:A4)</f></c></row><row r='7' hidden='1'><c r='A7'><v>100</v></c></row><row r='8'><c r='A8'><v>1000</v></c></row></sheetData>"
+    let rows = "<sheetData><row r='1'><c r='A1'><f>SUBTOTAL(9,A3:A8)</f></c><c r='B1'><f>SUBTOTAL(109,A3:A8)</f><v></v></c></row><row r='3'><c r='A3'><v>1</v></c></row><row r='4' hidden='1'><c r='A4'><v>10</v></c></row><row r='5'><c r='A5'><f>SUBTOTAL(9,A3:A4)</f></c></row><row r='7' hidden='1'><c r='A7'><v>100</v></c></row><row r='8'><c r='A8'><v>1000</v></c></row></sheetData>"
     let warnings = office.base.Warnings.new()
     let package = workbook_of("$rows<autoFilter ref='A2:A5'/>", "", "")?
     let book = Workbook.load(package, "xl/workbook.xml", .{}, mut warnings)?

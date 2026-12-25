@@ -121,7 +121,8 @@ priv fn Cells.read_cell(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
             .Start => {
                 if r.key == s.names.v {
                     s.scratch.read_text(mut r)?
-                    has_value = true
+                    // Some libraries write an empty element for a value that they do not know.
+                    has_value = s.scratch.text.len() > 0 || kind == .Text
                     c.set_value(mut cell, kind, s.scratch.text)
                 } else if r.key == s.names.f {
                     cell.formula = true

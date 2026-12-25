@@ -17,10 +17,20 @@ pub struct Evaluator<S> {
     computed: Map<(u32, u32, u32), Value>
     /// Cells and names whose formula is being computed, to end circles.
     running: Vec<(u32, u32, u32)>
+    /// A cell that was met too deep in others: it is computed first, and what asked for it again.
+    deferred: Option<(u32, u32, u32)>
+    /// By sheet, first row and columns: the last row and the sum of the area that was added up last.
+    sums: Map<(u32, u32, u32, u32), RunningSum>
     steps: u64
     /// Kept from formula to formula, and by the caller from one evaluator to the next while the cells stay the same.
     pub counts: CountCache
 }
+/// A sum of numbers with what rounding has lost so far.
+@derive(Copy)
+struct RunningSum { bottom: u32, count: u64, sum: f64, lost: f64 }
+fn RunningSum.add(mut r: RunningSum, x: f64) { let y = x - r.lost; let t = r.sum + y; r.lost = (t - r.sum) - y; r.sum = t; r.count += 1 }
+/// Digits that only the binary form of the numbers brings in are dropped, as in Excel.
+fn RunningSum.total(r: RunningSum) -> f64 { if r.count > 1 && r.sum.is_finite() { office.numfmt.round_digits(r.sum) } else { r.sum } }
 /// The cell a formula stands in and the one its references are relative to.
 @derive(Copy)
 pub struct Place { pub sheet: u32, pub row: u32, pub column: u32, pub base_row: u32, pub base_column: u32 }
@@ -33,7 +43,7 @@ const MAX_ITEMS: u64 = 2_000_000
 pub fn Evaluator.new<S>(move source: S, options: office.base.Options, date1904: bool) -> Evaluator<S> {
     Evaluator {
         source: move source, limits: options.limits, now: options.now, date1904, unknown: [], place: Place { sheet: 0, row: 0, column: 0, base_row: 0, base_column: 0 },
-        arrays: false, scope: [], computed: Map.new(), running: [], steps: 0, counts: CountCache.new(),
+        arrays: false, scope: [], computed: Map.new(), running: [], deferred: .None, sums: Map.new(), steps: 0, counts: CountCache.new(),
     }
 }
 /// Computes a formula for one cell. The result is a single value: of a list or an area the one that Excel shows.
@@ -60,13 +70,32 @@ pub fn Evaluator.areas<S: Source>(mut e: Evaluator<S>, f: Formula, place: Place)
 pub fn Evaluator.cell<S: Source>(mut e: Evaluator<S>, sheet: u32, row: u32, column: u32) -> Value fails { office.base.Error } {
     let v = e.source.cell(sheet, row, column)
     if !(v is .Empty) { return v }
-    let .Some(u) = e.source.unsaved(sheet, row, column) else { return v }
-    e.compute(sheet, row, column, u)?
-}
-priv fn Evaluator.compute<S: Source>(mut e: Evaluator<S>, sheet: u32, row: u32, column: u32, u: Unsaved) -> Value fails { office.base.Error } {
+    if e.source.unsaved(sheet, row, column).is_none() { return v }
     let key = (sheet, row, column)
+    if !e.running.is_empty() { return e.compute(key)? }
+    // Long chains of cells are followed with a list and not by nesting.
+    let waiting: Vec<(u32, u32, u32)> = [key]
+    loop {
+        let next = waiting[waiting.len() - 1]
+        let v = e.compute(next)?
+        if e.deferred is .Some(first) {
+            e.deferred = .None
+            // Cells that ask for each other in a circle count as 0.
+            if waiting.contains(first) { e.computed.insert(first, .Number(0.0)) } else { waiting.push(first) }
+            continue
+        }
+        let _ = waiting.try_pop()
+        if waiting.is_empty() { return v }
+    }
+}
+/// How many cells may be computed inside each other.
+priv const MAX_CELLS_DEEP: u64 = 50
+priv fn Evaluator.compute<S: Source>(mut e: Evaluator<S>, key: (u32, u32, u32)) -> Value fails { office.base.Error } {
     if e.computed.get_view(key) is .Some(v) { return v.to_owned() }
-    if e.running.contains(key) || e.running.len() >= 60 { return .Number(0.0) }
+    if e.running.contains(key) || e.deferred.is_some() { return .Number(0.0) }
+    if e.running.len() >= MAX_CELLS_DEEP { e.deferred = .Some(key); return .Number(0.0) }
+    let (sheet, row, column) = key
+    let .Some(u) = e.source.unsaved(sheet, row, column) else { return .Empty }
     e.running.push(key)
     let f = Formula.parse(u.formula) ?? Formula { nodes: [.Error(BAD_NAME)], args: [], texts: [], refs: [], root: 0 }
     let scope = std.mem.take(mut e.scope)
@@ -74,7 +103,7 @@ priv fn Evaluator.compute<S: Source>(mut e: Evaluator<S>, sheet: u32, row: u32, 
     e.scope = move scope
     let _ = e.running.try_pop()
     let out: Value = if v is .Empty { .Number(0.0) } else { move v }
-    e.computed.insert(key, out.clone())
+    if e.deferred.is_none() { e.computed.insert(key, out.clone()) }
     out
 }
 fn Evaluator.tick<S>(mut e: Evaluator<S>) fails { office.base.Error } {

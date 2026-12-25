@@ -145,24 +145,36 @@ pub fn compute_missing(workbook: Workbook, mut sheets: Vec<Cells>, options: offi
     if !any { return }
     let results: Vec<(u64, u32, u32, office.formula.Value)> = []
     let unknown: Vec<str> = []
-    {
-        let e = office.formula.Evaluator.new<BookSource>(BookSource { workbook, sheets }, options, workbook.date1904)
-        // Cells with a text that may stay come last, as what is missing for them needs no warning.
-        for with_text in [false, true] {
-            for i in 0..sheets.len() {
-                for m in sheets[i].missing {
-                    options.limits.check_time()?
-                    if (sheets[i].at(m.row, m.column) ?? continue).kind == .Inline != with_text { continue }
-                    let v = e.cell(i.to_u32(), m.row, m.column)?
-                    if !with_text || v is .Number(_) { results.push((i, m.row, m.column, move v)) }
-                }
-            }
-            if !with_text { unknown = e.unknown.clone() }
-        }
+    // Half of the time stays for the pages.
+    let limits = options.limits
+    let now = std.perf.now_ns()
+    if limits.deadline_ns != std.u64.MAX && limits.deadline_ns > now { limits.deadline_ns = now + (limits.deadline_ns - now) / 2 }
+    let done = try { compute_all(workbook, sheets, .{ limits, ..options.clone() }, mut results, mut unknown)?; true } catch {
+        office.base.Error.LimitExceeded(limit) => { if limit != .Time { fail .LimitExceeded(limit) }; options.limits.check_time()?; false },
+        _ => ?,
     }
     for (i, row, column, value) in results { sheets[i].set_computed(row, column, value) }
     for s in mut sheets { s.missing.clear() }
     for name in unknown { warnings.add(.FormulaWithoutValue, name) }
+    if !done { warnings.add(.FormulaWithoutValue, "too many to compute in time") }
+}
+/// Computes the missing values of all sheets into `results`, with the names of functions that are not known.
+priv fn compute_all(
+    workbook: Workbook, sheets: Vec<Cells>, options: office.base.Options, mut results: Vec<(u64, u32, u32, office.formula.Value)>, mut unknown: Vec<str>,
+) fails { office.base.Error } {
+    let e = office.formula.Evaluator.new<BookSource>(BookSource { workbook, sheets }, options, workbook.date1904)
+    // Cells with a text that may stay come last, as what is missing for them needs no warning.
+    for with_text in [false, true] {
+        for i in 0..sheets.len() {
+            for m in sheets[i].missing {
+                options.limits.check_time()?
+                if (sheets[i].at(m.row, m.column) ?? continue).kind == .Inline != with_text { continue }
+                let v = e.cell(i.to_u32(), m.row, m.column)?
+                if !with_text || v is .Number(_) { results.push((i, m.row, m.column, move v)) }
+            }
+        }
+        if !with_text { unknown = e.unknown.clone() }
+    }
 }
 priv fn Cells.set_computed(mut c: Cells, row: u32, column: u32, v: office.formula.Value) {
     let r = c.find_row(row) ?? { return }

@@ -49,10 +49,27 @@ fn Evaluator.one<S: Source>(mut e: Evaluator<S>, args: [Value], i: u64) -> f64 f
     e.single(args[i])?.to_number()?
 }
 priv fn sum_of(xs: [f64]) -> f64 {
-    let (sum, lost) = (0.0f64, 0.0f64)
-    for x in xs { let y = x - lost; let t = sum + y; lost = (t - sum) - y; sum = t }
-    // Digits that only the binary form of the numbers brings in are dropped, as in Excel.
-    if xs.len() > 1 && sum.is_finite() { office.numfmt.round_digits(sum) } else { sum }
+    let r = RunningSum { bottom: 0, count: 0, sum: 0.0, lost: 0.0 }
+    for x in xs { r.add(x) }
+    r.total()
+}
+/// The sum of an area. An area that goes on from the one summed last, as in a column of running totals, is not added up
+/// from its start again.
+priv fn Evaluator.sum_area<S: Source>(mut e: Evaluator<S>, a: Area) -> f64 fails { office.base.Error, Fault } {
+    let key = (a.sheet, a.top, a.left, a.right)
+    let r = RunningSum { bottom: 0, count: 0, sum: 0.0, lost: 0.0 }
+    let top = a.top
+    if e.sums.lookup(key) is .Some(before) { if before.bottom <= a.bottom { r = before; top = before.bottom + 1 } }
+    if top <= a.bottom {
+        let at = Cursor {}
+        loop {
+            let .Some(x) = e.next(.{ top, ..a }, mut at)? else { break }
+            match x.value { .Number(v) => r.add(v), .Error(fault) => fail fault, _ => {} }
+        }
+    }
+    r.bottom = a.bottom
+    if e.deferred.is_none() { e.sums.insert(key, r) }
+    r.total()
 }
 /// The sum of the squares of the distances from the mean.
 priv fn spread_of(xs: [f64]) -> f64 {
@@ -68,7 +85,10 @@ fn Evaluator.aggregate<S: Source>(mut e: Evaluator<S>, name: str, args: [Value])
     let n = args.len()
     if n == 0 { fail BAD_VALUE }
     match name {
-        "SUM" => return number(sum_of(e.numbers(args, false, false)?)),
+        "SUM" => {
+            if n == 1 { if args[0] is .Ref(areas) { if areas.len() == 1 { return number(e.sum_area(areas[0])?) } } }
+            return number(sum_of(e.numbers(args, false, false)?))
+        },
         "COUNT" => {
             // Text given directly counts when it reads as a number, and errors do not matter.
             let count = 0.0f64

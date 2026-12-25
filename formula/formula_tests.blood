@@ -27,6 +27,9 @@ impl Source for TestBook {
     }
     fn extent(s: TestBook, sheet: u32) -> (u32, u32) { (9, 9) }
     fn unsaved(s: TestBook, sheet: u32, row: u32, column: u32) -> Option<Unsaved> {
+        // On the second sheet, column M counts up from its last row, and those of N ask for each other in a circle.
+        if sheet == 1 && column == 12 && row < 5000 { return .Some(.{ formula: if row == 4999 { "1" } else { "M${row + 2}+1" }, row, column }) }
+        if sheet == 1 && column == 13 && row < 200 { return .Some(.{ formula: "N${(row + 1) % 200 + 1}+1", row, column }) }
         if sheet == 0 && row == 8 { .Some(.{ formula: if column == 9 { "A9+1" } else { "A1+1" }, row: 8, column: 0 }) } else { .None }
     }
     fn hidden(s: TestBook, sheet: u32, row: u32) -> Hiding { .None }
@@ -81,6 +84,9 @@ test "references, names and tables" {
         ("T1[@Count]", "7"), ("T1[[#This Row],[Fruit]]", "Banana"), ("COUNTA(T1[#All])", "12"), ("ROWS(T1[])", "4"), ("SUM(A1:INDEX(A:A,3))", "6"), ("[1]Sheet1!A1", "#REF!"), ("A9", "2"), ("SUM(A9:B9)", "#VALUE!"), ("J9", "1"),
         ("$$A$$1", "1"), ("#REF!+1", "#REF!"), ("Data!#REF!", "#REF!"),
     ])
+}
+test "long chains of cells are computed to their end, and circles end" {
+    check_all([("'My sheet'!M1", "5000"), ("'My sheet'!M3000+'My sheet'!M1", "7001"), ("'My sheet'!N1", "0")])
 }
 test "logic and information" {
     check_all([
