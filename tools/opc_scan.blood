@@ -26,7 +26,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let report = std.bytes.Bytes.new()
     for path in list.lines() {
         if path.is_empty() { continue }
-        let data = std.sys.Fs.read(path) catch { _ => { report.push_str("$path\t\tcannot be read\n"); continue } }
+        let data = std.sys.Fs.read(path) catch { e => { report.push_str("$path\t\t$e\n"); continue } }
         scan_package(path, data, mut t, mut report)
     }
     let mb = t.bytes.to_f64() / 1_000_000.0

@@ -60,7 +60,7 @@ pub fn Package.open(data: [u8], limits: office.base.Limits) -> Package fails { o
         fail .Unsupported("a ZIP file, but not an Office document")
     }
     // Without types the parts can still be told apart by relationship, name and root element.
-    let types = p.tree("[Content_Types].xml") catch { _ => Tree.empty() }
+    let types = (try p.tree("[Content_Types].xml")).ok() ?? Tree.empty()
     for c in types.children(types.root()) {
         let content_type = types.attr(c, "ContentType") ?? continue
         if types.is(c, "ct:Default") {
@@ -236,7 +236,7 @@ pub fn Rels.by_kind(r: Rels, kind: str) -> Option<view Rel> {
 /// Where the relationship or the content type is missing, the usual part names and the root element decide.
 /// Fails with `Unsupported` for any other document.
 pub fn Package.main_part(p: Package) -> (str, Format) fails { office.base.Error } {
-    let rels = p.rels("") catch { _ => Rels.empty() }
+    let rels = (try p.rels("")).ok() ?? Rels.empty()
     let part = if rels.by_kind("officeDocument") is .Some(rel) { rel.target.clone() } else { "" }
     if !p.has(part) {
         let found = ""
@@ -287,10 +287,10 @@ pub struct Properties {
 /// Reads the core and extended properties; parts that are missing or damaged give empty entries.
 pub fn Package.properties(p: Package) -> Properties {
     let out = Properties {}
-    let rels = p.rels("") catch { _ => Rels.empty() }
+    let rels = (try p.rels("")).ok() ?? Rels.empty()
     for rel in rels.items {
         if rel.external || !(rel.kind == "core-properties" || rel.kind == "extended-properties" || rel.kind == "extendedProperties") { continue }
-        let bytes = p.read(rel.target) catch { _ => continue }
+        let .Some(bytes) = (try p.read(rel.target)).ok() else { continue }
         let (t, _) = Tree.parse_prefix(bytes, rel.target, p.limits)
         for c in t.children(t.root()) {
             let text = t.text(c).trim()

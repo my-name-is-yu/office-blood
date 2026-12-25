@@ -197,9 +197,9 @@ test "no change of a byte and no cut makes a package trap" {
         for change in [0x01u8, 0x80u8, 0xFFu8] {
             let bad = good.clone()
             bad[i] = bad[i] ^ change
-            let p = Package.open(bad, .{}) catch { _ => continue }
+            let .Some(p) = (try Package.open(bad, .{})).ok() else { continue }
             for name in p.part_names() { let _ = p.tree_or_empty(name, mut w) }
-            let _ = p.main_part() catch { _ => ("", Format.Docx) }
+            if (try p.main_part()).is_err() { continue }
         }
         if (try Package.open(good[..i], .{})).is_ok() { continue }
     }
