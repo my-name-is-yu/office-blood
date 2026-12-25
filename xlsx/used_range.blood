@@ -76,20 +76,31 @@ priv fn SheetView.text_edge(
         if i == row.first.to_u64() { continue }
         let c = cells.cells[i - 1]
         if c.kind != .Shared && c.kind != .Inline { continue }
-        let column = c.column.to_u32()
-        if v.grid.width(column) <= 0.0 { continue }
-        let paint = formats.cell(v.workbook, v.all, v.index, row.index, column, c.style)
-        let look = formats.look(paint.look)
-        let left = v.grid.x(column) + look.align.indent.to_f64() * 3.0 * v.grid.space + 1.5
-        // No letter is wider than twice its size.
-        if left + cells.strings_of(c, v.workbook).get(c.text_id()).len().to_f64() * look.font.size * 2.0 <= edge { continue }
-        let a = look.align
-        if a.wraps() || a.shrink || a.stacked || a.rotation != 0 || a.horizontal != .General && a.horizontal != .Left { continue }
-        if v.merges.at(row.index, column).is_some() { continue }
-        if !writer.load(mut kit, fonts, v.workbook, cells, c, paint.look, look, 11, .Displayed, .None) { continue }
-        writer.break_lines(.None)
-        if a.horizontal == .General && writer.usual != .Left { continue }
-        edge = edge.max(left + writer.width)
+        edge = edge.max(v.spill_end(mut formats, mut writer, mut kit, fonts, row.index, c, edge))
     }
     if edge <= v.grid.x(used.right + 1) { used.right } else { v.grid.column_at(edge - 0.01) }
+}
+/// How far from the start of the sheet the text of a cell goes over the empty cells behind it; 0 where it does not go
+/// beyond `edge`.
+fn SheetView.spill_end(
+    v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, row: u32, c: Cell, edge: f64,
+) -> f64 {
+    let cells = v.all[v.index]
+    let column = c.column.to_u32()
+    if v.grid.width(column) <= 0.0 { return 0.0 }
+    let paint = formats.cell(v.workbook, v.all, v.index, row, column, c.style)
+    let look = formats.look(paint.look)
+    let left = v.grid.x(column) + look.align.indent.to_f64() * 3.0 * v.grid.space + 1.5
+    // No letter is wider than twice its size.
+    if left + cells.strings_of(c, v.workbook).get(c.text_id()).len().to_f64() * look.font.size * 2.0 <= edge { return 0.0 }
+    let a = look.align
+    if a.wraps() || a.shrink || a.stacked || a.rotation != 0 { return 0.0 }
+    let centered = a.horizontal == .Center
+    if !centered && a.horizontal != .General && a.horizontal != .Left { return 0.0 }
+    if v.merges.at(row, column).is_some() { return 0.0 }
+    if !writer.load(mut kit, fonts, v.workbook, cells, c, paint.look, look, 11, .Displayed, .None) { return 0.0 }
+    writer.break_lines(.None)
+    if a.horizontal == .General && writer.usual != .Left { return 0.0 }
+    let end = if centered { v.grid.x(column) + (v.grid.width(column) + writer.width) / 2.0 } else { left + writer.width }
+    if end > edge { end } else { 0.0 }
 }

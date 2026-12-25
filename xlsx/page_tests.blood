@@ -14,12 +14,13 @@ priv fn workbook_with(sheet: str, names: str, styles: str, relationships: str, p
     a.put("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"$rel/worksheet\" Target=\"sheet1.xml\"/><Relationship Id=\"r2\" Type=\"$rel/styles\" Target=\"styles.xml\"/>$relationships</Relationships>", .Stored)?
     a.put("xl/workbook.xml", "<workbook $main><sheets><sheet name=\"One\" sheetId=\"1\" r:id=\"r1\"/></sheets>$names</workbook>", .Stored)?
     a.put("xl/sheet1.xml", "<worksheet $main>$sheet</worksheet>", .Stored)?
-    a.put("xl/styles.xml", "<styleSheet $main><fonts><font><sz val=\"10\"/><name val=\"Test\"/></font></fonts>$styles</styleSheet>", .Stored)?
+    a.put("xl/styles.xml", "<styleSheet $main><fonts><font><sz val=\"10\"/><name val=\"Test\"/></font><font><sz val=\"20\"/></font></fonts>$styles</styleSheet>", .Stored)?
     for (name, text) in parts { a.put(name, text, .Stored)? }
     office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
 }
-priv fn pages_of(sheet: str, names: str) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } {
-    let package = workbook_of(sheet, names, "")?
+priv fn pages_of(sheet: str, names: str) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } { styled_pages(sheet, names, "")? }
+priv fn styled_pages(sheet: str, names: str, styles: str) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } {
+    let package = workbook_of(sheet, names, styles)?
     let fonts = office.font.Db.empty()
     let warnings = office.base.Warnings.new()
     let result = try convert(package, "xl/workbook.xml", mut fonts, .{}, mut warnings)
@@ -210,4 +211,31 @@ test "metadata leads from cells to their pictures" {
     let warnings = office.base.Warnings.new()
     let found = cell_picture_parts(package, "xl/workbook.xml", mut warnings)
     assert found.len() == 4 && found[0] == "xl/loaded.png" && found[1].is_empty() && found[2] == "xl/placed.png" && found[3].is_empty()
+}
+
+test "text of legacy shapes is read through its markup" {
+    let t = office.opc.Tree.parse("<v:shape xmlns:v='urn:schemas-microsoft-com:vml'><v:textbox><div style='text-align:center'><font face='Arial' size='160' color='#C9211E'><b><i><u class='x'><s>All\n effects</s></u></i></b></font></div></v:textbox></v:shape>", "v", .{})?
+    let text = read_vml_text(t, t.root())
+    assert text.text == "All effects" && text.how == .Center
+    let f = text.font
+    assert f.bold && f.italic && f.strike && f.underline == .Single && f.size == 8.0 && f.name == "Arial"
+}
+
+test "pages that nothing reaches are left out" {
+    provide { std.tasks.PoolTasks } {
+        // Text of A1 that ends before the second page, and a cell on the third.
+        let cells = "<cols><col min='1' max='30' width='40'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii</v></c><c r='F1' t='str'><v>f</v></c></row></sheetData>$A4"
+        let d = pages_of(cells, "")?
+        assert d.pages.len() == 2 && text_on(d.pages[1]) == "f"
+    }
+}
+
+test "a row is as high as the font of its empty cells asks" {
+    provide { std.tasks.PoolTasks } {
+        let styles = "<cellXfs><xf fontId='0'/><xf fontId='1'/></cellXfs>"
+        let sheet = "<sheetData><row r='1'><c r='A1' t='str'><v>a</v></c>CELL</row><row r='2'><c r='A2' t='str'><v>b</v></c></row></sheetData>$A4"
+        let plain = styled_pages(sheet.replace("CELL", ""), "", styles)?
+        let tall = styled_pages(sheet.replace("CELL", "<c r='B1' s='1'/>"), "", styles)?
+        assert tall.pages[0].runs[1].matrix.f > plain.pages[0].runs[1].matrix.f + 8.0
+    }
 }

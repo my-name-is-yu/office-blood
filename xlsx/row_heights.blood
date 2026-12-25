@@ -29,7 +29,7 @@ priv fn normal_row_height(workbook: Workbook, fonts: office.font.Db) -> f64 {
 }
 
 /// The heights of the stored rows, in their order. Rows whose height the file does not give are as high as their content
-/// asks, as when Excel opens the file; merged cells and turned text by an angle do not count.
+/// asks, as when Excel opens the file; text that wraps in merged cells does not count.
 fn stored_row_heights(
     v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db,
     usual: f64, whole: bool, limits: office.base.Limits,
@@ -48,14 +48,14 @@ fn stored_row_heights(
         let height = usual
         for i in row.first.to_u64()..(row.first + row.count).to_u64() {
             let c = cells.cells[i]
-            if c.kind == .Empty { continue }
             let column = c.column.to_u32()
             if v.grid.width(column) <= 0.0 { continue }
             let paint = formats.cell(v.workbook, v.all, v.index, row.index, column, c.style)
             let look = formats.look(paint.look)
             let rich = (c.kind == .Shared || c.kind == .Inline) && cells.strings_of(c, v.workbook).runs(c.text_id()).len() > 0
             let turned = look.align.rotation != 0 || look.align.stacked
-            if !rich && !turned && !look.align.wraps() {
+            // The font of an empty cell counts too.
+            if c.kind == .Empty || !rich && !turned && !look.align.wraps() {
                 let one = single.lookup(paint.look) ?? {
                     let h = row_height_for(fonts.find_latin(look.font.name, .new(look.font.bold, look.font.italic)).line, look.font.size)
                     single.insert(paint.look, h)
@@ -78,13 +78,17 @@ fn CellWriter.wanted_height(mut w: CellWriter, a: Alignment, width: f64, space: 
     let upright = a.stacked || a.rotation == 90 || a.rotation == -90
     let room = (width - 3.0 - a.indent.to_f64() * 3.0 * space).max(1.0)
     w.break_lines(if a.wraps() && !upright && a.rotation == 0 { .Some(room) } else { .None })
-    if upright { return w.width + 3.0 }
+    // Letters on the screen, which decide here, are a little wider than in print.
+    let along = w.width * 1.06 + 4.0
+    if upright { return along }
     if a.rotation != 0 {
         let angle = a.rotation.to_f64() * office.base.RADIANS
-        return w.width * angle.sin().abs() + w.height * angle.cos().abs() + 3.0
+        return along * angle.sin().abs() + w.height * angle.cos().abs()
     }
     let total: f64 = 0.0
     let size = w.shelf.fonts[w.font].runs[0].style.size
-    for l in w.lines { total += row_height_of(l.height * 96.0 / 72.0, l.height / size) }
+    // The screen has fonts of whole pixels only.
+    let pixels = (size * 96.0 / 72.0).round().max(1.0)
+    for l in w.lines { total += row_height_of(pixels * l.height / size, l.height / size) }
     total
 }

@@ -115,10 +115,13 @@ fn read_vml_text(t: office.opc.Tree, shape: office.opc.Node) -> VmlText {
                 if t.attr(f, "face") is .Some(name) { out.font.name = name.to_owned() }
                 if t.attr_f64(f, "size") is .Some(size) { if size > 0.0 { out.font.size = (size / 20.0).min(409.0) } }
                 out.font.color = .Some(vml_color(t.attr(f, "color") ?? "", office.base.BLACK))
-                out.font.bold = t.is(t.parent(f), "b") || t.has(f, "b")
+                let above = t.parent(f)
+                while above != n && above.exists() { mark_font(mut out.font, t.name(above)); above = t.parent(above) }
+                let inside = t.first_child(f)
+                while inside.exists() { mark_font(mut out.font, t.name(inside)); inside = t.first_child(inside) }
             }
-            let own = t.text(f).to_owned()
-            for c in t.children(f) { own.push(t.text(c)) }
+            let own = ""
+            push_vml_text(t, f, 0, mut own)
             // The source breaks lines anywhere.
             let words: Vec<str> = []
             for w in own.replace("\n", " ").split(" ") { if !w.is_empty() { words.push(w.clone()) } }
@@ -130,4 +133,17 @@ fn read_vml_text(t: office.opc.Tree, shape: office.opc.Node) -> VmlText {
     if style.contains("right") { out.how = .Right }
     if style.contains("center") { out.how = .Center }
     out
+}
+/// Turns on what an HTML element such as `u` stands for.
+priv fn mark_font(mut font: CellFont, element: view str) {
+    match element {
+        "b" => font.bold = true, "i" => font.italic = true, "u" => font.underline = .Single, "s" | "strike" => font.strike = true,
+        _ => {},
+    }
+}
+/// Adds the text of an element and of those inside it, a few levels deep.
+priv fn push_vml_text(t: office.opc.Tree, node: office.opc.Node, depth: u64, mut out: str) {
+    out.push(t.text(node))
+    if depth >= 16 { return }
+    for c in t.children(node) { push_vml_text(t, c, depth + 1, mut out) }
 }
