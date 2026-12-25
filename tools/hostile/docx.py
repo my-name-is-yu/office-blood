@@ -192,6 +192,8 @@ def cases():
         "floats-wrapped-tightly": lambda: docx(("<w:p><w:r>" + anchor(4000000, 4000000, '<wp:wrapTight wrapText="bothSides"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/>' + "".join(f'<wp:lineTo x="{i * 7919 % 21600}" y="{i * 104729 % 21600}"/>' for i in range(20000)) + "</wp:wrapPolygon></wp:wrapTight>", box(4000000, 4000000)) + f"</w:r><w:r><w:t>{LONG}</w:t></w:r></w:p>") * 3),
         "boxes-nested": lambda: docx(nested_boxes(30)),
         "boxes-nested-too-deep": lambda: docx(nested_boxes(400)),
+        "boxes-in-a-chain": lambda: docx("<w:p>" + "".join(f'<w:r><w:pict><v:shape id="b{i}" type="#t" style="position:absolute;margin-left:1pt;width:90pt;height:90pt"><v:textbox style="mso-next-textbox:#b{i + 1}"><w:txbxContent>{p(WORDS) if i == 0 else ""}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>' for i in range(3000)) + "</w:p>"),
+        "boxes-in-a-ring": lambda: docx("<w:p>" + "".join(f'<w:r><w:pict><v:shape id="b{i}" type="#t" style="position:absolute;width:90pt;height:90pt"><v:textbox style="mso-next-textbox:#b{(i + 1) % 300}"><w:txbxContent>{p(LONG)}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>' for i in range(300)) + "</w:p>"),
         "boxes-overfull": lambda: docx("<w:p><w:r>" + anchor(300000, 300000, SQUARE, box(300000, 300000, p(LONG) * 100)) + "</w:r></w:p>"),
         "groups-nested": lambda: docx("<w:p><w:r>" + anchor(900000, 900000, SQUARE, group(200)) + "</w:r></w:p>"),
         "groups-nested-too-deep": lambda: docx("<w:p><w:r>" + anchor(900000, 900000, SQUARE, group(3000)) + "</w:r></w:p>"),

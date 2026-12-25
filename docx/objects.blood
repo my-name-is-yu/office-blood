@@ -38,24 +38,36 @@ priv fn Engine.unwrapped_story(mut e: Engine, cx: Context, frame: TextBox, inner
     story.width = inner
     story
 }
-/// The part of the text of a chain that stands in one of its boxes. The boxes may come in any order, so each one goes through the text from
-/// its start; a chain has few of them.
-priv fn Engine.chained_story(mut e: Engine, cx: Context, at: TextChain, width: f64) -> Story fails { office.base.Error } {
-    let boxes: Vec<ChainBox> = []
-    let first: Option<(u64, u64)> = .None
-    for i in 0..cx.model.drawings.len() {
-        let parts = cx.model.drawings[i].parts
+/// The boxes that share one text, in its order, and the drawing and part that hold the text.
+struct BoxChain { first: Option<(u64, u64)>, boxes: Vec<ChainBox> }
+priv fn BoxChain.collect(drawings: [Drawing], id: u32) -> BoxChain {
+    let out = BoxChain { first: .None, boxes: [] }
+    for i in 0..drawings.len() {
+        let parts = drawings[i].parts
         for k in 0..parts.len() {
             let .Text { frame, width: w, height: h, .. } = parts[k] else { continue }
             let .Some(c) = frame.chain else { continue }
-            if c.id != at.id { continue }
-            if c.sequence == 0 && first.is_none() { first = .Some((i, k)) }
+            if c.id != id { continue }
+            if c.sequence == 0 && out.first.is_none() { out.first = .Some((i, k)) }
             let m = frame.margins
             let (across, down) = (w - m.left - m.right, h - m.top - m.bottom)
-            boxes.push(if frame.direction == .Horizontal { .{ sequence: c.sequence, width: across, height: down } } else { .{ sequence: c.sequence, width: down, height: across } })
+            let (width, height) = if frame.direction == .Horizontal { (across, down) } else { (down, across) }
+            out.boxes.push(.{ sequence: c.sequence, order: out.boxes.len(), width, height })
         }
     }
-    let .Some((i, k)) = first else { return Story.empty() }
+    // Of boxes that claim one place the last counts.
+    out.boxes.sort_by { a, b => a.sequence.cmp(b.sequence).then(b.order.cmp(a.order)) }
+    let kept: Vec<ChainBox> = []
+    for b in out.boxes { if kept.is_empty() || kept[kept.len() - 1].sequence != b.sequence { kept.push(b) } }
+    out.boxes = move kept
+    out
+}
+/// The part of the text of a chain that stands in one of its boxes. The boxes may come in any order, so each one goes through the text from
+/// its start; a chain has few of them.
+priv fn Engine.chained_story(mut e: Engine, cx: Context, at: TextChain, width: f64) -> Story fails { office.base.Error } {
+    if !e.chains.contains(at.id) { e.chains.insert(at.id, BoxChain.collect(cx.model.drawings, at.id)) }
+    let chain = e.chains.lookup(at.id) ?? { return Story.empty() }
+    let .Some((i, k)) = chain.first else { return Story.empty() }
     let .Text { frame, .. } = cx.model.drawings[i].parts[k] else { return Story.empty() }
     e.depth += 1
     if e.depth > MAX_NESTING { e.depth -= 1; return Story.empty() }
@@ -63,14 +75,13 @@ priv fn Engine.chained_story(mut e: Engine, cx: Context, at: TextChain, width: f
     e.vertical = frame.direction == .Vertical || frame.direction == .VerticalLeft
     let pos = Pos {}
     let story = Story.empty()
-    for n in 0..=at.sequence {
-        let here: Option<ChainBox> = .None
-        let last = true
-        for b in boxes { if b.sequence == n { here = .Some(b) } else if b.sequence > n { last = false } }
-        let .Some(b) = here else { continue }
-        let f = Flow.box(if n == at.sequence { width } else { b.width.max(1.0) }, b.height)
+    for n in 0..chain.boxes.len() {
+        let b = chain.boxes[n]
+        if b.sequence > at.sequence { break }
+        if n % 32 == 31 { cx.options.limits.check_time()? }
+        let f = Flow.box(if b.sequence == at.sequence { width } else { b.width.max(1.0) }, b.height)
         // The last box keeps what does not fit.
-        if !last { f.bottom = b.height }
+        if n + 1 < chain.boxes.len() { f.bottom = b.height }
         loop { match e.fill(cx, mut f, frame.blocks, mut pos, frame.blocks.len())? { .End | .Full => break, _ => {} } }
         e.held = pos.para
         e.release_story(story)
@@ -84,7 +95,7 @@ priv fn Engine.chained_story(mut e: Engine, cx: Context, at: TextChain, width: f
 }
 /// The room for text in one box of a chain.
 @derive(Copy)
-priv struct ChainBox { sequence: u32, width: f64, height: f64 }
+struct ChainBox { sequence: u32, order: u64, width: f64, height: f64 }
 priv fn part_scale(now: f64, stored: f64) -> f64 { if stored > 0.0 { now / stored } else { 1.0 } }
 /// The width of text that must not wrap.
 const WIDE: f64 = 100000.0
