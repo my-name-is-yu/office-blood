@@ -324,26 +324,29 @@ priv fn Shaper.space(
         }
         look = Look { gid: blank.gid, advance: width }
     }
-    s.join(face, style, how, look.gid, true, mut out)
+    s.join(face, style, how, look.gid, cp, true, mut out)
     let width = match how.font.known_advance(cp) { .Some(w) => w * style.width_scale, .None => look.advance.to_f64() * style.stretch(how.font) }
     let advance = width * how.size + style.letter_spacing
     let glyph = out.glyphs.len()
     out.glyphs.push(.{ gid: look.gid, x: 0.0, y: 0.0, advance: advance.to_f32() })
     out.add(i, glyph, advance, kind, before)
-    s.edge = Edge { font: how.font.id, gid: look.gid, kerned: style.kern && how.level % 2 == 0, size: how.size }
+    s.edge = Edge { font: how.font.id, gid: look.gid, cp, kerned: style.kern && how.level % 2 == 0, size: how.size }
 }
 
 /// Kerns the last cluster against the glyph that comes next, when the same piece goes on.
 priv fn Shaper.join(
-    mut s: Shaper, face: office.font.Face, style: RunStyle, how: Setting, gid: u16, horizontal: bool, mut out: Shaped,
+    mut s: Shaper, face: office.font.Face, style: RunStyle, how: Setting, gid: u16, cp: u32, horizontal: bool, mut out: Shaped,
 ) {
     if !s.edge.kerned || !style.kern || !horizontal || s.edge.font != face.id || s.edge.size != how.size { return }
-    let k = s.kern(face, s.edge.gid, gid)
+    let k = match how.font.known_kern(s.edge.cp, cp) {
+        .Some(k) => k * style.width_scale,
+        .None => s.kern(face, s.edge.gid, gid).to_f64() * style.stretch(how.font),
+    }
     if k == 0.0 { return }
     let (last, glyph) = (out.clusters.len() - 1, out.glyphs.len() - 1)
     // The cluster must be the last of the piece that goes on.
     if out.clusters[last].piece.to_u64() + 1 != out.pieces.len() || out.pieces[out.pieces.len() - 1].cluster.to_u64() > last { return }
-    let by = (k.to_f64() * how.size * style.stretch(how.font)).to_f32()
+    let by = (k * how.size).to_f32()
     out.clusters[last].advance += by
     out.glyphs[glyph].advance += by
 }
@@ -392,7 +395,7 @@ priv fn Shaper.single(
     let shown = if how.level % 2 == 1 { mirrored(cp) } else { cp }
     let look = s.look(face, shown, mode)
     let scale = how.size * (if column { 1.0 } else { style.stretch(how.font) })
-    s.join(face, style, how, look.gid, !column, mut out)
+    s.join(face, style, how, look.gid, shown, !column, mut out)
     let (advance, x) = (look.advance.to_f64() * scale, look.x.to_f64() * how.size * style.stretch(how.font))
     let side = full_width_side(cp, info, style.han)
     if !column && !style.features.proportional && how.font.known_advance(cp) is .Some(w) {
@@ -421,7 +424,7 @@ priv fn Shaper.single(
     }
     s.glue(options, style, info, side, how.size, full, mut out)
     s.edge = Edge {
-        info, side, size: how.size, font: how.font.id, gid: look.gid, kerned: style.kern && how.level % 2 == 0 && !column,
+        info, side, size: how.size, font: how.font.id, gid: look.gid, cp: shown, kerned: style.kern && how.level % 2 == 0 && !column,
         full_width: full, tight: style.kern,
     }
 }
@@ -504,7 +507,9 @@ priv fn Shaper.word(
         out.add(i, out.glyphs.len(), 0.0, .FixedSpace, s.breaks[i])
         return i + std.num.max(w.taken.to_u64(), 1)
     }
-    s.join(face, style, how, s.word_glyphs[g].gid, !column, mut out)
+    let capitals = style.caps == .All || lowered
+    s.join(face, style, how, s.word_glyphs[g].gid, cased(std.text.decode_char(out.text, i).c, capitals), !column, mut out)
+    let kerned = style.kern && how.level % 2 == 0
     let first_cluster = out.clusters.len()
     let last_at: u64 = 0
     out.glyphs.reserve(stop - g)
@@ -527,11 +532,16 @@ priv fn Shaper.word(
         } else if how.font.advances != 0 {
             // A ligature is as wide as its letters.
             let to = if g < stop { s.word_glyphs[g].at.to_u64() } else { w.taken.to_u64() }
-            if known_width(how.font, out.text, i + at.to_u64(), i + to, style.caps == .All || lowered) is .Some(k) {
+            if known_width(how.font, out.text, i + at.to_u64(), i + to, capitals) is .Some(k) {
                 let change = k * how.size * style.width_scale - sum
                 for q in glyph..last + 1 { out.glyphs[q].x += (change / 2.0).to_f32() }
                 out.glyphs[last].advance += change.to_f32()
                 sum += change
+            }
+            if kerned && g < stop {
+                let by = known_kern(how.font, out.text, i + at.to_u64(), i + to, capitals) * how.size * style.width_scale
+                out.glyphs[last].advance += by.to_f32()
+                sum += by
             }
         }
         out.glyphs[last].advance += style.letter_spacing.to_f32()
@@ -550,7 +560,7 @@ priv fn Shaper.word(
     let final_info = if after == first_cluster + 1 { info } else { char_info(std.text.decode_char(out.text, last_at).c) }
     s.edge = Edge {
         info: final_info, size: how.size, font: how.font.id, gid: out.glyphs[out.glyphs.len() - 1].gid,
-        kerned: style.kern && how.level % 2 == 0 && !column,
+        cp: cased(std.text.decode_char(out.text, last_at).c, capitals), kerned: kerned && !column,
     }
     i + std.num.max(w.taken.to_u64(), 1)
 }
@@ -569,12 +579,25 @@ priv fn known_width(font: office.font.Match, text: str, from: u64, to: u64, capi
     let i = from
     while i < std.num.min(to, text.len()) {
         let d = std.text.decode_char(text, i)
-        let cp: u32 = if capitals { std.text.upper_char(d.c) } else { d.c }
+        let cp = cased(d.c, capitals)
         if !(char_info(cp).is_mark() && i > from) { sum += font.known_advance(cp)? }
         i += std.num.max(d.len, 1)
     }
     .Some(sum)
 }
+/// The kerning between the last of the letters before `at` and the one there, 0 where it is not known.
+priv fn known_kern(font: office.font.Match, text: str, from: u64, at: u64, capitals: bool) -> f64 {
+    if at >= text.len() { return 0.0 }
+    let i = from
+    let last: u32 = 0
+    while i < at {
+        let d = std.text.decode_char(text, i)
+        if last == 0 || !char_info(d.c).is_mark() { last = cased(d.c, capitals) }
+        i += std.num.max(d.len, 1)
+    }
+    font.known_kern(last, cased(std.text.decode_char(text, at).c, capitals)) ?? 0.0
+}
+priv fn cased(cp: std.text.Char, capitals: bool) -> u32 { if capitals { std.text.upper_char(cp) } else { cp } }
 
 /// Turns the glyphs of a cluster from `first` on, laid out side by side, into one cell of a column, and gives
 /// how far it moves the pen down.

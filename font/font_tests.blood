@@ -194,6 +194,9 @@ test "missing families get a stand-in with close widths and keep their own line 
         let letters = db.find("ＭＳ Ｐゴシック", Style {})
         assert (letters.known_advance(0x30C8) ?? 1.0) < 0.9 && letters.known_advance(0xFF10) == .Some(0.684) && letters.known_advance(0xFF11) == .Some(0.684)
         assert calibri.known_advance('0').is_none() && db.find("Aptos", Style {}).known_advance(0xE9) == db.find("Aptos", Style {}).known_advance('e')
+        // So does their kerning, in place of that of the stand-in.
+        let aptos = db.find("Aptos", Style {})
+        assert (aptos.known_kern('T', 'e') ?? 0.0) < -0.05 && aptos.known_kern('m', 'm') == .Some(0.0) && calibri.known_kern('T', 'e').is_none()
         // Word makes lines in East Asian fonts higher, half above and half below, but not those of the Yu fonts, which are high by themselves.
         let (up, down) = db.find("ＭＳ 明朝", Style {}).line.in_word()
         assert near(up, 1.009) && near(down, 0.291)
@@ -413,4 +416,21 @@ test "a rule of the font with thousands of actions ends" {
 test "digits of missing families are known by any name" {
     assert digit_advance("Comic Sans MS") == .Some(0.6104) && digit_advance("新細明體") == .Some(0.5)
     assert digit_advance("Calibri").is_none()
+}
+
+test "tables of widths are in order, and letters outside them have no width" {
+    for i in 1..ADVANCES.len() { assert ADVANCES[i - 1].key.cmp(ADVANCES[i].key) != .Greater }
+    for a in ADVANCES {
+        for k in a.from.to_u64() + 1..a.to.to_u64() { assert ADVANCE_RUNS[k - 1].0 + ADVANCE_RUNS[k - 1].1 <= ADVANCE_RUNS[k].0 }
+        for k in a.kern_from.to_u64() + 1..a.kern_to.to_u64() {
+            let (a, b) = (KERN_PAIRS[k - 1], KERN_PAIRS[k])
+            assert a.0 < b.0 || a.0 == b.0 && a.1 < b.1
+        }
+    }
+    let regular = advances_of("aptos", Style {})
+    assert regular != 0 && advances_of("aptos", Style { weight: 700 }) != regular && advances_of("nosuchfont", Style {}) == 0 && advances_of("", Style {}) == 0
+    let m = Match { id: .{ index: 0 }, substituted: true, synthetic_bold: false, synthetic_italic: false, line: LineMetrics { ascent: 1.0, descent: 0.0, line_gap: 0.0 }, advances: regular }
+    // Accents do not widen a letter, whether the table has it or not, and U+0001 or a Han character is not known.
+    assert m.known_advance(0x1EA1) == m.known_advance('a') && m.known_advance(0x103) == m.known_advance('a')
+    assert m.known_advance(1).is_none() && m.known_advance(0x4E00).is_none() && m.known_advance(0x10FFFF).is_none()
 }

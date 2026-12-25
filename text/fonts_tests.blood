@@ -18,6 +18,29 @@ priv fn Bench.shape(mut b: Bench, fonts: office.font.Db, text: str, options: Sha
 }
 priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.001 }
 
+priv fn plain(m: office.font.Match, c: u32) -> f64 { 10.0 * (m.known_advance(c) ?? 0.0) }
+priv fn kern(m: office.font.Match, a: u32, b: u32) -> f64 { 10.0 * (m.known_kern(a, b) ?? 0.0) }
+test "kerning measured in PDFs of Office counts inside words and at their ends" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts"])
+        let b = bench(fonts)
+        b.style.latin = fonts.find_latin("Aptos", .{})
+        let known = b.style.latin
+        if known.advances != 0 {
+            b.shape(fonts, "Te.", .{})
+            assert near(b.shaped.width(0, 3, .{}), plain(known, 'T') + plain(known, 'e') + plain(known, '.'))
+            b.style.kern = true
+            b.shape(fonts, "Te.", .{})
+            assert kern(known, 'T', 'e') < -0.5 && kern(known, 'e', '.') < 0.0
+            assert near(b.shaped.width(0, 3, .{}), plain(known, 'T') + plain(known, 'e') + plain(known, '.') + kern(known, 'T', 'e') + kern(known, 'e', '.'))
+            b.style.caps = .All
+            b.shape(fonts, "ta", .{})
+            assert near(b.shaped.width(0, 2, .{}), plain(known, 'T') + plain(known, 'A') + kern(known, 'T', 'A'))
+        }
+        fonts.close()
+    }
+}
+
 test "Japanese lines with real fonts" {
     provide { std.sys.Host } {
         let fonts = office.font.Db.scan(["/usr/share/fonts"])

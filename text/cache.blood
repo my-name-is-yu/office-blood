@@ -70,6 +70,7 @@ struct Edge {
     size: f64 = 0.0
     font: office.base.FontId = office.base.FontId { index: 0 }
     gid: u16 = 0
+    cp: u32 = 0
     /// Whether kerning may reach across.
     kerned: bool = false
     /// Whether the run asks for kerning.

@@ -290,3 +290,13 @@ test "the other name of a font stands in for one that nobody knows" {
     for r in model.runs { names.push("${r.fonts.latin};") }
     assert names.contains("Georgia;") && names.contains("Arial;") && !names.contains("Odd") && warnings.to_json().contains("Odd Font: Georgia")
 }
+test "a font that nobody knows gives way to the one of its kind, whatever its name says" {
+    for (kind, taken) in [("auto", "Arial"), ("roman", "Times New Roman"), ("modern", "Courier New"), ("script", "Arial")] {
+        let fonts = "<w:fonts $NS><w:font w:name='Odd Serif-Regular'><w:family w:val='$kind'/><w:pitch w:val='fixed'/></w:font><w:font w:name='Verdana'><w:family w:val='$kind'/></w:font></w:fonts>"
+        let body = p("<w:r><w:rPr><w:rFonts w:ascii='Odd Serif-Regular'/></w:rPr><w:t>a</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii='Verdana'/></w:rPr><w:t>b</w:t></w:r>")
+        let (model, _) = read(body, [("fontTable", fonts)])?
+        let names = ""
+        for r in model.runs { names.push("${r.fonts.latin};") }
+        assert names.contains("$taken;") && names.contains("Verdana;") && !names.contains("Odd")
+    }
+}

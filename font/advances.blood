@@ -2,65 +2,84 @@
 /// breaks lines where Office does.
 namespace office.font
 
-/// Widths in thousandths of the type size; 0 where nothing is known.
+/// What is known of one face, as a part of `ADVANCE_RUNS`.
 struct Advances {
     /// The family as `name_key` gives it.
     key: str
     bold: bool = false
     italic: bool = false
-    /// U+0020 to U+007E.
-    ascii: [u16; 95]
-    /// The signs of `ADVANCE_SIGNS`.
-    signs: [u16; 16]
+    from: u32
+    to: u32
+    /// The same of `KERN_PAIRS`; both 0 where nothing is known of its kerning.
+    kern_from: u32 = 0
+    kern_to: u32 = 0
 }
-/// The same for proportional Japanese fonts: kana and punctuation, U+3000 to U+30FF, and full-width and half-width forms, U+FF00 to U+FFEF.
-struct KanaAdvances { key: str, bold: bool = false, kana: [u16; 256], forms: [u16; 240] }
 
-priv const ADVANCE_SIGNS: [u32; 16] = [
-    0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0xB7, 0xD7, 0xB0, 0xA9, 0xAE, 0x2122, 0x20AC, 0xA7,
-]
-/// The letters below the accents of U+00C0 to U+00FF; a space where there is none.
-priv const ADVANCE_BASES: str = "AAAAAA CEEEEIIIIDNOOOOO OUUUUY saaaaaa ceeeeiiiidnooooo ouuuuy y"
-
-/// The tables that fit a family and style best, as `Match.advances`.
+/// The table that fits a family and style best, as `Match.advances`; 0 without one.
 fn advances_of(name: str, style: Style) -> u16 {
     let key = if name == "cambriamath" { "cambria" } else { name }
+    let (lo, hi): (u64, u64) = (0, ADVANCES.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if ADVANCES[mid].key.cmp(key) == .Less { lo = mid + 1 } else { hi = mid }
+    }
     let bold = style.weight >= 600
     let (best, least): (u64, u64) = (0, 4)
-    for i in 0..ADVANCES.len() {
-        if ADVANCES[i].key != key { continue }
-        let far = (if ADVANCES[i].bold != bold { 2u64 } else { 0 }) + (if ADVANCES[i].italic != style.italic { 1 } else { 0 })
-        if far < least { least = far; best = i + 1 }
+    while lo < ADVANCES.len() && ADVANCES[lo].key == key {
+        let far = (if ADVANCES[lo].bold != bold { 2u64 } else { 0 }) + (if ADVANCES[lo].italic != style.italic { 1 } else { 0 })
+        lo += 1
+        if far < least { least = far; best = lo }
     }
-    let kana: u64 = 0
-    for i in 0..KANA_ADVANCES.len() {
-        if KANA_ADVANCES[i].key == key && (kana == 0 || KANA_ADVANCES[i].bold == bold) { kana = i + 1 }
+    best.to_u16()
+}
+
+/// The width of a character in a table, 0 where it is not known.
+priv fn advance_in(table: u16, cp: u32) -> u16 {
+    let t = table.to_u64() - 1
+    let (lo, hi) = (ADVANCES[t].from.to_u64(), ADVANCES[t].to.to_u64())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let (first, count, at) = ADVANCE_RUNS[mid]
+        if cp < first { hi = mid } else if cp >= first + count { lo = mid + 1 } else { return ADVANCE_WIDTHS[(at + cp - first).to_u64()] }
     }
-    (best | kana << 8).to_u16()
+    0
+}
+/// The letter below the accents of a Latin letter, or a space.
+priv fn advance_base(cp: u32) -> u32 {
+    if cp >= 0xC0 && cp <= 0x24F { ADVANCE_BASES.byte((cp - 0xC0).to_u64()).to_u32() }
+    else if cp >= 0x1E00 && cp <= 0x1EFF { ADVANCE_BASES_MORE.byte((cp - 0x1E00).to_u64()).to_u32() }
+    else { ' ' }
 }
 
 /// The width of a character in the font that was asked for, in parts of the type size, when a stand-in has it at another.
 /// `.None` for the font itself, and where the width is not known.
 pub fn Match.known_advance(m: Match, cp: u32) -> Option<f64> {
     if m.advances == 0 { return .None }
-    let w: u16 = 0
-    if cp >= 0x3000 && cp <= 0x30FF {
-        let i = (m.advances >> 8).to_u64()
-        if i > 0 { w = KANA_ADVANCES[i - 1].kana[(cp - 0x3000).to_u64()] }
-    } else if cp >= 0xFF00 && cp <= 0xFFEF {
-        let i = (m.advances >> 8).to_u64()
-        if i > 0 { w = KANA_ADVANCES[i - 1].forms[(cp - 0xFF00).to_u64()] }
-    } else {
-        let i = (m.advances & 255).to_u64()
-        if i == 0 { return .None }
-        if cp >= 0x20 && cp <= 0x7E { w = ADVANCES[i - 1].ascii[(cp - 0x20).to_u64()] }
-        else if cp >= 0xC0 && cp <= 0xFF { w = ADVANCES[i - 1].ascii[(ADVANCE_BASES.byte((cp - 0xC0).to_u64()) - 0x20).to_u64()]; if cp == 0xC6 || cp == 0xE6 || cp == 0xD7 || cp == 0xF7 || cp == 0xDE || cp == 0xDF || cp == 0xFE { w = 0 } }
-        else if cp == 0xA0 { w = ADVANCES[i - 1].ascii[0] }
-        if w == 0 {
-            for k in 0..ADVANCE_SIGNS.len() { if ADVANCE_SIGNS[k] == cp { w = ADVANCES[i - 1].signs[k] } }
-        }
+    let w = advance_in(m.advances, if cp == 0xA0 { ' ' } else { cp })
+    if w == 0 {
+        // The table has only the accented letters that are wider or narrower.
+        let below = advance_base(cp)
+        if below == ' ' { return .None }
+        w = advance_in(m.advances, below)
     }
     if w == 0 { .None } else { .Some(w.to_f64() / 1000.0) }
+}
+/// How much farther apart than their widths say, in parts of the type size, two characters stand in the font that was asked for when a
+/// text is kerned; mostly negative. `.None` where nothing is known of the kerning of the font.
+pub fn Match.known_kern(m: Match, left: u32, right: u32) -> Option<f64> {
+    if m.advances == 0 { return .None }
+    let t = m.advances.to_u64() - 1
+    let (lo, hi) = (ADVANCES[t].kern_from.to_u64(), ADVANCES[t].kern_to.to_u64())
+    if lo == hi { return .None }
+    let pair = (left.to_u64() << 16) | right.to_u64()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let (a, b, by) = KERN_PAIRS[mid]
+        let here = (a.to_u64() << 16) | b.to_u64()
+        if here == pair { return .Some(by.to_f64() / 1000.0) }
+        if here < pair { lo = mid + 1 } else { hi = mid }
+    }
+    .Some(0.0)
 }
 /// The width of a character as text in this font has it, in parts of the type size.
 pub fn Match.advance(m: Match, face: Face, cp: u32) -> f64 { m.known_advance(cp) ?? face.advance(face.glyph(cp)) * m.width_scale }
