@@ -45,6 +45,8 @@ fn RegionDrawer.draw(
     let origin = v.grid.area(range).origin()
     page.save()
     page.translate(-origin.x, -origin.y)
+    let block = v.grid.area(range)
+    d.writer.window = .Some((block.x, block.right()))
     let lean = if v.ink.is_none() { d.draw_leaning_fills(formats, mut page) } else { 0.0 }
     page.push_clip_rect(v.grid.area(range).outset(1.2))
     if v.ink.is_none() { d.draw_fills(v, mut formats, mut page) }
@@ -64,6 +66,7 @@ fn RegionDrawer.draw(
     d.collect_borders(v, formats)
     d.net.draw(mut page, d.xs, d.ys, v.ink)
     d.draw_leaning_borders(formats, mut page, v.ink)
+    d.writer.window = .None
     page.restore()
 }
 
