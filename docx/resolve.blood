@@ -1,0 +1,267 @@
+namespace office.docx
+
+/// Everything the reader carries from one end of the document to the other.
+struct DocReader {
+    package: view office.opc.Package
+    options: view office.base.Options
+    styles: Styles
+    numbering: Numbering
+    themed: Themed
+    data: DataStore
+    properties: office.opc.Properties
+    model: Model
+    media: Media
+    warnings: office.base.Warnings
+    // Formats already resolved, by the text of what they came from.
+    run_ids: Map<str, u32>
+    /// Beside `Model.runs`.
+    run_notes: Vec<RunNote>
+    para_ids: Map<str, u64>
+    para_forms: Vec<ParaForm>
+    bases: Map<u64, u64>
+    base_states: Vec<RunState>
+    /// Nodes of `styles.tree` whose formats hold inside a table cell, the weakest first. Entry 0 is empty, for text outside tables.
+    table_looks: Vec<Vec<office.opc.Node>>
+    table_look_ids: Map<str, u32>
+    link_ids: Map<str, u32>
+    /// Headers and footers by part name.
+    story_ids: Map<str, u32>
+    /// From the ids in the file to indexes in `Model.footnotes` and `Model.endnotes`.
+    footnote_ids: Map<i64, u32>
+    endnote_ids: Map<i64, u32>
+    footnote_defaults: NoteNumbering
+    endnote_defaults: NoteNumbering
+    /// Numbers of SEQ and AUTONUM fields without a saved result.
+    sequences: Map<str, i64>
+    /// Text boxes that go on in others: `txbxId` to the number of the chain.
+    chains: Map<str, u32>
+    next_chain: u32
+}
+/// What the reader needs to know of a run format and the layout does not.
+struct RunNote { hidden: bool, deleted: bool, latin_language: str, east_asian_language: str }
+/// A resolved `w:pPr`.
+struct ParaForm {
+    props: u32
+    /// The number in `Numbering.nums` and its level.
+    list: Option<(u64, u64)>
+    outline: Option<u32>
+}
+/// Where text stands, as far as it changes formats.
+@derive(Copy, Eq, Show)
+struct TextPlace { look: u32, style: Option<u32> }
+
+/// Writes an element and everything in it, so that equal formats give equal text.
+fn push_node_key(t: office.opc.Tree, node: office.opc.Node, mut out: str) {
+    for c in t.children(node) {
+        out.push(t.name(c))
+        for i in 0..t.attr_count(c) {
+            let (name, value) = t.attr_at(c, i)
+            out.push(" ")
+            out.push(name)
+            out.push("=")
+            out.push(value)
+        }
+        if t.first_child(c).exists() {
+            out.push("{")
+            push_node_key(t, c, mut out)
+            out.push("}")
+        }
+        out.push(";")
+    }
+}
+
+/// The state of runs of a paragraph style in a table look, before character styles and direct formats.
+fn DocReader.base_state(mut r: DocReader, place: TextPlace) -> RunState {
+    let key = place.look.to_u64() << 32 | (if place.style is .Some(s) { s.to_u64() + 1 } else { 0u64 })
+    if r.bases.lookup(key) is .Some(i) { return r.base_states[i].clone() }
+    let s = RunState.new()
+    s.latin_language = r.themed.latin_language.clone()
+    s.east_asian_language = r.themed.east_asian_language.clone()
+    s.complex_language = r.themed.complex_language.clone()
+    let t = r.styles.tree
+    s.apply(t, r.styles.default_run, true, r.themed)
+    s.sized = false
+    s.begin_level()
+    for node in r.table_looks[place.look.to_u64()] { s.apply(t, t.child(node, "w:rPr"), false, r.themed) }
+    s.end_level()
+    let (table_sized, table_size, table_complex) = (s.sized, s.props.size, s.props.complex_size)
+    s.sized = false
+    s.begin_level()
+    for i in r.styles.chain(place.style) { s.apply(t, t.child(r.styles.rows[i.to_u64()].node, "w:rPr"), false, r.themed) }
+    s.end_level()
+    // A size of 11 or 12 points in the default style gives way to the table style, unless the settings say otherwise.
+    if table_sized && s.sized && place.style == r.styles.paragraph && !r.model.settings.compat.override_table_style_font_size
+        && (s.props.size == 11.0 || s.props.size == 12.0) {
+        s.props.size = table_size
+        s.props.complex_size = table_complex
+    }
+    r.bases.insert(key, r.base_states.len())
+    r.base_states.push(s.clone())
+    s
+}
+/// Runs of a character style and a `w:rPr` in a place. `symbol` is the font of a `w:sym`. Gives the index in `Model.runs`.
+fn DocReader.resolve_run(mut r: DocReader, t: office.opc.Tree, node: office.opc.Node, place: TextPlace, symbol: view str) -> u32 {
+    let key = "${place.look}/${if place.style is .Some(s) { s.to_i64() } else { -1i64 }}/$symbol/"
+    push_node_key(t, node, mut key)
+    if r.run_ids.lookup_str(key) is .Some(i) { return i }
+    let s = r.base_state(place)
+    r.apply_character(mut s, t, node)
+    if !symbol.is_empty() { s.props.fonts = .{ latin: symbol.to_owned(), east_asian: symbol.to_owned(), complex: symbol.to_owned() } }
+    let i = r.add_run(s)
+    r.run_ids.insert(move key, i)
+    i
+}
+/// Lays the character style that a `w:rPr` names, and the `w:rPr` itself, over a state.
+fn DocReader.apply_character(r: DocReader, mut s: RunState, t: office.opc.Tree, node: office.opc.Node) {
+    let id = t.child_val(node, "w:rStyle") ?? ""
+    if !id.is_empty() {
+        // A paragraph style here stands for the character style it is linked with.
+        let style = r.styles.find(id, .Character) ?? {
+            let linked: Option<u32> = if r.styles.find(id, .Paragraph) is .Some(p) { r.styles.rows[p.to_u64()].linked } else { .None }
+            linked ?? std.u32.MAX
+        }
+        if style != std.u32.MAX {
+            s.begin_level()
+            for i in r.styles.chain(.Some(style)) { s.apply(r.styles.tree, r.styles.tree.child(r.styles.rows[i.to_u64()].node, "w:rPr"), false, r.themed) }
+            s.end_level()
+        }
+    }
+    s.apply(t, node, true, r.themed)
+}
+fn DocReader.add_run(mut r: DocReader, s: RunState) -> u32 {
+    r.model.runs.push(s.finish())
+    r.run_notes.push(.{
+        hidden: s.is_hidden(), deleted: s.deleted, latin_language: s.latin_language.clone(), east_asian_language: s.east_asian_language.clone(),
+    })
+    (r.model.runs.len() - 1).to_u32()
+}
+
+/// The paragraph style that a `w:pPr` names, or the default one.
+fn DocReader.style_of(r: DocReader, t: office.opc.Tree, ppr: office.opc.Node) -> Option<u32> {
+    let own = r.styles.find(t.child_val(ppr, "w:pStyle") ?? "", .Paragraph)
+    if own.is_some() { own } else { r.styles.paragraph }
+}
+/// Resolves a `w:pPr`; gives an index in `para_forms`.
+fn DocReader.resolve_para(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.Node, place: TextPlace) -> u64 {
+    let key = "${place.look}/${if place.style is .Some(s) { s.to_i64() } else { -1i64 }}/"
+    for c in t.children(ppr) {
+        match t.name(c) {
+            "w:rPr" | "w:sectPr" | "w:pPrChange" => continue,
+            _ => {},
+        }
+        key.push(t.name(c))
+        for i in 0..t.attr_count(c) { let (name, value) = t.attr_at(c, i); key.push(" $name=$value") }
+        key.push("{")
+        push_node_key(t, c, mut key)
+        key.push("}")
+    }
+    if r.para_ids.lookup_str(key) is .Some(i) { return i }
+    let st = r.styles.tree
+    let s = ParaState {}
+    s.apply(st, r.styles.default_para, r.themed)
+    s.aligned = false
+    for node in r.table_looks[place.look.to_u64()] { s.apply(st, st.child(node, "w:pPr"), r.themed) }
+    let (table_aligned, table_align) = (s.aligned, s.props.align)
+    s.aligned = false
+    let chain = r.styles.chain(place.style)
+    let direct = read_list_ref(t, ppr)
+    let from_style = r.styles.list_of(chain)
+    let list = r.choose_list(direct, from_style, place.style)
+    for i in chain {
+        let node = st.child(r.styles.rows[i.to_u64()].node, "w:pPr")
+        // The indents of a list hold from the style on that names it, and not at all when the paragraph leaves the list.
+        if list is .Some(l) && from_style is .Some(f) && f.1 == i && direct.is_none() { s.apply(r.numbering.tree, r.level_para(l), r.themed) }
+        s.apply(st, node, r.themed)
+    }
+    if table_aligned && s.aligned && place.style == r.styles.paragraph && s.props.align == .Start && !r.model.settings.compat.override_table_style_font_size {
+        s.props.align = table_align
+    }
+    if direct.is_some() { if list is .Some(l) { s.apply(r.numbering.tree, r.level_para(l), r.themed) } }
+    s.apply(t, ppr, r.themed)
+    s.props.style = if place.style is .Some(i) { i } else { std.u32.MAX }
+    r.model.paras.push(s.props.clone())
+    r.para_ids.insert(move key, r.para_forms.len())
+    r.para_forms.push(.{ props: (r.model.paras.len() - 1).to_u32(), list, outline: s.outline })
+    r.para_forms.len() - 1
+}
+priv fn DocReader.level_para(r: DocReader, list: (u64, u64)) -> office.opc.Node { r.numbering.tree.child(r.numbering.level(list.0, list.1), "w:pPr") }
+/// The number and level that hold, from what the paragraph and its styles say.
+priv fn DocReader.choose_list(r: DocReader, direct: Option<ListRef>, from_style: Option<(ListRef, u32)>, style: Option<u32>) -> Option<(u64, u64)> {
+    if direct is .Some(d) {
+        let id = if d.num < 0 { (from_style ?? { return .None }).0.num } else { d.num }
+        let num = r.numbering.num(id)?
+        return .Some((num, d.level ?? 0))
+    }
+    let (l, holder) = from_style?
+    let num = r.numbering.num(l.num)?
+    // The level that names the style of the paragraph, or the style that brings the list.
+    let own: Option<u64> = if style is .Some(i) { r.numbering.level_of_style(num, r.style_id(i)) } else { .None }
+    .Some((num, own ?? r.numbering.level_of_style(num, r.style_id(holder)) ?? l.level ?? 0))
+}
+priv fn DocReader.style_id(r: DocReader, i: u32) -> view str { r.styles.tree.attr(r.styles.rows[i.to_u64()].node, "w:styleId") ?? "" }
+
+/// Counts the paragraph in its list and makes the label. `ppr` holds the format of the paragraph mark.
+fn DocReader.make_label(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.Node, list: (u64, u64), place: TextPlace) -> Option<Label> {
+    let (num, level) = list
+    let node = r.numbering.level(num, level)
+    let mark = t.child(ppr, "w:rPr")
+    let key = "#$num.$level/${place.look}/${if place.style is .Some(s) { s.to_i64() } else { -1i64 }}/"
+    push_node_key(t, mark, mut key)
+    let props = r.run_ids.lookup_str(key) ?? {
+        let s = r.base_state(place)
+        r.apply_character(mut s, t, mark)
+        // The number looks like the paragraph mark, but lines, positions and backgrounds stay with the text.
+        s.props.underline = .None
+        s.props.vertical_align = .Baseline
+        s.props.raise = 0.0
+        s.props.highlight = .None
+        s.props.border = .None
+        s.props.shade = .None
+        s.props.fit_text = .None
+        s.set(STRIKE | DOUBLE_STRIKE, false)
+        s.set(VANISH, false)
+        r.apply_label_format(mut s, r.numbering.tree.child(node, "w:rPr"))
+        let i = r.add_run(s)
+        r.run_ids.insert(move key, i)
+        i
+    }
+    let language = r.run_notes[props.to_u64()].latin_language.clone()
+    let text = r.numbering.next(num, level, language, mut r.warnings)
+    if r.run_notes[props.to_u64()].hidden { return .None }
+    let nt = r.numbering.tree
+    let suffix: LabelSuffix = match nt.child_val(node, "w:suff") ?? "tab" { "space" => .Space, "nothing" => .Nothing, _ => .Tab }
+    let picture = r.picture_bullet(nt.attr_i64(nt.child(node, "w:lvlPicBulletId"), "w:val"))
+    let legacy = nt.child(node, "w:legacy")
+    // An empty label still has its tab, unless the level has no text by intent.
+    if text.is_empty() && picture.is_none() && (suffix == .Nothing || !node.exists()) { return .None }
+    .Some(.{
+        text, props, suffix, picture,
+        align: match nt.child_val(node, "w:lvlJc") ?? "left" { "center" => .Center, "right" | "end" => .End, _ => .Start },
+        legacy: if nt.attr_bool(legacy, "w:legacy") ?? false {
+            .Some(.{ space: measure(nt, legacy, "w:legacySpace", 0.05) ?? 0.0, indent: measure(nt, legacy, "w:legacyIndent", 0.05) ?? 0.0 })
+        } else { .None },
+    })
+}
+priv fn DocReader.apply_label_format(r: DocReader, mut s: RunState, node: office.opc.Node) { r.apply_character(mut s, r.numbering.tree, node) }
+
+/// The number of a table look: styles and conditional formats in the order in which they are laid over each other.
+fn DocReader.table_look(mut r: DocReader, move nodes: Vec<office.opc.Node>) -> u32 {
+    if nodes.is_empty() { return 0 }
+    let key = ""
+    for n in nodes { key.push("${n.index},") }
+    if r.table_look_ids.lookup_str(key) is .Some(i) { return i }
+    let i = r.table_looks.len().to_u32()
+    r.table_looks.push(move nodes)
+    r.table_look_ids.insert(move key, i)
+    i
+}
+/// The number of a link in `Model.links`.
+fn DocReader.add_link(mut r: DocReader, move target: office.scene.LinkTarget, tooltip: view str) -> u32 {
+    let key = match target { .Uri(uri) => "u$uri", .Named(name) => "n$name", .Place(_) => "p" }
+    key.push("\n$tooltip")
+    if r.link_ids.lookup_str(key) is .Some(i) { return i }
+    let i = r.model.links.len().to_u32()
+    r.model.links.push(.{ target: move target, tooltip: tooltip.to_owned() })
+    r.link_ids.insert(move key, i)
+    i
+}

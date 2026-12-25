@@ -1,0 +1,301 @@
+namespace office.docx
+
+/// Reads paragraphs, tables and what goes around them into `out`. `look` is the table look of a cell.
+fn DocReader.read_blocks(
+    mut r: DocReader, s: Story, node: office.opc.Node, look: u32, depth: u64, mut f: Flow, mut out: Vec<Block>,
+) fails { office.base.Error } {
+    r.options.limits.check_depth(depth)?
+    let t = s.tree
+    let count: u64 = 0
+    for c in t.children(node) {
+        count += 1
+        if count & 63 == 0 { r.options.limits.check_time()? }
+        match t.name(c) {
+            "w:p" => r.read_paragraph(s, c, look, depth, mut f, mut out)?,
+            "w:tbl" => {
+                r.finish_line(look, mut f, mut out)
+                let body = f.is_body
+                f.is_body = false
+                let table = r.read_table(s, c, depth + 1, mut f)?
+                f.is_body = body
+                if !table.rows.is_empty() { out.push(.Table(move table)) }
+            },
+            "w:sdt" => {
+                r.begin_control(s, t.child(c, "w:sdtPr"), t.child(c, "w:sdtContent"), mut f)
+                r.read_blocks(s, t.child(c, "w:sdtContent"), look, depth + 1, mut f, mut out)?
+                f.substitute = .None
+            },
+            "w:ins" | "w:moveTo" | "w:customXml" | "w:smartTag" => r.read_blocks(s, c, look, depth + 1, mut f, mut out)?,
+            "w:bookmarkStart" => f.bookmark(t.attr(c, "w:name") ?? ""),
+            "w:altChunk" => r.read_chunk(s, c),
+            "m:oMathPara" | "m:oMath" => {
+                r.read_math(s, c, r.plain_run(look), mut f)
+                r.finish_line(look, mut f, mut out)
+            },
+            _ => {},
+        }
+    }
+}
+/// The run format of text without any properties.
+fn DocReader.plain_run(mut r: DocReader, look: u32) -> u32 {
+    let none = office.opc.Tree.empty()
+    r.resolve_run(none, office.opc.NIL, .{ look, style: r.styles.paragraph }, "")
+}
+/// Ends a paragraph whose own mark is gone, where no other follows that could take its text.
+fn DocReader.finish_line(mut r: DocReader, look: u32, mut f: Flow, mut out: Vec<Block>) {
+    if f.text.is_empty() { return }
+    let none = office.opc.Tree.empty()
+    let place = TextPlace { look, style: r.styles.paragraph }
+    let form = r.resolve_para(none, office.opc.NIL, place)
+    let p = Paragraph { props: r.para_forms[form].props, mark: r.plain_run(look) }
+    f.take_line(mut p)
+    out.push(.Paragraph(move p))
+}
+priv fn Flow.take_line(mut f: Flow, mut p: Paragraph) {
+    p.text = std.mem.take(mut f.text)
+    p.runs = std.mem.take(mut f.runs)
+    p.bookmarks = std.mem.take(mut f.bookmarks)
+}
+
+priv fn DocReader.read_paragraph(
+    mut r: DocReader, s: Story, node: office.opc.Node, look: u32, depth: u64, mut f: Flow, mut out: Vec<Block>,
+) fails { office.base.Error } {
+    let t = s.tree
+    let ppr = t.child(node, "w:pPr")
+    let place = TextPlace { look, style: r.style_of(t, ppr) }
+    let mark = r.resolve_run(t, t.child(ppr, "w:rPr"), place, "")
+    f.props = mark
+    r.read_inline(s, node, place, depth, mut f)?
+    let section = t.child(ppr, "w:sectPr")
+    let note = r.run_notes[mark.to_u64()]
+    if (note.deleted || note.hidden) && !section.exists() {
+        // The mark is gone: the text goes on in the next paragraph.
+        return
+    }
+    let form = r.resolve_para(t, ppr, place)
+    let list = r.para_forms[form].list
+    let p = Paragraph { props: r.para_forms[form].props, mark, outline: r.para_forms[form].outline }
+    f.take_line(mut p)
+    p.only_section_break = section.exists() && p.text.is_empty()
+    if list is .Some(l) && !p.only_section_break { p.label = r.make_label(t, ppr, l, place) }
+    out.push(.Paragraph(move p))
+    if section.exists() && f.is_body { r.read_section(s, section, out.len())? }
+}
+
+/// Reads what stands inside a paragraph, a hyperlink or another element around runs.
+fn DocReader.read_inline(mut r: DocReader, s: Story, node: office.opc.Node, place: TextPlace, depth: u64, mut f: Flow) fails { office.base.Error } {
+    r.options.limits.check_depth(depth)?
+    let t = s.tree
+    let count: u64 = 0
+    for c in t.children(node) {
+        count += 1
+        if count & 255 == 0 { r.options.limits.check_time()? }
+        match t.name(c) {
+            "w:r" => r.read_run(s, c, place, depth, mut f)?,
+            "w:hyperlink" => {
+                let outer = f.link
+                f.link = r.hyperlink(s, c)
+                r.read_inline(s, c, place, depth + 1, mut f)?
+                f.link = outer
+            },
+            "w:ins" | "w:moveTo" | "w:smartTag" | "w:customXml" | "w:dir" | "w:bdo" => r.read_inline(s, c, place, depth + 1, mut f)?,
+            "w:sdt" => {
+                r.begin_control(s, t.child(c, "w:sdtPr"), t.child(c, "w:sdtContent"), mut f)
+                r.read_inline(s, t.child(c, "w:sdtContent"), place, depth + 1, mut f)?
+                f.substitute = .None
+            },
+            "w:fldSimple" => {
+                r.begin_field(s, c, first_run(mut r, s, c, place, f.props), mut f)
+                f.push_text(t.attr(c, "w:instr") ?? "", f.props)
+                if t.has(c, "w:r") || t.has(c, "w:hyperlink") || t.has(c, "w:fldSimple") {
+                    r.separate_field(s, mut f)
+                    r.read_inline(s, c, place, depth + 1, mut f)?
+                }
+                r.end_field(s, mut f)
+            },
+            "w:bookmarkStart" => f.bookmark(t.attr(c, "w:name") ?? ""),
+            "m:oMath" | "m:oMathPara" => r.read_math(s, c, f.props, mut f),
+            "w:subDoc" => r.warnings.add(.EmbeddedDocument, "subdocument"),
+            _ => {},
+        }
+    }
+}
+/// The format of the first run inside an element.
+priv fn first_run(mut r: DocReader, s: Story, node: office.opc.Node, place: TextPlace, or: u32) -> u32 {
+    let run = s.tree.child(node, "w:r")
+    if run.exists() { r.resolve_run(s.tree, s.tree.child(run, "w:rPr"), place, "") } else { or }
+}
+priv fn DocReader.hyperlink(mut r: DocReader, s: Story, node: office.opc.Node) -> Option<u32> {
+    let anchor = s.tree.attr(node, "w:anchor") ?? ""
+    let tip = s.tree.attr(node, "w:tooltip") ?? ""
+    if s.tree.attr(node, "r:id") is .Some(id) {
+        if s.rels.by_id(id) is .Some(rel) {
+            let place = if anchor.is_empty() { rel.fragment.clone() } else { anchor.to_owned() }
+            if rel.external && !rel.target.is_empty() { return .Some(r.add_link(.Uri(if anchor.is_empty() { rel.target.clone() } else { "${rel.target}#$anchor" }), tip)) }
+            if !place.is_empty() { return .Some(r.add_link(.Named(move place), tip)) }
+        }
+    }
+    if anchor.is_empty() { .None } else { .Some(r.add_link(.Named(anchor.to_owned()), tip)) }
+}
+
+priv fn DocReader.read_run(mut r: DocReader, s: Story, node: office.opc.Node, place: TextPlace, depth: u64, mut f: Flow) fails { office.base.Error } {
+    let t = s.tree
+    let rpr = t.child(node, "w:rPr")
+    let props = r.resolve_run(t, rpr, place, "")
+    f.props = props
+    let hidden = r.run_notes[props.to_u64()].hidden
+    let custom_note: Option<RunKind> = .None
+    let note_text = ""
+    for c in t.children(node) {
+        let name = t.name(c)
+        // Marks of fields count even in hidden text.
+        match name {
+            "w:rPr" => continue,
+            "w:fldChar" => {
+                match t.attr(c, "w:fldCharType") {
+                    .Some("begin") => r.begin_field(s, c, props, mut f),
+                    .Some("separate") => r.separate_field(s, mut f),
+                    .Some("end") => r.end_field(s, mut f),
+                    _ => {},
+                }
+                continue
+            },
+            "w:instrText" => { f.push_text(t.text(c), props); continue },
+            _ => {},
+        }
+        if hidden { continue }
+        if custom_note.is_some() && name == "w:t" { note_text.push(run_text(t, c)); continue }
+        match name {
+            "w:t" => f.push_text(run_text(t, c), props),
+            "w:tab" => f.push_text("\t", props),
+            "w:br" => match t.attr(c, "w:type") {
+                .Some("page") => f.push_run("\u{2028}", props, .PageBreak),
+                .Some("column") => f.push_run("\u{2028}", props, .ColumnBreak),
+                _ => match t.attr(c, "w:clear") {
+                    .Some("left") => f.push_run("\u{2028}", props, .ClearBreak(.Left)),
+                    .Some("right") => f.push_run("\u{2028}", props, .ClearBreak(.Right)),
+                    .Some("all") => f.push_run("\u{2028}", props, .ClearBreak(.All)),
+                    _ => f.push_text("\u{2028}", props),
+                },
+            },
+            "w:cr" => f.push_text("\u{2028}", props),
+            "w:noBreakHyphen" => f.push_text("\u{2011}", props),
+            "w:softHyphen" => f.push_text("\u{AD}", props),
+            "w:sym" => r.read_symbol(s, c, rpr, place, props, mut f),
+            "w:ptab" => {
+                let align: TabKind = match t.attr(c, "w:alignment") { .Some("center") => .Center, .Some("right") => .End, _ => .Start }
+                f.push_run("\t", props, .PlacedTab {
+                    align, to_indent: t.attr(c, "w:relativeTo") == .Some("indent"), leader: tab_leader(t.attr(c, "w:leader") ?? "none"),
+                })
+            },
+            "w:drawing" => for d in t.children(c) { r.push_drawing(s, d, look_of(place), depth, props, mut f)? },
+            "w:pict" | "w:object" => r.push_vml(s, c, look_of(place), depth, props, mut f)?,
+            "w:footnoteReference" | "w:endnoteReference" => {
+                let ends = name == "w:endnoteReference"
+                let id = t.attr_i64(c, "w:id") ?? -1
+                let index = (if ends { r.endnote_ids.lookup(id) } else { r.footnote_ids.lookup(id) }) ?? continue
+                let custom = t.attr_bool(c, "w:customMarkFollows") ?? false
+                let kind: RunKind = if ends { .Endnote { index, custom } } else { .Footnote { index, custom } }
+                if custom { custom_note = .Some(move kind) } else { f.push_object(props, move kind) }
+            },
+            "w:footnoteRef" | "w:endnoteRef" => f.push_object(props, .NoteMark),
+            "w:pgNum" => f.push_run("1", props, .Field(.Page { format: .None })),
+            "w:ruby" => r.read_ruby(s, c, place, props, mut f),
+            "w:dayShort" | "w:dayLong" | "w:monthShort" | "w:monthLong" | "w:yearShort" | "w:yearLong" => {
+                let picture = match name { "w:dayShort" => "dd", "w:dayLong" => "dddd", "w:monthShort" => "MM", "w:monthLong" => "MMMM", "w:yearShort" => "yy", _ => "yyyy" }
+                f.push_text(format_moment(Moment.from_seconds(r.options.now), picture, r.run_notes[props.to_u64()].latin_language), props)
+            },
+            "w:contentPart" => r.warnings.add(.Ink, "ink"),
+            _ => {},
+        }
+    }
+    if move custom_note is .Some(kind) { f.push_run(if note_text.is_empty() { "\u{200B}" } else { note_text }, props, move kind) }
+}
+priv fn look_of(p: TextPlace) -> u32 { p.look }
+/// The text of a `w:t`. Without `xml:space`, blanks at its ends do not count.
+priv fn run_text(t: office.opc.Tree, node: office.opc.Node) -> str {
+    let raw = t.text(node)
+    let own = if t.attr(node, "xml:space") == .Some("preserve") || raw.is_empty() || raw.byte(0) > ' ' && raw.byte(raw.len() - 1) > ' ' { raw.to_owned() } else { blank_trimmed(raw) }
+    let odd = false
+    for i in 0..own.len() { if own.byte(i) < ' ' && own.byte(i) != '\t' || own.byte(i) == 0xEF { odd = true } }
+    if odd { own.replace("\n", " ").replace("\r", "").replace("\u{FFFC}", "") } else { own }
+}
+priv fn blank_trimmed(s: view str) -> str {
+    let (from, to) = (0u64, s.len())
+    while from < to && s.byte(from) <= ' ' { from += 1 }
+    while to > from && s.byte(to - 1) <= ' ' { to -= 1 }
+    s[from..to].clone()
+}
+priv fn DocReader.read_symbol(mut r: DocReader, s: Story, node: office.opc.Node, rpr: office.opc.Node, place: TextPlace, props: u32, mut f: Flow) {
+    let hex = (s.tree.attr(node, "w:char") ?? "").to_owned()
+    let v: u32 = 0
+    for c in hex.lower().chars() {
+        let d = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { break }
+        v = (v << 4 | d) & 0xFFFFFF
+    }
+    let font = s.tree.attr(node, "w:font") ?? ""
+    let text = char_text(v)
+    if text.is_empty() { return }
+    f.push_text(text, if font.is_empty() { props } else { r.resolve_run(s.tree, rpr, place, font) })
+}
+priv fn DocReader.read_ruby(mut r: DocReader, s: Story, node: office.opc.Node, place: TextPlace, props: u32, mut f: Flow) {
+    let t = s.tree
+    let pr = t.child(node, "w:rubyPr")
+    let (base, base_props) = r.ruby_text(s, t.child(node, "w:rubyBase"), place, props)
+    let (text, top_props) = r.ruby_text(s, t.child(node, "w:rt"), place, props)
+    if base.is_empty() { return }
+    if text.is_empty() { f.push_text(base, base_props); return }
+    // The size of the ruby stands in its properties; the runs usually repeat it.
+    let size = measure(t, t.child(pr, "w:hps"), "w:val", 0.5) ?? r.model.runs[top_props.to_u64()].size
+    if r.model.runs[top_props.to_u64()].size != size {
+        let p = r.model.runs[top_props.to_u64()].clone()
+        p.size = size
+        r.model.runs.push(move p)
+        r.run_notes.push(r.run_notes[top_props.to_u64()].clone())
+        top_props = (r.model.runs.len() - 1).to_u32()
+    }
+    f.push_run(base, base_props, .Ruby(.{
+        text, props: top_props,
+        align: match t.child_val(pr, "w:rubyAlign") ?? "distributeSpace" {
+            "center" => .Center, "distributeLetter" => .DistributeLetter, "left" => .Left, "right" | "rightVertical" => .Right, _ => .DistributeSpace,
+        },
+        raise: measure(t, t.child(pr, "w:hpsRaise"), "w:val", 0.5) ?? r.model.runs[base_props.to_u64()].size * 0.9,
+    }))
+}
+priv fn DocReader.ruby_text(mut r: DocReader, s: Story, node: office.opc.Node, place: TextPlace, or: u32) -> (str, u32) {
+    let t = s.tree
+    let (out, props) = ("", or)
+    for run in t.descendants(node, "w:r") {
+        if out.is_empty() { props = r.resolve_run(t, t.child(run, "w:rPr"), place, "") }
+        for c in t.each(run, "w:t") { out.push(run_text(t, c)) }
+    }
+    (out, props)
+}
+
+/// A content control bound to a custom XML part shows what the part holds, not what the document saved.
+priv fn DocReader.begin_control(mut r: DocReader, s: Story, pr: office.opc.Node, content: office.opc.Node, mut f: Flow) {
+    let t = s.tree
+    let binding = t.child(pr, "w:dataBinding")
+    if !binding.exists() || t.has(pr, "w:richText") || t.has(pr, "w:picture") || t.has(pr, "w14:checkbox") || t.has(pr, "w15:repeatingSection") { return }
+    let value = r.data.lookup(r.properties, t.attr(binding, "w:storeItemID") ?? "", t.attr(binding, "w:xpath") ?? "") ?? return
+    if value.is_empty() { return }
+    let date = t.child(pr, "w:date")
+    if date.exists() {
+        let m = Moment.parse(value) ?? return
+        value = format_moment(m, t.child_val(date, "w:dateFormat") ?? "M/d/yyyy", t.child_val(date, "w:lid") ?? r.themed.latin_language)
+    }
+    for list in ["w:comboBox", "w:dropDownList"] {
+        for item in t.each(t.child(pr, list), "w:listItem") {
+            if t.attr(item, "w:value") == .Some(value) { if t.attr(item, "w:displayText") is .Some(shown) { value = shown.to_owned(); break } }
+        }
+    }
+    let saved = ""
+    for n in t.descendants(content, "w:t") { saved.push(run_text(t, n)) }
+    if saved == value { return }
+    f.substitute = .Some(value.replace("\r\n", "\u{2028}").replace("\n", "\u{2028}"))
+}
+priv fn DocReader.read_chunk(mut r: DocReader, s: Story, node: office.opc.Node) {
+    let rel = s.rels.by_id(s.tree.attr(node, "r:id") ?? "")
+    let name = if rel is .Some(x) { x.target.clone() } else { "" }
+    r.warnings.add(.EmbeddedDocument, if name.is_empty() { "altChunk" } else { "altChunk ${r.package.content_type(name)}" })
+}

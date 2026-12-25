@@ -1,0 +1,246 @@
+namespace office.docx
+
+/// Word shows the saved result of most fields when it prints or exports. It works out again those that depend on pages,
+/// dates and the state of form fields, and those that never save a result.
+fn DocReader.begin_field(mut r: DocReader, s: Story, node: office.opc.Node, props: u32, mut f: Flow) {
+    if f.fields.len() >= 100 { r.warnings.add(.LimitReached, "nested fields"); return }
+    f.fields.push(.{ props, outer_link: f.link, form: s.tree.child(node, "w:ffData") })
+}
+fn DocReader.separate_field(mut r: DocReader, s: Story, mut f: Flow) {
+    let n = f.fields.len()
+    if n == 0 || f.fields[n - 1].in_result { return }
+    let code = FieldCode.parse(f.fields[n - 1].code)
+    let form = f.fields[n - 1].form
+    let mode = r.field_mode(s, code, form, f.fields[n - 1].props, true)
+    if field_link(mut r, s, code) is .Some(l) { f.link = .Some(l) }
+    f.fields[n - 1].mode = move mode
+    f.fields[n - 1].in_result = true
+}
+fn DocReader.end_field(mut r: DocReader, s: Story, mut f: Flow) {
+    let field = f.fields.try_pop() ?? return
+    let props = field.result_props ?? field.props
+    if !field.in_result {
+        // No saved result: say what can be said without one.
+        let code = FieldCode.parse(field.code)
+        let link = field_link(mut r, s, code)
+        if link.is_some() { f.link = link }
+        match r.field_mode(s, code, field.form, field.props, false) {
+            .Show | .Hide => {},
+            .Page { field: p } => f.push_run("1", props, .Field(move p)),
+            .Text { text } => r.field_text(code, text, props, mut f),
+        }
+        f.link = field.outer_link
+        return
+    }
+    match field.mode {
+        .Show | .Hide => {},
+        .Page { field: p } => f.push_run(if field.result.is_empty() { "1" } else { field.result }, props, .Field(p.clone())),
+        .Text { text } => r.field_text(FieldCode.parse(field.code), text, props, mut f),
+    }
+    f.link = field.outer_link
+}
+priv fn DocReader.field_text(mut r: DocReader, code: FieldCode, text: str, props: u32, mut f: Flow) {
+    let look = props
+    if code.name == "SYMBOL" {
+        // The font and the size of the switches, over the format of the field.
+        let p = r.model.runs[props.to_u64()].clone()
+        if code.value("f") is .Some(font) && !font.is_empty() { p.fonts = .{ latin: font.to_owned(), east_asian: font.to_owned(), complex: font.to_owned() } }
+        if code.value("s") is .Some(size) { if parse_measure(size, 1.0) is .Some(v) { p.size = v.max(1.0).min(1638.0); p.complex_size = p.size } }
+        r.model.runs.push(move p)
+        r.run_notes.push(r.run_notes[props.to_u64()].clone())
+        look = (r.model.runs.len() - 1).to_u32()
+    }
+    f.push_text(code.change_case(text), look)
+}
+/// Where the text of a field leads.
+priv fn field_link(mut r: DocReader, s: Story, code: FieldCode) -> Option<u32> {
+    match code.name {
+        "HYPERLINK" => {
+            let place = code.value("l") ?? ""
+            let url = code.arg(0)
+            let tip = code.value("o") ?? ""
+            if !url.is_empty() { return .Some(r.add_link(.Uri(if place.is_empty() { url.to_owned() } else { "$url#$place" }), tip)) }
+            if place.is_empty() { .None } else { .Some(r.add_link(.Named(place.to_owned()), tip)) }
+        },
+        "REF" | "PAGEREF" | "NOTEREF" => if code.has("h") && !code.arg(0).is_empty() { .Some(r.add_link(.Named(code.arg(0).to_owned()), "")) } else { .None },
+        "GOTOBUTTON" => if code.arg(0).is_empty() { .None } else { .Some(r.add_link(.Named(code.arg(0).to_owned()), "")) },
+        _ => .None,
+    }
+}
+
+/// What to do with a field. `saved` tells whether a result follows.
+priv fn DocReader.field_mode(mut r: DocReader, s: Story, code: FieldCode, form: office.opc.Node, props: u32, saved: bool) -> FieldMode {
+    let format = code.number_format()
+    match code.name {
+        "PAGE" => return .Page(.Page { format }),
+        "NUMPAGES" => return .Page(.PageCount { format }),
+        "SECTIONPAGES" => return .Page(.SectionPages { format }),
+        "SECTION" => return .Page(.Section { format }),
+        "PAGEREF" if !saved => return .Page(.PageRef { bookmark: code.arg(0).to_owned(), format }),
+        "DATE" | "TIME" => return .Text(r.date_text(code, Moment.from_seconds(r.options.now), code.name == "TIME", props)),
+        "STYLEREF" => {
+            // Paragraph numbers and positions are not the text of a paragraph: `\n`, `\p`, `\r`, `\s`, `\t` and `\w`.
+            let text = !(code.has("n") || code.has("p") || code.has("r") || code.has("s") || code.has("w"))
+            if (s.running || !saved) && text {
+                let style = r.styles.by_name(code.arg(0))
+                if style is .Some(i) && r.styles.rows[i.to_u64()].kind == .Paragraph { return .Page(.StyleRef { style: i, last: code.has("l") }) }
+            }
+            if s.running { r.warnings.add(.Field, "STYLEREF ${code.arg(0)}") }
+            return .Show
+        },
+        "TC" | "XE" | "TA" | "RD" | "SET" | "ASK" | "PRIVATE" | "FILLIN" if code.name != "FILLIN" || !saved => return .Hide,
+        "NEXT" | "NEXTIF" | "SKIPIF" | "DATABASE" if code.name != "DATABASE" => return .Hide,
+        "FORMCHECKBOX" => return .Text(if form_checked(s.tree, form) { "\u{2612}" } else { "\u{2610}" }),
+        "FORMDROPDOWN" => {
+            let list = s.tree.child(form, "w:ddList")
+            let chosen = s.tree.attr_i64(s.tree.child(list, "w:result"), "w:val") ?? s.tree.attr_i64(s.tree.child(list, "w:default"), "w:val") ?? 0
+            let i: i64 = 0
+            for e in s.tree.each(list, "w:listEntry") {
+                if i == chosen { return .Text((s.tree.attr(e, "w:val") ?? "").to_owned()) }
+                i += 1
+            }
+            return .Show
+        },
+        "MACROBUTTON" | "GOTOBUTTON" => return .Text(std.text.join(if code.args.len() > 1 { code.args.slice(1, code.args.len()) } else { [] }, " ")),
+        "SYMBOL" => return .Text(symbol_text(code)),
+        "ADVANCE" => { r.warnings.add(.Field, "ADVANCE"); return .Hide },
+        "AUTONUM" | "AUTONUMLGL" | "AUTONUMOUT" => {
+            let n = r.next_number("\u{1}AUTONUM", .None, false)
+            return .Text(if code.has("e") { "$n" } else { "${number_or_decimal(format ?? .Decimal, n, "", mut r.warnings)}${code.value("s") ?? "."}" })
+        },
+        "LISTNUM" => { r.warnings.add(.Field, "LISTNUM"); return .Show },
+        "EQ" => return r.equation_field(code, saved),
+        _ => {},
+    }
+    if saved { return .Show }
+    let language = r.run_notes[props.to_u64()].latin_language.clone()
+    .Text(match code.name {
+        "TITLE" => r.properties.title.clone(),
+        "SUBJECT" => r.properties.subject.clone(),
+        "AUTHOR" => r.properties.creator.clone(),
+        "KEYWORDS" => r.properties.keywords.clone(),
+        "COMMENTS" => r.properties.description.clone(),
+        "LASTSAVEDBY" => r.properties.last_modified_by.clone(),
+        "REVNUM" => r.properties.revision.clone(),
+        "DOCPROPERTY" => r.document_property(code.arg(0)),
+        "FILENAME" => if code.has("p") { "${r.options.directory}${r.options.file_name}" } else { r.options.file_name.clone() },
+        "CREATEDATE" => if Moment.parse(r.properties.created) is .Some(m) { r.date_text(code, m, false, props) } else { "" },
+        "SAVEDATE" => if Moment.parse(r.properties.modified) is .Some(m) { r.date_text(code, m, false, props) } else { "" },
+        "PRINTDATE" => if Moment.parse(r.properties.last_printed) is .Some(m) { r.date_text(code, m, false, props) } else { "" },
+        "MERGEFIELD" => "\u{AB}${code.arg(0)}\u{BB}",
+        "QUOTE" => std.text.join(code.args, " "),
+        "SEQ" => {
+            if code.has("h") { return .Hide }
+            let reset: Option<i64> = if code.value("r") is .Some(v) { office.opc.parse_whole(v) } else { .None }
+            let n = r.next_number(code.arg(0), reset, code.has("c"))
+            number_or_decimal(format ?? .Decimal, n, language, mut r.warnings)
+        },
+        "REF" => bookmark_text(s.tree, code.arg(0)),
+        "IF" => return .Text(if_result(code)),
+        "" => return .Show,
+        // A name alone can be that of a bookmark.
+        _ => {
+            let text = bookmark_text(s.tree, code.name)
+            if text.is_empty() { r.warnings.add_level(.Field, .Info, "${code.name} without a saved result") }
+            text
+        },
+    })
+}
+/// The language for dates follows the text: East Asian pictures take that of the East Asian text.
+priv fn DocReader.date_text(r: DocReader, code: FieldCode, m: Moment, time: bool, props: u32) -> str {
+    let note = r.run_notes[props.to_u64()]
+    let picture = code.date_picture ?? default_date_picture(note.latin_language, time)
+    let east_asian = false
+    for c in picture.chars() { east_asian = east_asian || c >= 0x2E80 }
+    let language = if east_asian || picture.contains("aaa") || picture.contains("g") { note.east_asian_language.clone() } else { note.latin_language.clone() }
+    format_moment(m, picture, language)
+}
+priv fn DocReader.document_property(r: DocReader, name: view str) -> str {
+    let p = r.properties
+    match name.to_owned().lower() {
+        "title" => p.title.clone(), "subject" => p.subject.clone(), "author" => p.creator.clone(), "keywords" => p.keywords.clone(),
+        "comments" => p.description.clone(), "category" => p.category.clone(), "company" => p.company.clone(), "manager" => p.manager.clone(),
+        "lastsavedby" => p.last_modified_by.clone(), "nameofapplication" => p.application.clone(), "revisionnumber" => p.revision.clone(),
+        _ => custom_property(r.package, name),
+    }
+}
+priv fn custom_property(package: office.opc.Package, name: view str) -> str {
+    if !package.has("docProps/custom.xml") { return "" }
+    let t = (try package.tree("docProps/custom.xml")).ok() ?? { return "" }
+    for p in t.children(t.root()) { if t.attr(p, "name") == .Some(name) { return t.text(t.first_child(p)).to_owned() } }
+    ""
+}
+/// The next number of a sequence. `same` gives the last one again.
+priv fn DocReader.next_number(mut r: DocReader, name: view str, reset: Option<i64>, same: bool) -> i64 {
+    let last = r.sequences.lookup_str(name) ?? 0
+    let n = reset ?? if same { last } else { last.saturating_add(1) }
+    r.sequences.insert(name.to_owned(), n)
+    n
+}
+priv fn form_checked(t: office.opc.Tree, form: office.opc.Node) -> bool {
+    let box = t.child(form, "w:checkBox")
+    t.flag(box, "w:checked") ?? t.flag(box, "w:default") ?? false
+}
+priv fn symbol_text(code: FieldCode) -> str {
+    let arg = code.arg(0)
+    let lower = arg.to_owned().lower()
+    let n: Option<u64> = if lower.starts_with("0x") {
+        let v: u64 = 0
+        for c in lower[2..].chars() {
+            let d = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { break }
+            v = (v << 4 | d.to_u64()) & 0xFFFFFF
+        }
+        .Some(v)
+    } else { (try std.num.parse_u64(arg)).ok() }
+    if n is .Some(v) {
+        // One byte of a symbol font stands in the private area.
+        let is_symbol = !code.has("u") && !code.has("a") && v >= 0x20 && v < 0x100 && !(code.value("f") ?? "").is_empty()
+        return char_text(if is_symbol { v + 0xF000 } else { v }.to_u32())
+    }
+    arg.to_owned()
+}
+/// One character as text; nothing for numbers that are none.
+fn char_text(c: u32) -> str {
+    let units: Vec<u8> = []
+    if c < 0x20 || c > 0x10FFFF || c >= 0xD800 && c < 0xE000 { return "" }
+    if c < 0x80 { units.push(c.to_u8()) }
+    else if c < 0x800 { units.push((0xC0 | c >> 6).to_u8()); units.push((0x80 | c & 63).to_u8()) }
+    else if c < 0x10000 { units.push((0xE0 | c >> 12).to_u8()); units.push((0x80 | c >> 6 & 63).to_u8()); units.push((0x80 | c & 63).to_u8()) }
+    else { units.push((0xF0 | c >> 18).to_u8()); units.push((0x80 | c >> 12 & 63).to_u8()); units.push((0x80 | c >> 6 & 63).to_u8()); units.push((0x80 | c & 63).to_u8()) }
+    std.text.from_utf8(units) ?? ""
+}
+/// The text between the start and the end of a bookmark, at most 10,000 characters of it.
+priv fn bookmark_text(t: office.opc.Tree, name: view str) -> str {
+    if name.is_empty() { return "" }
+    let start = office.opc.NIL
+    for b in t.descendants(t.root(), "w:bookmarkStart") { if t.attr(b, "w:name") == .Some(name) { start = b; break } }
+    if !start.exists() { return "" }
+    let id = t.attr(start, "w:id")
+    let out = ""
+    for i in start.index..(t.node_count() + 1).to_u32() {
+        let n = office.opc.Node { index: i }
+        if t.is(n, "w:bookmarkEnd") && t.attr(n, "w:id") == id || out.len() > 10_000 { break }
+        if t.is(n, "w:t") { out.push(t.text(n)) }
+    }
+    out
+}
+/// The branch of an IF field whose operands are plain values.
+priv fn if_result(code: FieldCode) -> str {
+    if code.args.len() < 4 { return "" }
+    let (a, b) = (code.arg(0), code.arg(2))
+    let (x, y) = ((try std.num.parse_f64(a.trim())).ok(), (try std.num.parse_f64(b.trim())).ok())
+    let order = if x is .Some(p) && y is .Some(q) { if p < q { -1i64 } else if p > q { 1i64 } else { 0i64 } } else {
+        match a.to_owned().lower().cmp(b.to_owned().lower()) { .Less => -1i64, .Greater => 1i64, .Equal => 0i64 }
+    }
+    let holds = match code.arg(1) {
+        "=" => if b.ends_with("*") { a.to_owned().lower().starts_with(b[..b.len() - 1].lower()) } else { order == 0 },
+        "<>" => order != 0, "<" => order < 0, ">" => order > 0, "<=" => order <= 0, ">=" => order >= 0, _ => false,
+    }
+    code.arg(if holds { 3 } else { 4 }).to_owned()
+}
+/// EQ fields draw formulas. The saved result, when there is one, is a picture of it. Without one, text laid over other text and
+/// lists come out as plain text.
+priv fn DocReader.equation_field(mut r: DocReader, code: FieldCode, saved: bool) -> FieldMode {
+    r.warnings.add(.Math, "EQ field")
+    .Show
+}

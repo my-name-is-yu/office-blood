@@ -1,0 +1,109 @@
+namespace office.docx
+
+/// A part of the package that holds text.
+@derive(Copy)
+struct Story {
+    tree: view office.opc.Tree
+    rels: view office.opc.Rels
+    part: view str
+    /// Its number in `Media.parts`, for drawings.
+    index: u32
+    /// Headers and footers, where fields that look at the page are kept alive.
+    running: bool
+}
+/// The paragraph being built and the fields that are open in it. A field can go over many paragraphs, so this goes on from one
+/// to the next.
+struct Flow {
+    text: str = ""
+    runs: Vec<TextRun> = []
+    bookmarks: Vec<BookmarkStart> = []
+    fields: Vec<OpenField> = []
+    /// The link around what is read now.
+    link: Option<u32> = .None
+    /// What takes the place of the next text of a content control; empty once it stands.
+    substitute: Option<str> = .None
+    /// Section breaks count here: the body itself, not a cell or a text box.
+    is_body: bool = false
+    /// The formats of the run being read, for the marks of fields.
+    props: u32 = 0
+}
+struct OpenField {
+    code: str = ""
+    in_result: bool = false
+    mode: FieldMode = .Show
+    /// The saved result while `mode` collects it, and the format of its first run.
+    result: str = ""
+    result_props: Option<u32> = .None
+    /// The format of the run with the first mark.
+    props: u32 = 0
+    /// The link outside the field.
+    outer_link: Option<u32> = .None
+    /// `w:ffData` of a form field.
+    form: office.opc.Node = office.opc.NIL
+}
+/// What becomes of the saved result of a field.
+enum FieldMode {
+    /// It stands as it is.
+    Show
+    Hide
+    /// The layout needs its text.
+    Page { field: PageField }
+    /// The text takes its place.
+    Text { text: str }
+}
+/// Where text goes now.
+@derive(Copy, Eq, Show)
+priv enum Sink { Paragraph, Code { field: u64 }, Result { field: u64 }, Nowhere }
+
+priv fn Flow.sink(f: Flow) -> Sink {
+    let i = f.fields.len()
+    while i > 0 {
+        i -= 1
+        let field = f.fields[i]
+        if !field.in_result { return .Code(i) }
+        match field.mode { .Show => {}, .Hide => return .Nowhere, _ => return .Result(i) }
+    }
+    .Paragraph
+}
+/// Whether objects and breaks read now come out on the page.
+fn Flow.is_visible(f: Flow) -> bool { f.sink() == .Paragraph }
+
+/// Adds text in a format. Neighbours alike become one run.
+fn Flow.push_text(mut f: Flow, text: view str, props: u32) {
+    if text.is_empty() { return }
+    let own = text.to_owned()
+    if f.substitute is .Some(s) {
+        own = s.clone()
+        f.substitute = .Some("")
+        if own.is_empty() { return }
+    }
+    match f.sink() {
+        .Nowhere => return,
+        .Code { field } => { f.fields[field].code.push(own); return },
+        .Result { field } => {
+            f.fields[field].result.push(own)
+            if f.fields[field].result_props.is_none() { f.fields[field].result_props = .Some(props) }
+            return
+        },
+        .Paragraph => {},
+    }
+    f.text.push(own)
+    let end = f.text.len().to_u32()
+    let n = f.runs.len()
+    if n > 0 && f.runs[n - 1].props == props && f.runs[n - 1].link == f.link && is_plain(f.runs[n - 1].kind) { f.runs[n - 1].end = end; return }
+    f.runs.push(.{ end, props, link: f.link })
+}
+priv fn is_plain(k: RunKind) -> bool { if k is .Text { true } else { false } }
+/// Adds a run of its own: an object, a break or a field. `text` is what stands for it.
+fn Flow.push_run(mut f: Flow, text: str, props: u32, move kind: RunKind) {
+    if !f.is_visible() {
+        if kind is .Field { .. } { f.push_text(text, props) }
+        return
+    }
+    f.text.push(text)
+    f.runs.push(.{ end: f.text.len().to_u32(), props, kind: move kind, link: f.link })
+}
+fn Flow.push_object(mut f: Flow, props: u32, move kind: RunKind) { f.push_run("\u{FFFC}", props, move kind) }
+fn Flow.bookmark(mut f: Flow, name: view str) {
+    if !name.is_empty() && f.bookmarks.len() < 10_000 { f.bookmarks.push(.{ name: name.to_owned(), at: f.text.len().to_u32() }) }
+}

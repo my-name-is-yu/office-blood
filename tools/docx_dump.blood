@@ -1,0 +1,41 @@
+/// Development tool: reads DOCX files into the document model and prints it.
+///
+///     blood build tools/docx_dump.blood -o docx_dump && ./docx_dump FILE
+///     ./docx_dump --list LIST OUT_DIR
+///
+/// With a list file (one path in each line), the model of file N goes to `OUT_DIR/N.txt` and a line with the time to the error output.
+namespace office.tools.docx_dump
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.is_empty() { std.sys.Stdio.eprintln("usage: docx_dump FILE | --list LIST OUT_DIR"); return 2 }
+    let fonts = office.font.Db.empty()
+    if args[0] == "--list" && args.len() == 3 {
+        let list = std.sys.Fs.read_text(args[1]) ?? ""
+        let i: u64 = 0
+        for path in list.lines() {
+            let start = std.perf.now_ns()
+            let text = dump_file(path, mut fonts)
+            std.sys.Stdio.eprintln("$i ${(std.perf.now_ns() - start) / 1000} us $path")
+            let _ = office.cli.write_file("${args[2]}/$i.txt", std.bytes.of_str(text)) ?? ()
+            i += 1
+        }
+    } else {
+        std.sys.Stdio.write_out(std.bytes.of_str(dump_file(args[0], mut fonts))) ?? ()
+    }
+    fonts.close()
+    0
+}
+priv fn dump_file(path: str, mut fonts: office.font.Db) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(path) ?? { return "cannot read\n" }
+    let warnings = office.base.Warnings.new()
+    let options = office.base.Options { limits: office.base.Limits.starting_now(20), now: 1_700_000_000 }
+    let out = try {
+        let package = office.opc.Package.open(data, options.limits)?
+        let (main, _) = package.main_part()?
+        let (model, media) = office.docx.read_model(package, main, mut fonts, options, mut warnings)?
+        office.docx.dump(model)
+    } catch { e => "failed: ${e.message()}\n" }
+    fonts.drop_embedded()
+    "$out${warnings.to_json()}"
+}

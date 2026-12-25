@@ -5,5 +5,68 @@ namespace office.docx
 pub fn read_model(
     package: office.opc.Package, main: str, mut fonts: office.font.Db, options: office.base.Options, mut warnings: office.base.Warnings,
 ) -> (Model, Media) fails { office.base.Error } {
-    fail .Unsupported("DOCX files are not read yet")
+    warnings.set_location(main)
+    let tree = package.tree_or_empty(main, mut warnings)
+    let body = tree.child(tree.root(), "w:body")
+    if !body.exists() { fail office.base.Error.malformed(main, "no document body") }
+    let rels = package.rels_or_empty(main, mut warnings)
+    let settings_tree = side_part(package, rels, "settings", mut warnings)
+    let settings_root = settings_tree.root()
+    let theme = if rels.by_kind("theme") is .Some(rel) { office.dml.Theme.load(package, rel.target, mut warnings) } else { office.dml.Theme.standard() }
+    let map = settings_tree.child(settings_root, "w:clrSchemeMapping")
+    let language = settings_tree.child(settings_root, "w:themeFontLang")
+    let themed = Themed {
+        palette: theme.palette(office.dml.ColorMap.read(settings_tree, map)),
+        theme: move theme,
+        latin_language: (settings_tree.attr(language, "w:val") ?? "en-US").to_owned(),
+        east_asian_language: (settings_tree.attr(language, "w:eastAsia") ?? "").to_owned(),
+        complex_language: (settings_tree.attr(language, "w:bidi") ?? "").to_owned(),
+    }
+    let styles = Styles.read(side_part(package, rels, "styles", mut warnings))
+    let numbering = Numbering.read(side_part(package, rels, "numbering", mut warnings), styles)
+    let r = DocReader {
+        package, options, styles: move styles, numbering: move numbering, themed: move themed,
+        data: DataStore.load(package, main, mut warnings), properties: package.properties(),
+        model: Model { settings: read_settings(settings_tree) }, media: Media.new(), warnings: office.base.Warnings.new(),
+        run_ids: Map.new(), run_notes: [], para_ids: Map.new(), para_forms: [], bases: Map.new(), base_states: [],
+        table_looks: [[]], table_look_ids: Map.new(), link_ids: Map.new(), story_ids: Map.new(), footnote_ids: Map.new(), endnote_ids: Map.new(),
+        sequences: Map.new(), chains: Map.new(), next_chain: 0,
+        footnote_defaults: .{}, endnote_defaults: .{ format: .LowerRoman, place: .DocumentEnd },
+    }
+    r.warnings.set_location(main)
+    read_note_numbering(settings_tree, settings_tree.child(settings_root, "w:footnotePr"), mut r.footnote_defaults)
+    read_note_numbering(settings_tree, settings_tree.child(settings_root, "w:endnotePr"), mut r.endnote_defaults)
+    r.model.settings.default_run = r.plain_run(0)
+    r.read_background(tree, settings_tree)
+    if rels.by_kind("footnotes") is .Some(rel) { r.read_notes(rel.target, false)? }
+    if rels.by_kind("endnotes") is .Some(rel) { r.read_notes(rel.target, true)? }
+    r.warnings.set_location(main)
+
+    let index = r.media.reserve(main)
+    let story = Story { tree, rels, part: main, index, running: false }
+    let blocks: Vec<Block> = []
+    let f = Flow { is_body: true }
+    r.read_blocks(story, body, 0, 0, mut f, mut blocks)?
+    r.finish_line(0, mut f, mut blocks)
+    r.read_section(story, last_section(tree, body), blocks.len())?
+    r.model.body = move blocks
+    r.media.fill(index, move tree, move rels)
+    warnings.merge(r.warnings)
+    let DocReader { model, media, .. } = move r
+    (move model, move media)
+}
+/// The `w:sectPr` of the body itself.
+priv fn last_section(t: office.opc.Tree, body: office.opc.Node) -> office.opc.Node {
+    let out = office.opc.NIL
+    for n in t.each(body, "w:sectPr") { out = n }
+    out
+}
+/// A part that the main part refers to by the kind of its relationship; an empty tree without it.
+priv fn side_part(package: office.opc.Package, rels: office.opc.Rels, kind: str, mut warnings: office.base.Warnings) -> office.opc.Tree {
+    if rels.by_kind(kind) is .Some(rel) { package.tree_or_empty(rel.target, mut warnings) } else { office.opc.Tree.empty() }
+}
+priv fn DocReader.read_background(mut r: DocReader, t: office.opc.Tree, settings: office.opc.Tree) {
+    let node = t.child(t.root(), "w:background")
+    if !node.exists() || !(settings.flag(settings.root(), "w:displayBackgroundShape") ?? false) { return }
+    r.model.settings.background = read_word_color(t, node, "w:color", "w:theme", r.themed)
 }

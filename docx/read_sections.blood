@@ -1,0 +1,210 @@
+namespace office.docx
+
+/// Adds the section that a `w:sectPr` describes; `end` is where it ends in the body.
+fn DocReader.read_section(mut r: DocReader, s: Story, node: office.opc.Node, end: u64) fails { office.base.Error } {
+    if r.model.sections.len() >= 20_000 { fail .LimitExceeded(.Items) }
+    let t = s.tree
+    let out = Section { end }
+    if r.model.sections.len() > 0 {
+        let last = r.model.sections[r.model.sections.len() - 1]
+        out.headers = last.headers
+        out.footers = last.footers
+    }
+    out.footnotes = r.note_defaults(false)
+    out.endnotes = r.note_defaults(true)
+    let columns = office.opc.NIL
+    for c in t.children(node) {
+        match t.name(c) {
+            "w:type" => out.start = match t.attr(c, "w:val") {
+                .Some("continuous") => .Continuous, .Some("evenPage") => .EvenPage, .Some("oddPage") => .OddPage, .Some("nextColumn") => .NextColumn,
+                _ => .NextPage,
+            },
+            "w:pgSz" => {
+                let (w, h) = (measure(t, c, "w:w", 0.05) ?? 612.0, measure(t, c, "w:h", 0.05) ?? 792.0)
+                // The largest page of Word is 22 inches, and that of a PDF 200.
+                out.width = if w >= 1.0 { w.min(14400.0) } else { 612.0 }
+                out.height = if h >= 1.0 { h.min(14400.0) } else { 792.0 }
+            },
+            "w:pgMar" => {
+                let (top, bottom) = (measure(t, c, "w:top", 0.05) ?? 72.0, measure(t, c, "w:bottom", 0.05) ?? 72.0)
+                out.margins = .{ left: measure(t, c, "w:left", 0.05) ?? 72.0, right: measure(t, c, "w:right", 0.05) ?? 72.0, top: top.abs(), bottom: bottom.abs() }
+                out.exact_top = top < 0.0
+                out.exact_bottom = bottom < 0.0
+                out.header_distance = (measure(t, c, "w:header", 0.05) ?? 36.0).max(0.0)
+                out.footer_distance = (measure(t, c, "w:footer", 0.05) ?? 36.0).max(0.0)
+                out.gutter = (measure(t, c, "w:gutter", 0.05) ?? 0.0).max(0.0)
+            },
+            "w:rtlGutter" => out.gutter_right = t.attr_bool(c, "w:val") ?? true,
+            "w:cols" => columns = c,
+            "w:bidi" => out.right_to_left = t.attr_bool(c, "w:val") ?? true,
+            "w:textDirection" => out.direction = text_direction(t.attr(c, "w:val") ?? ""),
+            "w:docGrid" => {
+                out.grid.kind = match t.attr(c, "w:type") { .Some("lines") => .Lines, .Some("linesAndChars") => .LinesAndChars, .Some("snapToChars") => .SnapToChars, _ => .None }
+                out.grid.pitch = (measure(t, c, "w:linePitch", 0.05) ?? 0.0).max(0.0)
+                // In parts of 4096 to a point.
+                out.grid.char_space = (t.attr_f64(c, "w:charSpace") ?? 0.0) / 4096.0
+            },
+            "w:titlePg" => out.title_page = t.attr_bool(c, "w:val") ?? true,
+            "w:pgNumType" => {
+                out.page_start = t.attr_i64(c, "w:start")
+                if t.attr(c, "w:fmt") is .Some(v) { out.page_format = NumberFormat.from_name(v) ?? .Decimal }
+                if t.attr_i64(c, "w:chapStyle") is .Some(v) && v >= 1 && v <= 9 { out.chapter_level = .Some(v.to_u32()) }
+            },
+            "w:lnNumType" => if (t.attr_i64(c, "w:countBy") ?? 0) > 0 {
+                let style = r.styles.by_name("line number")
+                let none = office.opc.Tree.empty()
+                let props = match style {
+                    .Some(i) if r.styles.rows[i.to_u64()].kind == .Character => {
+                        let state = r.base_state(.{ look: 0, style: r.styles.paragraph })
+                        state.begin_level()
+                        for k in r.styles.chain(.Some(i)) { state.apply(r.styles.tree, r.styles.tree.child(r.styles.rows[k.to_u64()].node, "w:rPr"), false, r.themed) }
+                        state.end_level()
+                        r.add_run(state)
+                    },
+                    _ => r.resolve_run(none, office.opc.NIL, .{ look: 0, style: r.styles.paragraph }, ""),
+                }
+                out.line_numbers = .Some(.{
+                    every: std.num.clamp(t.attr_i64(c, "w:countBy") ?? 1, 1, 100_000).to_u32(),
+                    start: std.num.clamp(t.attr_i64(c, "w:start") ?? 1, 0, 100_000).to_u32(),
+                    distance: measure(t, c, "w:distance", 0.05),
+                    restart: match t.attr(c, "w:restart") { .Some("continuous") => .Never, .Some("newSection") => .Section, _ => .Page },
+                    props,
+                })
+            },
+            "w:vAlign" => out.align = page_align(t.attr(c, "w:val") ?? ""),
+            "w:pgBorders" => out.borders = r.page_borders(t, c),
+            "w:footnotePr" => read_note_numbering(t, c, mut out.footnotes),
+            "w:endnotePr" => read_note_numbering(t, c, mut out.endnotes),
+            "w:noEndnote" => out.no_endnotes = t.attr_bool(c, "w:val") ?? true,
+            "w:headerReference" | "w:footerReference" => {
+                let is_header = t.name(c) == "w:headerReference"
+                let story = r.read_running(s, t.attr(c, "r:id") ?? "", is_header)?
+                if story is .Some(i) {
+                    let set = if is_header { out.headers } else { out.footers }
+                    match t.attr(c, "w:type") { .Some("first") => set.first = .Some(i), .Some("even") => set.even = .Some(i), _ => set.normal = .Some(i) }
+                    if is_header { out.headers = set } else { out.footers = set }
+                }
+            },
+            _ => {},
+        }
+    }
+    out.columns = read_columns(t, columns, out)
+    out.column_line = t.attr_bool(columns, "w:sep") ?? false
+    r.model.sections.push(move out)
+}
+/// The columns fill the space between the margins, unless the file gives each its own width.
+priv fn read_columns(t: office.opc.Tree, node: office.opc.Node, s: Section) -> Vec<Column> {
+    let across = if s.direction == .Horizontal { s.width - s.margins.left - s.margins.right } else { s.height - s.margins.top - s.margins.bottom }
+    let space = (across - if s.direction == .Horizontal { s.gutter } else { 0.0 }).max(1.0)
+    let out: Vec<Column> = []
+    if t.attr_bool(node, "w:equalWidth") == .Some(false) {
+        for c in t.each(node, "w:col") {
+            if out.len() >= 45 { break }
+            out.push(.{ width: (measure(t, c, "w:w", 0.05) ?? 0.0).max(0.0), gap: (measure(t, c, "w:space", 0.05) ?? 0.0).max(0.0) })
+        }
+        let sum = 0.0
+        for c in out { sum += c.width }
+        if sum > 1.0 {
+            out[out.len() - 1].gap = 0.0
+            return out
+        }
+        out.clear()
+    }
+    let count = std.num.clamp(t.attr_i64(node, "w:num") ?? 1, 1, 45).to_u64()
+    let gap = (measure(t, node, "w:space", 0.05) ?? 36.0).max(0.0)
+    // Too many columns for the page leave out the gaps.
+    if gap * (count - 1).to_f64() >= space { gap = 0.0 }
+    let width = (space - gap * (count - 1).to_f64()) / count.to_f64()
+    for i in 0..count { out.push(.{ width, gap: if i + 1 < count { gap } else { 0.0 } }) }
+    out
+}
+priv fn DocReader.page_borders(r: DocReader, t: office.opc.Tree, node: office.opc.Node) -> Option<PageBorders> {
+    let b = PageBorders {
+        from_page: t.attr(node, "w:offsetFrom") == .Some("page"),
+        pages: match t.attr(node, "w:display") { .Some("firstPage") => .First, .Some("notFirstPage") => .NotFirst, _ => .All },
+        behind: t.attr(node, "w:zOrder") == .Some("back"),
+    }
+    for c in t.children(node) {
+        let line = visible(read_border(t, c, r.themed))
+        match t.name(c) { "w:top" => b.top = line, "w:bottom" => b.bottom = line, "w:left" => b.left = line, "w:right" => b.right = line, _ => {} }
+    }
+    if b.top.is_none() && b.bottom.is_none() && b.left.is_none() && b.right.is_none() { .None } else { .Some(b) }
+}
+/// Reads the header or footer with this relationship once and gives its number in `Model.stories`.
+priv fn DocReader.read_running(mut r: DocReader, s: Story, id: view str, is_header: bool) -> Option<u32> fails { office.base.Error } {
+    let rel = s.rels.by_id(id) ?? {
+        r.warnings.add(.MissingPart, if is_header { "header" } else { "footer" })
+        return .None
+    }
+    if r.story_ids.lookup_str(rel.target) is .Some(i) { return .Some(i) }
+    let part = rel.target.clone()
+    let before = r.warnings.location().to_owned()
+    r.warnings.set_location(part)
+    let tree = r.package.tree_or_empty(part, mut r.warnings)
+    let rels = r.package.rels_or_empty(part, mut r.warnings)
+    let index = r.media.reserve(part)
+    let blocks: Vec<Block> = []
+    r.read_story(.{ tree, rels, part, index, running: true }, tree.root(), mut blocks)?
+    r.media.fill(index, move tree, move rels)
+    r.warnings.set_location(before)
+    let i = r.model.stories.len().to_u32()
+    r.model.stories.push(move blocks)
+    r.story_ids.insert(part, i)
+    .Some(i)
+}
+/// Reads everything below `node` as a text of its own.
+fn DocReader.read_story(mut r: DocReader, s: Story, node: office.opc.Node, mut out: Vec<Block>) fails { office.base.Error } {
+    let f = Flow {}
+    r.read_blocks(s, node, 0, 0, mut f, mut out)?
+    r.finish_line(0, mut f, mut out)
+}
+
+priv fn DocReader.note_defaults(r: DocReader, ends: bool) -> NoteNumbering { if ends { r.endnote_defaults } else { r.footnote_defaults } }
+/// Lays a `w:footnotePr` or `w:endnotePr` over what holds for the document.
+fn read_note_numbering(t: office.opc.Tree, node: office.opc.Node, mut out: NoteNumbering) {
+    if t.child_val(node, "w:numFmt") is .Some(v) { out.format = NumberFormat.from_name(v) ?? out.format }
+    if t.attr_i64(t.child(node, "w:numStart"), "w:val") is .Some(v) { out.start = std.num.clamp(v, 0, 1_000_000).to_u32() }
+    if t.child_val(node, "w:numRestart") is .Some(v) { out.restart = match v { "eachSect" => .Section, "eachPage" => .Page, _ => .Never } }
+    if t.child_val(node, "w:pos") is .Some(v) {
+        out.place = match v { "beneathText" => .BelowText, "sectEnd" => .SectionEnd, "docEnd" => .DocumentEnd, _ => .PageBottom }
+    }
+}
+/// Reads `footnotes.xml` or `endnotes.xml`: the notes, and the lines between them and the text.
+fn DocReader.read_notes(mut r: DocReader, part: str, ends: bool) fails { office.base.Error } {
+    r.warnings.set_location(part)
+    let t = r.package.tree_or_empty(part, mut r.warnings)
+    let rels = r.package.rels_or_empty(part, mut r.warnings)
+    let index = r.media.reserve(part)
+    let s = Story { tree: t, rels, part, index, running: false }
+    for n in t.children(t.root()) {
+        r.options.limits.check_time()?
+        let blocks: Vec<Block> = []
+        r.read_story(s, n, mut blocks)?
+        match t.attr(n, "w:type") {
+            .Some("separator") => if !only_has(t, n, "w:separator") { if ends { r.model.note_separators.endnote = move blocks } else { r.model.note_separators.footnote = move blocks } },
+            .Some("continuationSeparator") => if !only_has(t, n, "w:continuationSeparator") {
+                if ends { r.model.note_separators.endnote_continued = move blocks } else { r.model.note_separators.footnote_continued = move blocks }
+            },
+            .Some("continuationNotice") => {},
+            _ => {
+                let id = t.attr_i64(n, "w:id") ?? continue
+                if ends {
+                    r.endnote_ids.insert(id, r.model.endnotes.len().to_u32())
+                    r.model.endnotes.push(.{ blocks: move blocks })
+                } else {
+                    r.footnote_ids.insert(id, r.model.footnotes.len().to_u32())
+                    r.model.footnotes.push(.{ blocks: move blocks })
+                }
+            },
+        }
+    }
+    r.media.fill(index, move t, move rels)
+}
+/// Whether a separator is the usual line and nothing else.
+priv fn only_has(t: office.opc.Tree, n: office.opc.Node, name: str) -> bool {
+    let (line, other) = (false, false)
+    for run in t.descendants(n, "w:r") {
+        for c in t.children(run) { if t.is(c, name) { line = true } else if !t.is(c, "w:rPr") { other = true } }
+    }
+    line && !other
+}

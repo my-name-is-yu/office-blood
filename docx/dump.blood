@@ -1,0 +1,122 @@
+namespace office.docx
+
+/// The model as text, for tests and for `tools/docx_dump.blood`: a line for each paragraph with its runs, and tables, notes and
+/// sections around them. Formats show only where they differ from plain ones.
+pub fn dump(m: Model) -> str {
+    let out = ""
+    dump_blocks(m, m.body, 0, mut out)
+    for i in 0..m.sections.len() { dump_section(m.sections[i], mut out) }
+    for i in 0..m.stories.len() { out.push("story $i\n"); dump_blocks(m, m.stories[i], 1, mut out) }
+    for i in 0..m.footnotes.len() { out.push("footnote $i\n"); dump_blocks(m, m.footnotes[i].blocks, 1, mut out) }
+    for i in 0..m.endnotes.len() { out.push("endnote $i\n"); dump_blocks(m, m.endnotes[i].blocks, 1, mut out) }
+    out
+}
+priv fn dump_indent(depth: u64, mut out: str) { for _ in 0..std.num.min(depth, 40) { out.push("  ") } }
+fn dump_blocks(m: Model, blocks: [Block], depth: u64, mut out: str) {
+    for b in blocks {
+        dump_indent(depth, mut out)
+        match b {
+            .Paragraph { paragraph } => dump_paragraph(m, paragraph, depth, mut out),
+            .Table { table } => {
+                out.push("table ${table.align} width ${table.width} indent ${table.indent}")
+                if table.fixed { out.push(" fixed") }
+                if table.float.is_some() { out.push(" floating") }
+                out.push(" grid ")
+                for g in table.grid { out.push("$g ") }
+                out.push("\n")
+                for r in table.rows {
+                    dump_indent(depth + 1, mut out)
+                    out.push("row")
+                    if r.header { out.push(" header") }
+                    if r.height is .Some(h) { out.push(" height $h") }
+                    out.push("\n")
+                    for c in r.cells {
+                        dump_indent(depth + 2, mut out)
+                        out.push("cell")
+                        if c.span > 1 { out.push(" span ${c.span}") }
+                        if c.merge != .None { out.push(" ${c.merge}") }
+                        if c.shade is .Some(s) { out.push(" shade ${dump_color(s)}") }
+                        for (name, edge) in [("top", c.borders.top), ("bottom", c.borders.bottom), ("left", c.borders.left), ("right", c.borders.right)] {
+                            if edge is .Some(e) { out.push(" $name ${office.base.variant_name("${e.style}")} ${e.width}") }
+                        }
+                        out.push("\n")
+                        dump_blocks(m, c.blocks, depth + 3, mut out)
+                    }
+                }
+            },
+        }
+    }
+}
+priv fn dump_color(c: office.base.Color) -> str { "${c.r},${c.g},${c.b}" }
+priv fn dump_paragraph(m: Model, p: Paragraph, depth: u64, mut out: str) {
+    let q = m.paras[p.props.to_u64()]
+    out.push("p")
+    if q.align != .Start { out.push(" ${office.base.variant_name("${q.align}")}") }
+    if q.indent_start != 0.0 || q.first_line != 0.0 { out.push(" indent ${q.indent_start} ${q.first_line}") }
+    if q.space_before != 0.0 || q.space_after != 0.0 { out.push(" space ${q.space_before} ${q.space_after}") }
+    if p.outline is .Some(o) { out.push(" outline $o") }
+    if p.label is .Some(l) { out.push(" label \"${l.text}\" ${m.runs[l.props.to_u64()].fonts.latin}") }
+    if p.only_section_break { out.push(" section-break") }
+    for b in p.bookmarks { out.push(" #${b.name}@${b.at}") }
+    let from: u64 = 0
+    for r in p.runs {
+        let f = m.runs[r.props.to_u64()]
+        out.push(" [")
+        match r.kind {
+            .Text => {},
+            .Drawing { index } => dump_drawing(m, m.drawings[index.to_u64()], depth, mut out),
+            .Field { field } => out.push(match field {
+                .Page { .. } => "PAGE ", .PageCount { .. } => "NUMPAGES ", .SectionPages { .. } => "SECTIONPAGES ", .Section { .. } => "SECTION ",
+                .PageRef { bookmark, .. } => "PAGEREF $bookmark ", .StyleRef { style, .. } => "STYLEREF $style ",
+            }),
+            .Footnote { index, .. } => out.push("footnote $index "),
+            .Endnote { index, .. } => out.push("endnote $index "),
+            .NoteMark => out.push("mark "),
+            .Ruby { ruby } => out.push("ruby ${ruby.text} "),
+            .PageBreak => out.push("page break "),
+            .ColumnBreak => out.push("column break "),
+            _ => out.push("break or tab "),
+        }
+        out.push("${f.fonts.latin} ${f.size}")
+        if f.bold { out.push(" bold") }
+        if f.italic { out.push(" italic") }
+        if f.underline.is_some() { out.push(" underline") }
+        if f.color is .Some(c) { out.push(" ${dump_color(c)}") }
+        if r.link is .Some(l) { out.push(match m.links[l.to_u64()].target { .Uri(u) => " -> $u", .Named(n) => " -> #$n", .Place(_) => "" }) }
+        out.push("|")
+        out.push(p.text[from..r.end.to_u64()])
+        out.push("]")
+        from = r.end.to_u64()
+    }
+    out.push("\n")
+}
+priv fn dump_drawing(m: Model, d: Drawing, depth: u64, mut out: str) {
+    out.push("drawing ${d.width} x ${d.height}")
+    if d.anchor is .Some(a) {
+        out.push(" at ${a.horizontal.from} ${a.horizontal.at} ${a.vertical.from} ${a.vertical.at} wrap ${office.base.variant_name("${a.wrap}")}")
+        if a.behind { out.push(" behind") }
+    }
+    for part in d.parts {
+        match part {
+            .Art { art, width, height, matrix } => out.push(" art $art $width x $height at ${matrix.e} ${matrix.f}"),
+            .Text { frame, width, height, matrix } => {
+                out.push(" text $width x $height at ${matrix.e} ${matrix.f} {\n")
+                dump_blocks(m, frame.blocks, depth + 2, mut out)
+                dump_indent(depth + 1, mut out)
+                out.push("}")
+            },
+        }
+    }
+    out.push(" ")
+}
+priv fn dump_section(s: Section, mut out: str) {
+    out.push("section to ${s.end} ${office.base.variant_name("${s.start}")} ${s.width} x ${s.height} margins ${s.margins.left} ${s.margins.top} ${s.margins.right} ${s.margins.bottom}")
+    if s.columns.len() > 1 { out.push(" columns ${s.columns.len()}") }
+    if s.title_page { out.push(" title") }
+    for (name, set) in [("headers", s.headers), ("footers", s.footers)] {
+        if set == (Stories {}) { continue }
+        out.push(" $name")
+        for x in [set.first, set.even, set.normal] { if x is .Some(i) { out.push(" $i") } else { out.push(" -") } }
+    }
+    out.push("\n")
+}

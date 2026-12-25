@@ -1,9 +1,22 @@
 namespace office.docx
 
-/// What `DrawingPart.Art` stands for, and the images of the document.
-pub struct Media { pub images: office.scene.ImageStore }
+/// What `DrawingPart.Art` stands for, and the images of the document. It keeps the parts that drawings stand in.
+pub struct Media {
+    pub images: office.scene.ImageStore
+    parts: Vec<MediaPart>
+}
+struct MediaPart { name: str, tree: office.opc.Tree, rels: office.opc.Rels }
 
-pub fn Media.new() -> Media { Media { images: office.scene.ImageStore.new() } }
+pub fn Media.new() -> Media { Media { images: office.scene.ImageStore.new(), parts: [] } }
+/// A number for a part whose tree is still being read.
+fn Media.reserve(mut m: Media, part: view str) -> u32 {
+    m.parts.push(.{ name: part.to_owned(), tree: office.opc.Tree.empty(), rels: office.opc.Rels.empty() })
+    (m.parts.len() - 1).to_u32()
+}
+fn Media.fill(mut m: Media, index: u32, move tree: office.opc.Tree, move rels: office.opc.Rels) {
+    m.parts[index.to_u64()].tree = move tree
+    m.parts[index.to_u64()].rels = move rels
+}
 
 /// Draws `art` into the box from (0, 0) to (`width`, `height`) of the current transform. The size may differ from the one in the file,
 /// for boxes that grow with their text.

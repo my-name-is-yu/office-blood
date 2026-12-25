@@ -1,0 +1,353 @@
+namespace office.docx
+
+/// The properties of a table that its cells need while they are read.
+priv struct TableContext {
+    /// Styles from the base to the one the table names, by index in `Styles.rows`.
+    chain: Vec<u32>
+    first_row: bool = true
+    last_row: bool = false
+    first_column: bool = true
+    last_column: bool = false
+    row_bands: bool = true
+    column_bands: bool = false
+    row_band_size: u64 = 1
+    column_band_size: u64 = 1
+    borders: TableBorders = TableBorders {}
+    margins: Edges = Edges { left: 5.4, right: 5.4 }
+    row_count: u64 = 0
+    shade: Option<office.base.Color> = .None
+}
+/// `w:tblBorders`.
+@derive(Copy, Eq, Show)
+priv struct TableBorders { edges: CellBorders = CellBorders {}, inside_h: Option<Border> = .None, inside_v: Option<Border> = .None }
+/// Which edges of a cell are edges of the region that a set of borders is for.
+@derive(Copy)
+priv struct Region { top: bool, bottom: bool, left: bool, right: bool }
+
+fn DocReader.read_table(mut r: DocReader, s: Story, node: office.opc.Node, depth: u64, mut f: Flow) -> Table fails { office.base.Error } {
+    r.options.limits.check_depth(depth)?
+    let t = s.tree
+    let pr = t.child(node, "w:tblPr")
+    let table = Table { margins: .{ left: 5.4, right: 5.4 } }
+    let id = t.child_val(pr, "w:tblStyle") ?? ""
+    let named = r.styles.find(id, .Table)
+    let c = TableContext { chain: r.styles.chain(if named.is_some() { named } else { r.styles.table }) }
+    read_table_look(t, t.child(pr, "w:tblLook"), mut c)
+    // Properties of the styles, then those of the table itself.
+    for i in c.chain {
+        let style = r.styles.rows[i.to_u64()].node
+        apply_table_properties(r.styles.tree, r.styles.tree.child(style, "w:tblPr"), r.themed, mut table, mut c)
+    }
+    apply_table_properties(t, pr, r.themed, mut table, mut c)
+    let grid = t.child(node, "w:tblGrid")
+    for g in t.each(grid, "w:gridCol") { if table.grid.len() < 1000 { table.grid.push((measure(t, g, "w:w", 0.05) ?? 0.0).max(0.0)) } }
+
+    let rows: Vec<office.opc.Node> = []
+    collect_rows(t, node, mut rows, 0)
+    // Only rows that are drawn count for the bands and for the last row.
+    rows.retain { n => !row_is_gone(t, n) }
+    c.row_count = rows.len()
+    table.margins = c.margins
+    table.shade = c.shade
+    table.borders = c.borders.edges
+    for i in 0..rows.len() {
+        if i & 15 == 0 { r.options.limits.check_time()? }
+        table.rows.push(r.read_row(s, rows[i], i, c, depth, mut f)?)
+    }
+    table
+}
+/// Rows can stand inside content controls and custom XML.
+priv fn collect_rows(t: office.opc.Tree, node: office.opc.Node, mut rows: Vec<office.opc.Node>, depth: u64) {
+    if depth > 64 { return }
+    for c in t.children(node) {
+        match t.name(c) {
+            "w:tr" => rows.push(c),
+            "w:sdt" => collect_rows(t, t.child(c, "w:sdtContent"), mut rows, depth + 1),
+            "w:customXml" | "w:ins" | "w:smartTag" | "w:moveTo" => collect_rows(t, c, mut rows, depth + 1),
+            _ => {},
+        }
+    }
+}
+/// Deleted rows, and hidden ones without anything to show in them.
+priv fn row_is_gone(t: office.opc.Tree, row: office.opc.Node) -> bool {
+    let pr = t.child(row, "w:trPr")
+    t.has(pr, "w:del") || (t.flag(pr, "w:hidden") ?? false)
+}
+priv fn read_table_look(t: office.opc.Tree, node: office.opc.Node, mut c: TableContext) {
+    if !node.exists() { return }
+    let hex: u32 = 0
+    for d in (t.attr(node, "w:val") ?? "").chars() {
+        let v = if d >= 48 && d <= 57 { d - 48 } else if d >= 65 && d <= 70 { d - 55 } else if d >= 97 && d <= 102 { d - 87 } else { break }
+        hex = (hex << 4 | v) & 0xFFFF
+    }
+    c.first_row = t.attr_bool(node, "w:firstRow") ?? hex & 0x20 != 0
+    c.last_row = t.attr_bool(node, "w:lastRow") ?? hex & 0x40 != 0
+    c.first_column = t.attr_bool(node, "w:firstColumn") ?? hex & 0x80 != 0
+    c.last_column = t.attr_bool(node, "w:lastColumn") ?? hex & 0x100 != 0
+    c.row_bands = !(t.attr_bool(node, "w:noHBand") ?? hex & 0x200 != 0)
+    c.column_bands = !(t.attr_bool(node, "w:noVBand") ?? hex & 0x400 != 0)
+}
+priv fn apply_table_properties(t: office.opc.Tree, pr: office.opc.Node, themed: Themed, mut table: Table, mut c: TableContext) {
+    for n in t.children(pr) {
+        match t.name(n) {
+            "w:tblW" => table.width = read_length(t, n),
+            "w:jc" => table.align = para_align(t.attr(n, "w:val") ?? "left"),
+            "w:tblInd" => if read_length(t, n) is .Points(v) { table.indent = v },
+            "w:tblLayout" => table.fixed = t.attr(n, "w:type") == .Some("fixed"),
+            // The file has half of the distance between two cells.
+            "w:tblCellSpacing" => if read_length(t, n) is .Points(v) { table.spacing = (v * 2.0).max(0.0) },
+            "w:tblBorders" => apply_table_borders(t, n, themed, mut c.borders),
+            "w:tblCellMar" => apply_margins(t, n, mut c.margins),
+            "w:shd" => c.shade = read_shade(t, n, themed),
+            "w:bidiVisual" => table.right_to_left = t.attr_bool(n, "w:val") ?? true,
+            "w:tblOverlap" => table.overlap = t.attr(n, "w:val") != .Some("never"),
+            "w:tblStyleRowBandSize" => c.row_band_size = std.num.clamp(t.attr_i64(n, "w:val") ?? 1, 1, 1000).to_u64(),
+            "w:tblStyleColBandSize" => c.column_band_size = std.num.clamp(t.attr_i64(n, "w:val") ?? 1, 1, 1000).to_u64(),
+            "w:tblpPr" => {
+                let at = TableFloat {
+                    distance: .{
+                        left: measure(t, n, "w:leftFromText", 0.05) ?? 0.0, right: measure(t, n, "w:rightFromText", 0.05) ?? 0.0,
+                        top: measure(t, n, "w:topFromText", 0.05) ?? 0.0, bottom: measure(t, n, "w:bottomFromText", 0.05) ?? 0.0,
+                    },
+                }
+                if t.attr(n, "w:horzAnchor") is .Some(v) { at.horizontal.from = frame_anchor(v, .Column) }
+                if t.attr(n, "w:vertAnchor") is .Some(v) { at.vertical.from = frame_anchor(v, .Paragraph) }
+                at.horizontal = frame_place(t, n, "w:tblpX", "w:tblpXSpec", at.horizontal)
+                at.vertical = frame_place(t, n, "w:tblpY", "w:tblpYSpec", at.vertical)
+                table.float = .Some(at)
+            },
+            _ => {},
+        }
+    }
+}
+/// `w:tblW`, `w:tcW` and the like. A percentage counts in fiftieths unless it has its sign.
+priv fn read_length(t: office.opc.Tree, n: office.opc.Node) -> Length {
+    let text = t.attr(n, "w:w") ?? { return .Auto }
+    if text.ends_with("%") { return if percent_number(text) is .Some(v) && v > 0.0 { .Part(v / 100.0) } else { .Auto } }
+    match t.attr(n, "w:type") ?? "dxa" {
+        "pct" => if percent_number(text) is .Some(v) && v > 0.0 { .Part(v / 5000.0) } else { .Auto },
+        "dxa" => if parse_measure(text, 0.05) is .Some(v) { .Points(v) } else { .Auto },
+        _ => .Auto,
+    }
+}
+priv fn apply_margins(t: office.opc.Tree, n: office.opc.Node, mut out: Edges) {
+    for e in t.children(n) {
+        let .Points(v) = read_length(t, e) else { continue }
+        let v = v.max(0.0)
+        match t.name(e) {
+            "w:top" => out.top = v, "w:bottom" => out.bottom = v,
+            "w:left" | "w:start" => out.left = v, "w:right" | "w:end" => out.right = v,
+            _ => {},
+        }
+    }
+}
+priv fn apply_table_borders(t: office.opc.Tree, n: office.opc.Node, themed: Themed, mut out: TableBorders) {
+    for e in t.children(n) {
+        let b = Option<Border>.Some(read_border(t, e, themed))
+        match t.name(e) {
+            "w:top" => out.edges.top = b, "w:bottom" => out.edges.bottom = b,
+            "w:left" | "w:start" => out.edges.left = b, "w:right" | "w:end" => out.edges.right = b,
+            "w:insideH" => out.inside_h = b, "w:insideV" => out.inside_v = b,
+            _ => {},
+        }
+    }
+}
+/// Lays `b` over the borders of a cell, as far as `b` says something about each edge.
+priv fn lay_borders(mut out: CellBorders, b: TableBorders, at: Region) {
+    let top = if at.top { b.edges.top } else { b.inside_h }
+    let bottom = if at.bottom { b.edges.bottom } else { b.inside_h }
+    let left = if at.left { b.edges.left } else { b.inside_v }
+    let right = if at.right { b.edges.right } else { b.inside_v }
+    if top.is_some() { out.top = top }
+    if bottom.is_some() { out.bottom = bottom }
+    if left.is_some() { out.left = left }
+    if right.is_some() { out.right = right }
+    if b.edges.down.is_some() { out.down = b.edges.down }
+    if b.edges.up.is_some() { out.up = b.edges.up }
+}
+/// `w:tcBorders`, diagonals included.
+priv fn read_cell_borders(t: office.opc.Tree, n: office.opc.Node, themed: Themed) -> TableBorders {
+    let out = TableBorders {}
+    apply_table_borders(t, n, themed, mut out)
+    let (down, up) = (t.child(n, "w:tl2br"), t.child(n, "w:tr2bl"))
+    if down.exists() { out.edges.down = .Some(read_border(t, down, themed)) }
+    if up.exists() { out.edges.up = .Some(read_border(t, up, themed)) }
+    out
+}
+
+
+priv fn DocReader.read_row(mut r: DocReader, s: Story, node: office.opc.Node, index: u64, base: TableContext, depth: u64, mut f: Flow) -> Row fails { office.base.Error } {
+    let t = s.tree
+    let pr = t.child(node, "w:trPr")
+    let row = Row {}
+    let c = TableContext { ..base.clone() }
+    let own = t.child(node, "w:tblPrEx")
+    if own.exists() {
+        let ignored = Table {}
+        apply_table_properties(t, own, r.themed, mut ignored, mut c)
+        read_table_look(t, t.child(own, "w:tblLook"), mut c)
+    }
+    for n in t.children(pr) {
+        match t.name(n) {
+            "w:gridBefore" => row.before = std.num.clamp(t.attr_i64(n, "w:val") ?? 0, 0, 1000).to_u32(),
+            "w:gridAfter" => row.after = std.num.clamp(t.attr_i64(n, "w:val") ?? 0, 0, 1000).to_u32(),
+            "w:wBefore" => row.before_width = read_length(t, n),
+            "w:wAfter" => row.after_width = read_length(t, n),
+            "w:trHeight" => {
+                let h = measure(t, n, "w:val", 0.05) ?? 0.0
+                let rule = t.attr(n, "w:hRule") ?? "atLeast"
+                if h > 0.0 && rule != "auto" { row.height = .Some(h); row.exact_height = rule == "exact" }
+            },
+            "w:cantSplit" => row.cant_split = t.attr_bool(n, "w:val") ?? true,
+            "w:tblHeader" => row.header = t.attr_bool(n, "w:val") ?? true,
+            "w:jc" => row.align = .Some(para_align(t.attr(n, "w:val") ?? "left")),
+            _ => {},
+        }
+    }
+    let cells: Vec<office.opc.Node> = []
+    collect_cells(t, node, mut cells, 0)
+    for i in 0..cells.len() {
+        let cell = r.read_cell(s, cells[i], index, i, cells.len(), row.header, c, depth, mut f)?
+        // The old way to merge cells side by side: the width of the later ones goes to the first.
+        let merge = t.child(t.child(cells[i], "w:tcPr"), "w:hMerge")
+        if merge.exists() && t.attr(merge, "w:val") != .Some("restart") && row.cells.len() > 0 {
+            let last = row.cells.len() - 1
+            row.cells[last].span += cell.span
+            if row.cells[last].width is .Points(a) { if cell.width is .Points(b) { row.cells[last].width = .Points(a + b) } }
+            continue
+        }
+        row.cells.push(move cell)
+    }
+    row
+}
+priv fn collect_cells(t: office.opc.Tree, node: office.opc.Node, mut cells: Vec<office.opc.Node>, depth: u64) {
+    if depth > 64 { return }
+    for c in t.children(node) {
+        match t.name(c) {
+            "w:tc" => if cells.len() < 1000 && !t.has(t.child(c, "w:tcPr"), "w:cellDel") { cells.push(c) },
+            "w:sdt" => collect_cells(t, t.child(c, "w:sdtContent"), mut cells, depth + 1),
+            "w:customXml" | "w:smartTag" => collect_cells(t, c, mut cells, depth + 1),
+            _ => {},
+        }
+    }
+}
+
+priv fn DocReader.read_cell(
+    mut r: DocReader, s: Story, node: office.opc.Node, row: u64, column: u64, columns: u64, header: bool, c: TableContext, depth: u64, mut f: Flow,
+) -> Cell fails { office.base.Error } {
+    let t = s.tree
+    let pr = t.child(node, "w:tcPr")
+    let cell = Cell { margins: c.margins, shade: .None }
+    let edge = Region { top: row == 0, bottom: row + 1 == c.row_count, left: column == 0, right: column + 1 == columns }
+    // A table with one cell in every row has no lines between columns, and so on; the region says so by itself.
+    lay_borders(mut cell.borders, c.borders, edge)
+
+    // The formats of the styles, the weakest first: the whole table, bands, first and last columns and rows, corners.
+    let looks: Vec<office.opc.Node> = []
+    let st = r.styles.tree
+    for i in c.chain {
+        let style = r.styles.rows[i.to_u64()].node
+        looks.push(style)
+        apply_cell_look(st, style, edge, r.themed, mut cell)
+    }
+    for (name, at) in cell_conditions(row, column, columns, header, c) {
+        for i in c.chain {
+            for n in st.each(r.styles.rows[i.to_u64()].node, "w:tblStylePr") {
+                if st.attr(n, "w:type") != .Some(name) { continue }
+                looks.push(n)
+                let margins = st.child(st.child(n, "w:tblPr"), "w:tblCellMar")
+                if margins.exists() { apply_margins(st, margins, mut cell.margins) }
+                let table_borders = st.child(st.child(n, "w:tblPr"), "w:tblBorders")
+                if table_borders.exists() {
+                    let b = TableBorders {}
+                    apply_table_borders(st, table_borders, r.themed, mut b)
+                    lay_borders(mut cell.borders, b, at)
+                }
+                apply_cell_look(st, n, at, r.themed, mut cell)
+            }
+        }
+    }
+    for n in t.children(pr) {
+        match t.name(n) {
+            "w:gridSpan" => cell.span = std.num.clamp(t.attr_i64(n, "w:val") ?? 1, 1, 1000).to_u32(),
+            "w:vMerge" => cell.merge = if t.attr(n, "w:val") == .Some("restart") { .Start } else { .Continue },
+            _ => apply_cell_property(t, n, .{ top: true, bottom: true, left: true, right: true }, r.themed, mut cell),
+        }
+    }
+    let look = r.table_look(move looks)
+    let blocks: Vec<Block> = []
+    r.read_blocks(s, node, look, depth + 1, mut f, mut blocks)?
+    r.finish_line(look, mut f, mut blocks)
+    // A cell ends with a paragraph, whatever the file says.
+    let needs_end = if blocks.is_empty() { true } else { if blocks[blocks.len() - 1] is .Table(_) { true } else { false } }
+    if needs_end {
+        let none = office.opc.Tree.empty()
+        let form = r.resolve_para(none, office.opc.NIL, .{ look, style: r.styles.paragraph })
+        blocks.push(.Paragraph(.{ props: r.para_forms[form].props, mark: r.plain_run(look) }))
+    }
+    cell.blocks = move blocks
+    cell
+}
+/// The conditional formats for a cell, in the order in which they are laid over each other.
+priv fn cell_conditions(row: u64, column: u64, columns: u64, header: bool, c: TableContext) -> Vec<(str, Region)> {
+    let out: Vec<(str, Region)> = []
+    let is_first_row = c.first_row && (row == 0 || header)
+    let is_last_row = c.last_row && row + 1 == c.row_count && !is_first_row
+    let is_first_column = c.first_column && column == 0
+    let is_last_column = c.last_column && column + 1 == columns && !is_first_column
+    let row_edge = Region { top: true, bottom: true, left: column == 0, right: column + 1 == columns }
+    let column_edge = Region { top: row == 0, bottom: row + 1 == c.row_count, left: true, right: true }
+    if c.row_bands && !is_first_row && !is_last_row {
+        let k = row - if c.first_row && row > 0 { 1u64 } else { 0u64 }
+        let at = Region {
+            top: k % c.row_band_size == 0, bottom: k % c.row_band_size + 1 == c.row_band_size || row + 1 == c.row_count,
+            left: column == 0, right: column + 1 == columns,
+        }
+        out.push((if k / c.row_band_size % 2 == 0 { "band1Horz" } else { "band2Horz" }, at))
+    }
+    if c.column_bands && !is_first_column && !is_last_column {
+        let k = column - if c.first_column && column > 0 { 1u64 } else { 0u64 }
+        let at = Region {
+            top: row == 0, bottom: row + 1 == c.row_count,
+            left: k % c.column_band_size == 0, right: k % c.column_band_size + 1 == c.column_band_size || column + 1 == columns,
+        }
+        out.push((if k / c.column_band_size % 2 == 0 { "band1Vert" } else { "band2Vert" }, at))
+    }
+    if is_last_column { out.push(("lastCol", column_edge)) }
+    if is_first_column { out.push(("firstCol", column_edge)) }
+    if is_last_row { out.push(("lastRow", row_edge)) }
+    if is_first_row { out.push(("firstRow", row_edge)) }
+    let all = Region { top: true, bottom: true, left: true, right: true }
+    if is_last_row && is_first_column { out.push(("swCell", all)) }
+    if is_last_row && is_last_column { out.push(("seCell", all)) }
+    if is_first_row && is_first_column { out.push(("nwCell", all)) }
+    if is_first_row && is_last_column { out.push(("neCell", all)) }
+    out
+}
+/// The `w:tcPr` of a style or conditional format.
+priv fn apply_cell_look(t: office.opc.Tree, node: office.opc.Node, at: Region, themed: Themed, mut cell: Cell) {
+    for n in t.children(t.child(node, "w:tcPr")) { apply_cell_property(t, n, at, themed, mut cell) }
+}
+priv fn apply_cell_property(t: office.opc.Tree, n: office.opc.Node, at: Region, themed: Themed, mut cell: Cell) {
+    match t.name(n) {
+        "w:tcW" => cell.width = read_length(t, n),
+        "w:tcBorders" => lay_borders(mut cell.borders, read_cell_borders(t, n, themed), at),
+        "w:shd" => cell.shade = read_shade(t, n, themed),
+        "w:tcMar" => apply_margins(t, n, mut cell.margins),
+        "w:noWrap" => cell.no_wrap = t.attr_bool(n, "w:val") ?? true,
+        "w:tcFitText" => cell.fit_text = t.attr_bool(n, "w:val") ?? true,
+        "w:hideMark" => cell.hide_mark = t.attr_bool(n, "w:val") ?? true,
+        "w:textDirection" => cell.direction = text_direction(t.attr(n, "w:val") ?? ""),
+        "w:vAlign" => cell.align = page_align(t.attr(n, "w:val") ?? ""),
+        _ => {},
+    }
+}
+fn page_align(v: view str) -> PageAlign { match v { "center" => .Center, "bottom" => .Bottom, "both" => .Justified, _ => .Top } }
+fn text_direction(v: view str) -> TextDirection {
+    match v {
+        "tbRl" | "rl" | "tbRlV" | "rlV" => .Vertical,
+        "btLr" | "lr" => .TurnedLeft,
+        "tbLrV" | "lrV" => .VerticalLeft,
+        _ => .Horizontal,
+    }
+}

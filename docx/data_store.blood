@@ -1,0 +1,100 @@
+namespace office.docx
+
+/// The custom XML parts of the package, for content controls bound to them.
+struct DataStore { items: Vec<DataItem> }
+struct DataItem {
+    /// In upper case, with its braces.
+    id: str
+    tree: office.opc.Tree
+}
+priv const CORE_PROPERTIES: str = "{6C3C8BC8-F283-45AE-878A-BAB7291924A1}"
+priv const EXTENDED_PROPERTIES: str = "{6668398D-A668-4E3E-A5EB-62B293D839F1}"
+
+/// Reads the custom XML parts that `main` refers to. Damaged ones are left out: nothing shows but the saved text.
+fn DataStore.load(package: office.opc.Package, main: str, mut warnings: office.base.Warnings) -> DataStore {
+    let out = DataStore { items: [] }
+    for rel in package.rels_or_empty(main, mut warnings).items {
+        if rel.kind != "customXml" || rel.external || out.items.len() >= 200 { continue }
+        let rels = (try package.rels(rel.target)).ok() ?? continue
+        let props = rels.by_kind("customXmlProps") ?? continue
+        let p = (try package.tree(props.target)).ok() ?? continue
+        let id = (p.attr(p.root(), "ds:itemID") ?? p.attr(p.root(), "itemID") ?? continue).to_owned().upper()
+        let tree = (try package.tree(rel.target)).ok() ?? continue
+        out.items.push(.{ id: move id, tree: move tree })
+    }
+    out
+}
+/// The text that a `w:dataBinding` leads to; `.None` when there is no such part or element.
+fn DataStore.lookup(s: DataStore, properties: office.opc.Properties, id: view str, path: view str) -> Option<str> {
+    let wanted = id.to_owned().upper()
+    if wanted == CORE_PROPERTIES || wanted == EXTENDED_PROPERTIES {
+        let value = match data_step(path, true).0 {
+            "title" => properties.title, "subject" => properties.subject, "creator" => properties.creator,
+            "keywords" => properties.keywords, "description" => properties.description, "category" => properties.category,
+            "contentStatus" => properties.status, "Company" => properties.company, "Manager" => properties.manager,
+            _ => return .None,
+        }
+        return if value.is_empty() { .None } else { .Some(value.clone()) }
+    }
+    if !wanted.is_empty() {
+        for item in s.items { if item.id == wanted { return data_value(item.tree, path) } }
+        return .None
+    }
+    // Without an id, the first part with such an element counts.
+    for item in s.items { let v = data_value(item.tree, path); if v.is_some() { return v } }
+    .None
+}
+/// Name and number of the last step of a path, or of the text of one step. Prefixes do not count.
+priv fn data_step(path: view str, last: bool) -> (view str, u64) {
+    let from = path.len()
+    if last { while from > 0 && path.byte(from - 1) != '/' { from -= 1 } } else { from = 0 }
+    let end = from
+    while end < path.len() && path.byte(end) != '[' { end += 1 }
+    let start = from
+    for i in from..end { if path.byte(i) == ':' { start = i + 1 } }
+    let number: u64 = 1
+    if end < path.len() {
+        let close = end + 1
+        while close < path.len() && path.byte(close) != ']' { close += 1 }
+        number = std.num.parse_u64(path[end + 1..close]) ?? 1
+    }
+    (path[start..end], number)
+}
+priv fn data_value(t: office.opc.Tree, path: view str) -> Option<str> {
+    let node = office.opc.NIL
+    let first = true
+    for step in path.to_owned().split("/") {
+        if step.is_empty() { continue }
+        if step == "text()" { break }
+        if step.starts_with("@") {
+            let name = data_step(step[1..], false).0
+            for i in 0..t.attr_count(node) {
+                let (key, value) = t.attr_at(node, i)
+                if data_local(key) == name { return .Some(value.to_owned()) }
+            }
+            return .None
+        }
+        let (name, number) = data_step(step, false)
+        if first {
+            if data_local(t.name(t.root())) != name { return .None }
+            node = t.root()
+            first = false
+            continue
+        }
+        let left = number
+        let found = office.opc.NIL
+        for c in t.children(node) {
+            if data_local(t.name(c)) != name { continue }
+            left = left.saturating_sub(1)
+            if left == 0 { found = c; break }
+        }
+        if !found.exists() { return .None }
+        node = found
+    }
+    if !node.exists() { return .None }
+    .Some(t.text(node).to_owned())
+}
+priv fn data_local(name: view str) -> view str {
+    for i in 0..name.len() { if name.byte(i) == ':' { return name[i + 1..] } }
+    name
+}
