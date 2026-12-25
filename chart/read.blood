@@ -53,6 +53,11 @@ fn read_chart(source: Source, cells: [CellRange], limits: office.base.Limits, mu
         for g in mut out.groups { g.secondary = !g.axis_ids.is_empty() && !same_ids(g.axis_ids, first) }
     }
 
+    // A data table names the categories itself.
+    if out.data_table.exists() && !out.groups.is_empty() && !out.groups[0].horizontal && !out.groups[0].is_round() {
+        for a in mut out.axes { if a.kind == .Category || a.kind == .Date { a.label_place = .None; a.major_mark = .None; a.minor_mark = .None } }
+    }
+
     let title = t.child(chart, "c:title")
     let lone = lone_series(out.groups)
     if title.exists() {
@@ -217,6 +222,8 @@ priv fn read_series(source: Source, mut data: DataReader, node: office.opc.Node,
     if group.has_values_across() {
         out.values = data.values(t.child(node, "c:yVal"), mut warnings)?
         out.sizes = data.values(t.child(node, "c:bubbleSize"), mut warnings)?
+        // Bubbles with nothing but sizes stand at the height of their size.
+        if out.values.items.is_empty() { out.values = out.sizes.clone() }
         let across = t.child(node, "c:xVal")
         if across.exists() && !t.has(across, "c:strRef") && !t.has(across, "c:strLit") && !t.has(across, "c:multiLvlStrRef") {
             out.across = data.values(across, mut warnings)?

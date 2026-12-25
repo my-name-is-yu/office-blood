@@ -1,0 +1,103 @@
+namespace office.chart
+
+/// The table of values below a plot: a row for each series, a column for each category.
+struct DataTable {
+    /// The categories, then the rows, all measured.
+    priv header: Vec<TextBlock>
+    priv rows: Vec<Vec<TextBlock>>
+    priv names: Vec<TextBlock>
+    priv keys: Vec<LegendKey>
+    priv font: f64
+    priv line: office.dml.LineStyle
+    priv borders: (bool, bool, bool)
+    /// The column of series names.
+    name_width: f64
+    height: f64
+    priv header_height: f64
+    priv row_height: f64
+}
+priv const TABLE_PAD: f64 = 2.5
+/// Lays out the `c:dTable` for columns `step` points wide. `.None` when the chart has none, or none that fits.
+fn DataTable.lay(mut pen: Pen, source: Source, looks: Looks, chart: Chart, step: f64) -> Option<DataTable> fails { office.base.Error } {
+    if !chart.data_table.exists() { return .None }
+    let t = source.tree
+    let sets = axis_sets(chart)
+    if sets.is_empty() || sets[0].count == 0 || sets[0].count > 500 { return .None }
+    let categories = sets[0].categories(chart)
+    let style = looks.text_of(.Other, chart.data_table, mut pen.warnings)
+    let out = DataTable {
+        header: [], rows: [], names: [], keys: [], font: style.size, line: looks.of(.TableLine, chart.data_table, mut pen.warnings).line,
+        borders: (chart_flag(t, chart.data_table, "c:showHorzBorder", true), chart_flag(t, chart.data_table, "c:showVertBorder", true), chart_flag(t, chart.data_table, "c:showOutline", true)),
+        name_width: 0.0, height: 0.0, header_height: 0.0, row_height: 0.0,
+    }
+    let general = NumberLook.parse("General")
+    for i in 0..sets[0].count {
+        let b = TextBlock.lay(mut pen, source, plain_text(categories.label(i, general, false, chart.date_1904), style, 0.5), step - TABLE_PAD)
+        out.header_height = out.header_height.max(b.height + TABLE_PAD)
+        out.header.push(move b)
+    }
+    let with_keys = chart_flag(t, chart.data_table, "c:showKeys", true)
+    for g in chart.groups {
+        let own = looks.for_group(g)
+        for s in g.series {
+            pen.limits.check_time()?
+            if out.rows.len() >= 100 { break }
+            let row: Vec<TextBlock> = []
+            for i in 0..sets[0].count {
+                let v = s.values.at(i)
+                let text = if v.is_nan() { "" } else { NumberLook.parse(s.values.format_at(i)).show(v, chart.date_1904) }
+                let b = TextBlock.lay(mut pen, source, plain_text(text, style, 0.5), step - TABLE_PAD)
+                out.row_height = out.row_height.max(b.height + TABLE_PAD)
+                row.push(move b)
+            }
+            out.rows.push(move row)
+            let name = TextBlock.lay(mut pen, source, plain_text(s.name, style, 0.0), source.width * 0.25)
+            out.row_height = out.row_height.max(name.height + TABLE_PAD)
+            out.name_width = out.name_width.max(name.width + TABLE_PAD * 2.0 + if with_keys { style.size * 1.4 } else { 0.0 })
+            out.names.push(move name)
+            if with_keys {
+                let view = SeriesView.new(own, g, s, mut pen.warnings)
+                let lines = g.kind is .Line | .Scatter | .Stock
+                out.keys.push(if lines { LegendKey.Line { line: view.look.line.clone(), marker: view.marker.clone() } } else { LegendKey.Box(view.look.clone()) })
+            }
+        }
+    }
+    out.height = out.header_height + out.row_height * out.rows.len().to_f64()
+    .Some(out)
+}
+/// Draws the table with its top at `y` and its columns from `left` to `right`; the names go left of them.
+fn DataTable.draw(d: DataTable, mut pen: Pen, source: Source, left: f64, right: f64, y: f64) {
+    let n = d.header.len()
+    let step = (right - left) / n.to_f64()
+    let path = office.base.Path.new()
+    let x0 = left - d.name_width
+    let bottom = y + d.height
+    let (across, down, around) = d.borders
+    if across || around {
+        path.move_to(.{ x: left, y }); path.line_to(.{ x: right, y })
+        path.move_to(.{ x: x0, y: bottom }); path.line_to(.{ x: right, y: bottom })
+        path.move_to(.{ x: x0, y: y + d.header_height }); path.line_to(.{ x: right, y: y + d.header_height })
+    }
+    if across { for r in 1..std.num.max(d.rows.len(), 1) { let at = y + d.header_height + d.row_height * r.to_f64(); path.move_to(.{ x: x0, y: at }); path.line_to(.{ x: right, y: at }) } }
+    if around || down {
+        path.move_to(.{ x: x0, y: y + d.header_height }); path.line_to(.{ x: x0, y: bottom })
+        path.move_to(.{ x: left, y }); path.line_to(.{ x: left, y: bottom })
+        path.move_to(.{ x: right, y }); path.line_to(.{ x: right, y: bottom })
+    }
+    if down { for c in 1..n { let at = left + step * c.to_f64(); path.move_to(.{ x: at, y }); path.line_to(.{ x: at, y: bottom }) } }
+    if !path.is_empty() { pen.stroke(path, d.line) }
+    for c in 0..n {
+        let x = left + step * (c.to_f64() + 0.5)
+        d.header[c].draw_turned(mut pen, .{ x, y: y + d.header_height / 2.0 }, 0.0)
+        for r in 0..d.rows.len() { d.rows[r][c].draw_turned(mut pen, .{ x, y: y + d.header_height + d.row_height * (r.to_f64() + 0.5) }, 0.0) }
+    }
+    for r in 0..d.names.len() {
+        let middle = y + d.header_height + d.row_height * (r.to_f64() + 0.5)
+        let x = x0 + TABLE_PAD
+        if r < d.keys.len() {
+            draw_key(mut pen, source, d.keys[r], .{ x, y: middle - d.font * 0.3, w: d.font * 1.1, h: d.font * 0.6 })
+            x += d.font * 1.4
+        }
+        d.names[r].draw(mut pen, .{ x, y: middle - d.names[r].height / 2.0 })
+    }
+}

@@ -13,9 +13,12 @@ fn TitleBlock.lay(mut pen: Pen, source: Source, looks: Looks, title: Title, part
     let body = if rich.exists() { rich } else { t.child(title.node, "c:txPr") }
     let paragraphs = if rich.exists() { rich_text(source, rich, style, { _ => .None }, mut pen.warnings) } else { plain_text(title.text, style, 0.5) }
     if text_of(paragraphs).trim().is_empty() { return .None }
+    let own_turn = body_turn(source, body) ?? turn
+    // Beside an upright axis, level text gets a fifth of the width only.
+    let wrap = if turn != 0.0 && own_turn.abs() < 15.0 { source.width * 0.2 } else { wrap }
     .Some(.{
         block: TextBlock.lay(mut pen, source, paragraphs, wrap), look: looks.of(.Plain, title.node, mut pen.warnings),
-        turn: body_turn(source, body) ?? turn, font: if paragraphs[0].runs.is_empty() { style.size } else { paragraphs[0].runs[0].style.size },
+        turn: own_turn, font: if paragraphs[0].runs.is_empty() { style.size } else { paragraphs[0].runs[0].style.size },
     })
 }
 /// The box of the title with the space around its text.
@@ -68,9 +71,10 @@ priv fn AxisSet.is_between(set: AxisSet, chart: Chart) -> bool {
 }
 
 /// Lays the axes of a chart out in `room` and draws everything between them. `fixed` is the plot area without the
-/// labels when the file gives it. Returns the plot area and the box around it with its labels.
+/// labels when the file gives it, and `names` what a data table needs left of it. Returns the plot area and the box around it with its labels.
 fn draw_cartesian(
     mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: office.base.Rect, fixed: Option<office.base.Rect>,
+    names: f64,
 ) -> Vec<PlacedSet> fails { office.base.Error } {
     let sets = axis_sets(chart)
     let placed: Vec<PlacedSet> = []
@@ -93,6 +97,7 @@ fn draw_cartesian(
             outer = if first { b } else { outer.union(b) }
             first = false
         }
+        if names > 0.0 && !placed.is_empty() { let f = placed[0].field.box; outer = outer.union(.{ x: f.x - names, y: f.y, w: names, h: 1.0 }) }
         if fixed.is_some() { if round >= 1 { break }; continue }
         if placed.is_empty() { break }
         let inner = placed[0].field.box

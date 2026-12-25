@@ -19,10 +19,11 @@ priv fn SolidAxis.place(a: SolidAxis, s: Space, block: TextBlock, turn: f64, t: 
 }
 priv const SOLID_GAP: f64 = 5.0
 
-/// Draws a chart with depth into `room`: bars, lines, areas and surfaces.
-fn draw_solid(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: office.base.Rect, fixed: Option<office.base.Rect>) fails { office.base.Error } {
+/// Draws a chart with depth into `room`: bars, lines, areas and surfaces. `table` is what a data table needs left of it.
+/// Returns the ends of the lowest edge and where the axis labels end.
+fn draw_solid(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: office.base.Rect, fixed: Option<office.base.Rect>, table: f64) -> (f64, f64, f64) fails { office.base.Error } {
     let sets = axis_sets(chart)
-    if sets.is_empty() { return }
+    if sets.is_empty() { return (0.0, 0.0, 0.0) }
     let set = sets[0].clone()
     let g = chart.groups[set.groups[0]]
     let view = chart.view ?? View3d { right_angle: g.kind == .Bar }
@@ -79,6 +80,7 @@ fn draw_solid(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: of
         for v in x_view.labels { spots.push(label_box(v.block, x_view.turn, cat_line.place(space, v.block, x_view.turn, x_scale.at(v.at), SOLID_GAP))) }
         for v in y_view.labels { spots.push(label_box(v.block, y_view.turn, value_line.place(space, v.block, y_view.turn, y_scale.at(v.at), SOLID_GAP))) }
         for k in 0..names.len() { spots.push(label_box(names[k], 0.0, name_line.place(space, names[k], 0.0, (k.to_f64() + 0.5) / n, SOLID_GAP))) }
+        if table > 0.0 { spots.push(.{ x: flat.at(space, 0.0).x - table, y: room.y, w: table, h: 1.0 }) }
         for q in spots { l = l.max(room.x - q.x); t = t.max(room.y - q.y); r = r.max(q.right() - room.right()); b = b.max(q.bottom() - room.bottom()) }
         if l.max(r).max(t).max(b) < 0.3 { break }
         box = .{ x: box.x + l, y: box.y + t, w: (box.w - l - r).max(room.w / 3.0), h: (box.h - t - b).max(room.h / 3.0) }
@@ -107,6 +109,12 @@ fn draw_solid(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: of
     }
     for k in 0..names.len() { names[k].draw_turned(mut pen, name_line.place(space, names[k], 0.0, (k.to_f64() + 0.5) / n, SOLID_GAP), 0.0) }
     draw_solid_labels(mut pen, source, looks, chart, g, space, x_scale, y_scale, layers, deep, swap, categories, set.count)?
+    let foot = if swap { value_line } else { cat_line }
+    let (from, to) = (foot.at(space, 0.0), foot.at(space, 1.0))
+    let low = from.y.max(to.y)
+    let labels = if swap { y_view } else { x_view }
+    for v in labels.labels { low = low.max(from.y.max(to.y) + SOLID_GAP + v.block.turned_size(labels.turn).1 + 2.0) }
+    (from.x.min(to.x), from.x.max(to.x), low)
 }
 priv fn label_box(b: TextBlock, turn: f64, c: office.base.Point) -> office.base.Rect {
     let (w, h) = b.turned_size(turn)

@@ -157,7 +157,9 @@ priv fn AxisView.make_labels(
     for at in ticks {
         let value = if scale.kind == .Date { scale.unit.to_days(at) } else { at / axis.unit }
         let shown = v.format.show(value, date_1904)
-        v.labels.push(.{ at, block: TextBlock.lay(mut pen, source, plain_text(shown, v.style, 0.5), 0.0) })
+        let style = v.style.clone()
+        if v.format.color(value) is .Some(c) { style.color = c }
+        v.labels.push(.{ at, block: TextBlock.lay(mut pen, source, plain_text(shown, style, 0.5), 0.0) })
     }
 }
 priv fn AxisView.make_groups(mut v: AxisView, mut pen: Pen, source: Source, categories: Categories) {

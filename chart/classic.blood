@@ -41,6 +41,7 @@ fn draw_classic(mut pen: Pen, source: Source, chart: Chart, bare: bool) fails { 
         box.draw(mut pen, source, entries, place.origin())
     }
     if title is .Some((block, at)) { if chart.title is .Some(t) { block.draw(mut pen, source, t.layout, at) } }
+    draw_user_shapes(mut pen, source)?
 }
 /// The margins of LibreOffice: 2.1 mm beside a legend and 1.85 mm above or below it.
 priv const LEGEND_SIDE: f64 = 5.95
@@ -119,9 +120,18 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
     }
     if room.w <= 1.0 || room.h <= 1.0 { return }
     if round { draw_pies(mut pen, source, looks, chart, fixed ?? room, fixed.is_some())?; return }
+    // The table takes its height from the plot; the columns are about as wide as they will be.
+    let table: Option<DataTable> = if fixed.is_none() || room.w > 1.0 {
+        let wide = if fixed is .Some(f) { f.w } else { room.w * 0.85 }
+        DataTable.lay(mut pen, source, looks, chart, wide / columns_of(chart))?
+    } else { .None }
+    let names = if table is .Some(d) { d.name_width } else { 0.0 }
+    if table is .Some(d) { room.h -= d.height }
+    if room.h <= 1.0 { return }
     if chart.groups[0].kind == .Radar { draw_radar(mut pen, source, looks, chart, fixed ?? room, fixed.is_some())?; return }
     if chart.groups[0].solid || chart.groups[0].kind == .Surface {
-        draw_solid(mut pen, source, looks, chart, room, fixed)?; 
+        let (left, right, low) = draw_solid(mut pen, source, looks, chart, room, fixed, names)?
+        if table is .Some(d) { d.draw(mut pen, source, left, right, low); room.h += d.height }; 
         // The titles go to the middle of the space that was kept for them.
         for t in titles {
             let (bw, bh) = t.block.size()
@@ -132,7 +142,16 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
         }
         return
     }
-    let placed = draw_cartesian(mut pen, source, looks, chart, room, fixed)?
+    let placed = draw_cartesian(mut pen, source, looks, chart, room, fixed, names)?
+    let below = 0.0
+    if table is .Some(d) {
+        if !placed.is_empty() {
+            let f = placed[0].field.box
+            let y = placed[0].x_view.bounds(placed[0].set.x_axis, placed[0].field).union(placed[0].y_view.bounds(placed[0].set.y_axis, placed[0].field)).bottom()
+            d.draw(mut pen, source, f.x, f.right(), if placed[0].set.swap { y + 2.0 } else { f.bottom() })
+        }
+        below = d.height
+    }
     for t in titles {
         let p = placed[t.set]
         let axis = if t.run == .Across { p.set.x_axis } else { p.set.y_axis }
@@ -141,9 +160,13 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
         let edge = p.field.label_edge(t.run, axis)
         let (bw, bh) = t.block.size()
         let c = p.field.box.center()
-        let at: office.base.Point = if edge.out.y > 0.0 { .{ x: c.x, y: bounds.bottom() + h * 0.02 + bh / 2.0 } }
+        let at: office.base.Point = if edge.out.y > 0.0 { .{ x: c.x, y: bounds.bottom() + below + h * 0.02 + bh / 2.0 } }
             else if edge.out.y < 0.0 { .{ x: c.x, y: bounds.y - h * 0.02 - bh / 2.0 } }
             else if edge.out.x < 0.0 { .{ x: bounds.x - w * 0.02 - bw / 2.0, y: c.y } } else { .{ x: bounds.right() + w * 0.02 + bw / 2.0, y: c.y } }
         t.block.draw(mut pen, source, t.layout, at)
     }
+}
+priv fn columns_of(chart: Chart) -> f64 {
+    let sets = axis_sets(chart)
+    if sets.is_empty() { 1.0 } else { std.num.max(sets[0].count, 1).to_f64() }
 }

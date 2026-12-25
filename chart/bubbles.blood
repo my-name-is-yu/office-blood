@@ -46,6 +46,7 @@ fn draw_bubble_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, 
             if x.is_nan() || y.is_nan() || !field.x.holds(x) || !field.y.holds(y) { continue }
             let at = field.point(x, y)
             let r = bubble_radius(chart, g, field, greatest, s.sizes.at(i))
+            if !(r > 0.0) { continue }
             let way: office.base.Point = match spec.place {
                 .Above => .{ x: 0.0, y: -1.0 }, .Below => .{ x: 0.0, y: 1.0 }, .Left => .{ x: -1.0, y: 0.0 }, .Center => .{}, _ => .{ x: 1.0, y: 0.0 },
             }

@@ -1,0 +1,66 @@
+namespace office.chart
+
+/// Draws the shapes that a user put on the chart: the part behind `c:userShapes`.
+fn draw_user_shapes(mut pen: Pen, source: Source) fails { office.base.Error } {
+    let t = source.tree
+    let id = t.attr(t.child(t.root(), "c:userShapes"), "r:id") ?? { return }
+    let rel = source.rels.by_id(id) ?? { return }
+    if rel.external { return }
+    let name = rel.target.clone()
+    let before = pen.warnings.location().to_owned()
+    pen.warnings.set_location(name)
+    let tree = pen.package.tree_or_empty(name, mut pen.warnings)
+    let rels = pen.package.rels_or_empty(name, mut pen.warnings)
+    let options = office.base.Options { limits: pen.limits }
+    let kit = office.dml.DrawingKit.new()
+    kit.images = std.mem.replace(mut pen.images, office.scene.ImageStore.new())
+    kit.shaper = std.mem.replace(mut pen.shaper, office.text.Shaper.new())
+    kit.warnings = std.mem.replace(mut pen.warnings, office.base.Warnings.new())
+    let page = std.mem.replace(mut pen.page, office.scene.PageBuilder.new(1.0, 1.0))
+    let (package, fonts) = (pen.package, pen.fonts)
+    let part = office.dml.DrawingPart {
+        package, tree, name, rels, theme: source.theme, palette: source.palette.to_owned(), fonts, options,
+    }
+    let result = try draw_anchors(mut kit, mut page, part, source.width, source.height)
+    pen.page = move page
+    pen.images = std.mem.replace(mut kit.images, office.scene.ImageStore.new())
+    pen.shaper = std.mem.replace(mut kit.shaper, office.text.Shaper.new())
+    pen.warnings = std.mem.replace(mut kit.warnings, office.base.Warnings.new())
+    pen.warnings.set_location(before)
+    result?
+}
+/// Text in shapes on a chart is of the size of text in a workbook.
+priv struct ChartHost {}
+impl office.dml.DrawingHost for ChartHost {
+    fn text_style(h: Self, part: view office.dml.DrawingPart, node: office.opc.Node) -> office.dml.TextStyle {
+        office.dml.TextStyle.given(.{ size: .Some(11.0) })
+    }
+}
+priv fn draw_anchors(mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: office.dml.DrawingPart, width: f64, height: f64) fails { office.base.Error } {
+    let t = part.tree
+    let host = ChartHost {}
+    for a in t.children(t.root()) {
+        let from = t.child(a, "cdr:from")
+        let (x, y) = (part_of(t, from, "cdr:x") * width, part_of(t, from, "cdr:y") * height)
+        let (w, h) = if t.is(a, "cdr:relSizeAnchor") {
+            let to = t.child(a, "cdr:to")
+            (part_of(t, to, "cdr:x") * width - x, part_of(t, to, "cdr:y") * height - y)
+        } else if t.is(a, "cdr:absSizeAnchor") {
+            let size = t.child(a, "cdr:ext")
+            (office.base.emu(t.attr_i64(size, "cx") ?? 0), office.base.emu(t.attr_i64(size, "cy") ?? 0))
+        } else { continue }
+        for c in t.children(a) {
+            let own = office.dml.Placement.read(t, t.child(t.child(c, if t.is(c, "cdr:grpSp") { "cdr:grpSpPr" } else { "cdr:spPr" }), "a:xfrm")) ?? office.dml.Placement {}
+            let box = office.base.Rect { x, y, w: w.max(0.0), h: h.max(0.0) }
+            // The anchor of a shape that lies on its side is that of the shape before it was turned by a quarter.
+            let quarter = own.turn.rem_euclid(180.0)
+            if quarter >= 45.0 && quarter < 135.0 { box = .{ x: x + (box.w - box.h) / 2.0, y: y + (box.h - box.w) / 2.0, w: box.h, h: box.w } }
+            let turned = office.dml.Placement { box, ..own }
+            office.dml.draw_object(mut kit, mut host, mut page, part, c, .Some(turned))?
+        }
+    }
+}
+priv fn part_of(t: office.opc.Tree, node: office.opc.Node, name: str) -> f64 {
+    let v = parse_number(t.text(t.child(node, name)))
+    if v.is_nan() { 0.0 } else { v.max(-10.0).min(10.0) }
+}

@@ -7,3 +7,5 @@ fn NumberLook.is_date(n: NumberLook) -> bool { n.format.is_date }
 fn NumberLook.show(n: NumberLook, value: f64, date_1904: bool) -> str {
     n.format.number(value, .{ date1904: date_1904 }).text
 }
+/// The colour that the format gives a value, as `[Red]` does.
+fn NumberLook.color(n: NumberLook, value: f64) -> Option<office.base.Color> { n.format.number(value, .{}).color }

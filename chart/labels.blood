@@ -103,7 +103,7 @@ priv fn LabelSpec.with(s: LabelSpec, looks: Looks, group: Group, node: office.op
     out.series = chart_flag(t, node, "c:showSerName", true)
     out.key = chart_flag(t, node, "c:showLegendKey", true)
     out.percent = group.is_round() && (chart_flag(t, node, "c:showPercent", true))
-    out.size = group.kind == .Bubble && (chart_flag(t, node, "c:showBubbleSize", true))
+    out.size = group.kind == .Bubble && (chart_flag(t, node, "c:showBubbleSize", false))
     let cell = find_ext(t, node, "c15:showDataLabelsRange")
     out.cell = cell.exists() && (t.attr_bool(cell, "val") ?? true)
     if t.has(node, "c:separator") { out.separator = .Some(t.text(t.child(node, "c:separator")).to_owned()) }
