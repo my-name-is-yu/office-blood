@@ -291,7 +291,9 @@ test "entries on top of each other do not multiply the file" {
     data.push_u32_le(size.to_u32())
     data.push_u32_le(start.to_u32())
     data.push_u16_le(0)
-    assert (try Package.open(data, .{})) is .Err(.LimitExceeded { limit: .InflatedBytes })
+    let found = recover_archive(data, .{})?
+    // One copy of 1,000 bytes for each 1,000 bytes of the file.
+    assert found.entries().len() > 0 && found.entries().len() <= data.len() / raw.len()
 }
 
 test "parts and namespace lists have a limit" {

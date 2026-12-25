@@ -4,7 +4,7 @@ namespace office.opc
 /// from the entries themselves. Entries that cannot be unpacked are left out, and wrong checksums are accepted.
 /// The result can be empty. Everything is unpacked once, so this is only for files that `zip` has refused.
 priv fn recover_archive(data: [u8], limits: office.base.Limits) -> zip.Archive fails { office.base.Error } {
-    let r = Recovery { archive: zip.Archive.new(), scratch: std.compress.deflate.InflateScratch.new(), plain: [], total: 0, packed: 0 }
+    let r = Recovery { archive: zip.Archive.new(), scratch: std.compress.deflate.InflateScratch.new(), plain: [], total: 0, packed: 0, full: false }
     recover_directory(data, limits, mut r)?
     if r.archive.entries().len() == 0 { recover_scan(data, limits, mut r)? }
     let Recovery { archive, .. } = move r
@@ -15,8 +15,10 @@ priv struct Recovery {
     scratch: std.compress.deflate.InflateScratch
     plain: Vec<u8>
     total: u64
-    /// The packed bytes copied so far. They cannot be more than the file has unless entries lie on top of each other.
+    /// The packed bytes copied so far. They cannot be more than the file has unless entries lie on top of each other:
+    /// then `full` is set and the rest of the entries is left out.
     packed: u64
+    full: bool
 }
 priv const RECOVER_MAX_ENTRIES: u64 = 65_534
 
@@ -79,7 +81,7 @@ priv fn recover_entry(
     data: [u8], name: str, method: u64, from: u64, to: Option<u64>, limits: office.base.Limits, mut r: Recovery,
 ) -> Option<u64> fails { office.base.Error } {
     limits.check_time()?
-    if name.is_empty() || name.ends_with("/") || (method != 0 && method != 8) { return .None }
+    if r.full || name.is_empty() || name.ends_with("/") || (method != 0 && method != 8) { return .None }
     let end = std.num.min(to ?? data.len(), data.len())
     if end < from { return .None }
     r.plain.clear()
@@ -104,8 +106,9 @@ priv fn recover_entry(
         used = done.consumed
     }
     r.total += r.plain.len()
+    if r.total > limits.inflated_bytes { fail .LimitExceeded(.InflatedBytes) }
     r.packed += used
-    if r.total > limits.inflated_bytes || r.packed > data.len() { fail .LimitExceeded(.InflatedBytes) }
+    if r.packed > data.len() { r.full = true; return .None }
     let entry = zip.Entry {
         path: name.clone(),
         method: if method == 0 { .Stored } else { .Deflated },
