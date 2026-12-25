@@ -5,7 +5,7 @@ priv struct Track {
     /// The index of the point in the series, and its place.
     pieces: Vec<Vec<(u64, office.base.Point)>>
 }
-priv fn track_of(field: Field, count: u64, blanks: Blanks, x_at: u64 -> f64, y_at: u64 -> f64) -> Track {
+priv fn track_of(field: Field, count: u64, blanks: Blanks, x_at: u64 -> f64, y_at: u64 -> f64, name_of: u64 -> u64) -> Track {
     let out = Track { pieces: [] }
     let piece: Vec<(u64, office.base.Point)> = []
     for i in 0..count {
@@ -17,7 +17,7 @@ priv fn track_of(field: Field, count: u64, blanks: Blanks, x_at: u64 -> f64, y_a
         }
         // Points far outside keep the direction of the line but stay within numbers that a page can hold.
         let place = field.place(field.x.at(x).max(-50.0).min(50.0), field.y.at(y).max(-50.0).min(50.0))
-        piece.push((i, place))
+        piece.push((name_of(i), place))
     }
     if !piece.is_empty() { out.pieces.push(move piece) }
     out
@@ -44,9 +44,13 @@ priv fn tangent(before: office.base.Point, at: office.base.Point, after: office.
     whole.scale(std.f64.min(1.0 / 6.0, length / 2.0 / size))
 }
 
-/// The place of category `i` on the horizontal axis.
+/// The place of category `i` on the horizontal axis; NaN for none.
 fn category_place(scale: Scale, categories: Categories, i: u64) -> f64 {
-    if scale.kind == .Date && i < categories.numbers.len() { return scale.unit.of_days(categories.numbers[i]) }
+    if scale.kind == .Date {
+        // Points without a date have no place.
+        if i >= categories.numbers.len() || categories.numbers[i].is_nan() { return std.f64.NAN }
+        return scale.unit.of_days(categories.numbers[i])
+    }
     (i + 1).to_f64()
 }
 
@@ -63,8 +67,8 @@ fn draw_areas(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: G
         let s = group.series[k]
         let view = SeriesView.new(own, group, s, mut pen.warnings)
         if count == 0 { continue }
-        let top = track_of(field, count, .Zero, { i => category_place(field.x, categories, order[i]) }, { i => stacks[k].high[order[i]] })
-        let below = track_of(field, count, .Zero, { i => category_place(field.x, categories, order[i]) }, { i => if group.is_stacked() && k > 0 { stacks[k].low[order[i]] } else { base } })
+        let top = track_of(field, count, .Zero, { i => category_place(field.x, categories, order[i]) }, { i => stacks[k].high[order[i]] }, { i => i })
+        let below = track_of(field, count, .Zero, { i => category_place(field.x, categories, order[i]) }, { i => if group.is_stacked() && k > 0 { stacks[k].low[order[i]] } else { base } }, { i => i })
         if top.pieces.is_empty() || below.pieces.is_empty() { continue }
         let path = office.base.Path.new()
         add_line(mut path, top.pieces[0], false, true)
@@ -92,8 +96,8 @@ priv fn draw_drops(mut pen: Pen, looks: Looks, group: Group, field: Field, categ
     for i in 0..count {
         let r = Range { min: std.f64.NAN, max: std.f64.NAN }
         for s in stacks { r.add(s.high[i]) }
-        if r.max.is_nan() { continue }
         let x = field.x.at(category_place(field.x, categories, i))
+        if r.max.is_nan() || x.is_nan() { continue }
         drops.move_to(field.place(x, field.y.at_inside(r.max)))
         drops.line_to(field.place(x, base))
         ranges.move_to(field.place(x, field.y.at_inside(r.max)))
@@ -113,8 +117,8 @@ priv fn draw_up_down(mut pen: Pen, source: Source, looks: Looks, group: Group, f
     let last = stacks.len() - 1
     for i in 0..count {
         let (open, close) = (stacks[0].high[i], stacks[last].high[i])
-        if open.is_nan() || close.is_nan() { continue }
         let x = field.x.at(category_place(field.x, categories, i))
+        if open.is_nan() || close.is_nan() || x.is_nan() { continue }
         let box = office.base.Rect.from_corners(field.place(x - half, field.y.at_inside(open)), field.place(x + half, field.y.at_inside(close)))
         pen.shape_rect(source, box, if close >= open { up } else { down })
     }
@@ -125,6 +129,10 @@ fn draw_lines(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: G
     let own = looks.for_group(group)
     let across = group.has_values_across()
     let stacks: Vec<Stack> = if across { [] } else { group.stacks(count, chart.blanks) }
+    // Along dates the line goes by time, whatever the order of the rows.
+    let order: Vec<u64> = []
+    for i in 0..count { order.push(i) }
+    if field.x.kind == .Date && !across { sort_by_place(mut order, field.x, categories) }
     draw_drops(mut pen, looks, group, field, categories, stacks, count)
     draw_up_down(mut pen, source, looks, group, field, categories, stacks, count)
     for k in 0..group.series.len() {
@@ -133,8 +141,8 @@ fn draw_lines(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: G
         let view = SeriesView.new(own, group, s, mut pen.warnings)
         let n = if across { s.values.items.len() } else { count }
         let track = if across {
-            track_of(field, n, chart.blanks, { i => s.across_at(i) }, { i => if s.values.at(i).is_nan() && chart.blanks == .Zero { 0.0 } else { s.values.at(i) } })
-        } else { track_of(field, n, chart.blanks, { i => category_place(field.x, categories, i) }, { i => stacks[k].high[i] }) }
+            track_of(field, n, chart.blanks, { i => s.across_at(i) }, { i => if s.values.at(i).is_nan() && chart.blanks == .Zero { 0.0 } else { s.values.at(i) } }, { i => i })
+        } else { track_of(field, n, chart.blanks, { i => category_place(field.x, categories, order[i]) }, { i => stacks[k].high[order[i]] }, { i => order[i] }) }
         pen.page.push_clip_rect(field.box.outset(0.01))
         let smooth = s.smooth && group.kind != .Stock
         for piece in track.pieces {

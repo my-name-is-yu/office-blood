@@ -36,6 +36,14 @@ struct Looks {
     text: office.opc.Node
     /// Without ground and frame unless the file gives them, as in PowerPoint.
     bare: bool
+    /// The plainer looks of the chart types of Office 2016.
+    modern: bool
+}
+/// The shape properties in a node of either kind of chart, or the node itself.
+fn shape_of(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {
+    if t.is(node, "c:spPr") || t.is(node, "cx:spPr") { return node }
+    let own = t.child(node, "c:spPr")
+    if own.exists() { own } else { t.child(node, "cx:spPr") }
 }
 priv fn Looks.row(l: Looks) -> u64 { (l.style - 1) / 8 }
 priv fn Looks.column(l: Looks) -> u64 { (l.style - 1) % 8 }
@@ -117,13 +125,14 @@ fn Looks.automatic(l: Looks, part: Part, mut warnings: office.base.Warnings) -> 
     if line is .Some((color, scale)) {
         out.line = l.source.theme.line(1, l.source.palette.with_placeholder(.Some(color)), mut warnings)
         out.line.width = .Some((out.line.width ?? office.dml.DEFAULT_LINE_WIDTH) * scale)
+        if l.modern && (part is .Axis | .MajorGrid | .MinorGrid) { out.line.fill = .Some(.Solid(office.base.Color.from_rgb24(0xD9D9D9))) }
     }
     out
 }
 /// The look of a part with the properties of `shape`, a `c:spPr` or the parent of one, on top.
 fn Looks.of(l: Looks, part: Part, shape: office.opc.Node, mut warnings: office.base.Warnings) -> office.dml.Look {
     let t = l.source.tree
-    let own = if t.is(shape, "c:spPr") || t.is(shape, "cx:spPr") { shape } else { t.child(shape, "c:spPr") }
+    let own = shape_of(t, shape)
     let palette = match part {
         .SeriesLine { index } | .SeriesFill { index } | .SeriesSolid { index } => l.source.palette.with_placeholder(.Some(l.series_color(index))),
         _ => l.source.palette.to_owned(),
@@ -139,6 +148,11 @@ fn Looks.text_style(l: Looks, part: TextPart, mut warnings: office.base.Warnings
         size: if part == .Title { 18.0 } else { 10.0 },
         bold: part != .Other,
     }
+    if l.modern {
+        out.size = if part == .Title { 14.0 } else { 9.0 }
+        out.bold = false
+        out.color = office.dml.transform_color(office.dml.transform_color(out.color, "lumMod", 65000.0), "lumOff", 35000.0)
+    }
     if l.text.exists() {
         let given = TextStyle { size: 0.0, ..out.clone() }
         given.apply_body(l.source, l.text, mut warnings)
@@ -152,7 +166,8 @@ fn Looks.text_style(l: Looks, part: TextPart, mut warnings: office.base.Warnings
 fn Looks.text_of(l: Looks, part: TextPart, holder: office.opc.Node, mut warnings: office.base.Warnings) -> TextStyle {
     let t = l.source.tree
     let out = l.text_style(part, mut warnings)
-    let body = if t.is(holder, "c:txPr") || t.is(holder, "cx:txPr") { holder } else { t.child(holder, "c:txPr") }
+    let own = t.child(holder, "c:txPr")
+    let body = if t.is(holder, "c:txPr") || t.is(holder, "cx:txPr") { holder } else if own.exists() { own } else { t.child(holder, "cx:txPr") }
     if body.exists() { out.apply_body(l.source, body, mut warnings) }
     out
 }

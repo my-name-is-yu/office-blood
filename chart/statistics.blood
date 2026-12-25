@@ -79,7 +79,7 @@ priv fn custom_error(v: Values, i: u64) -> f64 {
     if x.is_nan() { 0.0 } else { x }
 }
 /// Mean, sample deviation and number of the values.
-priv fn deviation(v: [f64]) -> (f64, f64, f64) {
+fn deviation(v: [f64]) -> (f64, f64, f64) {
     let (sum, n): (f64, f64) = (0.0, 0.0)
     for x in v { if !x.is_nan() { sum += x; n += 1.0 } }
     if n < 1.0 { return (0.0, 0.0, 0.0) }
@@ -183,7 +183,8 @@ fn Trend.formula(t: Trend, look: Option<NumberLook>) -> str {
                 i -= 1
                 let v = t.terms[i]
                 if i + 1 < t.terms.len() { show.push(if v < 0.0 { " - " } else { " + " }) } else if v < 0.0 { show.push("-") }
-                show.push("${trend_number(look, v.abs())}x${if i > 1 { superscript("$i") } else { "" }}")
+                let k = trend_number(look, v.abs())
+                show.push("${if k == "1" { "" } else { k }}x${if i > 1 { superscript("$i") } else { "" }}")
             }
         },
     }

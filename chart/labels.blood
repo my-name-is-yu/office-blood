@@ -50,6 +50,7 @@ fn LabelBook.empty() -> LabelBook { LabelBook { base: .None, own: Map.new(), cel
 fn LabelBook.is_empty(b: LabelBook) -> bool { b.base.is_none() && b.own.len() == 0 }
 /// The labels of a series: its own `c:dLbls`, or those of the group.
 fn LabelBook.read(looks: Looks, group: Group, s: Series, mut warnings: office.base.Warnings) -> LabelBook {
+    if looks.modern { return LabelBook.read_extended(looks, s, mut warnings) }
     let t = looks.source.tree
     let node = if s.labels.exists() { s.labels } else { group.labels }
     let out = LabelBook.empty()
@@ -73,6 +74,47 @@ fn LabelBook.read(looks: Looks, group: Group, s: Series, mut warnings: office.ba
         let holder = if round { t.child(node, "c:leaderLines") } else { find_ext(t, node, "c15:leaderLines") }
         out.leader = .Some(looks.of(.OtherLine, holder, mut warnings).line)
     }
+    out
+}
+/// The labels of a `cx:series`.
+priv fn LabelBook.read_extended(looks: Looks, s: Series, mut warnings: office.base.Warnings) -> LabelBook {
+    let t = looks.source.tree
+    let out = LabelBook.empty()
+    if !s.labels.exists() { return out }
+    let plain = LabelSpec { node: s.labels, style: looks.text_style(.Other, mut warnings), look: office.dml.Look.empty() }
+    let base = plain.with_extended(looks, s.labels, mut warnings)
+    for c in t.each(s.labels, "cx:dataLabel") {
+        let i = t.attr_i64(c, "idx") ?? continue
+        if i >= 0 && out.own.len() < 20_000 { out.own.insert(i.to_u64(), base.with_extended(looks, c, mut warnings)) }
+    }
+    for c in t.each(s.labels, "cx:dataLabelHidden") {
+        let i = t.attr_i64(c, "idx") ?? continue
+        if i >= 0 && out.own.len() < 20_000 { out.own.insert(i.to_u64(), .{ deleted: true, ..base.clone() }) }
+    }
+    if base.is_shown() { out.base = .Some(move base) }
+    out
+}
+priv fn LabelSpec.with_extended(s: LabelSpec, looks: Looks, node: office.opc.Node, mut warnings: office.base.Warnings) -> LabelSpec {
+    let t = looks.source.tree
+    let out = s.clone()
+    out.node = node
+    let shown = t.child(node, "cx:visibility")
+    if shown.exists() {
+        out.series = t.attr_bool(shown, "seriesName") ?? false
+        out.category = t.attr_bool(shown, "categoryName") ?? false
+        out.value = t.attr_bool(shown, "value") ?? false
+    }
+    if t.has(node, "cx:separator") { out.separator = .Some(t.text(t.child(node, "cx:separator")).to_owned()) } else if out.separator.is_none() { out.separator = .Some(", ") }
+    let format = t.child(node, "cx:numFmt")
+    if format.exists() { out.format = if t.attr_bool(format, "sourceLinked") ?? false { .None } else { .Some((t.attr(format, "formatCode") ?? "General").to_owned()) } }
+    out.place = match t.attr(node, "pos") {
+        .Some("ctr") => .Center, .Some("inEnd") => .InsideEnd, .Some("inBase") => .InsideBase, .Some("outEnd") => .OutsideEnd, .Some("t") => .Above,
+        .Some("b") => .Below, .Some("l") => .Left, .Some("r") => .Right, .Some("bestFit") => .BestFit, _ => s.place,
+    }
+    let body = t.child(node, "cx:txPr")
+    if body.exists() { out.style.apply_body(looks.source, body, mut warnings) }
+    let shape = t.child(node, "cx:spPr")
+    if shape.exists() { out.look.apply(t, shape, looks.source.palette.to_owned(), mut warnings) }
     out
 }
 /// The element `name` in the extensions of `node`.

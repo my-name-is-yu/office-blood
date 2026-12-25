@@ -13,7 +13,7 @@ fn read_chart(source: Source, cells: [CellRange], limits: office.base.Limits, mu
     out.text = t.child(root, "c:txPr")
     let chart = t.child(root, "c:chart")
     let blanks = t.child(chart, "c:dispBlanksAs")
-    out.blanks = match t.attr(blanks, "val") { .Some("gap") => .Gap, .Some("span") => .Span, .Some(_) => .Zero, .None => if blanks.exists() { .Zero } else { .Gap } }
+    out.blanks = match t.attr(blanks, "val") { .Some("gap") => .Gap, .Some("span") => .Span, .Some(_) => .Zero, .None => .Zero }
     out.view = read_view(t, t.child(chart, "c:view3D"))
     out.floor = t.child(chart, "c:floor")
     out.side_wall = t.child(chart, "c:sideWall")
@@ -64,7 +64,7 @@ fn read_chart(source: Source, cells: [CellRange], limits: office.base.Limits, mu
         out.title = .Some(read_title(data, title, lone ?? "Chart Title"))
     } else if lone is .Some(name) {
         // A single named series gives the chart its title unless the file says no.
-        if !(chart_flag(t, chart, "c:autoTitleDeleted", false)) {
+        if !chart_flag(t, chart, "c:autoTitleDeleted", true) {
             out.title = .Some(.{ node: office.opc.NIL, text: name })
         }
     }
@@ -165,7 +165,7 @@ priv fn read_group(source: Source, mut data: DataReader, node: office.opc.Node, 
             .Some("stacked") => .Stacked, .Some("percentStacked") => .Percent, .Some("standard") => .Standard, .Some("clustered") => .Clustered,
             _ => stacked_is,
         },
-        vary_colors: chart_flag(t, node, "c:varyColors", kind is .Pie | .Doughnut | .OfPie),
+        vary_colors: chart_flag(t, node, "c:varyColors", false),
         drop_lines: t.child(node, "c:dropLines"),
         high_low_lines: t.child(node, "c:hiLowLines"),
         series_lines: t.child(node, "c:serLines"),
@@ -217,7 +217,7 @@ priv fn read_series(source: Source, mut data: DataReader, node: office.opc.Node,
         invert: chart_flag(t, node, "c:invertIfNegative", false),
         explosion: (percent(t, node, "c:explosion") ?? 0.0).max(0.0).min(400.0) / 100.0,
     }
-    if out.name.is_empty() { out.name = "Series${at + 1}" }
+    if out.name.is_empty() { out.name = "Series${std.num.clamp(out.order, 0, 100_000) + 1}" }
     for p in t.each(node, "c:dPt") { if t.attr_i64(t.child(p, "c:idx"), "val") is .Some(i) { if i >= 0 { out.points.insert(i.to_u64(), p) } } }
     if group.has_values_across() {
         out.values = data.values(t.child(node, "c:yVal"), mut warnings)?

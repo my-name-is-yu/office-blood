@@ -1,0 +1,311 @@
+namespace office.chart
+
+/// The values and labels of a `cx:data`.
+priv struct ExData {
+    values: Values = Values {}
+    categories: Categories = Categories {}
+}
+/// Reads a `cx:chartSpace` into the model of the older charts. Histograms become columns, and Pareto lines a line on a
+/// second pair of axes. The other types keep a group kind of their own.
+fn read_extended(source: Source, cells: [CellRange], limits: office.base.Limits, mut warnings: office.base.Warnings) -> Chart fails { office.base.Error } {
+    let t = source.tree
+    let root = t.root()
+    let chart = t.child(root, "cx:chart")
+    let out = Chart { modern: true, shape: t.child(root, "cx:spPr"), text: t.child(root, "cx:txPr") }
+    let plot = t.child(chart, "cx:plotArea")
+    let plots = t.child(plot, "cx:plotAreaRegion")
+    out.plot_shape = t.child(t.child(plots, "cx:plotSurface"), "cx:spPr")
+    let data = DataReader.new(source, cells, false, limits)
+
+    let kinds: Vec<str> = []
+    for s in t.each(plots, "cx:series") { kinds.push((t.attr(s, "layoutId") ?? "").to_owned()) }
+    let pareto = kinds.contains("paretoLine")
+    let axes: Vec<Axis> = []
+    for a in t.each(plot, "cx:axis") { axes.push(read_ex_axis(t, a)) }
+    let named: str = ""
+    for s in t.each(plots, "cx:series") {
+        limits.check_time()?
+        if t.attr_bool(s, "hidden") ?? false { continue }
+        let layout = (t.attr(s, "layoutId") ?? "").to_owned()
+        if layout == "paretoLine" { continue }
+        let kind: GroupKind = match layout {
+            "waterfall" => .Waterfall, "funnel" => .Funnel, "boxWhisker" => .Box, "treemap" => .Treemap, "sunburst" => .Sunburst,
+            "clusteredColumn" => .Bar,
+            _ => { warnings.add(.ChartExtended, "cx:$layout"); continue },
+        }
+        let own = ex_data(source, mut data, t.attr(t.child(s, "cx:dataId"), "val") ?? "", mut warnings)?
+        let index = if out.groups.is_empty() { 0 } else { out.groups[0].series.len() }
+        let name = ex_text(t, t.child(s, "cx:tx"))
+        let series = Series {
+            node: s, index: std.num.clamp(t.attr_i64(s, "formatIdx") ?? index.to_i64(), 0, 1000).to_u64(), order: index.to_i64(), named: !name.is_empty(), name: if name.is_empty() { "Series${index + 1}" } else { name },
+            values: own.values, categories: own.categories, across: .{}, sizes: .{}, shape: t.child(s, "cx:spPr"), marker: office.opc.NIL,
+            points: Map.new(), labels: t.child(s, "cx:dataLabels"), smooth: false, invert: false, explosion: 0.0,
+        }
+        for p in t.each(s, "cx:dataPt") { if t.attr_i64(p, "idx") is .Some(i) { if i >= 0 { series.points.insert(i.to_u64(), p) } } }
+        if named.is_empty() { named = series.name.clone() }
+        let properties = t.child(s, "cx:layoutPr")
+        if !out.groups.is_empty() && out.groups[0].kind == kind {
+            if kind == .Box { series.take_samples() }
+            out.groups[0].series.push(move series)
+            continue
+        }
+        let g = Group { node: s, kind, grouping: .Clustered, axis_ids: ["0", "1"], horizontal: kind == .Funnel }
+        for x in axes { if x.kind == .Category { g.gap = x.ex_gap * 100.0 } }
+        for i in t.each(t.child(properties, "cx:subtotals"), "cx:idx") { if t.attr_i64(i, "val") is .Some(v) { if v >= 0 { g.split_points.push(v.to_u64()) } } }
+        if kind == .Bar {
+            let binning = t.child(properties, "cx:binning")
+            if binning.exists() || series.categories.count == 0 { bin_values(t, binning, mut series) } else { sum_by_category(mut series) }
+            if pareto { sort_down(mut series) }
+        }
+        if kind == .Box { series.take_samples() }
+        g.series.push(move series)
+        out.groups.push(move g)
+    }
+    if pareto && !out.groups.is_empty() && out.groups[0].kind == .Bar {
+        let line = office.opc.NIL
+        for s in t.each(plots, "cx:series") { if t.attr(s, "layoutId") is .Some("paretoLine") { line = s } }
+        let s = out.groups[0].series[0].clone()
+        let sum = 0.0
+        for v in s.values.items { if !v.is_nan() { sum += v } }
+        let so_far = 0.0
+        for i in 0..s.values.items.len() {
+            if !s.values.items[i].is_nan() { so_far += s.values.items[i] }
+            s.values.items[i] = if sum > 0.0 { so_far / sum } else { 0.0 }
+        }
+        s.values.format = "0%"
+        s.node = line
+        s.shape = t.child(line, "cx:spPr")
+        s.labels = t.child(line, "cx:dataLabels")
+        s.points = Map.new()
+        s.index = 1
+        out.groups.push(.{ node: line, kind: .Line, axis_ids: ["0b", "2"], secondary: true, series: [s] })
+    }
+    // The first value axis belongs to the columns, the second to the Pareto line.
+    let (categories, values): (u64, u64) = (0, 0)
+    for a in move axes {
+        if a.kind == .Category {
+            if categories == 0 {
+                a.id = "0"
+                a.cross_id = "1"
+                if !out.groups.is_empty() && out.groups[0].kind == .Funnel { a.side = .Left; a.reversed = true }
+                if pareto { out.axes.push(.{ id: "0b", cross_id: "2", deleted: true, ..a.clone() }) }
+                out.axes.push(move a)
+            }
+            categories += 1
+        } else {
+            a.id = if values == 0 { "1" } else { "2" }
+            a.cross_id = if values == 0 { "0" } else { "0b" }
+            if values > 0 { a.crossing = .Max; a.side = .Right }
+            values += 1
+            out.axes.push(move a)
+        }
+    }
+
+    let title = t.child(chart, "cx:title")
+    if title.exists() {
+        let text = ex_text(t, t.child(title, "cx:tx"))
+        out.title = .Some(.{ node: title, text: if text.is_empty() { "Chart Title" } else { text }, overlay: t.attr_bool(title, "overlay") ?? false })
+    }
+    let legend = t.child(chart, "cx:legend")
+    if legend.exists() {
+        out.legend = .Some(.{
+            node: legend, overlay: t.attr_bool(legend, "overlay") ?? false,
+            side: match t.attr(legend, "pos") { .Some("l") => .Left, .Some("t") => .Top, .Some("b") => .Bottom, _ => .Right },
+        })
+    }
+    out
+}
+/// The text of a `cx:tx`: its own paragraphs without their looks, or the value from a cell.
+fn ex_text(t: office.opc.Tree, tx: office.opc.Node) -> str {
+    let v = t.child(t.child(tx, "cx:txData"), "cx:v")
+    if v.exists() { return t.text(v).to_owned() }
+    let out = ""
+    for p in t.each(t.child(tx, "cx:rich"), "a:p") {
+        if !out.is_empty() { out.push("\n") }
+        for r in t.each(p, "a:r") { out.push(t.text(t.child(r, "a:t"))) }
+    }
+    out
+}
+priv fn read_ex_axis(t: office.opc.Tree, node: office.opc.Node) -> Axis {
+    let values = t.child(node, "cx:valScaling")
+    let categories = t.child(node, "cx:catScaling")
+    let out = Axis.missing(if values.exists() { .Value } else { .Category }, if values.exists() { .Left } else { .Bottom })
+    out.node = node
+    out.deleted = t.attr_bool(node, "hidden") ?? false
+    out.major_mark = .None
+    out.minor_mark = .None
+    out.label_place = if t.has(node, "cx:tickLabels") { .NextTo } else { .None }
+    out.between = .Some(true)
+    out.major_grid = t.child(node, "cx:majorGridlines")
+    out.minor_grid = t.child(node, "cx:minorGridlines")
+    out.shape = t.child(node, "cx:spPr")
+    out.text = t.child(node, "cx:txPr")
+    out.min = t.attr_f64(values, "min")
+    out.max = t.attr_f64(values, "max")
+    out.major = t.attr_f64(values, "majorUnit")
+    if out.major is .Some(v) { if v <= 0.0 { out.major = .None } }
+    out.ex_gap = (t.attr_f64(categories, "gapWidth") ?? 1.5).max(0.0).min(5.0)
+    let format = t.child(node, "cx:numFmt")
+    if format.exists() && !(t.attr_bool(format, "sourceLinked") ?? false) { out.format = .Some((t.attr(format, "formatCode") ?? "General").to_owned()) }
+    if t.attr(t.child(node, "cx:units"), "unit") is .Some("percentage") { out.format = .Some(out.format ?? "0%") }
+    let title = t.child(node, "cx:title")
+    if title.exists() { let text = ex_text(t, t.child(title, "cx:tx")); out.title = .Some(.{ node: title, text: if text.is_empty() { "Axis Title" } else { text } }) }
+    out
+}
+priv fn ex_data(source: Source, mut data: DataReader, id: view str, mut warnings: office.base.Warnings) -> ExData fails { office.base.Error } {
+    let t = source.tree
+    let out = ExData {}
+    for d in t.each(t.child(t.root(), "cx:chartData"), "cx:data") {
+        if (t.attr(d, "id") ?? "") != id { continue }
+        for c in t.children(d) {
+            let levels: Vec<office.opc.Node> = []
+            for l in t.each(c, "cx:lvl") { if levels.len() < 16 { levels.push(l) } }
+            let formula = t.text(t.child(c, "cx:f")).to_owned()
+            if t.is(c, "cx:numDim") {
+                if !out.values.items.is_empty() { continue }
+                if levels.is_empty() { out.values = data.cell_values(formula, mut warnings); continue }
+                let n = data.take(ex_count(t, levels[0]), mut warnings)
+                data.limits.check_memory()?
+                for i in 0..n { out.values.items.push(std.f64.NAN) }
+                let code = t.attr(levels[0], "formatCode") ?? "General"
+                // Some versions write the name of the format in the language of the user.
+                out.values.format = if code == "Standard" || code == "Standaard" || code == "G/\u{901A}\u{7528}\u{683C}\u{5F0F}" { "General" } else { code.to_owned() }
+                for p in t.each(levels[0], "cx:pt") {
+                    let i = std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64()
+                    if i < n { out.values.items[i] = parse_number(t.text(p)) }
+                }
+            } else if t.is(c, "cx:strDim") {
+                if out.categories.count > 0 { continue }
+                if levels.is_empty() { out.categories = data.cell_categories(formula, mut warnings); continue }
+                let n = data.take(ex_count(t, levels[0]), mut warnings)
+                out.categories.count = n
+                for p in t.each(levels[0], "cx:pt") {
+                    let i = std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64()
+                    if i >= n { continue }
+                    while out.categories.texts.len() <= i { out.categories.texts.push("") }
+                    out.categories.texts[i] = t.text(p).to_owned()
+                }
+                for k in 1..levels.len() {
+                    let labels: Vec<OuterLabel> = []
+                    for p in t.each(levels[k], "cx:pt") {
+                        let i = std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64()
+                        if i < n { labels.push(.{ at: i, text: t.text(p).to_owned() }) }
+                    }
+                    labels.sort_by { a, b => a.at.cmp(b.at) }
+                    out.categories.outer.push(move labels)
+                }
+            }
+        }
+    }
+    out
+}
+priv fn ex_count(t: office.opc.Tree, level: office.opc.Node) -> u64 {
+    if t.attr_i64(level, "ptCount") is .Some(n) { return std.num.max(n, 0).to_u64() }
+    let n: u64 = 0
+    for p in t.each(level, "cx:pt") { n = std.num.max(n, std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64() + 1) }
+    n
+}
+
+/// Turns the values of a histogram into counts for each bin.
+priv fn bin_values(t: office.opc.Tree, node: office.opc.Node, mut s: Series) {
+    let values: Vec<f64> = []
+    for v in s.values.items { if !v.is_nan() { values.push(v) } }
+    let edges = BinEdges.pick(values, t.attr_f64(t.child(node, "cx:binSize"), "val"), t.attr_i64(t.child(node, "cx:binCount"), "val"), t.attr_f64(node, "underflow"), t.attr_f64(node, "overflow"))
+    let left = t.attr(node, "intervalClosed") is .Some("l")
+    let (counts, names) = edges.count(values, left, NumberLook.parse(s.values.format))
+    s.categories = Categories { count: counts.len(), texts: names }
+    s.values = Values { items: counts }
+}
+/// Bins of one width, with an open one before and after them where the file asks for it.
+struct BinEdges { first: f64, width: f64, number: u64, under: bool, over: bool }
+fn BinEdges.pick(values: [f64], size: Option<f64>, count: Option<i64>, under: Option<f64>, over: Option<f64>) -> BinEdges {
+    let r = Range { min: std.f64.NAN, max: std.f64.NAN }
+    for v in values { r.add(v) }
+    let first = under ?? (if r.min.is_nan() { 0.0 } else { r.min })
+    let last = over ?? (if r.max.is_nan() { 0.0 } else { r.max })
+    if !(last > first) { return BinEdges { first, width: size ?? 1.0, number: 1, under: under.is_some(), over: over.is_some() } }
+    let width = if size is .Some(w) { w } else if count is .Some(n) { (last - first) / std.num.clamp(n, 1, 1000).to_f64() } else {
+        // Scott's rule, with two digits.
+        let (_, spread, n) = deviation(values)
+        round_digits(3.49 * spread / n.max(1.0).cbrt(), 2)
+    }
+    if !(width > 0.0) { width = last - first }
+    let number = ((last - first) / width - 1.0e-9).ceil().max(1.0).min(1000.0).to_u64()
+    BinEdges { first, width, number, under: under.is_some(), over: over.is_some() }
+}
+priv fn round_digits(v: f64, digits: i64) -> f64 {
+    if !(v > 0.0) || !v.is_finite() { return 0.0 }
+    let k = 10.0f64.pow((digits - 1).to_f64() - v.log10().floor())
+    (v * k).round() / k
+}
+fn BinEdges.count(e: BinEdges, values: [f64], left: bool, look: NumberLook) -> (Vec<f64>, Vec<str>) {
+    let extra: u64 = (if e.under { 1 } else { 0 })
+    let n = e.number + extra + if e.over { 1 } else { 0 }
+    let counts: Vec<f64> = []
+    let names: Vec<str> = []
+    let end = e.first + e.width * e.number.to_f64()
+    for i in 0..n {
+        counts.push(0.0)
+        let k = i.to_f64() - extra.to_f64()
+        let (a, b) = (look.show(round_digits_of(e.first + e.width * k, e.width), false), look.show(round_digits_of(e.first + e.width * (k + 1.0), e.width), false))
+        names.push(if e.under && i == 0 { "\u{2264} $b" } else if e.over && i + 1 == n { "> $a" } else if left { if i + 1 == n { "[$a, $b]" } else { "[$a, $b)" } } else if i == 0 { "[$a, $b]" } else { "($a, $b]" })
+    }
+    for v in values {
+        let k = (v - e.first) / e.width
+        let i = if e.under && v <= e.first { 0 } else if e.over && v > end { n - 1 } else {
+            // A value on an edge falls to the side that is closed, but the ends of the range belong to it.
+            let near = k.round()
+            let whole = if (k - near).abs() < 1.0e-9 { if left { near } else { near - 1.0 } } else { k.floor() }
+            whole.max(0.0).min((e.number - 1).to_f64()).to_u64() + extra
+        }
+        counts[i] += 1.0
+    }
+    (counts, names)
+}
+/// `v` without the dust of adding up widths.
+priv fn round_digits_of(v: f64, width: f64) -> f64 {
+    let k = 10.0f64.pow(4.0 - width.log10().floor())
+    if k.is_finite() && k > 0.0 { (v * k).round() / k } else { v }
+}
+/// Adds up the values of rows with the same category.
+priv fn sum_by_category(mut s: Series) {
+    let place: Map<str, u64> = Map.new()
+    let (names, sums): (Vec<str>, Vec<f64>) = ([], [])
+    for i in 0..s.values.items.len() {
+        let name = if i < s.categories.texts.len() { s.categories.texts[i].clone() } else { "" }
+        let v = if s.values.items[i].is_nan() { 0.0 } else { s.values.items[i] }
+        if place.lookup(name) is .Some(k) { sums[k] += v } else { place.insert(name.clone(), names.len()); names.push(move name); sums.push(v) }
+    }
+    s.categories = Categories { count: names.len(), texts: names }
+    s.values.items = move sums
+}
+priv fn sort_down(mut s: Series) {
+    let order: Vec<u64> = []
+    for i in 0..s.values.items.len() { order.push(i) }
+    order.sort_by { a, b => if s.values.items[a] > s.values.items[b] { .Less } else if s.values.items[a] < s.values.items[b] { .Greater } else { a.cmp(b) } }
+    let (names, sums): (Vec<str>, Vec<f64>) = ([], [])
+    for i in order { names.push(if i < s.categories.texts.len() { s.categories.texts[i].clone() } else { "" }); sums.push(s.values.items[i]) }
+    s.categories.texts = move names
+    s.values.items = move sums
+}
+/// Turns the values of a box plot into samples, one for each category.
+priv fn Series.take_samples(mut s: Series) {
+    s.samples = samples_of(s)
+    let names: Vec<str> = []
+    for x in s.samples { names.push(x.name.clone()) }
+    s.categories = Categories { count: names.len(), texts: names }
+    s.values.items.clear()
+}
+/// The values of each category, sorted.
+priv fn samples_of(s: Series) -> Vec<Sample> {
+    let out: Vec<Sample> = []
+    let place: Map<str, u64> = Map.new()
+    for i in 0..s.values.items.len() {
+        let v = s.values.items[i]
+        let name = if i < s.categories.texts.len() { s.categories.texts[i].clone() } else if s.categories.count == 0 { "1" } else { "" }
+        let k = place.lookup(name) ?? { let k = out.len(); place.insert(name.clone(), k); out.push(.{ name: name.clone(), values: [] }); k }
+        if !v.is_nan() { out[k].values.push(v) }
+    }
+    for x in mut out { x.values.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } } }
+    out
+}

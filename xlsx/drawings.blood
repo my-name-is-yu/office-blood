@@ -37,7 +37,10 @@ fn draw_chart(
     let cells: Vec<office.chart.CellRange> = []
     for formula in office.chart.missing_ranges(package, chart, mut kit.warnings) {
         limits.check_time()?
-        cells.push(chart_values(workbook, all, formula))
+        // The newer chart types name their ranges `_xlchart.v1.0` and so on.
+        let range = formula.clone()
+        for n in workbook.names { if n.name == formula { range = n.formula.clone() } }
+        cells.push(.{ formula: formula.clone(), ..chart_values(workbook, all, range) })
     }
     let context = office.chart.Context {
         theme: workbook.theme, palette: workbook.palette, language: if workbook.japanese { "ja-JP" } else { "" }, cells: move cells,

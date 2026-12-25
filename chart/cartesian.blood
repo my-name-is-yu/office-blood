@@ -9,8 +9,8 @@ struct TitleBlock { block: TextBlock, look: office.dml.Look, turn: f64, font: f6
 fn TitleBlock.lay(mut pen: Pen, source: Source, looks: Looks, title: Title, part: TextPart, turn: f64, wrap: f64) -> Option<TitleBlock> {
     let t = source.tree
     let style = looks.text_of(part, title.node, mut pen.warnings)
-    let rich = t.child(t.child(title.node, "c:tx"), "c:rich")
-    let body = if rich.exists() { rich } else { t.child(title.node, "c:txPr") }
+    let rich = if looks.modern { t.child(t.child(title.node, "cx:tx"), "cx:rich") } else { t.child(t.child(title.node, "c:tx"), "c:rich") }
+    let body = if rich.exists() { rich } else { t.child(title.node, if looks.modern { "cx:txPr" } else { "c:txPr" }) }
     let paragraphs = if rich.exists() { rich_text(source, rich, style, { _ => .None }, mut pen.warnings) } else { plain_text(title.text, style, 0.5) }
     if text_of(paragraphs).trim().is_empty() { return .None }
     let own_turn = body_turn(source, body) ?? turn
@@ -65,7 +65,7 @@ priv fn AxisSet.is_dated(set: AxisSet, categories: Categories) -> bool {
 }
 /// Whether categories lie between the ticks.
 priv fn AxisSet.is_between(set: AxisSet, chart: Chart) -> bool {
-    for i in set.groups { if chart.groups[i].kind == .Bar || chart.groups[i].kind == .Stock { return true } }
+    for i in set.groups { if chart.groups[i].kind is .Bar | .Stock | .Waterfall | .Funnel | .Box { return true } }
     if set.y_axis.between is .Some(b) { return b }
     chart.groups[set.groups[0]].kind != .Area
 }
@@ -178,6 +178,9 @@ priv fn PlacedSet.draw_groups(p: PlacedSet, mut pen: Pen, source: Source, looks:
             },
             .Area => draw_areas(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
             .Line | .Stock | .Scatter => draw_lines(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
+            .Waterfall => draw_waterfall(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
+            .Funnel => draw_funnel(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
+            .Box => draw_boxes(mut pen, source, looks, g, p.field)?,
             .Bubble => draw_bubbles(mut pen, source, looks, chart, g, p.field)?,
             _ => pen.warnings.add(.ChartType, source.tree.name(g.node).to_owned()),
         }
@@ -187,7 +190,7 @@ priv fn PlacedSet.draw_point_labels(p: PlacedSet, mut pen: Pen, source: Source, 
     for i in p.set.groups {
         let g = chart.groups[i]
         match g.kind {
-            .Bar => draw_bar_labels(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
+            .Bar | .Waterfall => draw_bar_labels(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
             .Area | .Line | .Stock | .Scatter => draw_line_labels(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
             .Bubble => draw_bubble_labels(mut pen, source, looks, chart, g, p.field)?,
             _ => {},

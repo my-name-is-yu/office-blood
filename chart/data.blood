@@ -55,6 +55,23 @@ fn parse_number(s: view str) -> f64 {
     if v.is_finite() { v } else { std.f64.NAN }
 }
 
+/// How many of `wanted` points may be read, taken from what is left.
+fn DataReader.take(mut r: DataReader, wanted: u64, mut warnings: office.base.Warnings) -> u64 { take_points(mut r.left, wanted, mut warnings) }
+/// The numbers and the labels that the caller gave for a formula.
+fn DataReader.cell_values(r: DataReader, formula: str, mut warnings: office.base.Warnings) -> Values {
+    let out = Values {}
+    if r.range(formula) is .Some(cells) {
+        out.format = cells.format.clone()
+        for v in cells.values { out.items.push(if v is .Some(s) { parse_number(s) } else { std.f64.NAN }) }
+    } else if !formula.is_empty() { warnings.add(.ChartDataMissing, formula) }
+    out
+}
+fn DataReader.cell_categories(r: DataReader, formula: str, mut warnings: office.base.Warnings) -> Categories {
+    let out = Categories {}
+    if r.range(formula) is .Some(cells) { cells.fill(mut out, r.date_1904) } else if !formula.is_empty() { warnings.add(.ChartDataMissing, formula) }
+    out
+}
+
 /// The numbers in a `c:val`, `c:yVal`, `c:xVal`, `c:bubbleSize`, `c:plus` or `c:minus`.
 fn DataReader.values(mut r: DataReader, holder: office.opc.Node, mut warnings: office.base.Warnings) -> Values fails { office.base.Error } {
     let out = Values {}
@@ -73,24 +90,14 @@ fn DataReader.values(mut r: DataReader, holder: office.opc.Node, mut warnings: o
         }
         return out
     }
-    let formula = formula_of(t, holder)
-    if r.range(formula) is .Some(cells) {
-        out.format = cells.format.clone()
-        for v in cells.values { out.items.push(if v is .Some(s) { parse_number(s) } else { std.f64.NAN }) }
-    } else if !formula.is_empty() { warnings.add(.ChartDataMissing, formula) }
-    out
+    r.cell_values(formula_of(t, holder), mut warnings)
 }
 /// The labels in a `c:cat`, or in a `c:xVal` that holds text.
 fn DataReader.categories(mut r: DataReader, holder: office.opc.Node, mut warnings: office.base.Warnings) -> Categories fails { office.base.Error } {
     let out = Categories {}
     let t = r.source.tree
     let cache = cache_of(t, holder)
-    if !cache.exists() {
-        let formula = formula_of(t, holder)
-        if r.range(formula) is .Some(cells) { cells.fill(mut out, r.date_1904) }
-        else if !formula.is_empty() { warnings.add(.ChartDataMissing, formula) }
-        return out
-    }
+    if !cache.exists() { return r.cell_categories(formula_of(t, holder), mut warnings) }
     let n = take_points(mut r.left, point_count(t, cache), mut warnings)
     r.limits.check_memory()?
     out.count = n

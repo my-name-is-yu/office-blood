@@ -28,6 +28,7 @@ fn draw_bars(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: Gr
             if high.is_nan() { continue }
             let box = bar_box(field, categories, step, slots, k, i, low, high, base)
             // Bars beyond the axis are cut by the clip; those wholly outside need no drawing.
+            if box.x.is_nan() || box.y.is_nan() { continue }
             let clip = box.intersect(field.box)
             if clip.is_none() && box.w > 0.0 && box.h > 0.0 { continue }
             let value = s.values.at(i)

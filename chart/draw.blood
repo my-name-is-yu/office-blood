@@ -85,6 +85,9 @@ priv fn draw_in_place(mut pen: Pen, tree: office.opc.Tree, rels: office.opc.Rels
         if tree.is(root, "c:chartSpace") {
             let chart = read_chart(source, context.cells, pen.limits, mut pen.warnings)?
             draw_classic(mut pen, source, chart, context.bare)?
+        } else if tree.is(root, "cx:chartSpace") {
+            let chart = read_extended(source, context.cells, pen.limits, mut pen.warnings)?
+            draw_classic(mut pen, source, chart, context.bare)?
         } else if root.exists() { pen.warnings.add(.ChartType, tree.name(root).to_owned()) }
     }
     pen.page.restore()
@@ -101,6 +104,14 @@ pub fn missing_ranges(package: office.opc.Package, part: view str, mut warnings:
         for r in t.descendants(t.root(), pair.0) {
             if t.has(r, pair.1) { continue }
             let f = t.text(t.child(r, "c:f")).to_owned()
+            if !f.is_empty() && out.len() < 10_000 && seen.insert(f.clone()) { out.push(move f) }
+        }
+    }
+    // Charts of Office 2016 name a range that only the workbook defines.
+    for name in ["cx:numDim", "cx:strDim"] {
+        for r in t.descendants(t.root(), name) {
+            if t.has(r, "cx:lvl") { continue }
+            let f = t.text(t.child(r, "cx:f")).to_owned()
             if !f.is_empty() && out.len() < 10_000 && seen.insert(f.clone()) { out.push(move f) }
         }
     }

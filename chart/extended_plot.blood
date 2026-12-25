@@ -1,0 +1,318 @@
+namespace office.chart
+
+/// Bars that each start where the one before ends. Totals start at the axis.
+fn draw_waterfall(mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, field: Field, categories: Categories, count: u64) fails { office.base.Error } {
+    let s = g.series[0]
+    let stack = g.stacks(count, chart.blanks)[0].clone()
+    let slots = g.bar_slots(1)
+    let t = source.tree
+    if t.attr_bool(t.child(t.child(s.node, "cx:layoutPr"), "cx:visibility"), "connectorLines") ?? true {
+        let path = office.base.Path.new()
+        for i in 1..count {
+            if stack.high[i - 1].is_nan() || stack.high[i].is_nan() { continue }
+            let y = field.y.at_inside(stack.high[i - 1])
+            let step = field.x.step()
+            let a = field.x.fraction(i.to_f64()) + (slots.start + slots.width) * step
+            path.move_to(field.place(a, y))
+            path.line_to(field.place(a + (1.0 - slots.width) * step, y))
+        }
+        if !path.is_empty() { pen.page.stroke(path, .{ width: 0.75 }, .Solid(source.palette.scheme("tx1") ?? office.base.BLACK)) }
+    }
+    for i in 0..count {
+        if i % 64 == 0 { pen.limits.check_time()? }
+        if stack.high[i].is_nan() { continue }
+        let box = bar_box(field, categories, field.x.step(), slots, 0, i, stack.low[i], stack.high[i], field.y.base())
+        let look = waterfall_look(looks, g, s, i, mut pen.warnings)
+        pen.shape_rect(source, box, look)
+    }
+}
+/// 0 for a rise, 1 for a fall and 2 for a total.
+priv fn waterfall_kind(g: Group, s: Series, i: u64) -> u64 { if g.split_points.contains(i) { 2 } else if s.values.at(i) < 0.0 { 1 } else { 0 } }
+priv fn waterfall_look(looks: Looks, g: Group, s: Series, i: u64, mut warnings: office.base.Warnings) -> office.dml.Look {
+    let out = looks.of(.SeriesFill { index: waterfall_kind(g, s, i) }, s.shape, mut warnings)
+    if s.points.lookup(i) is .Some(node) { out.apply(looks.source.tree, shape_of(looks.source.tree, node), looks.source.palette.to_owned(), mut warnings) }
+    out
+}
+/// Centred bars, the first category on top.
+fn draw_funnel(mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, field: Field, categories: Categories, count: u64) fails { office.base.Error } {
+    let s = g.series[0]
+    let view = SeriesView.new(looks, g, s, mut pen.warnings)
+    let book = LabelBook.read(looks, g, s, mut pen.warnings)
+    let most: f64 = 0.0
+    for v in s.values.items { if !v.is_nan() { most = most.max(v.abs()) } }
+    if !(most > 0.0) { return }
+    let slots = g.bar_slots(1)
+    for i in 0..count {
+        if i % 64 == 0 { pen.limits.check_time()? }
+        let v = s.values.at(i)
+        if v.is_nan() { continue }
+        let full = bar_box(field, categories, field.x.step(), slots, 0, i, field.y.min, field.y.max, field.y.min)
+        let w = full.w * v.abs() / most
+        let box = office.base.Rect { x: full.center().x - w / 2.0, w, ..full }
+        pen.shape_rect(source, box, view.of_point(looks, g, s, i, mut pen.warnings))
+        let spec = book.of(i) ?? { continue }
+        let block = book.block(mut pen, source, spec, facts_of(s, categories, i, false), false, 0.0)
+        let c = box.center()
+        let center = match spec.place {
+            .Left => beside(block, 0.0, .{ x: box.x, y: c.y }, .{ x: -1.0, y: 0.0 }, 2.83), .Right => beside(block, 0.0, .{ x: box.right(), y: c.y }, .{ x: 1.0, y: 0.0 }, 2.83),
+            _ => c,
+        }
+        book.draw(mut pen, source, spec, block, center, c, .None, false)
+    }
+}
+
+/// The numbers of a box plot.
+struct BoxFacts { low: f64, first: f64, median: f64, third: f64, high: f64, mean: f64, outliers: Vec<f64> }
+/// `v` is sorted. With `inclusive` the quartiles count the ends of the data as 0 % and 100 %.
+fn BoxFacts.of(v: [f64], inclusive: bool) -> Option<BoxFacts> {
+    if v.is_empty() { return .None }
+    let (first, median, third) = (quartile(v, 0.25, inclusive), quartile(v, 0.5, inclusive), quartile(v, 0.75, inclusive))
+    let reach = (third - first) * 1.5
+    let out = BoxFacts { low: first, first, median, third, high: third, mean: deviation(v).0, outliers: [] }
+    let (low, high): (Option<f64>, Option<f64>) = (.None, .None)
+    for x in v {
+        if x < first - reach || x > third + reach { out.outliers.push(x); continue }
+        if low.is_none() { low = .Some(x) }
+        high = .Some(x)
+    }
+    if low is .Some(x) { out.low = x }
+    if high is .Some(x) { out.high = x }
+    .Some(out)
+}
+priv fn quartile(v: [f64], p: f64, inclusive: bool) -> f64 {
+    let n = v.len().to_f64()
+    let at = (if inclusive { p * (n - 1.0) } else { p * (n + 1.0) - 1.0 }).max(0.0).min(n - 1.0)
+    let i = at.floor().to_u64()
+    if i + 1 >= v.len() { return v[v.len() - 1] }
+    v[i] + (v[i + 1] - v[i]) * (at - at.floor())
+}
+fn draw_boxes(mut pen: Pen, source: Source, looks: Looks, g: Group, field: Field) fails { office.base.Error } {
+    let t = source.tree
+    let slots = g.bar_slots(g.series.len())
+    let step = field.x.step()
+    for k in 0..g.series.len() {
+        pen.limits.check_time()?
+        let s = g.series[k]
+        let look = looks.of(.SeriesFill { index: s.index }, s.shape, mut pen.warnings)
+        if !look.line.is_visible() { look.line.fill = .Some(.Solid(shade(looks.series_color(s.index), 0.6))); look.line.width = .Some(0.75) }
+        let properties = t.child(s.node, "cx:layoutPr")
+        let shown = t.child(properties, "cx:visibility")
+        let inclusive = t.attr(t.child(properties, "cx:statistics"), "quartileMethod") is .Some("inclusive")
+        let means: Vec<office.base.Point> = []
+        for i in 0..s.samples.len() {
+            let f = BoxFacts.of(s.samples[i].values, inclusive) ?? { continue }
+            let a = field.x.fraction((i + 1).to_f64()) + (slots.start + slots.advance * k.to_f64()) * step
+            let b = a + slots.width * step * 0.9
+            let middle = (a + b) / 2.0
+            pen.shape_rect(source, office.base.Rect.from_corners(field.place(a, field.y.at_inside(f.first)), field.place(b, field.y.at_inside(f.third))), look)
+            let path = office.base.Path.new()
+            path.move_to(field.place(a, field.y.at_inside(f.median))); path.line_to(field.place(b, field.y.at_inside(f.median)))
+            for (edge, end) in [(f.first, f.low), (f.third, f.high)] {
+                path.move_to(field.place(middle, field.y.at_inside(edge))); path.line_to(field.place(middle, field.y.at_inside(end)))
+                path.move_to(field.place((a + middle) / 2.0, field.y.at_inside(end))); path.line_to(field.place((b + middle) / 2.0, field.y.at_inside(end)))
+            }
+            pen.stroke(path, look.line)
+            let mean = field.place(middle, field.y.at_inside(f.mean))
+            means.push(mean)
+            if t.attr_bool(shown, "meanMarker") ?? true {
+                let cross = office.base.Path.new()
+                cross.move_to(.{ x: mean.x - 2.5, y: mean.y - 2.5 }); cross.line_to(.{ x: mean.x + 2.5, y: mean.y + 2.5 })
+                cross.move_to(.{ x: mean.x + 2.5, y: mean.y - 2.5 }); cross.line_to(.{ x: mean.x - 2.5, y: mean.y + 2.5 })
+                pen.stroke(cross, look.line)
+            }
+            let dots: Vec<f64> = if t.attr_bool(shown, "outliers") ?? true { f.outliers.clone() } else { [] }
+            if t.attr_bool(shown, "nonoutliers") ?? false { for v in s.samples[i].values { if v >= f.low && v <= f.high { dots.push(v) } } }
+            for v in dots {
+                let p = field.place(middle, field.y.at_inside(v))
+                let dot = office.base.Path.new()
+                dot.ellipse(.{ x: p.x - 2.0, y: p.y - 2.0, w: 4.0, h: 4.0 })
+                pen.shape(source, dot, look, .{ x: p.x - 2.0, y: p.y - 2.0, w: 4.0, h: 4.0 })
+            }
+        }
+        if (t.attr_bool(shown, "meanLine") ?? false) && means.len() > 1 {
+            let path = office.base.Path.new()
+            for i in 0..means.len() { if i == 0 { path.move_to(means[i]) } else { path.line_to(means[i]) } }
+            pen.stroke(path, look.line)
+        }
+    }
+}
+
+/// A branch or a leaf of a treemap or sunburst.
+struct Twig { name: str, size: f64, children: Vec<u64>, depth: u64, branch: u64, point: Option<u64> }
+/// The tree of the categories of a series; twig 0 is the root. Children stand from the largest to the smallest.
+fn twigs_of(s: Series) -> Vec<Twig> {
+    let out: Vec<Twig> = [.{ name: "", size: 0.0, children: [], depth: 0, branch: 0, point: .None }]
+    let levels = s.categories.outer.len()
+    let place: Map<str, u64> = Map.new()
+    for i in 0..s.values.items.len() {
+        let v = s.values.items[i]
+        if v.is_nan() || v <= 0.0 { continue }
+        let at: u64 = 0
+        let key = ""
+        out[0].size += v
+        for d in 0..levels + 1 {
+            // The outermost level comes last in the file.
+            let name = if d < levels { label_over(s.categories.outer[levels - 1 - d], i) } else if i < s.categories.texts.len() { s.categories.texts[i].clone() } else { "" }
+            // Branches may end before the last level.
+            if name.is_empty() && d > 0 { if d == levels { out[at].point = .Some(i) }; continue }
+            key.push("\n")
+            key.push(name)
+            if d == levels { key.push("\n$i") }
+            let next = place.lookup(key) ?? {
+                let n = out.len()
+                out.push(.{ name: name.clone(), size: 0.0, children: [], depth: out[at].depth + 1, branch: if at == 0 { out[0].children.len() } else { out[at].branch }, point: if d == levels { .Some(i) } else { .None } })
+                out[at].children.push(n)
+                place.insert(key.clone(), n)
+                n
+            }
+            at = next
+            out[at].size += v
+        }
+    }
+    for i in 0..out.len() {
+        let children = std.mem.take(mut out[i].children)
+        children.sort_by { a, b => if out[a].size > out[b].size { .Less } else if out[a].size < out[b].size { .Greater } else { a.cmp(b) } }
+        out[i].children = move children
+    }
+    out
+}
+priv fn label_over(level: [OuterLabel], i: u64) -> str {
+    let name = ""
+    for l in level { if l.at > i { break }; name = l.text.clone() }
+    name
+}
+/// Draws a treemap or a sunburst into `room`.
+fn draw_twigs(mut pen: Pen, source: Source, looks: Looks, g: Group, room: office.base.Rect) fails { office.base.Error } {
+    let s = g.series[0]
+    let twigs = twigs_of(s)
+    if twigs.len() < 2 { return }
+    let book = LabelBook.read(looks, g, s, mut pen.warnings)
+    if g.kind == .Treemap {
+        let mode = source.tree.attr(source.tree.child(source.tree.child(s.node, "cx:layoutPr"), "cx:parentLabelLayout"), "val") ?? "none"
+        draw_tiles(mut pen, source, looks, g, s, twigs, 0, room, book, mode.to_owned())?
+        return
+    }
+    let depth: u64 = 1
+    for t in twigs { depth = std.num.max(depth, t.depth) }
+    let radius = room.w.min(room.h) / 2.0
+    let ring = radius / (depth.to_f64() + 0.5)
+    draw_rays(mut pen, source, looks, g, s, twigs, 0, room.center(), ring, -90.0, 360.0, book)?
+}
+priv fn twig_look(looks: Looks, g: Group, s: Series, t: Twig, mut warnings: office.base.Warnings) -> office.dml.Look {
+    let out = looks.of(.SeriesFill { index: t.branch }, s.shape, mut warnings)
+    if !out.line.is_visible() { out.line.fill = .Some(.Solid(office.base.WHITE)); out.line.width = .Some(0.75) }
+    if t.point is .Some(i) { if s.points.lookup(i) is .Some(node) { out.apply(looks.source.tree, shape_of(looks.source.tree, node), looks.source.palette.to_owned(), mut warnings) } }
+    out
+}
+/// The label of a twig, white on its colour unless the file says otherwise. `.None` when there is none.
+priv fn twig_label(mut pen: Pen, source: Source, book: LabelBook, s: Series, t: Twig) -> Option<TextBlock> {
+    let spec = if t.point is .Some(i) { book.of(i)? } else if book.base is .Some(b) { b.clone() } else { return .None }
+    if !source.tree.has(spec.node, "cx:txPr") { spec.style.color = office.base.WHITE }
+    let facts = LabelFacts { index: t.point ?? 0, series: s.name.clone(), category: t.name.clone(), value: t.size, format: s.values.format.clone() }
+    .Some(book.block(mut pen, source, spec, facts, false, 0.0))
+}
+/// Fills `room` with the children of a twig, each as large as its share and as near to a square as the rows allow.
+priv fn draw_tiles(
+    mut pen: Pen, source: Source, looks: Looks, g: Group, s: Series, twigs: [Twig], at: u64, room: office.base.Rect, book: LabelBook, mode: str,
+) fails { office.base.Error } {
+    pen.limits.check_time()?
+    let boxes = squarify(twigs, twigs[at].children, room)
+    for k in 0..twigs[at].children.len() {
+        let i = twigs[at].children[k]
+        let t = twigs[i]
+        let box = boxes[k]
+        if box.w < 0.2 || box.h < 0.2 { continue }
+        if t.children.is_empty() {
+            pen.shape_rect(source, box, twig_look(looks, g, s, t, mut pen.warnings))
+            let b = twig_label(mut pen, source, book, s, t) ?? { continue }
+            b.wrap(box.w - 6.0)
+            if b.height + 4.0 <= box.h && b.widest_word() + 6.0 <= box.w && box.w > 6.0 { b.draw_in(mut pen, .{ x: box.x + 3.0, y: box.y + 2.0 }, b.width) }
+            continue
+        }
+        let inside = box
+        let head: Option<TextBlock> = if t.depth == 1 && mode != "none" { twig_label(mut pen, source, book, s, t) } else { .None }
+        if mode == "banner" { if head is .Some(b) {
+            let h = (b.height + 4.0).min(box.h / 2.0)
+            pen.shape_rect(source, .{ h, ..box }, twig_look(looks, g, s, t, mut pen.warnings))
+            if b.width + 6.0 <= box.w { b.draw(mut pen, .{ x: box.x + 3.0, y: box.y + 2.0 }) }
+            inside = .{ y: box.y + h, h: box.h - h, ..box }
+        } }
+        draw_tiles(mut pen, source, looks, g, s, twigs, i, inside, book, mode)?
+        if mode == "overlapping" { if head is .Some(b) {
+            // The name of the branch lies over the middle of its tiles.
+            if b.width + 6.0 <= box.w && b.height + 4.0 <= box.h {
+                let c = box.center()
+                let color = shade(looks.series_color(t.branch), 0.85)
+                pen.page.fill_rect(.{ x: c.x - b.width / 2.0 - 3.0, y: c.y - b.height / 2.0 - 1.0, w: b.width + 6.0, h: b.height + 2.0 }, .Solid(color))
+                b.draw_turned(mut pen, c, 0.0)
+            }
+        } }
+    }
+}
+/// Boxes for the twigs `list`, which stand from the largest to the smallest, in the area `room`.
+fn squarify(twigs: [Twig], list: [u64], room: office.base.Rect) -> Vec<office.base.Rect> {
+    let out: Vec<office.base.Rect> = []
+    let left: f64 = 0.0
+    for i in list { left += twigs[i].size }
+    let area = room
+    let i: u64 = 0
+    while i < list.len() {
+        // Take tiles into a row along the shorter side while that makes them squarer.
+        let side = area.w.min(area.h)
+        let scale = if left > 0.0 { area.w * area.h / left } else { 0.0 }
+        let (sum, worst): (f64, f64) = (0.0, std.f64.INFINITY)
+        let end = i
+        while end < list.len() {
+            let more = sum + twigs[list[end]].size * scale
+            let (big, small) = (twigs[list[i]].size * scale, twigs[list[end]].size * scale)
+            let ratio = (side * side * big / (more * more)).max(more * more / (side * side * small))
+            if !(ratio <= worst) && end > i { break }
+            worst = ratio
+            sum = more
+            end += 1
+        }
+        let thick = if side > 0.0 { sum / side } else { 0.0 }
+        let along = if area.w >= area.h { area.y } else { area.x }
+        for k in i..end {
+            let length = if thick > 0.0 { twigs[list[k]].size * scale / thick } else { 0.0 }
+            out.push(if area.w >= area.h { .{ x: area.x, y: along, w: thick, h: length } } else { .{ x: along, y: area.y, w: length, h: thick } })
+            along += length
+            left -= twigs[list[k]].size
+        }
+        area = if area.w >= area.h { .{ x: area.x + thick, w: (area.w - thick).max(0.0), ..area } } else { .{ y: area.y + thick, h: (area.h - thick).max(0.0), ..area } }
+        i = end
+    }
+    out
+}
+priv fn draw_rays(
+    mut pen: Pen, source: Source, looks: Looks, g: Group, s: Series, twigs: [Twig], at: u64, center: office.base.Point, ring: f64, start: f64,
+    sweep: f64, book: LabelBook,
+) fails { office.base.Error } {
+    pen.limits.check_time()?
+    let a = start
+    for i in twigs[at].children {
+        let t = twigs[i]
+        let part = sweep * t.size / twigs[at].size
+        let (inner, outer) = ((t.depth.to_f64() - 0.5) * ring, (t.depth.to_f64() + 0.5) * ring)
+        let path = office.base.Path.new()
+        path.arc(center, outer, outer, a, part)
+        if part >= 359.999 { path.close(); path.move_to(.{ x: center.x + (a * office.base.RADIANS).cos() * inner, y: center.y + (a * office.base.RADIANS).sin() * inner }) }
+        path.arc(center, inner, inner, a + part, -part)
+        path.close()
+        let look = twig_look(looks, g, s, t, mut pen.warnings)
+        pen.shape(source, path, look, path.bounds() ?? office.base.Rect {})
+        if twig_label(mut pen, source, book, s, t) is .Some(b) {
+            let middle = a + part / 2.0
+            let r = (inner + outer) / 2.0
+            let round = part.min(180.0) * office.base.RADIANS * r
+            // Along the ray, never upside down.
+            let turn = middle.rem_euclid(360.0)
+            if turn > 90.0 && turn < 270.0 { turn -= 180.0 }
+            if b.width + 4.0 <= ring && b.height <= round {
+                b.draw_turned(mut pen, .{ x: center.x + (middle * office.base.RADIANS).cos() * r, y: center.y + (middle * office.base.RADIANS).sin() * r }, turn)
+            }
+        }
+        draw_rays(mut pen, source, looks, g, s, twigs, i, center, ring, a, part, book)?
+        a += part
+    }
+}

@@ -1,0 +1,49 @@
+namespace office.chart
+
+test "histograms put values on closed edges and name their bins" {
+    let e = BinEdges.pick([1.0, 2.0, 2.0, 3.0, 5.0], .Some(1.0), .None, .None, .None)
+    assert e.number == 4 && e.first == 1.0
+    let (counts, names) = e.count([1.0, 2.0, 2.0, 3.0, 5.0], false, NumberLook.parse("General"))
+    assert counts == [3.0, 1.0, 0.0, 1.0]
+    assert names[0] == "[1, 2]" && names[1] == "(2, 3]"
+    let (left, _) = e.count([1.0, 2.0, 2.0, 3.0, 5.0], true, NumberLook.parse("General"))
+    assert left == [1.0, 2.0, 1.0, 1.0]
+    // Open bins at both ends.
+    let open = BinEdges.pick([1.0, 5.0, 9.0], .Some(2.0), .None, .Some(4.0), .Some(6.0))
+    let (all, labels) = open.count([1.0, 5.0, 9.0], false, NumberLook.parse("General"))
+    assert all == [1.0, 1.0, 1.0] && labels[2] == "> 6"
+}
+test "box plots take quartiles both ways and set outliers apart" {
+    let v: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 40.0]
+    let a = BoxFacts.of(v, false) ?? { assert false; return }
+    assert a.first == 2.25 && a.median == 4.5 && a.third == 6.75
+    assert a.outliers == [40.0] && a.high == 7.0 && a.low == 1.0
+    let b = BoxFacts.of(v, true) ?? { assert false; return }
+    assert b.first == 2.75 && b.third == 6.25
+    assert BoxFacts.of([], true).is_none()
+    let one = BoxFacts.of([3.0], false) ?? { assert false; return }
+    assert one.first == 3.0 && one.high == 3.0
+}
+test "tiles fill the room by their sizes" {
+    let twigs: Vec<Twig> = []
+    let list: Vec<u64> = []
+    for x in [6.0f64, 6.0, 4.0, 3.0, 2.0, 2.0, 1.0] {
+        list.push(twigs.len())
+        twigs.push(.{ name: "", size: x, children: [], depth: 1, branch: 0, point: .None })
+    }
+    let boxes = squarify(twigs, list, .{ x: 0.0, y: 0.0, w: 6.0, h: 4.0 })
+    assert boxes.len() == 7
+    for i in 0..7u64 {
+        assert (boxes[i].w * boxes[i].h - twigs[i].size).abs() < 1e-9
+        assert boxes[i].right() < 6.0 + 1e-9 && boxes[i].bottom() < 4.0 + 1e-9
+    }
+}
+test "dates count in days, months and years" {
+    // 2024-03-15 is day 45366.
+    assert TimeUnit.Months.of_days(45366.0) == 2024.0 * 12.0 + 2.0
+    assert TimeUnit.Months.to_days(2024.0 * 12.0 + 2.0) == 45352.0
+    assert TimeUnit.Years.to_days(2025.0) == 45658.0
+    let axis = Axis.missing(.Date, .Bottom)
+    let s = date_scale(axis, [45292.0, 45323.0, 45352.0], false, 400.0, 40.0)
+    assert s.unit == .Months && s.date_ticks(false).len() == 3
+}

@@ -281,8 +281,8 @@ priv fn place_pie_labels(
     }
     spread_labels(mut out, first, r.disk.center, .{ x: 0.0, y: 0.0, w: source.width, h: source.height })
 }
-/// -1, 0 or 1 for the eight directions that a label can stand in.
-priv fn step_of(v: f64) -> f64 { if v > 0.3827 { 1.0 } else if v < -0.3827 { -1.0 } else { 0.0 } }
+/// -1, 0 or 1 for the eight directions that a label can stand in; straight ones are narrow.
+priv fn step_of(v: f64) -> f64 { if v > 0.0872 { 1.0 } else if v < -0.0872 { -1.0 } else { 0.0 } }
 
 /// The place for a label inside a slice, as far out as it goes, and whether the slice holds it.
 priv fn inside_place(d: Disk, s: Slice, block: TextBlock, turn: f64) -> (office.base.Point, bool) {

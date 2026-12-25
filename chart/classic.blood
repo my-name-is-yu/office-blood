@@ -5,7 +5,7 @@ fn draw_classic(mut pen: Pen, source: Source, chart: Chart, bare: bool) fails { 
     let (w, h) = (source.width, source.height)
     let last: u64 = 0
     for g in chart.groups { for s in g.series { last = std.num.max(last, s.index) } }
-    let looks = Looks { source, style: chart.style, last_index: last, text: chart.text, bare }
+    let looks = Looks { source, style: chart.style, last_index: last, text: chart.text, bare, modern: chart.modern }
     let page = office.base.Rect { x: 0.0, y: 0.0, w, h }
     let ground = looks.of(.Ground, chart.shape, mut pen.warnings)
     // The frame lies inside the chart, so that nothing cuts half of it off.
@@ -76,6 +76,7 @@ priv struct AxisTitle { set: u64, run: Run, block: TitleBlock, layout: Layout, f
 priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, space: office.base.Rect) fails { office.base.Error } {
     let (w, h) = (source.width, source.height)
     if chart.groups.is_empty() { return }
+    if chart.groups[0].kind is .Treemap | .Sunburst { draw_twigs(mut pen, source, looks, chart.groups[0], space.inset(w * 0.02, h * 0.02, w * 0.02, h * 0.02))?; return }
     let round = chart.groups[0].is_round()
     let titles: Vec<AxisTitle> = []
     let room = space

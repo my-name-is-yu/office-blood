@@ -28,3 +28,14 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - PPTX insets of vertical text belong to the sides of the shape, as the widths of boxes that PowerPoint saved show; LibreOffice turns them with the text.
 - XLSX numbers that do not fit fill the cell with `#`; LibreOffice prints three.
 - XLSX white cell fills do not make a page print; empty pages with them are left out.
+- Charts, scatter axes: the horizontal axis starts at 0 by the same rule as value axes; LibreOffice starts near the first value.
+- Charts, plain area series: later series stand in front; LibreOffice draws the first one in front.
+- Charts, up/down bars, drop lines, high-low lines, display units, series lines and stock charts with volumes are drawn; LibreOffice drops them.
+- Charts, pie of pie and bar of pie: the second plot is drawn; LibreOffice 24.2 draws one pie.
+- Charts, surfaces: drawn as bands of colour with a legend of bands; LibreOffice draws columns.
+- Charts, types of Office 2016 (waterfall, funnel, treemap, sunburst, histogram, Pareto, box plot): drawn; LibreOffice shows the fallback.
+- Charts, styles above 32 and dark grounds keep their fills in PowerPoint files too; LibreOffice leaves them out.
+- Charts, `invertIfNegative`: negative bars turn white or take the second colour of the file; LibreOffice ignores it.
+- Charts, crowded category labels: level and thinned when turning them would not show more, else at 45 degrees, else upright; LibreOffice stays at 45 degrees and thins.
+- Charts, titles: every run keeps its own size and colour; LibreOffice 24.2 uses those of the first run.
+- Charts, axes with a fixed start count their steps from it.

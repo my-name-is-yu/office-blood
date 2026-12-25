@@ -59,7 +59,6 @@ fn TextStyle.run_style(s: TextStyle, source: Source, fonts: office.font.Db, mut 
     style.letter_spacing = s.spacing
     style.caps = s.caps
     style.han = office.font.HanStyle.from_tag(source.language)
-    style.features = .{ ligatures: true }
     style
 }
 

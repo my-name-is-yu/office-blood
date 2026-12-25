@@ -23,6 +23,8 @@ struct Chart {
     back_wall: office.opc.Node = office.opc.NIL
     shape: office.opc.Node = office.opc.NIL
     text: office.opc.Node = office.opc.NIL
+    /// A `cx:chartSpace`, with the plainer looks of Office 2016.
+    modern: bool = false
 }
 /// What stands for a missing value.
 @derive(Copy, Eq, Show)
@@ -80,7 +82,7 @@ struct View3d {
 }
 
 @derive(Copy, Eq, Show)
-enum GroupKind { Bar, Line, Area, Pie, Doughnut, OfPie, Scatter, Bubble, Radar, Stock, Surface }
+enum GroupKind { Bar, Line, Area, Pie, Doughnut, OfPie, Scatter, Bubble, Radar, Stock, Surface, Waterfall, Funnel, Box, Treemap, Sunburst }
 @derive(Copy, Eq, Show)
 enum Grouping { Clustered, Standard, Stacked, Percent }
 @derive(Copy, Eq, Show)
@@ -151,7 +153,10 @@ struct Series {
     smooth: bool
     invert: bool
     explosion: f64
+    /// Box plots: the values of each category.
+    samples: Vec<Sample> = []
 }
+struct Sample { name: str, values: Vec<f64> }
 /// Numbers of a series; NaN where there is none.
 struct Values {
     items: Vec<f64> = []
@@ -225,6 +230,8 @@ struct Axis {
     minor_grid: office.opc.Node = office.opc.NIL
     shape: office.opc.Node = office.opc.NIL
     text: office.opc.Node = office.opc.NIL
+    /// Of `cx:catScaling`: the gap between bars, in widths of a bar.
+    ex_gap: f64 = 1.5
     /// `c:auto`: a category axis may turn into a date axis.
     auto: bool = false
 }

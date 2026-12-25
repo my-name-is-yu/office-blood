@@ -29,7 +29,20 @@ fn legend_entries(chart: Chart, looks: Looks, legend: Legend, mut warnings: offi
             }
             return out
         }
-        if g.is_varied() && !g.series.is_empty() {
+        if g.kind is .Waterfall | .Treemap | .Sunburst {
+            let names: Vec<str> = if g.kind == .Waterfall { ["Increase", "Decrease", "Total"] } else { [] }
+            if g.kind != .Waterfall && !g.series.is_empty() {
+                let twigs = twigs_of(g.series[0])
+                // Branches keep the order of the file, in which they got their colours.
+                for t in twigs { if t.depth == 1 && names.len() < MAX_LEGEND_ENTRIES { names.push(t.name.clone()) } }
+            }
+            for i in 0..names.len() {
+                let look = looks.of(.SeriesFill { index: i }, office.opc.NIL, mut warnings)
+                out.push(.{ key: .Box(look), text: names[i].clone(), style: base.clone() })
+            }
+            continue
+        }
+        if (g.is_varied() || g.kind is .Pie | .OfPie) && !g.series.is_empty() {
             let s = g.series[0]
             let view = SeriesView.new(own, g, s, mut warnings)
             let n = std.num.min(std.num.max(s.values.items.len(), s.categories.count), MAX_LEGEND_ENTRIES)

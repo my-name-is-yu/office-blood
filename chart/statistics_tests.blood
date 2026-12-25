@@ -4,6 +4,8 @@ test "trend lines find the curve that made the points" {
     let line = Trend.find(.Polynomial, 1, [(1.0, 5.0), (2.0, 7.0), (4.0, 11.0)], .None) ?? { assert false; return }
     assert (line.terms[0] - 3.0).abs() < 1e-9 && (line.terms[1] - 2.0).abs() < 1e-9 && (line.fit - 1.0).abs() < 1e-9
     assert line.formula(.None) == "y = 2x + 3"
+    let plain = Trend.find(.Polynomial, 1, [(1.0, 2.0), (2.0, 3.0)], .None) ?? { assert false; return }
+    assert plain.formula(.None) == "y = x + 1"
     let points: Vec<(f64, f64)> = []
     for i in 1..30 { let x = i.to_f64(); points.push((x, 1.0 - 2.0 * x + 0.5 * x * x * x)) }
     let cubic = Trend.find(.Polynomial, 3, points, .None) ?? { assert false; return }

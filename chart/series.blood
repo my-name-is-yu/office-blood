@@ -51,9 +51,9 @@ fn SeriesView.new(looks: Looks, group: Group, s: Series, mut warnings: office.ba
     let t = looks.source.tree
     for i in s.points.keys_view() {
         let node = s.points.lookup(i) ?? { continue }
-        if out.points.len() < MAX_OWN_POINTS && t.has(node, "c:spPr") {
+        if out.points.len() < MAX_OWN_POINTS && shape_of(t, node).exists() {
             let own = looks.of(group.part(if varied { i } else { s.index }), s.shape, mut warnings)
-            own.apply(t, t.child(node, "c:spPr"), looks.source.palette.to_owned(), mut warnings)
+            own.apply(t, shape_of(t, node), looks.source.palette.to_owned(), mut warnings)
             out.points.insert(i, own)
         }
         if t.has(node, "c:marker") { out.point_markers.insert(i, Marker.read(looks, t.child(node, "c:marker"), .Some(s.marker), s.index, mut warnings)) }
