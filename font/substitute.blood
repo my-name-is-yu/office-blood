@@ -37,7 +37,20 @@ priv struct GsubRun {
 }
 
 /// The lookups for one face, set of features and script.
-priv struct Plan { face: office.base.FontId, features: Features, script: u64, lookups: Vec<(Lookup, GlyphDigest)> }
+priv struct Plan {
+    face: office.base.FontId
+    features: Features
+    script: u64
+    lookups: Vec<(Lookup, GlyphDigest)>
+    /// The work done so far, and for how many glyphs.
+    steps: u64 = 0
+    glyphs: u64 = 0
+}
+/// A plan that has taken this much work, and this much for each glyph, belongs to a font made to waste time: its
+/// lookups are dropped. Real fonts need less than a hundred steps for a glyph.
+priv const PLAN_STEPS: u64 = 5_000_000
+priv const PLAN_STEPS_PER_GLYPH: u64 = 2048
+
 /// Remembers how the features of fonts are made up, which costs more to find out than to apply to a word. Keep one
 /// for a document and a thread: it must not outlive `Db.drop_embedded`.
 pub struct SubstitutionCache { priv plans: Vec<Plan> }
@@ -48,7 +61,7 @@ priv const PLANS: u64 = 64
 /// `script` is an OpenType tag such as `latn` or `kana`. For more than a few runs use `substitute_with`.
 pub fn Face.substitute(f: Face, features: Features, script: str, mut glyphs: Vec<GlyphRef>) {
     if !f.info.tables.gsub.is_some() || glyphs.len() == 0 { return }
-    f.run_plan(f.plan(features, script_tag(script), false), mut glyphs)
+    let _ = f.run_plan(f.plan(features, script_tag(script), false), mut glyphs)
 }
 /// The same with a cache.
 pub fn Face.substitute_with(f: Face, mut cache: SubstitutionCache, features: Features, script: str, mut glyphs: Vec<GlyphRef>) {
@@ -63,7 +76,11 @@ pub fn Face.substitute_with(f: Face, mut cache: SubstitutionCache, features: Fea
         if i >= PLANS { cache.plans.clear(); i = 0 }
         cache.plans.push(f.plan(features, tag, true))
     }
-    f.run_plan(cache.plans[i], mut glyphs)
+    cache.plans[i].glyphs += glyphs.len()
+    let steps = f.run_plan(cache.plans[i], mut glyphs)
+    cache.plans[i].steps += steps
+    let p = cache.plans[i]
+    if p.steps > PLAN_STEPS && p.steps > p.glyphs * PLAN_STEPS_PER_GLYPH { cache.plans[i].lookups.clear() }
 }
 priv fn script_tag(script: str) -> u64 {
     let tag: u64 = 0
@@ -115,12 +132,14 @@ priv fn Face.plan(f: Face, features: Features, tag: u64, digest: bool) -> Plan {
     }
     plan
 }
-priv fn Face.run_plan(f: Face, plan: Plan, mut glyphs: Vec<GlyphRef>) {
-    if plan.lookups.len() == 0 { return }
+/// Gives the steps that it took.
+priv fn Face.run_plan(f: Face, plan: Plan, mut glyphs: Vec<GlyphRef>) -> u64 {
+    if plan.lookups.len() == 0 { return 0 }
     let d = f.data
     let t = f.info.tables
 
-    let run = GsubRun { table: t.gsub, budget: 100_000 + 4096 * std.num.min(glyphs.len(), 1_000_000), most: 1024 + 32 * glyphs.len() }
+    let all = 100_000 + 4096 * std.num.min(glyphs.len(), 1_000_000)
+    let run = GsubRun { table: t.gsub, budget: all, most: 64 + 16 * glyphs.len() }
     if t.gdef.is_some() {
         let g = t.gdef.at
         if u16_at(d, g + 4) != 0 { run.classes = g + u16_at(d, g + 4) }
@@ -144,6 +163,7 @@ priv fn Face.run_plan(f: Face, plan: Plan, mut glyphs: Vec<GlyphRef>) {
             i = gsub_apply(d, mut run, look, mut glyphs, i, 0) ?? i + 1
         }
     }
+    all - run.budget
 }
 
 /// Whether a lookup passes over a glyph.

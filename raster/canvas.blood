@@ -427,7 +427,8 @@ priv fn Canvas.draw_glyphs(
     let count: u64 = 0
     for g in page.glyphs_of(run) {
         count += 1
-        if count % 256 == 0 { limits.check_time()? }
+        // One glyph of a hostile font can take a tenth of a second.
+        if count % 16 == 0 { limits.check_time()? }
         let p = to_device.apply(.{ x: g.x.to_f64(), y: g.y.to_f64() })
         if !window.contains(p) { continue }
         let at = office.base.Matrix { e: p.x, f: p.y, ..linear }

@@ -393,5 +393,9 @@ test "a rule of the font with thousands of actions ends" {
     f.substitute(.{ ligatures: true }, "latn", mut glyphs)
     // Eight thousand million calls without the limit.
     assert glyphs.len() == 2 && std.perf.now_ns() - start < 5_000_000_000
+    // Word after word it adds up all the same, until the rules are given up.
+    let cache = SubstitutionCache.new()
+    for _ in 0..200 { f.substitute_with(mut cache, .{ ligatures: true }, "latn", mut glyphs) }
+    assert cache.plans[0].lookups.is_empty() && cache.plans[0].steps < 2 * PLAN_STEPS
     db.close()
 }
