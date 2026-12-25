@@ -229,6 +229,7 @@ priv fn TextLayout.set_paragraph(
         hanging_punctuation: p.look.hanging_punctuation,
     }
     let set = SetParagraph { shaped: .new(), runs: [], equations: [], bullet: .None, font_align: p.look.font_align }
+    let guess = guess_language(p.text)
     let runs: Vec<office.text.Run> = []
     for i in 0..p.runs.len() {
         let r = p.runs[i]
@@ -238,7 +239,7 @@ priv fn TextLayout.set_paragraph(
             object = .Some(e.width)
             set.equations.push((i, move e))
         }
-        runs.push(.{ end: r.end, style: kit.run_style(part, r.look, s.scale.apply(r.look.size), p.text), object })
+        runs.push(.{ end: r.end, style: kit.run_style(part, r.look, s.scale.apply(r.look.size), guess), object })
         set.runs.push(SetRun.of(r.look, r.link, s.scale.apply(r.look.size)))
     }
     if runs.is_empty() {

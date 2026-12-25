@@ -9,7 +9,7 @@ priv fn TestPart.new(xml: str) -> TestPart {
 }
 priv fn lone_package() -> office.opc.Package fails { office.base.Error } {
     let a = zip.Archive.new()
-    a.put("[Content_Types].xml", "<Types/>", .Stored) catch { _ => () }
+    a.put("[Content_Types].xml", "<Types/>", .Stored) catch { e => fail .Io { path: "test", reason: "$e" } }
     office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
 }
 

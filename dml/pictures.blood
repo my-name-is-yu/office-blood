@@ -38,10 +38,10 @@ pub fn DrawingKit.picture_part(mut kit: DrawingKit, package: office.opc.Package,
     found
 }
 priv fn DrawingKit.open_picture(mut kit: DrawingKit, package: office.opc.Package, name: view str) -> Option<Picture> {
-    let bytes = try { package.read(name)? } catch { _ => {
+    let bytes = (try package.read(name)).ok() ?? {
         kit.warnings.add(.ImageMissing, name.to_owned())
         return .None
-    } }
+    }
     if office.emf.is_metafile(bytes) {
         let (width, height) = office.emf.metafile_size(bytes) ?? (0.0, 0.0)
         kit.pictures.metafiles.push(.{ bytes: move bytes, width, height, drawn: .None })
@@ -49,8 +49,7 @@ priv fn DrawingKit.open_picture(mut kit: DrawingKit, package: office.opc.Package
     }
     if is_svg(bytes) { kit.warnings.add(.SvgImage, name.to_owned()); return .None }
     if bytes.is_empty() { kit.warnings.add(.ImageMalformed, "${name}: empty"); return .None }
-    let start = if bytes.len() < 4 { bytes.len() } else { 4u64 }
-    let known = start == 4 && (bytes[0] == 0xFF && bytes[1] == 0xD8 || bytes[0] == 0x89 && bytes[1] == 'P' || bytes[0] == 'G' && bytes[1] == 'I')
+    let known = bytes.len() >= 4 && (bytes[0] == 0xFF && bytes[1] == 0xD8 || bytes[0] == 0x89 && bytes[1] == 'P' || bytes[0] == 'G' && bytes[1] == 'I')
     let id = kit.images.add(move bytes) ?? {
         kit.warnings.add(if known { .ImageMalformed } else { .ImageFormat }, name.to_owned())
         return .None

@@ -42,7 +42,7 @@ fn make_bullet(
         look.complex = p.look.bullet_font.clone()
     }
     let shaped = office.text.Shaped.new()
-    let run = office.text.Run { end: label.len(), style: kit.run_style(part, look, full, label) }
+    let run = office.text.Run { end: label.len(), style: kit.run_style(part, look, full, guess_language(p.text)) }
     kit.shaper.shape(part.fonts, label, [move run], options, mut shaped, mut kit.warnings)
     .Some(.Text { shaped: move shaped, run: SetRun.of(look, 0, full), x })
 }

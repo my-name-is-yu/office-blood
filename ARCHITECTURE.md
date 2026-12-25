@@ -82,7 +82,7 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
 - DrawingML objects: make one `dml.DrawingPart` for each part (a slide, its layout, a sheet's drawing; read-only) and one
   `dml.DrawingKit` for the conversion (images, warnings, shaped words). `dml.draw_tree` draws a shape tree and
   `dml.draw_object` one object, at its own place or at the one given. What a format adds (placeholder inheritance, graphic
-  frames, WordprocessingML text, links) comes from its `impl dml.DrawingHost`. `dml.layout_text` sets a DrawingML text body
+  frames, WordprocessingML text) comes from its `impl dml.DrawingHost`; link targets inside the document go into `DrawingKit.places`. `dml.layout_text` sets a DrawingML text body
   anywhere else, such as in table cells and chart titles: a `TextStyle` lists where inherited properties come from, the
   weakest first, and a `TextFrame` holds what `a:bodyPr` says.
 - Line heights come from `font.Match.line`, the metrics of the font that was asked for, and not from the face used.
