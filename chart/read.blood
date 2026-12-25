@@ -209,7 +209,7 @@ priv fn read_series(source: Source, mut data: DataReader, node: office.opc.Node,
     let name: Option<str> = if tx.exists() { data.text(tx) } else { .None }
     let out = Series {
         node, index, order: t.attr_i64(t.child(node, "c:order"), "val") ?? at.to_i64(),
-        named: name is .Some(_), name: name ?? "",
+        named: !(name ?? "").is_empty(), name: name ?? "",
         values: .{}, categories: .{}, across: .{}, sizes: .{},
         shape: t.child(node, "c:spPr"), marker: t.child(node, "c:marker"), points: Map.new(), labels: t.child(node, "c:dLbls"),
         smooth: chart_flag(t, node, "c:smooth", group.kind is .Line | .Scatter),

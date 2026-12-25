@@ -64,7 +64,7 @@ priv fn AxisSet.find_axes(mut set: AxisSet, chart: Chart, g: Group) {
 }
 /// The categories of the set.
 fn AxisSet.categories(set: AxisSet, chart: Chart) -> Categories {
-    if set.named_by is .Some(at) { chart.groups[at.0].series[at.1].categories.clone() } else { Categories { count: set.count } }
+    if set.named_by is .Some(at) { chart.groups[at.0].series[at.1].categories.clone() } else { Categories {} }
 }
 
 /// Where the points of a series begin and end on the value axis: stacked series begin where the one below ends.
