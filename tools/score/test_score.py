@@ -565,6 +565,15 @@ class Verdicts(unittest.TestCase):
         r = {**self.good, "compare": {**self.good["compare"], "blank_pages": 1}}
         self.assertFalse(judge.items(r, "office-blood")["clean"])
 
+    def test_pages_that_word_did_not_have_either_are_not_lost(self):
+        r = {**self.good, "saved_pages": 1, "compare": {**self.good["compare"], "ref_pages": 2, "blank_pages": 1,
+                                                        "images": [{"page": 1}, {"page": 2, "absent": "candidate"}]}}
+        self.assertTrue(judge.items(r, "office-blood")["clean"])
+        self.assertFalse(judge.items(r, "office-blood")["pages"])
+        for change in ({"saved_pages": 2}, {"saved_pages": 0}, {"text": {**self.good["text"], "recall": 0.9}},
+                       {"compare": {**r["compare"], "images": [{"page": 1, "blank": True}, {"page": 2}]}}):
+            self.assertFalse(judge.items({**r, **change}, "office-blood")["clean"], change)
+
     def test_clean_reports_that_are_not_believed(self):
         for change in ({"report": None}, {"compare": {**self.good["compare"], "lost_pictures": True}}, {"compare": {**self.good["compare"], "aligned": 0.5}},
                        {"compare": {**self.good["compare"], "loose_fonts": ["Arial"]}}, {"text": {**self.good["text"], "numbers": 0.1}},

@@ -27,6 +27,7 @@ def score_file(item, engine, pdf, work, store, png=False):
                              "warnings": found[:40]}
     if src is not None:
         rec["features"], rec["tracked"] = src.features, src.tracked and not item.get("accepted", False)
+        rec["saved_pages"] = src.saved_pages
     else:
         rec["source_error"] = source_error
     if rec["outcome"] != "ok":

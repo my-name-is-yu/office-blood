@@ -40,7 +40,7 @@ def honesty(record, engine):
         # are text that the reference shows and SCOPE.md does not want.
         elif c and c.get("aligned", 1.0) < 0.8 and not record.get("tracked") and "silent text loss" not in out:
             out.append("silent text loss")
-        if c and c["blank_pages"]:
+        if c and c["blank_pages"] and not _pages_as_saved(record):
             out.append("silent blank page")
         if c and c.get("lost_pictures"):
             out.append("silent loss of pictures")
@@ -49,6 +49,15 @@ def honesty(record, engine):
         if bad_png(record):
             out.append("silent PNG unlike the PDF")
     return out
+
+
+def _pages_as_saved(record):
+    """Whether all the pages that are gone are pages at the end that the reference has too many: Word stored the page count of
+    the output in the file and not that of the reference, and no text of the source is missing."""
+    c, t = record["compare"], record.get("text")
+    absent = sum(p.get("absent") == "candidate" for p in c.get("images", ()))
+    return (c["pages"] == record.get("saved_pages") != c["ref_pages"] and c["blank_pages"] <= absent
+            and t is not None and t.get("source_recall", t["recall"]) >= 0.98)
 
 
 def bad_png(record):

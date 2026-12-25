@@ -101,7 +101,8 @@ A warning of level `Info` counts in full unless `features.json` lists its kind u
 
 - a feature outside v1 that `source.py` finds in the package has none of its warning kinds in `features.json`;
 - 10% of the source text, 20% of the reference text (without tracked changes) or 10% of the formatted numbers are gone;
-- a page is blank or absent that has content in the reference, unless all it has is text that stands on another page;
+- a page is blank or absent that has content in the reference, unless all it has is text that stands on another page, or
+  the output has the page count that Word itself stored in the file, the reference has more, and no text of the source is gone;
 - pictures are gone: solid areas or whole regions of the reference are paper in the output, and the output has fewer such
   pixels in total, so that they did not just move. Text is left out of this. A chart that is much smaller than it should be can
   be reported too;

@@ -51,7 +51,9 @@ pub fn Package.open(data: [u8], limits: office.base.Limits) -> Package fails { o
     }
     for i in 0..p.archive.entries().len() {
         let name = p.archive.entries()[i].path.replace("\\", "/")
-        let _ = p.entries.ensure(part_key(name), i)
+        let key = part_key(name)
+        // Names that differ in case only are not allowed. The one in the usual spelling is the part, if there is one.
+        if name == key { p.entries.insert(move key, i) } else { let _ = p.entries.ensure(move key, i) }
         // Some writers store a name the way it stands in references.
         if name.contains("%") { let _ = p.entries.ensure(part_key(percent_decoded(name)), i) }
     }

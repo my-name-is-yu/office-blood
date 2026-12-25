@@ -138,6 +138,7 @@ class Source:
         self.numbers = 0        # shown spreadsheet cells with a number, whose text depends on the format
         self.has_metafiles = False
         self.tracked = False    # tracked changes, which some references draw as marked-up text
+        self.saved_pages = 0    # the page count that Word stored, 0 when another program wrote the file
 
     def note(self, feature, where):
         self.features.setdefault(feature, where)
@@ -163,6 +164,7 @@ def read(path):
     ns = etree.QName(root).namespace if isinstance(root.tag, str) else ""
     if ns == NS["w"]:
         s.format = "docx"
+        s.saved_pages = _saved_pages(pkg)
         _docx(pkg, main, root, s)
     elif ns == NS["p"]:
         s.format = "pptx"
@@ -173,6 +175,12 @@ def read(path):
     else:
         raise Unreadable("unknown main part")
     return s
+
+
+def _saved_pages(pkg):
+    app = pkg.data("docProps/app.xml").decode("utf-8", "replace") if pkg.data("docProps/app.xml") else ""
+    found = {k: v.strip() for k, v in re.findall(r"<(?:\w+:)?(Application|Pages)>([^<]*)<", app)}
+    return int(found.get("Pages", "")) if found.get("Application", "").startswith("Microsoft") and found.get("Pages", "").isdecimal() else 0
 
 
 # ---- drawings shared by the formats ----------------------------------------------------------------------
@@ -387,8 +395,11 @@ def _docx(pkg, main, root, s):
                     _wml(pkg, part, note, s, vanish, True)
 
 
+CHANGES = [q("w:" + n) for n in ("ins", "del", "moveFrom", "rPrChange", "pPrChange", "tblPrChange", "tcPrChange", "trPrChange", "cellIns", "cellDel")]
+
+
 def _wml(pkg, part, root, s, vanish, required):
-    if next(root.iter(q("w:ins"), q("w:del"), q("w:moveFrom")), None) is not None:
+    if next(root.iter(*CHANGES), None) is not None:
         s.tracked = True
     dropped = (q("w:del"), q("w:moveFrom"), q("w:rPrChange"), q("w:pPrChange"), q("w:sectPrChange"), q("w:instrText"),
                q("w:delText"), q("w:rt"), q("w:sdtPr"), q("w:object"))
