@@ -194,15 +194,13 @@ priv fn CellWriter.char_width(w: CellWriter, fonts: office.font.Db, ch: u32) -> 
 priv fn CellWriter.digits_in(w: CellWriter, fonts: office.font.Db, pixels: f64, value: f64) -> u64 {
     let digit = w.char_width(fonts, '0') / w.shelf.fonts[w.font].stretch / PIXEL
     if digit <= 0.0 { return 11 }
-    let most = (pixels - NUMBER_REST / PIXEL) / digit
+    let most = (pixels / digit.round().max(1.0)).max(pixels / digit)
     let needed = "${value.abs().min(1e15).round().to_u64()}".len().to_f64()
     let whole = if needed <= most { needed } else { most.min(5.0) }
     (((pixels - 5.0) / digit.round().max(1.0)).max(whole) + 0.001).max(0.0).min(255.0).to_u64() + (if value < 0.0 { 1 } else { 0 })
 }
 /// Of a screen, in points.
 const PIXEL: f64 = 0.75
-/// A number that leaves less of the cell than this is shown as `#` signs.
-priv const NUMBER_REST: f64 = 1.0
 /// Replaces a number that does not fit by `#` signs, as many as fit into `room`.
 fn CellWriter.load_hashes(mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, room: f64) {
     let each = w.char_width(fonts, '#').max(0.1)
@@ -307,7 +305,7 @@ fn CellWriter.place(
     let rest = WRAP_REST + (if indent > 0.0 { WRAP_REST_INDENT } else { 0.0 })
     w.break_lines(if wraps { .Some(if upright { along } else { along - rest }) } else { .None })
     if !a.stacked { w.space_lines() }
-    if w.is_number && turn == 0 && !a.stacked && !a.shrink && w.fill.is_none() && w.lines[0].width > area.w - NUMBER_REST {
+    if w.is_number && turn == 0 && !a.stacked && !a.shrink && w.fill.is_none() && w.lines[0].width > area.w + 0.01 {
         w.load_hashes(mut kit, fonts, across + PAD_RIGHT)
         w.break_lines(.None)
     }
