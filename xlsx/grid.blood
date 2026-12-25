@@ -49,8 +49,8 @@ pub fn default_column_width(sheet: Sheet, digit: DigitWidth) -> f64 {
     ((base * digit.pixels + 5.0) / 8.0).ceil() * 8.0 / digit.pixels
 }
 
-/// `heights` are those of the stored rows, in the order of `cells.rows`; hidden rows have none.
-pub fn Grid.new(sheet: Sheet, cells: Cells, heights: [f64], default_height: f64, digit: DigitWidth) -> Grid {
+/// The columns of a sheet, with every row as high as `default_height` until `set_heights`.
+pub fn Grid.new(sheet: Sheet, default_height: f64, digit: DigitWidth) -> Grid {
     let usual = default_column_width(sheet, digit)
     let lefts = Vec.with_capacity<f64>(MAX_COLUMNS.to_u64() + 1)
     let (x, next): (f64, u64) = (0.0, 0)
@@ -65,16 +65,20 @@ pub fn Grid.new(sheet: Sheet, cells: Cells, heights: [f64], default_height: f64,
         x += (width * digit.printed * 20.0).round() / 20.0
     }
     lefts.push(x)
+    Grid { lefts: move lefts, rows: [], row_height: default_height, digit: digit.printed, space: digit.space }
+}
+/// `heights` are those of the stored rows, in the order of `cells.rows`; hidden rows have none.
+pub fn Grid.set_heights(mut g: Grid, cells: Cells, heights: [f64]) {
     let rows = Vec.with_capacity<GridRow>(cells.rows.len())
     let (y, at): (f64, u32) = (0.0, 0)
     for i in 0..cells.rows.len() {
         let index = cells.rows[i].index
-        y += (index - at).to_f64() * default_height
+        y += (index - at).to_f64() * g.row_height
         rows.push(.{ index, top: y, height: heights[i] })
         y += heights[i]
         at = index + 1
     }
-    Grid { lefts: move lefts, rows: move rows, row_height: default_height, digit: digit.printed, space: digit.space }
+    g.rows = move rows
 }
 /// The left edge of a column; for one past the last, the right edge of the sheet.
 @inline

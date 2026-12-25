@@ -21,6 +21,10 @@ pub struct ColumnSpan {
     pub hidden: bool
 }
 
+/// A sheet without anything, for one that cannot be read or is no worksheet.
+pub fn Sheet.empty(name: str, part: str) -> Sheet {
+    Sheet { name: name.clone(), part: part.clone(), columns: [], merges: [], tree: office.opc.Tree.empty() }
+}
 /// Reads a worksheet and puts its cells into `cells`. A part that breaks off gives what stands before the error, with
 /// a warning, and a missing one an empty sheet.
 pub fn Sheet.load(

@@ -1,0 +1,91 @@
+namespace office.xlsx
+
+/// The cells that Excel prints when the sheet has no print area: from A1 to the last cell with content, a fill or a
+/// border, and as far as text and objects reach. `.None` for an empty sheet.
+fn used_range(
+    v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db,
+    objects: [Floating], limits: office.base.Limits,
+) -> Option<CellRange> fails { office.base.Error } {
+    let cells = v.all[v.index]
+    let used: Option<CellRange> = .None
+    // By look: whether empty cells show it.
+    let visible: Map<u32, bool> = Map.new()
+    for row in cells.rows {
+        limits.check_time()?
+        if row.count == 0 { continue }
+        let (first, end) = (row.first.to_u64(), (row.first + row.count).to_u64())
+        // Only the last cell that shows something matters.
+        let i = end
+        while i > first {
+            i -= 1
+            let c = cells.cells[i]
+            let column = c.column.to_u32()
+            if used is .Some(u) { if u.bottom >= row.index && u.right >= column { break } }
+            let shows = c.kind != .Empty
+            if !shows {
+                let paint = formats.cell(v.workbook, v.all, v.index, row.index, column, c.style)
+                shows = paint.scale.is_some() || paint.icon.is_some() || (visible.lookup(paint.look) ?? {
+                    let seen = formats.look(paint.look).is_visible()
+                    visible.insert(paint.look, seen)
+                    seen
+                })
+            }
+            if shows { used = .Some(extended(used, row.index, column)); break }
+        }
+    }
+    for m in v.merges.ranges {
+        // Merged cells with content count as a whole.
+        let c = cells.at(m.top, m.left) ?? continue
+        if c.kind != .Empty { used = .Some(extended(used, m.bottom, m.right)) }
+    }
+    if used is .Some(u) { used = .Some(.{ right: v.text_edge(mut formats, mut writer, mut kit, fonts, u, limits)?, ..u }) }
+    for o in objects {
+        if o.box.x < 0.0 || o.box.y < 0.0 { continue }
+        // An edge on the line between two cells belongs to the first.
+        let (column, row) = (v.grid.column_at((o.box.right() - 0.01).max(0.0)), v.grid.row_at((o.box.bottom() - 0.01).max(0.0)))
+        used = .Some(extended(used, row, column))
+    }
+    used
+}
+priv fn extended(used: Option<CellRange>, row: u32, column: u32) -> CellRange {
+    let u = used ?? CellRange { top: 0, left: 0, bottom: 0, right: 0 }
+    CellRange { top: 0, left: 0, bottom: std.num.max(u.bottom, row), right: std.num.max(u.right, column) }
+}
+/// Whether an empty cell with this look leaves a mark.
+fn CellLook.is_visible(l: CellLook) -> bool {
+    let b = l.borders
+    l.fill != .None || b.left.kind != .None || b.right.kind != .None || b.top.kind != .None || b.bottom.kind != .None
+        || b.diagonal.kind != .None && (b.diagonal_up || b.diagonal_down)
+}
+/// The last column that text spilling out of the last cell of a row reaches.
+priv fn SheetView.text_edge(
+    v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, used: CellRange,
+    limits: office.base.Limits,
+) -> u32 fails { office.base.Error } {
+    let cells = v.all[v.index]
+    let edge = v.grid.x(used.right + 1)
+    for row in cells.rows {
+        if v.grid.height(row.index) <= 0.0 { continue }
+        limits.check_time()?
+        let i = (row.first + row.count).to_u64()
+        while i > row.first.to_u64() && cells.cells[i - 1].kind == .Empty { i -= 1 }
+        if i == row.first.to_u64() { continue }
+        let c = cells.cells[i - 1]
+        if c.kind != .Shared && c.kind != .Inline { continue }
+        let column = c.column.to_u32()
+        if v.grid.width(column) <= 0.0 { continue }
+        let paint = formats.cell(v.workbook, v.all, v.index, row.index, column, c.style)
+        let look = formats.look(paint.look)
+        let left = v.grid.x(column) + look.align.indent.to_f64() * 3.0 * v.grid.space + 1.5
+        // No letter is wider than twice its size.
+        if left + cells.strings_of(c, v.workbook).get(c.text_id()).len().to_f64() * look.font.size * 2.0 <= edge { continue }
+        let a = look.align
+        if a.wraps() || a.shrink || a.stacked || a.rotation != 0 || a.horizontal != .General && a.horizontal != .Left { continue }
+        if v.merges.at(row.index, column).is_some() { continue }
+        if !writer.load(mut kit, fonts, v.workbook, cells, c, paint.look, look, 11, .Displayed, .None) { continue }
+        writer.break_lines(.None)
+        if a.horizontal == .General && writer.usual != .Left { continue }
+        edge = edge.max(left + writer.width)
+    }
+    if edge <= v.grid.x(used.right + 1) { used.right } else { v.grid.column_at(edge - 0.01) }
+}

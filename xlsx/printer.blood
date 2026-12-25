@@ -1,0 +1,263 @@
+namespace office.xlsx
+
+/// What the pages are made from, all of it read-only.
+@derive(Copy)
+struct Source {
+    package: view office.opc.Package
+    workbook: view Workbook
+    sheets: view Vec<Sheet>
+    all: view Vec<Cells>
+    fonts: view office.font.Db
+    options: view office.base.Options
+}
+/// Turns sheets into pages, and keeps what is shared between sheets.
+struct Printer {
+    kit: office.dml.DrawingKit
+    drawer: RegionDrawer
+    digit: DigitWidth
+    /// How many pages there are in all, and the number of the next one.
+    total: u64
+    next: i64
+}
+/// A sheet with its pages, planned but not drawn.
+struct SheetJob {
+    index: u64
+    setup: PageSetup
+    grid: Grid
+    merges: Merges
+    formats: SheetFormats
+    headers: Headers
+    objects: Vec<Floating>
+    heading: (f64, f64)
+    scale: f64
+    pages: Vec<PagePart>
+}
+
+fn Printer.new(s: Source) -> Printer { Printer { kit: .new(), drawer: .new(), digit: .measure(s.workbook, s.fonts), total: 0, next: 1 } }
+fn Printer.finish(move p: Printer, mut warnings: office.base.Warnings) -> office.scene.ImageStore {
+    let Printer { kit, .. } = move p
+    kit.finish(mut warnings)
+}
+
+/// The view that drawing functions take, for the parts of a job.
+priv fn Source.view_of(s: Source, index: u64, grid: Grid, merges: Merges, setup: PageSetup) -> SheetView from { s, grid, merges, setup } {
+    SheetView {
+        workbook: s.workbook, sheet: s.sheets[index], all: s.all.view_of(), index, grid, merges, setup,
+        ink: if setup.black_and_white { .Some(office.base.BLACK) } else { .None },
+    }
+}
+
+/// Decides the pages of a sheet. `.None` when it has nothing to print.
+fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails { office.base.Error } {
+    let sheet = s.sheets[index]
+    let cells = s.all[index]
+    let limits = s.options.limits
+    limits.check_time()?
+    p.kit.warnings.set_location(sheet.part)
+    let t = sheet.tree
+    let root = t.root()
+    let setup = PageSetup.read(t, root, false)
+    let formats = SheetFormats.new()
+    for c in t.each(root, "x:conditionalFormatting") { formats.add_conditional(t, c, s.workbook, mut p.kit.warnings) }
+    formats.add_extensions(t, sheet.element("x:extLst"), s.workbook, mut p.kit.warnings)
+    formats.add_parts(s.package, sheet.part, s.workbook, mut p.kit.warnings)
+    formats.prepare(s.workbook, s.all.view_of(), index, s.options, mut p.kit.warnings)?
+
+    p.drawer.writer.shelf.begin_sheet()
+    let usual = default_row_height(sheet, s.workbook, s.fonts)
+    let merges = Merges.new(sheet.merges)
+    let grid = Grid.new(sheet, usual, p.digit)
+    let heights = {
+        let v = s.view_of(index, grid, merges, setup)
+        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, limits)?
+    }
+    grid.set_heights(cells, heights)
+
+    let objects: Vec<Floating> = []
+    if !setup.draft {
+        let rels = s.package.rels_or_empty(sheet.part, mut p.kit.warnings)
+        if rels.by_id(t.attr(sheet.element("x:drawing"), "r:id") ?? "") is .Some(rel) {
+            draw_drawing(mut p.kit, s.package, rel.target, s.workbook, s.all, grid, s.fonts, s.options, mut objects)?
+        }
+    }
+
+    let areas = s.workbook.built_in(index, "_xlnm.Print_Area")
+    let whole = areas.is_empty()
+    let used = {
+        let v = s.view_of(index, grid, merges, setup)
+        used_range(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, objects, limits)?
+    }
+    if whole { if used is .Some(u) { areas.push(u) } else { return .None } }
+    // Whole rows and columns end with what the sheet holds.
+    let bounds = used ?? CellRange.cell(0, 0)
+    for a in mut areas {
+        if a.bottom == MAX_ROWS - 1 { a.bottom = std.num.max(a.top, bounds.bottom) }
+        if a.right == MAX_COLUMNS - 1 { a.right = std.num.max(a.left, bounds.right) }
+    }
+
+    let titles = s.workbook.built_in(index, "_xlnm.Print_Titles")
+    let title_rows: Option<Span> = .None
+    let title_columns: Option<Span> = .None
+    for r in titles {
+        if r.left == 0 && r.right == MAX_COLUMNS - 1 { title_rows = .Some(.{ first: r.top, last: r.bottom }) }
+        if r.top == 0 && r.bottom == MAX_ROWS - 1 { title_columns = .Some(.{ first: r.left, last: r.right }) }
+    }
+    let last_row: u32 = 0
+    for a in areas { last_row = std.num.max(last_row, a.bottom) }
+    let heading: (f64, f64) = if setup.headings { (("${last_row + 1}".len().to_f64() + 1.0) * p.digit.printed + 4.0, if usual > 0.0 { usual } else { 15.0 }) } else { (0.0, 0.0) }
+    let body = setup.body()
+    let paging = Paging {
+        width: body.w, height: body.h, heading_width: heading.0, heading_height: heading.1, title_rows, title_columns,
+        row_breaks: read_breaks(t, sheet.element("x:rowBreaks")), column_breaks: read_breaks(t, sheet.element("x:colBreaks")),
+        over_then_down: setup.over_then_down,
+    }
+    let scale = if setup.fit is .Some((across, down)) { paging.fit_scale(grid, areas, across, down) } else { setup.scale }
+    let pages: Vec<PagePart> = []
+    for a in areas { paging.pages(grid, a, scale, setup.fit.is_none(), mut pages) }
+    if whole { drop_blank_pages(s.view_of(index, grid, merges, setup), mut formats, objects, mut pages, limits)? }
+    limits.check_pages(pages.len())?
+    let headers = Headers.read(s.package, t, sheet.part, s.workbook, mut p.kit, s.options)
+    .Some(.{ index, setup: move setup, grid: move grid, merges: move merges, formats: move formats, headers: move headers, objects: move objects, heading, scale, pages: move pages })
+}
+
+/// Leaves out the pages on which nothing shows.
+priv fn drop_blank_pages(
+    v: SheetView, mut formats: SheetFormats, objects: [Floating], mut pages: Vec<PagePart>, limits: office.base.Limits,
+) fails { office.base.Error } {
+    if pages.len() < 2 { return }
+    let kept: Vec<PagePart> = []
+    for page in pages {
+        limits.check_time()?
+        let area = v.grid.area(page.cells)
+        let shows = false
+        for o in objects { if o.box.intersect(area).is_some() { shows = true; break } }
+        if shows || v.shows_cells(mut formats, page.cells) { kept.push(page) }
+    }
+    if kept.is_empty() { kept.push(pages[0]) }
+    pages = move kept
+}
+/// Whether any cell of a range has content or a look that shows, or text from the left of it reaches in.
+priv fn SheetView.shows_cells(v: SheetView, mut formats: SheetFormats, range: CellRange) -> bool {
+    let cells = v.all[v.index]
+    let near: Vec<CellRange> = []
+    v.merges.inside(range, mut near)
+    for m in near { if cells.at(m.top, m.left) is .Some(c) { if c.kind != .Empty { return true } } }
+    let i = first_row_from(cells.rows, range.top)
+    while i < cells.rows.len() && cells.rows[i].index <= range.bottom {
+        let row = cells.rows[i]
+        let all = cells.row(row.index)
+        i += 1
+        let k = cells_before(all, range.left)
+        // Text of the cell before: its width is not known here, so a page is kept when it may reach in.
+        let b = k
+        while b > 0 {
+            b -= 1
+            let c = all[b]
+            if c.kind == .Empty { continue }
+            if c.kind != .Shared && c.kind != .Inline { break }
+            let look = v.workbook.styles.cell(c.style)
+            let length = cells.strings_of(c, v.workbook).get(c.text_id()).len().to_f64() * look.font.size * 0.5
+            if !look.align.wraps() && v.grid.x(c.column.to_u32()) + length > v.grid.x(range.left) { return true }
+            break
+        }
+        while k < all.len() && all[k].column.to_u32() <= range.right {
+            let c = all[k]
+            if c.kind != .Empty { return true }
+            if c.style != 0 {
+                let paint = formats.cell(v.workbook, v.all, v.index, row.index, c.column.to_u32(), c.style)
+                if paint.scale.is_some() || paint.icon.is_some() || formats.look(paint.look).is_visible() { return true }
+            }
+            k += 1
+        }
+    }
+    false
+}
+
+/// Draws the pages of a job into the document.
+fn Printer.print(mut p: Printer, s: Source, mut job: SheetJob, mut document: office.scene.Document) fails { office.base.Error } {
+    let limits = s.options.limits
+    let sheet = s.sheets[job.index]
+    p.kit.warnings.set_location(sheet.part)
+    p.drawer.writer.shelf.begin_sheet()
+    if job.setup.first_page is .Some(n) { p.next = n }
+    let first = document.pages.len()
+    let body = job.setup.body()
+    let v = s.view_of(job.index, job.grid, job.merges, job.setup)
+    let values = HeaderValues {
+        page: p.next, pages: p.total, sheet: sheet.name.clone(), now: s.options.now, file: s.options.file_name.clone(),
+        folder: s.options.directory.clone(), japanese: s.workbook.japanese,
+    }
+    for number in 0..job.pages.len() {
+        limits.check_time()?
+        let part = job.pages[number]
+        let page = office.scene.PageBuilder.new(job.setup.width, job.setup.height)
+        // The size of all that is on the page, before scaling.
+        let (width, height) = page_size(v.grid, part, job.heading)
+        let (w, h) = (width * job.scale, height * job.scale)
+        let x = body.x + if job.setup.center_x { ((body.w - w) / 2.0).max(0.0) } else { 0.0 }
+        let y = body.y + if job.setup.center_y { ((body.h - h) / 2.0).max(0.0) } else { 0.0 }
+        page.save()
+        page.concat(.{ a: job.scale, d: job.scale, e: x, f: y })
+        page.translate(job.heading.0, job.heading.1)
+        p.drawer.draw_parts(v, mut job.formats, mut p.kit, mut page, s.fonts, part, job.objects, job.heading, limits)?
+        page.restore()
+        values.page = p.next
+        job.headers.draw(mut p.drawer.writer, mut p.kit, mut page, s.package, v, s.fonts, s.options, number, job.scale, values)
+        document.pages.push(page.finish())
+        p.next += 1
+    }
+    if document.pages.len() > first {
+        document.bookmarks.push(.{ title: sheet.name.clone(), level: 0, dest: .{ page: first.to_u32() } })
+    }
+}
+priv fn page_size(grid: Grid, part: PagePart, heading: (f64, f64)) -> (f64, f64) {
+    let area = grid.area(part.cells)
+    let (w, h) = (area.w + heading.0, area.h + heading.1)
+    if part.title_columns is .Some(s) { w += grid.x(s.last + 1) - grid.x(s.first) }
+    if part.title_rows is .Some(s) { h += grid.y(s.last + 1) - grid.y(s.first) }
+    (w, h)
+}
+/// Draws the cells and objects of a page and the titles that repeat, with the first cell at the origin.
+priv fn RegionDrawer.draw_parts(
+    mut d: RegionDrawer, v: SheetView, mut formats: SheetFormats, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder,
+    fonts: office.font.Db, part: PagePart, objects: [Floating], heading: (f64, f64), limits: office.base.Limits,
+) fails { office.base.Error } {
+    let body = part.cells
+    let columns: Vec<Span> = []
+    let rows: Vec<Span> = []
+    if part.title_columns is .Some(s) { columns.push(s) }
+    if part.title_rows is .Some(s) { rows.push(s) }
+    columns.push(.{ first: body.left, last: body.right })
+    rows.push(.{ first: body.top, last: body.bottom })
+    let y: f64 = 0.0
+    for r in rows {
+        let x: f64 = 0.0
+        for c in columns {
+            let range = CellRange { top: r.first, left: c.first, bottom: r.last, right: c.last }
+            let area = v.grid.area(range)
+            page.save()
+            page.translate(x, y)
+            d.draw(v, mut formats, mut kit, mut page, fonts, range, limits)?
+            draw_floating(mut page, objects, area)
+            page.restore()
+            x += area.w
+        }
+        y += v.grid.y(r.last + 1) - v.grid.y(r.first)
+    }
+    if v.setup.headings { d.writer.draw_headings(v, mut kit, mut page, fonts, columns, rows, heading) }
+}
+/// Draws the objects over an area of the sheet, whose corner is at the origin.
+priv fn draw_floating(mut page: office.scene.PageBuilder, objects: [Floating], area: office.base.Rect) {
+    let clipped = false
+    for o in objects {
+        if o.area.intersect(area).is_none() { continue }
+        if !clipped {
+            page.push_clip_rect(.{ x: 0.0, y: 0.0, w: area.w, h: area.h })
+            page.save()
+            page.translate(-area.x, -area.y)
+            clipped = true
+        }
+        page.append(o.page)
+    }
+    if clipped { page.restore(); page.pop_clip() }
+}

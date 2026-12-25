@@ -1,0 +1,51 @@
+namespace office.xlsx
+
+/// Draws the letters of the columns above the cells and the numbers of the rows beside them.
+fn CellWriter.draw_headings(
+    mut w: CellWriter, v: SheetView, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db,
+    columns: [Span], rows: [Span], heading: (f64, f64),
+) {
+    let i = w.shelf.of(fonts, v.workbook.styles.cell(0).font, mut kit.warnings)
+    w.font = i
+    w.paints.clear()
+    w.marks.clear()
+    w.paints.push(w.shelf.fonts[i].paint(office.base.BLACK))
+    w.marks.push(.{})
+    w.stacked = false
+    let x: f64 = 0.0
+    for s in columns {
+        for c in s.first..s.last + 1 {
+            let width = v.grid.width(c)
+            if width <= 0.0 { continue }
+            w.draw_heading(mut kit, mut page, fonts, column_name(c), .{ x, y: -heading.1, w: width, h: heading.1 })
+            x += width
+        }
+    }
+    let y: f64 = 0.0
+    for s in rows {
+        for r in s.first..s.last + 1 {
+            let height = v.grid.height(r)
+            if height <= 0.0 { continue }
+            w.draw_heading(mut kit, mut page, fonts, "${r + 1}", .{ x: -heading.0, y, w: heading.0, h: height })
+            y += height
+        }
+    }
+    let line = office.scene.StrokeStyle { width: 0.25 }
+    let path = office.base.Path.new()
+    path.rect(.{ x: -heading.0, y: -heading.1, w: heading.0, h: heading.1 })
+    page.stroke(path, line, .Solid(office.base.BLACK))
+}
+priv fn CellWriter.draw_heading(
+    mut w: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db, text: str, box: office.base.Rect,
+) {
+    let path = office.base.Path.new()
+    path.rect(box)
+    page.stroke(path, .{ width: 0.25 }, .Solid(office.base.BLACK))
+    kit.shaper.shape(fonts, text, w.shelf.fonts[w.font].runs, .{}, mut w.shaped, mut kit.warnings)
+    w.break_lines(.None)
+    let l = w.lines[0]
+    let clipped = l.width > box.w || l.height > box.h
+    if clipped { page.push_clip_rect(box) }
+    w.shaped.draw(mut page, l.from, l.to, .{ x: box.x + (box.w - l.width) / 2.0, y: box.y + (box.h - l.height) / 2.0 + l.ascent }, .{}, w.paints)
+    if clipped { page.pop_clip() }
+}

@@ -295,7 +295,7 @@ priv fn RegionDrawer.draw_row_text(
     while i < all.len() { if all[i].kind != .Empty { d.draw_beside(v, mut formats, mut kit, mut page, fonts, row, all[i], range); break }; i += 1 }
 }
 /// How many of the cells of a row stand before a column.
-priv fn cells_before(cells: [Cell], column: u32) -> u64 {
+fn cells_before(cells: [Cell], column: u32) -> u64 {
     let (low, high) = (0u64, cells.len())
     while low < high { let mid = (low + high) / 2; if cells[mid].column.to_u32() < column { low = mid + 1 } else { high = mid } }
     low

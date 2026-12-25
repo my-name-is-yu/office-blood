@@ -1,0 +1,204 @@
+namespace office.xlsx
+
+/// The headers and footers of a sheet, ready to be drawn on any of its pages.
+struct Headers {
+    /// Header and footer of odd pages, and then those of even pages and of the first one when they differ.
+    texts: Vec<(HeaderText, HeaderText)>
+    even: bool
+    first: bool
+    /// The type grows and shrinks with the cells.
+    scales: bool
+    /// The left and right parts keep to the margins of the page.
+    aligned: bool
+    pictures: Vec<HeaderPicture>
+}
+/// `place` is as in the VML part: `LH`, `CF`, `RHFIRST`, `LFEVEN`.
+struct HeaderPicture { place: str, picture: office.dml.Picture, width: f64, height: f64 }
+
+/// What the fields of a header show on one page.
+struct HeaderValues { page: i64, pages: u64, sheet: str, now: i64, file: str, folder: str, japanese: bool }
+
+fn Headers.read(
+    package: office.opc.Package, t: office.opc.Tree, part: str, workbook: Workbook, mut kit: office.dml.DrawingKit, options: office.base.Options,
+) -> Headers {
+    let node = t.child(t.root(), "x:headerFooter")
+    let usual = workbook.styles.cell(0).font
+    let out = Headers {
+        texts: [header_pair(t, node, "x:oddHeader", "x:oddFooter", usual, workbook, mut kit.warnings)],
+        even: t.attr_bool(node, "differentOddEven") ?? false, first: t.attr_bool(node, "differentFirst") ?? false,
+        scales: t.attr_bool(node, "scaleWithDoc") ?? true, aligned: t.attr_bool(node, "alignWithMargins") ?? true, pictures: [],
+    }
+    if out.even { out.texts.push(header_pair(t, node, "x:evenHeader", "x:evenFooter", usual, workbook, mut kit.warnings)) }
+    if out.first { out.texts.push(header_pair(t, node, "x:firstHeader", "x:firstFooter", usual, workbook, mut kit.warnings)) }
+    let legacy = t.child(t.root(), "x:legacyDrawingHF")
+    if legacy.exists() {
+        let rels = package.rels_or_empty(part, mut kit.warnings)
+        if rels.by_id(t.attr(legacy, "r:id") ?? "") is .Some(rel) { out.read_pictures(package, rel.target, mut kit) }
+    }
+    out
+}
+priv fn header_pair(
+    t: office.opc.Tree, node: office.opc.Node, header: str, footer: str, usual: CellFont, workbook: Workbook, mut warnings: office.base.Warnings,
+) -> (HeaderText, HeaderText) {
+    (
+        read_header(t.text(t.child(node, header)).to_owned(), usual, workbook, mut warnings),
+        read_header(t.text(t.child(node, footer)).to_owned(), usual, workbook, mut warnings),
+    )
+}
+priv fn Headers.read_pictures(mut h: Headers, package: office.opc.Package, part: str, mut kit: office.dml.DrawingKit) {
+    let t = package.tree_or_empty(part, mut kit.warnings)
+    let rels = package.rels_or_empty(part, mut kit.warnings)
+    for s in t.descendants(t.root(), "v:shape") {
+        let data = t.child(s, "v:imagedata")
+        let id = t.attr(data, "o:relid") ?? (t.attr(data, "r:id") ?? "")
+        let rel = rels.by_id(id) ?? continue
+        if h.pictures.len() >= 18 { break }
+        let picture = kit.picture_part(package, rel.target) ?? continue
+        let (w, ht) = kit.picture_size(picture)
+        let style = t.attr(s, "style") ?? ""
+        h.pictures.push(.{
+            place: (t.attr(s, "id") ?? "").to_owned().upper(), picture,
+            width: vml_length(style, "width") ?? w, height: vml_length(style, "height") ?? ht,
+        })
+    }
+}
+/// A length in points from a CSS style such as `position:absolute;width:12pt`.
+fn vml_length(style: view str, name: str) -> Option<f64> {
+    for part in style.to_owned().split(";") {
+        let colon = part.find(":") ?? continue
+        if part[..colon].trim() != name { continue }
+        let value = part[colon + 1..].trim()
+        let end: u64 = 0
+        while end < value.len() && (value.byte(end) >= '0' && value.byte(end) <= '9' || value.byte(end) == '.' || value.byte(end) == '-') { end += 1 }
+        let n = std.num.parse_f64(value[..end]) ?? { return .None }
+        return .Some(match value[end..].trim() { "in" => n * 72.0, "cm" => office.base.mm(n * 10.0), "mm" => office.base.mm(n), "px" | "" => n * 0.75, "pc" => n * 12.0, _ => n })
+    }
+    .None
+}
+
+/// Draws the header and the footer of a page. `number` counts the pages of the sheet from 0.
+fn Headers.draw(
+    h: Headers, mut writer: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, package: office.opc.Package,
+    v: SheetView, fonts: office.font.Db, options: office.base.Options, number: u64, scale: f64, values: HeaderValues,
+) {
+    let (which, suffix): (u64, str) = if number == 0 && h.first { (h.texts.len() - 1, "FIRST") }
+        else if values.page % 2 == 0 && h.even { (1, "EVEN") } else { (0, "") }
+    let pair = h.texts[which]
+    let size = if h.scales { scale } else { 1.0 }
+    let setup = v.setup
+    let (left, right): (f64, f64) = if h.aligned { (setup.left, setup.width - setup.right) } else { (50.4, setup.width - 50.4) }
+    for part in 0..6u64 {
+        let footer = part >= 3
+        let text = if footer { pair.1 } else { pair.0 }
+        let runs = match part % 3 { 0 => text.left, 1 => text.center, _ => text.right }
+        if runs.is_empty() { continue }
+        let place = match part % 3 { 0 => "L", 1 => "C", _ => "R" }
+        place.push(if footer { "F" } else { "H" })
+        place.push(suffix)
+        let picture: Option<u64> = .None
+        for i in 0..h.pictures.len() { if h.pictures[i].place == place { picture = .Some(i) } }
+        let (x, align): (f64, f64) = match part % 3 { 0 => (left, 0.0), 1 => ((setup.left + setup.width - setup.right) / 2.0, 0.5), _ => (right, 1.0) }
+        let y = if footer { setup.height - setup.footer } else { setup.header }
+        h.draw_part(mut writer, mut kit, mut page, package, v, fonts, options, runs, picture, .{ x, y }, align, footer, size, values)
+    }
+}
+/// Draws one part. `at` is on its top edge, or for a footer on its bottom edge.
+priv fn Headers.draw_part(
+    h: Headers, mut w: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, package: office.opc.Package,
+    v: SheetView, fonts: office.font.Db, options: office.base.Options, runs: [HeaderRun], picture: Option<u64>, at: office.base.Point,
+    align: f64, up: bool, scale: f64, values: HeaderValues,
+) {
+    w.text.clear()
+    w.runs.clear()
+    w.paints.clear()
+    w.marks.clear()
+    let shown: Option<(u64, u64)> = .None
+    for r in runs {
+        let i = w.shelf.of(fonts, r.font, mut kit.warnings)
+        let object: Option<f64> = .None
+        if r.content == .Picture {
+            let k = picture ?? continue
+            if shown.is_some() { continue }
+            shown = .Some((w.text.len(), k))
+            object = .Some(h.pictures[k].width)
+            w.text.push("\u{FFFC}")
+        } else { w.text.push(values.show(r.content)) }
+        let f = w.shelf.fonts[i]
+        let color = v.ink ?? (f.color ?? office.base.BLACK)
+        w.paints.push(f.paint(color))
+        w.marks.push(f.marks(color))
+        w.runs.push(.{ end: w.text.len(), style: f.runs[0].style.clone(), object })
+    }
+    kit.shaper.shape(fonts, w.text, w.runs, .{}, mut w.shaped, mut kit.warnings)
+    w.stacked = false
+    w.break_lines(.None)
+    let spot = if shown is .Some((byte, _)) { w.shaped.cluster_at(byte) } else { std.u64.MAX }
+    let tall = if shown is .Some((_, k)) { h.pictures[k].height } else { 0.0 }
+    // A picture stands on the line, which grows to hold it.
+    for l in mut w.lines {
+        if spot >= l.from && spot < l.to && tall > l.ascent { w.height += tall - l.ascent; l.height += tall - l.ascent; l.ascent = tall }
+    }
+    page.save()
+    page.concat(.{ a: scale, d: scale, e: at.x, f: at.y })
+    let y = if up { -w.height } else { 0.0 }
+    for l in w.lines {
+        let x = -l.width * align
+        let base = office.base.Point { x, y: y + l.ascent }
+        if spot >= l.from && spot < l.to && shown is .Some((_, k)) {
+            let p = h.pictures[k]
+            draw_plain_picture(mut kit, mut page, package, v, fonts, options, p.picture, .{ x: x + w.shaped.offset(l.from, l.to, spot, .{}), y: base.y - p.height, w: p.width, h: p.height })
+        }
+        w.shaped.draw(mut page, l.from, l.to, base, .{}, w.paints)
+        w.shaped.draw_lines(mut page, fonts, l.from, l.to, base, .{}, w.marks)
+        y += l.height
+    }
+    page.restore()
+}
+/// Draws a picture stretched over `box`.
+fn draw_plain_picture(
+    mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, package: office.opc.Package, v: SheetView, fonts: office.font.Db,
+    options: office.base.Options, picture: office.dml.Picture, box: office.base.Rect,
+) {
+    let tree = office.opc.Tree.empty()
+    let rels = office.opc.Rels.empty()
+    let part = office.dml.DrawingPart {
+        package, tree, name: v.sheet.part.clone(), rels, theme: v.workbook.theme, palette: v.workbook.palette.clone(), fonts, options,
+    }
+    let path = office.base.Path.new()
+    path.rect(box)
+    let fill = office.dml.read_picture(tree, office.opc.NIL, part.palette, mut kit.warnings)
+    kit.fill_with_picture(mut page, part, picture, fill, path, .NonZero, box, 0.0)
+}
+
+fn HeaderValues.show(h: HeaderValues, c: HeaderContent) -> str {
+    match c {
+        .Text(text) => text.replace("\r\n", "\n"),
+        .Page(add) => "${h.page + add}",
+        .Pages => "${h.pages}",
+        .Sheet => h.sheet.clone(),
+        .File => h.file.clone(),
+        .Folder => h.folder.clone(),
+        .Date => {
+            let (y, m, d) = civil_date(std.num.max(h.now, 0) / 86400)
+            if h.japanese { "$y/$m/$d" } else { "$m/$d/$y" }
+        },
+        .Time => {
+            let minutes = std.num.max(h.now, 0) % 86400 / 60
+            let (hour, minute) = (minutes / 60, minutes % 60)
+            let two = if minute < 10 { "0$minute" } else { "$minute" }
+            if h.japanese { "$hour:$two" } else { "${if hour % 12 == 0 { 12 } else { hour % 12 }}:$two ${if hour < 12 { "AM" } else { "PM" }}" }
+        },
+        .Picture => "",
+    }
+}
+/// Year, month and day of a number of days since 1970-01-01, not below 0.
+priv fn civil_date(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468
+    let era = z / 146097
+    let of_era = z - era * 146097
+    let year = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * year + year / 4 - year / 100)
+    let m = (5 * of_year + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    (year + era * 400 + (if month <= 2 { 1 } else { 0 }), month, of_year - (153 * m + 2) / 5 + 1)
+}

@@ -1,0 +1,168 @@
+namespace office.xlsx
+
+/// A finished picture of an object that floats over the cells, in the coordinates of the sheet.
+/// `box` is that of the anchor, and `area` holds all that may be drawn.
+struct Floating { box: office.base.Rect, area: office.base.Rect, page: office.scene.Page }
+
+/// What `office.dml` asks of a workbook.
+struct SheetHost { workbook: view Workbook, all: view Vec<Cells>, limits: office.base.Limits }
+
+impl office.dml.DrawingHost for SheetHost {
+    fn frame(
+        mut h: Self, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: office.dml.DrawingPart, node: office.opc.Node,
+        box: office.base.Rect,
+    ) fails { office.base.Error } {
+        let t = part.tree
+        for d in t.descendants(node, "a:graphicData") {
+            for c in t.children(d) {
+                match t.name(c) {
+                    "c:chart" | "cx:chart" => {
+                        let rel = part.rels.by_id(t.attr(c, "r:id") ?? "") ?? { kit.warnings.add(.MissingPart, "chart"); continue }
+                        draw_chart(mut kit, mut page, part.package, rel.target, h.workbook, h.all.view_of(), box, part.fonts, h.limits)?
+                    },
+                    "dgm:relIds" => office.dml.draw_diagram(mut kit, mut h, mut page, part, c, box)?,
+                    "sle:slicer" | "tsle:timeslicer" => kit.warnings.add(.Slicer, "slicer"),
+                    _ => kit.warnings.add(.UnknownElement, t.name(c).to_owned()),
+                }
+            }
+            return
+        }
+    }
+}
+/// Draws a chart part with the values of the workbook where the part has none.
+fn draw_chart(
+    mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, package: office.opc.Package, chart: str, workbook: Workbook,
+    all: [Cells], box: office.base.Rect, fonts: office.font.Db, limits: office.base.Limits,
+) fails { office.base.Error } {
+    let cells: Vec<office.chart.CellRange> = []
+    for formula in office.chart.missing_ranges(package, chart, mut kit.warnings) {
+        limits.check_time()?
+        cells.push(chart_values(workbook, all, formula))
+    }
+    let context = office.chart.Context {
+        theme: workbook.theme, palette: workbook.palette, language: if workbook.japanese { "ja-JP" } else { "" }, cells: move cells, in_workbook: true,
+    }
+    office.chart.draw(package, chart, box, context, mut page, fonts, mut kit.shaper, mut kit.images, limits, mut kit.warnings)?
+}
+/// The most cells a chart gets of one formula.
+priv const CHART_CELLS: u64 = 100_000
+priv fn chart_values(workbook: Workbook, all: [Cells], formula: str) -> office.chart.CellRange {
+    let out = office.chart.CellRange { formula: formula.clone(), columns: 1, values: [] }
+    let (name, _) = split_reference(formula)
+    for i in 0..workbook.sheets.len() {
+        if workbook.sheets[i].name.lower() != name.lower() || i >= all.len() { continue }
+        for r in ranges_on(workbook.sheets[i].name, formula) {
+            out.columns = (r.right - r.left + 1).to_u64()
+            for row in r.top..r.bottom + 1 {
+                for column in r.left..r.right + 1 {
+                    if out.values.len() >= CHART_CELLS { return out }
+                    let c = all[i].at(row, column) ?? { out.values.push(.None); continue }
+                    let value: Option<str> = match c.kind {
+                        .Number | .Bool => .Some("${c.value}"),
+                        .Shared | .Inline => .Some(std.text.from_utf8_lossy(all[i].strings_of(c, workbook).get(c.text_id()))),
+                        .Empty | .Error => .None,
+                    }
+                    out.values.push(move value)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A corner of an anchor: a cell and an offset inside it.
+fn read_anchor_corner(t: office.opc.Tree, node: office.opc.Node, grid: Grid) -> office.base.Point {
+    let column = std.num.clamp(office.opc.parse_whole(t.text(t.child(node, "xdr:col"))) ?? 0, 0, MAX_COLUMNS.to_i64() - 1).to_u32()
+    let row = std.num.clamp(office.opc.parse_whole(t.text(t.child(node, "xdr:row"))) ?? 0, 0, MAX_ROWS.to_i64() - 1).to_u32()
+    let (dx, dy) = (anchor_length(t.text(t.child(node, "xdr:colOff"))), anchor_length(t.text(t.child(node, "xdr:rowOff"))))
+    // An offset beyond the cell stops at its far edge.
+    .{ x: grid.x(column) + dx.max(0.0).min(grid.width(column)), y: grid.y(row) + dy.max(0.0).min(grid.height(row)) }
+}
+/// EMU, or in newer files a length with a unit.
+priv fn anchor_length(s: view str) -> f64 {
+    if office.opc.parse_whole(s) is .Some(n) { return office.base.emu(n) }
+    office.xlsx.paper_length(s) ?? 0.0
+}
+/// Where the object of an anchor goes. `.None` when the anchor cannot be read.
+priv fn read_anchor(t: office.opc.Tree, node: office.opc.Node, grid: Grid) -> Option<office.base.Rect> {
+    let from = t.child(node, "xdr:from")
+    let ext = t.child(node, "xdr:ext")
+    let size = office.base.Point { x: office.base.emu(t.attr_i64(ext, "cx") ?? 0), y: office.base.emu(t.attr_i64(ext, "cy") ?? 0) }
+    match t.name(node) {
+        "xdr:twoCellAnchor" => {
+            let a = read_anchor_corner(t, from, grid)
+            let b = read_anchor_corner(t, t.child(node, "xdr:to"), grid)
+            .Some(office.base.Rect.from_edges(a.x, a.y, b.x.max(a.x), b.y.max(a.y)))
+        },
+        "xdr:oneCellAnchor" => {
+            let a = read_anchor_corner(t, from, grid)
+            .Some(.{ x: a.x, y: a.y, w: size.x.max(0.0), h: size.y.max(0.0) })
+        },
+        "xdr:absoluteAnchor" => {
+            let pos = t.child(node, "xdr:pos")
+            .Some(.{ x: office.base.emu(t.attr_i64(pos, "x") ?? 0), y: office.base.emu(t.attr_i64(pos, "y") ?? 0), w: size.x.max(0.0), h: size.y.max(0.0) })
+        },
+        _ => .None,
+    }
+}
+/// The placement of an object in the box of its anchor. The box of an object that lies on its side is that of the
+/// turned object.
+fn anchored(t: office.opc.Tree, xfrm: office.opc.Node, box: office.base.Rect) -> office.dml.Placement {
+    let own = office.dml.Placement.read(t, xfrm) ?? office.dml.Placement {}
+    let turn = own.turn - 360.0 * (own.turn / 360.0).floor()
+    let side = turn >= 45.0 && turn < 135.0 || turn >= 225.0 && turn < 315.0
+    let c = box.center()
+    own.box = if side { .{ x: c.x - box.h / 2.0, y: c.y - box.w / 2.0, w: box.h, h: box.w } } else { box }
+    own
+}
+/// The transform node of a drawing object.
+priv fn transform_of(t: office.opc.Tree, object: office.opc.Node) -> office.opc.Node {
+    let direct = t.child(object, "xdr:xfrm")
+    if direct.exists() { return direct }
+    let own = t.child(t.child(object, "xdr:spPr"), "a:xfrm")
+    if own.exists() { own } else { t.child(t.child(object, "xdr:grpSpPr"), "a:xfrm") }
+}
+
+/// Draws the objects of a drawing part, each into a page of its own.
+fn draw_drawing(
+    mut kit: office.dml.DrawingKit, package: office.opc.Package, part_name: str, workbook: Workbook, all: Vec<Cells>, grid: Grid,
+    fonts: office.font.Db, options: office.base.Options, mut out: Vec<Floating>,
+) fails { office.base.Error } {
+    let before = kit.warnings.location().to_owned()
+    kit.warnings.set_location(part_name)
+    let tree = package.tree_or_empty(part_name, mut kit.warnings)
+    let rels = package.rels_or_empty(part_name, mut kit.warnings)
+    let part = office.dml.DrawingPart {
+        package, tree, name: part_name.clone(), rels, theme: workbook.theme, palette: workbook.palette.clone(), fonts, options,
+    }
+    let host = SheetHost { workbook, all, limits: options.limits }
+    for anchor in tree.children(tree.root()) {
+        options.limits.check_time()?
+        if !(tree.attr_bool(tree.child(anchor, "xdr:clientData"), "fPrintsWithSheet") ?? true) { continue }
+        let box = read_anchor(tree, anchor, grid) ?? continue
+        for object in tree.children(anchor) {
+            match tree.name(object) {
+                "xdr:sp" | "xdr:pic" | "xdr:cxnSp" | "xdr:grpSp" | "xdr:graphicFrame" => {},
+                "xdr:contentPart" => { kit.warnings.add(.Ink, "contentPart"); continue },
+                _ => continue,
+            }
+            if is_hidden(tree, object) { continue }
+            let place = anchored(tree, transform_of(tree, object), box)
+            let page = office.scene.PageBuilder.new(box.w.max(1.0), box.h.max(1.0))
+            office.dml.draw_object(mut kit, mut host, mut page, part, object, .Some(place))?
+            // Shadows and slanted corners reach out of the box.
+            let half = place.box.w.hypot(place.box.h) / 2.0 + 30.0
+            let c = box.center()
+            out.push(.{ box, area: .{ x: c.x - half, y: c.y - half, w: 2.0 * half, h: 2.0 * half }, page: page.finish() })
+        }
+    }
+    kit.warnings.set_location(before)
+}
+/// Whether the object is marked as hidden.
+priv fn is_hidden(t: office.opc.Tree, object: office.opc.Node) -> bool {
+    for c in t.children(object) {
+        let own = t.child(c, "xdr:cNvPr")
+        if own.exists() { return t.attr_bool(own, "hidden") ?? false }
+    }
+    false
+}

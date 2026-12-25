@@ -1,0 +1,130 @@
+namespace office.xlsx
+
+/// The three parts of a header or footer, read from its codes such as `&L&"Arial,Bold"&12Page &P`.
+struct HeaderText { left: Vec<HeaderRun>, center: Vec<HeaderRun>, right: Vec<HeaderRun> }
+/// Text or a field in one look.
+struct HeaderRun { font: CellFont, content: HeaderContent }
+@derive(Eq)
+enum HeaderContent {
+    Text { text: str }
+    /// The number of the page plus a constant.
+    Page { add: i64 }
+    Pages
+    Date
+    Time
+    File
+    Folder
+    Sheet
+    Picture
+}
+
+/// Reads the codes. `usual` is the font of text that names none.
+fn read_header(code: str, usual: CellFont, workbook: Workbook, mut warnings: office.base.Warnings) -> HeaderText {
+    let parts: Vec<Vec<HeaderRun>> = [[], [], []]
+    let side: u64 = 1
+    let font = usual.clone()
+    let text = ""
+    let i: u64 = 0
+    while i < code.len() {
+        let c = code.byte(i)
+        if c != '&' || i + 1 >= code.len() {
+            let next = i + 1
+            while next < code.len() && code.byte(next) != '&' { next += 1 }
+            text.push(code[i..next])
+            i = next
+            continue
+        }
+        let k = code.byte(i + 1)
+        i += 2
+        if k == '&' { text.push("&"); continue }
+        // Digits belong to the size, and end the text before them.
+        if !text.is_empty() { parts[side].push(.{ font: font.clone(), content: .Text(std.mem.take(mut text)) }) }
+        let upper = if k >= 'a' && k <= 'z' { k - 32 } else { k }
+        let field: Option<HeaderContent> = .None
+        match upper {
+            'L' | 'C' | 'R' => {
+                side = match upper { 'L' => 0, 'C' => 1, _ => 2 }
+                font = usual.clone()
+            },
+            'P' => {
+                // `&P+2`: a sign with digits after it is part of the code.
+                let (add, end) = header_offset(code, i)
+                i = end
+                field = .Some(.Page(add))
+            },
+            'N' => field = .Some(.Pages),
+            'D' => field = .Some(.Date),
+            'T' => field = .Some(.Time),
+            'F' => field = .Some(.File),
+            'Z' => field = .Some(.Folder),
+            'A' => field = .Some(.Sheet),
+            'G' => field = .Some(.Picture),
+            'B' => font.bold = !font.bold,
+            'I' => font.italic = !font.italic,
+            'S' => font.strike = !font.strike,
+            'U' => font.underline = if font.underline == .Single { .None } else { .Single },
+            'E' => font.underline = if font.underline == .Double { .None } else { .Double },
+            'X' => font.script = if font.script == .Superscript { .Baseline } else { .Superscript },
+            'Y' => font.script = if font.script == .Subscript { .Baseline } else { .Subscript },
+            'O' | 'H' => {},
+            'K' => {
+                let end = std.num.min(i + 6, code.len())
+                while !code.is_char_boundary(end) { end -= 1 }
+                font.color = header_color(code[i..end], workbook)
+                i = end
+            },
+            '"' => {
+                let end = i
+                while end < code.len() && code.byte(end) != '"' { end += 1 }
+                set_header_font(mut font, code[i..end], usual, workbook)
+                i = std.num.min(end + 1, code.len())
+            },
+            _ => {
+                if k < '0' || k > '9' { warnings.add(.HeaderFooterCode, "unknown code"); continue }
+                let size = (k - '0').to_f64()
+                while i < code.len() && code.byte(i) >= '0' && code.byte(i) <= '9' { size = (size * 10.0 + (code.byte(i) - '0').to_f64()).min(1000.0); i += 1 }
+                if size > 0.0 { font.size = size.min(409.0) }
+            },
+        }
+        if field is .Some(content) { parts[side].push(.{ font: font.clone(), content: content.clone() }) }
+    }
+    if !text.is_empty() { parts[side].push(.{ font: move font, content: .Text(move text) }) }
+    HeaderText { left: std.mem.take(mut parts[0]), center: std.mem.take(mut parts[1]), right: std.mem.take(mut parts[2]) }
+}
+priv fn header_offset(code: str, from: u64) -> (i64, u64) {
+    let i = from
+    if i >= code.len() || code.byte(i) != '+' && code.byte(i) != '-' { return (0, from) }
+    let minus = code.byte(i) == '-'
+    i += 1
+    let n: i64 = 0
+    let digits = i
+    while i < code.len() && i - digits < 9 && code.byte(i) >= '0' && code.byte(i) <= '9' { n = n * 10 + (code.byte(i) - '0').to_i64(); i += 1 }
+    if i == digits { (0, from) } else { (if minus { -n } else { n }, i) }
+}
+/// `RRGGBB`, or a theme colour with a tint in hundredths such as `01+025`.
+priv fn header_color(s: str, workbook: Workbook) -> Option<office.base.Color> {
+    if s.len() == 6 && (s.byte(2) == '+' || s.byte(2) == '-') {
+        let index = std.num.parse_u64(s[0..2]) ?? { return .None }
+        let tint = std.num.parse_f64(s[3..6]) ?? { return .None }
+        // The order of cell colours: light and dark change places.
+        let order: [u64; 4] = [1, 0, 3, 2]
+        let slot = if index < 4 { order[index] } else { index }
+        if slot >= 12 { return .None }
+        return .Some(office.dml.excel_tint(workbook.theme.colors[slot], if s.byte(2) == '-' { -tint / 100.0 } else { tint / 100.0 }))
+    }
+    office.base.Color.from_hex(s)
+}
+/// `Name,Style`; `-` is the font of the workbook, and style names may be translated.
+priv fn set_header_font(mut font: CellFont, spec: str, usual: CellFont, workbook: Workbook) {
+    let comma = spec.len()
+    for i in 0..spec.len() { if spec.byte(i) == ',' { comma = i } }
+    let name = spec[..comma].trim()
+    if name == "-" { font.name = usual.name.clone() }
+    else if name == "+mj-lt" || name.lower() == "+headings" { font.name = workbook.theme.major.latin.clone() }
+    else if name.starts_with("+") { font.name = workbook.theme.minor.latin.clone() }
+    else if !name.is_empty() { font.name = name.clone() }
+    if comma >= spec.len() { return }
+    let style = spec[comma + 1..].lower()
+    font.bold = style.contains("bold") || style.contains("\u{592A}\u{5B57}") || style.contains("fett") || style.contains("gras")
+    font.italic = style.contains("italic") || style.contains("oblique") || style.contains("\u{659C}\u{4F53}") || style.contains("kursiv")
+}

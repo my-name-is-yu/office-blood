@@ -1,4 +1,7 @@
-/// XLSX layout.
+/// XLSX: reading workbooks, cell formats, and the layout of printed pages.
+///
+/// `convert` first decides the pages of every sheet that shows, because headers name the number of all pages, and
+/// then draws them. Rows and columns count from 0 everywhere in this module, and lengths are in points.
 namespace office.xlsx
 
 /// Lays out an open XLSX package. `main` is its main part. Fonts inside the file are added to `fonts` and stay
@@ -10,5 +13,31 @@ pub fn convert(
     options: office.base.Options,
     mut warnings: office.base.Warnings,
 ) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
-    fail .Unsupported("XLSX layout is not written yet")
+    let workbook = Workbook.load(package, main, options, mut warnings)?
+    let sheets: Vec<Sheet> = []
+    let all: Vec<Cells> = []
+    for e in workbook.sheets {
+        options.limits.check_time()?
+        let cells = Cells.new()
+        // A missing sheet has been reported with the workbook.
+        sheets.push(if e.part.is_empty() || e.kind != .Worksheet { Sheet.empty(e.name, e.part) } else { Sheet.load(package, e.part, e.name, mut cells, mut warnings)? })
+        all.push(move cells)
+    }
+    compute_missing(workbook, mut all, options, mut warnings)?
+
+    let source = Source { package, workbook, sheets, all, fonts, options }
+    let printer = Printer.new(source)
+    let jobs: Vec<SheetJob> = []
+    let pages: u64 = 0
+    for i in 0..workbook.sheets.len() {
+        if workbook.sheets[i].hidden { continue }
+        if printer.plan(source, i)? is .Some(job) { pages += job.pages.len(); options.limits.check_pages(pages)?; jobs.push(move job) }
+    }
+    let document = office.scene.Document.new()
+    printer.total = pages
+    for job in mut jobs { printer.print(source, mut job, mut document)? }
+    if document.pages.is_empty() { document.pages.push(office.scene.PageBuilder.new(612.0, 792.0).finish()) }
+    document.meta = package.properties().metadata()
+    document.images = printer.finish(mut warnings)
+    document
 }
