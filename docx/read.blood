@@ -40,6 +40,8 @@ pub fn read_model(
     read_note_numbering(settings_tree, settings_tree.child(settings_root, "w:footnotePr"), mut r.footnote_defaults)
     read_note_numbering(settings_tree, settings_tree.child(settings_root, "w:endnotePr"), mut r.endnote_defaults)
     r.model.settings.default_run = r.plain_run(0)
+    let far_east = r.run_notes[r.model.settings.default_run.to_u64()].east_asian_language.lower()
+    r.model.settings.latin_hangs = r.model.settings.compat.use_fe_layout && (far_east.starts_with("ja") || far_east.starts_with("zh") || far_east.starts_with("ko"))
     r.read_background(tree, settings_tree)
     if rels.by_kind("footnotes") is .Some(rel) { r.read_notes(rel.target, false)? }
     if rels.by_kind("endnotes") is .Some(rel) { r.read_notes(rel.target, true)? }

@@ -138,7 +138,8 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
         }
         let stop = match blocks[pos.block] {
             .Table(t) => {
-                if t.float.is_some() { 
+                if t.float.is_some() {
+                    if !f.at_top && f.is_lost(FRAME_SOURCE | pos.block.to_u32()) { return .Full }
                     let cut = e.place_float_table(cx, mut f, t, pos.block)?
                     pos = .{ block: pos.block + 1, broken: pos.broken }
                     if f.refill { return .Refill }

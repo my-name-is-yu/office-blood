@@ -114,6 +114,14 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
 - **A number or bullet** raises its line by what it has above the baseline and never lowers it: `Symbol` bullets do, those in `Courier New` and
   `Wingdings` do not.
 - **A line that holds only a picture** ends at the lower edge of the picture; the descent of the paragraph mark adds nothing.
+- **What spacing in percent adds** to such a line follows from the format of the run that holds the picture, not from the mark.
+- **A line around text** (`w:bdr`) makes the line of text higher by its width at both sides.
+- **Signs that a font lacks** (arrows, check marks, emoji) make lines as high as Segoe UI Symbol and Segoe UI Emoji ask, which Office takes them from.
+- **East Asian lines** (`compressPunctuation`): punctuation that meets is always set close when `w:kern` is on. Other punctuation gives way only to
+  bring one more character in, by up to the half of it that would otherwise stay empty; a full stop or comma comes in with the
+  character before it as long as there is room to squeeze, and else hangs in the margin.
+- **A switch of the document defaults** (`<w:caps/>` in `w:docDefaults`) ends where a style has `w:val="0"`.
+- **Floating tables** whose place would push the text they stand in off the page begin on the next page.
 - **Theme fonts of Vietnamese** (`w:themeFontLang`) are those that the theme lists for `Viet`, also for Latin letters.
 
 ## PowerPoint

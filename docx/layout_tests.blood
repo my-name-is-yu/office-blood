@@ -451,6 +451,22 @@ test "the descent of a number and of a mark behind a picture add nothing to a li
     let plain = page_texts(lay(sample(lines(2, 0)))?.pages[0])
     assert (plain[1].2 - plain[0].2 - line).abs() < 0.01
 }
+test "a floating table that would push its own place off the page goes to the next one" {
+    let body = lines(6, 0)
+    body.push(.Table(.{ fixed: true, float: .Some(.{ vertical: .{ from: .Margin, at: .Offset(0.0) } }), grid: [150.0], rows: [Row { height: .Some(140.0), cells: [Cell { blocks: lines(1, 0) }] }] }))
+    body.push(.Paragraph(words("after", 0)))
+    let m = sample(move body)
+    m.paras[0] = even_lines()
+    let d = lay(m)?
+    assert d.pages.len() == 2 && page_texts(d.pages[0]).len() == 6 && page_texts(d.pages[1]).len() == 2
+}
+test "a last word comes into a justified line when many spaces can give way" {
+    let m = sample([.Paragraph(words("a b${" ".repeat(31)}c", 0))])
+    m.paras[0].align = .Both
+    let at = page_texts(lay(m)?.pages[0])
+    // 35 characters of 5 points in 160.
+    assert at.len() >= 1 && at[at.len() - 1].2 == at[0].2
+}
 test "what line spacing adds may stick out at the foot of a page" {
     // Lines of 12 points of text at a triple distance: 36 points each, and 160 on the page.
     let m = sample(lines(6, 0))

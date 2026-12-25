@@ -24,7 +24,7 @@ priv struct Reach {
     tail: f64 = 0.0
     /// The width of a full stop that was let out past the end.
     hanging: f64 = 0.0
-    /// `width` without the punctuation at the end that cannot begin a line.
+    /// `width` without the full stop or comma at the end.
     core: f64 = 0.0
 }
 /// Whether this much goes into `width`. Everything does when that is no number.
@@ -33,7 +33,7 @@ priv struct Reach {
     !(r.width - r.hanging - r.room - r.tail > width + 0.001)
 }
 /// Whether punctuation may be squeezed for this much, as Word does it: a character comes in when that changes the line less than leaving
-/// the room before it, `short`, empty would. Punctuation that cannot begin a line comes in with what stands before it.
+/// the room before it, `short`, empty would. A full stop or comma comes in with what stands before it.
 @inline priv fn Reach.is_worth(r: Reach, width: f64, short: f64) -> bool {
     r.width - r.hanging - r.tail <= width + 0.001 || r.core - width <= width - short + 0.001
 }
@@ -81,7 +81,7 @@ pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
                     tail: std.num.max(blank, 0.0),
                     core: seen.core,
                 }
-                if !(c.before == .No && blank > 0.0) { next.core = next.width }
+                if !(c.before == .No && c.hangs && blank > 0.0) { next.core = next.width }
                 if !next.fits(width) {
                     // Something already hangs, or this may not.
                     if !c.hangs || i == from || seen.hanging > 0.0 || !seen.fits(width) || gap > 0.0 {

@@ -43,6 +43,7 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
     let options = shape_options(cx, pp, e.vertical)
     cx.options.limits.check_text(if plain { p.text } else { text })?
     e.shaper.shape(cx.fonts, if plain { p.text } else { text }, runs, options, mut shaped, mut e.warnings)
+    if cx.model.settings.latin_hangs && pp.overflow_punctuation { let_latin_hang(mut shaped) }
     b.shaped = move shaped
     // Places were noted as bytes.
     for a in mut b.anchors { a.cluster = b.shaped.cluster_at(a.cluster.to_u64()).to_u32() }
@@ -55,6 +56,16 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
     b.mark_line = mark_metrics(mark)
     if p.label is .Some(l) { e.compose_label(cx, l, mut b); b.list = .Some(l.list); b.level = l.level }
     b
+}
+/// Full stops and commas of Latin text may stand in the margin too: see `Settings.latin_hangs`.
+priv fn let_latin_hang(mut s: office.text.Shaped) {
+    let text: [u8] = s.text
+    for i in 0..s.clusters.len() {
+        let c = s.clusters[i]
+        if c.kind != .Letter || c.text.to_u64() >= text.len() { continue }
+        let b = text[c.text.to_u64()]
+        if (b == '.' || b == ',') && s.clusters[i + 1].kind is .Space | .End | .Newline { s.clusters[i].hangs = true }
+    }
 }
 /// The height that a paragraph mark asks for.
 priv fn mark_metrics(s: office.text.RunStyle) -> office.font.LineMetrics {

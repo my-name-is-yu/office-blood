@@ -573,6 +573,9 @@ pub struct Settings {
     /// Not switched off by `w:noPunctuationKerning`.
     pub kern_punctuation: bool = true
     pub strict_kinsoku: bool = false
+    /// Full stops and commas of Latin text may hang in the margin like East Asian ones: with `w:useFELayout` in documents whose default
+    /// language is Japanese, Chinese or Korean.
+    pub latin_hangs: bool = false
     pub not_at_start: str = ""
     pub not_at_end: str = ""
     pub auto_hyphenation: bool = false

@@ -202,6 +202,11 @@ fn Engine.story_height(mut e: Engine, cx: Context, area: PageArea, story: u32, s
     if floating {
         let s = cx.model.sections[section]
         let real = e.lay_on_page(cx, area, story, if footer { s.height - s.footer_distance - h } else { s.header_distance })?
+        // The text of the header goes around its objects where it really is.
+        if !footer {
+            h = real.y + (if real.prev is .Some(p) { p.after + p.edge } else { 0.0 }) - s.header_distance
+            for x in real.floats { if x.follows && x.rect.y < real.margin.bottom() { h = h.max(x.rect.bottom() - s.header_distance) } }
+        }
         e.release_items(real.items)
         e.release_floats(real.floats)
         e.edge_outs.insert(key, std.mem.take(mut real.outs))

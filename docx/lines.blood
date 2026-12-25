@@ -182,7 +182,7 @@ priv fn align_span(
     let slack = right - pen
     let last = b.segs.len() - 1
     let stretched: Option<office.text.Justify> = match pp.align {
-        .Both => match ends { .Wrap => .Some(.Full), .Break if !cx.model.settings.compat.do_not_expand_shift_return => .Some(.Full), _ => .None },
+        .Both => match ends { .Wrap => .Some(.Full), .Break if !cx.model.settings.compat.do_not_expand_shift_return => .Some(.Full), _ => if slack < -0.01 { .Some(.Full) } else { .None } },
         .Distribute => .Some(.Distributed),
         .ThaiDistribute => if ends == .Wrap { .Some(.Distributed) } else { .None },
         _ => .None,
@@ -231,7 +231,7 @@ priv fn fit_shrunk(s: office.text.Shaped, from: u64, room: f64, force: bool) -> 
     if more.visible_end <= plain.visible_end || more.squeeze > 0.0 { return plain }
     let (many, _) = s.count_gaps(from, more.visible_end)
     if many == 0 { return plain }
-    let narrow = space - (more.width - room) / many.to_f64()
+    let narrow = space - (more.width - more.hanging - room) / many.to_f64()
     if narrow < LEAST_SPACE * space { return plain }
     let loose = space + (room - plain.width) / spaces.to_f64()
     if loose - space >= 2.0 * (space - narrow) { more } else { plain }
