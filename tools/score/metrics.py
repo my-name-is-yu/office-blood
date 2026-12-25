@@ -5,10 +5,10 @@ import numpy as np
 from PIL import Image
 
 import pdfread
+from raster import TILE, Raster, common_box
 
 DPI = 96
 SCALE = DPI / 72
-TILE = 16               # pixels
 TEXT_PAGES = 2500       # pages whose text is compared
 IMAGE_PAGES = 24        # pages whose raster is compared, spread evenly over longer documents
 TOLERANCE = 2.0         # points
@@ -233,22 +233,39 @@ def shape_places(cand_boxes, ref_boxes, page):
 
 # ---- page images ---------------------------------------------------------------------------------------
 
+# Pixels are K x H x W arrays here, one plane for each colour that differs from the others, with a margin of paper
+# (see `Raster`), so that nothing outside of them matters.
+
 def _soften(a):
     """3 x 3 box filter, so that a line looks alike wherever it falls between two pixels."""
-    p = np.pad(a.astype(np.uint16), ((1, 1), (1, 1), (0, 0)), mode="edge")
-    r = p[:-2] + p[1:-1] + p[2:]
-    r = r[:, :-2] + r[:, 1:-1] + r[:, 2:]
-    return (r // 9).astype(np.uint8)
+    p = _pad(a).astype(np.uint16)
+    r = p[:, :-2] + p[:, 1:-1]
+    r += p[:, 2:]
+    q = r[:, :, :-2] + r[:, :, 1:-1]
+    q += r[:, :, 2:]
+    q //= 9
+    return q.astype(np.uint8)
+
+
+def _pad(a):
+    """With the outermost values repeated once around."""
+    out = np.empty((a.shape[0], a.shape[1] + 2, a.shape[2] + 2), dtype=a.dtype)
+    out[:, 1:-1, 1:-1] = a
+    out[:, 0, 1:-1], out[:, -1, 1:-1] = a[:, 0], a[:, -1]
+    out[:, :, 0], out[:, :, -1] = out[:, :, 1], out[:, :, -2]
+    return out
 
 
 def _spread(a):
     """Lowest and highest value of each 3 x 3 neighbourhood."""
-    p = np.pad(a, ((1, 1), (1, 1), (0, 0)), mode="edge")
-    lo = np.minimum(np.minimum(p[:-2], p[1:-1]), p[2:])
-    lo = np.minimum(np.minimum(lo[:, :-2], lo[:, 1:-1]), lo[:, 2:])
-    hi = np.maximum(np.maximum(p[:-2], p[1:-1]), p[2:])
-    hi = np.maximum(np.maximum(hi[:, :-2], hi[:, 1:-1]), hi[:, 2:])
-    return lo, hi
+    p = _pad(a)
+    out = []
+    for f in (np.minimum, np.maximum):
+        v = f(p[:, :-2], p[:, 1:-1])
+        f(v, p[:, 2:], out=v)
+        u = f(v[:, :, :-2], v[:, :, 1:-1])
+        out.append(f(u, v[:, :, 2:], out=u))
+    return out
 
 
 def _outside(a, lo, hi):
@@ -256,33 +273,47 @@ def _outside(a, lo, hi):
     return np.maximum(np.maximum(lo, a) - a, np.maximum(hi, a) - hi)
 
 
-def _tiles(a, fn):
-    h, w = a.shape[:2]
+def _tiles(a):
+    """Sums over the tiles of the last two axes, for values up to 255."""
+    *k, h, w = a.shape
     th, tw = -(-h // TILE), -(-w // TILE)
-    p = np.zeros((th * TILE, tw * TILE) + a.shape[2:], dtype=a.dtype)
-    p[:h, :w] = a
-    return fn(p.reshape((th, TILE, tw, TILE) + a.shape[2:]), (1, 3))
+    if h % TILE or w % TILE:
+        p = np.zeros((*k, th * TILE, tw * TILE), dtype=a.dtype)
+        p[..., :h, :w] = a
+        a = p
+    a = a.view(np.uint8) if a.dtype == bool else a
+    rows = a.reshape(*k, th, TILE, tw * TILE)
+    down = np.add.reduce(rows, axis=-2, dtype=np.uint16)
+    return np.add.reduce(down.reshape(*k, th, tw, TILE), axis=-1, dtype=np.int64)
 
 
-def _fit(a, h, w):
-    if a.shape[:2] == (h, w):
-        return a
+def _fit(r, h, w):
+    """The raster on a page of this size."""
+    if r.shape == (h, w):
+        return r
+    a = r.array()
     out = np.full((h, w, 3), 128, dtype=np.uint8)      # paper that one side lacks counts as different
-    out[:min(h, a.shape[0]), :min(w, a.shape[1])] = a[:h, :w]
-    if abs(a.shape[0] - h) <= 2 and a.shape[0] < h:
-        out[a.shape[0]:] = out[a.shape[0] - 1]
-    if abs(a.shape[1] - w) <= 2 and a.shape[1] < w:
-        out[:, a.shape[1]:] = out[:, a.shape[1] - 1:a.shape[1]]
-    return out
+    out[:r.h, :r.w] = a
+    if h - r.h <= 2 and r.h < h:
+        out[r.h:] = out[r.h - 1]
+    if w - r.w <= 2 and r.w < w:
+        out[:, r.w:] = out[:, r.w - 1:r.w]
+    return Raster.of(out)
 
 
-def _trim(a):
+def _trim(a, box, h, w):
     """The page without its outermost pixels. Page sizes round differently, which leaves them half covered."""
-    if min(a.shape[:2]) < 8:
+    if min(h, w) < 8:
         return a
     a = a.copy()
-    a[0], a[-1] = a[1], a[-2]
-    a[:, 0], a[:, -1] = a[:, 1], a[:, -2]
+    if box[0] == 0:
+        a[:, 0] = a[:, 1]
+    if box[2] == h:
+        a[:, -1] = a[:, -2]
+    if box[1] == 0:
+        a[:, :, 0] = a[:, :, 1]
+    if box[3] == w:
+        a[:, :, -1] = a[:, :, -2]
     return a
 
 
@@ -309,121 +340,173 @@ def _regions(mask, least):
         if len(seen) >= least:
             rs, cs = [s[0] for s in seen], [s[1] for s in seen]
             out.append((min(rs), min(cs), max(rs) + 1, max(cs) + 1))
-    return out
+    return sorted(out)
 
 
-def _paper(a):
-    """The most frequent colour of a page."""
-    v = (a[::2, ::2] >> 2).astype(np.uint32).reshape(-1, 3)
-    counts = np.bincount(v[:, 0] << 12 | v[:, 1] << 6 | v[:, 2], minlength=1)
+def _moved(regions, by):
+    return [(r0 + by[0], c0 + by[1], r1 + by[0], c1 + by[1]) for r0, c0, r1, c1 in regions]
+
+
+def _paper(r):
+    """The most frequent colour of a page, coarsely."""
+    v = r.planes[:, ::2, ::2] >> 2
+    ground = [c >> 2 for c in r.ground]
+    outside = ((r.h + 1) // 2) * ((r.w + 1) // 2) - v[0].size
+    if len(v) == 1:
+        counts = np.bincount(v[0].ravel(), minlength=64)
+        counts[ground[0]] += outside
+        k = int(counts.argmax())
+        return (k * 4 + 2,) * 3
+    packed = v[0].astype(np.uint32) << 12 | v[1].astype(np.uint32) << 6 | v[2]
+    own = ground[0] << 12 | ground[1] << 6 | ground[2]
+    counts = np.bincount(packed.ravel(), minlength=own + 1)
+    counts[own] += outside
     k = int(counts.argmax())
-    return np.array([(k >> 12) * 4 + 2, (k >> 6 & 63) * 4 + 2, (k & 63) * 4 + 2], dtype=np.int16)
+    return (k >> 12) * 4 + 2, (k >> 6 & 63) * 4 + 2, (k & 63) * 4 + 2
 
 
 def _ink(a, paper):
     """Which pixels are not paper."""
-    return np.abs(a.astype(np.int16) - paper).max(axis=2) > 24
+    out = np.zeros(a.shape[1:], dtype=bool)
+    for p, c in zip(a, paper):
+        out |= (p > min(255, c + 24)) | (p < max(0, c - 24))
+    return out
+
+
+def _colour_planes(r, paper):
+    """How many planes it takes to compare the page with this colour."""
+    return max(len(r.planes), 1 if len(set(paper)) == 1 else 3)
+
+
+def ink_pixels(r):
+    """The number of pixels of a page that are not paper."""
+    paper = _paper(r)
+    n = int(_ink(r.part(r.box, _colour_planes(r, paper)), paper).sum())
+    if any(abs(g - c) > 24 for g, c in zip(r.ground, paper)):
+        n += r.h * r.w - r.planes[0].size
+    return n
 
 
 class PageImages:
-    """Compares two rasters of one page. `difference` is 0 for pages that look alike and 1 for unrelated ones."""
+    """Compares two rasters of one page. `difference` is 0 for pages that look alike and 1 for unrelated ones. The arrays
+    `distance`, `ref_content` and `cand_content` cover the rows and columns from `top` and `left`; there is nothing outside."""
 
     def __init__(self, cand, ref, scale, bare=None):
         """`bare` holds both pages without their text, which are counted in pixels of pictures: `ink` and `ref_ink`
         on each page, `unmatched` those of the reference where the candidate has paper, `lost` those of them in
         missing regions and in solid areas."""
-        h, w = max(cand.shape[0], ref.shape[0]), max(cand.shape[1], ref.shape[1])
+        cand, ref = (r if isinstance(r, Raster) else Raster.of(r) for r in (cand, ref))
+        h, w = self.shape = max(cand.h, ref.h), max(cand.w, ref.w)
         self.scale = scale
-        self.same_size = abs(cand.shape[0] - ref.shape[0]) <= 2 and abs(cand.shape[1] - ref.shape[1]) <= 2
-        a, b = _fit(cand, h, w), _fit(ref, h, w)
+        self.same_size = abs(cand.h - ref.h) <= 2 and abs(cand.w - ref.w) <= 2
+        own_bare = bare or (cand, ref)
+        one, two = _fit(cand, h, w), _fit(ref, h, w)
+        box = common_box((one, two))
+        self.top, self.left = box[:2]
+        k = max(len(one.planes), len(two.planes))
+        a, b = one.part(box, k), two.part(box, k)
         if np.array_equal(a, b):
             lo, hi = _spread(_soften(b))
-            self.content = self.ref_content = self.cand_content = (hi - lo).max(axis=2) > 12
-            self.distance = np.zeros((h, w), dtype=np.uint8)
+            self.ref_content = self.cand_content = (hi - lo).max(axis=0) > 12
+            self.distance = np.zeros(a.shape[1:], dtype=np.uint8)
+            self.differs = np.zeros(a.shape[1:], dtype=bool)
             self.fine = self.coarse = self.difference = 0.0
             self.blank, self.missing, self.added = False, [], []
             self.lost = self.unmatched = self.ink = self.ref_ink = 0
             return
-        a, b = _soften(_trim(a)), _soften(_trim(b))
+        a, b = _soften(_trim(a, box, h, w)), _soften(_trim(b, box, h, w))
         alo, ahi = _spread(a)
         blo, bhi = _spread(b)
-        d = np.maximum(_outside(a, blo, bhi), _outside(b, alo, ahi)).max(axis=2)
-        self.distance = d
-        ca, cb = (ahi - alo).max(axis=2) > 12, (bhi - blo).max(axis=2) > 12
-        severity = np.clip((d.astype(np.float32) - 8) / 48, 0, 1)
+        d = np.maximum(_outside(a, blo, bhi), _outside(b, alo, ahi)).max(axis=0)
+        self.distance, self.differs = d, d > 24
+        ca, cb = (ahi - alo).max(axis=0) > 12, (bhi - blo).max(axis=0) > 12
         self.ref_content, self.cand_content = cb, ca
-        self.content = ca | cb | (d > 8)
-        weight = _tiles(self.content.astype(np.float32), np.sum)
-        lost = _tiles(severity, np.sum)
+        weight = _tiles(ca | cb | (d > 8))
         active = weight >= 3
-        self.fine = float((lost[active] / weight[active]).mean()) if active.any() else 0.0
+        self.fine = float((_tiles(np.clip(d, 8, 56) - np.uint8(8))[active] / (48 * weight[active])).mean()) if active.any() else 0.0
         self.coarse = self._coarse(a, b, active)
         self.difference = 0.6 * self.fine + 0.4 * self.coarse
-        ta, tb = _tiles(ca.astype(np.float32), np.sum) >= 6, _tiles(cb.astype(np.float32), np.sum) >= 6
-        differs = _tiles((d > 24).astype(np.float32), np.sum) >= 6
-        self.blank = bool(tb.sum() >= 1 and ta.sum() == 0 and differs.any())
+        ta, tb = _tiles(ca) >= 6, _tiles(cb) >= 6
+        off = _tiles(self.differs)
+        differs = off >= 6
+        self.blank = bool(tb.any() and not ta.any() and differs.any())
         # Flat colour that is absent counts as missing content too: a filled box has no detail inside.
-        flat = _tiles((d > 24).astype(np.float32), np.mean) > 0.9
+        flat = off > 0.9 * TILE * TILE
         near = min(2, max(h, w) // TILE)
-        self.missing = _regions(((tb & differs) | (flat & ~ta)) & ~_dilate(ta, near), 6)
-        self.added = _regions(ta & differs & ~_dilate(tb, near), 6)
-        if bare is None:
-            bare = (cand, ref)
+        at = self.top // TILE, self.left // TILE
+        self.missing = _moved(_regions(((tb & differs) | (flat & ~ta)) & ~_dilate(ta, near), 6), at)
+        self.added = _moved(_regions(ta & differs & ~_dilate(tb, near), 6), at)
+        self._count_ink(own_bare)
+
+    def _count_ink(self, bare):
+        h, w = self.shape
         paper = _paper(bare[0])
-        mine, theirs = _ink(_fit(bare[0], h, w), paper), _ink(_fit(bare[1], h, w), paper)
+        mine, theirs = (_fit(r, h, w) for r in bare)
+        box = common_box((mine, theirs))
+        k = max(_colour_planes(mine, paper), _colour_planes(theirs, paper))
+        ground = mine.ground
+        mine, theirs = _ink(mine.part(box, k), paper), _ink(theirs.part(box, k), paper)
         self.ink, self.ref_ink = int(mine.sum()), int(theirs.sum())
+        if any(abs(g - c) > 24 for g, c in zip(ground, paper)):
+            outside = h * w - mine.size
+            self.ink, self.ref_ink = self.ink + outside, self.ref_ink + outside
         theirs &= ~mine
         self.unmatched = int(theirs.sum())
-# A picture may be gone from a frame or a grid that is still there, so solid areas count wherever they are.
-        area = np.zeros((h, w), dtype=bool)
-        solid = [q for q in _regions(_tiles(theirs.astype(np.float32), np.mean) > 0.9, 4) if min(q[2] - q[0], q[3] - q[1]) > 1]
-        for r0, c0, r1, c1 in self.missing + solid:
-            area[r0 * TILE:r1 * TILE, c0 * TILE:c1 * TILE] = True
+        self.lost = 0
+        if not self.unmatched:
+            return
+        # A picture may be gone from a frame or a grid that is still there, so solid areas count wherever they are.
+        area = np.zeros_like(theirs)
+        solid = [q for q in _regions(_tiles(theirs) > 0.9 * TILE * TILE, 4) if min(q[2] - q[0], q[3] - q[1]) > 1]
+        r, c = box[0] // TILE, box[1] // TILE
+        for r0, c0, r1, c1 in _moved(self.missing, (-r, -c)) + solid:
+            area[max(0, r0) * TILE:max(0, r1) * TILE, max(0, c0) * TILE:max(0, c1) * TILE] = True
         self.lost = int((theirs & area).sum())
 
     @staticmethod
     def _coarse(a, b, active):
         if not active.any():
             return 0.0
-        ma, mb = _tiles(a.astype(np.float32), np.mean), _tiles(b.astype(np.float32), np.mean)
+        ma, mb = (_tiles(v).astype(np.float32) / (TILE * TILE) for v in (a, b))
         alo, ahi = _spread(ma)
         blo, bhi = _spread(mb)
-        near = np.maximum(np.maximum(blo - ma, ma - bhi), np.maximum(alo - mb, mb - ahi)).clip(0).max(axis=2)
-        exact = np.abs(ma - mb).max(axis=2)
+        near = np.maximum(np.maximum(blo - ma, ma - bhi), np.maximum(alo - mb, mb - ahi)).clip(0).max(axis=0)
+        exact = np.abs(ma - mb).max(axis=0)
         d = np.clip((0.5 * near + 0.5 * exact) / 48, 0, 1)
         return float(d[active].mean())
 
+    def _pixels(self, box):
+        """The box in pixels of the arrays."""
+        x0, y0, x1, y1 = (int(round(v * self.scale)) for v in box)
+        return x0 - self.left, y0 - self.top, x1 - self.left, y1 - self.top
+
     def draws(self, box):
         """Whether the candidate shows anything in the box or along its outline."""
-        h, w = self.distance.shape
-        x0, y0, x1, y1 = (int(round(v * self.scale)) for v in box)
-        return int(self.cand_content[max(0, y0 - 2):min(h, y1 + 2), max(0, x0 - 2):min(w, x1 + 2)].sum()) >= 4
+        x0, y0, x1, y1 = self._pixels(box)
+        return int(np.count_nonzero(self.cand_content[_span(y0 - 2, y1 + 2), _span(x0 - 2, x1 + 2)])) >= 4
+
+    def _count(self, l, t, r, b):
+        rows, columns = _span(t, b), _span(l, r)
+        c = self.ref_content[rows, columns]
+        return int(np.count_nonzero(c)), int(np.count_nonzero(c & self.differs[rows, columns]))
 
     def outline(self, box):
         """(pixels with content, of these different) along the outline of a box in points, 2 pt either way.
         Content is that of the reference."""
-        s, r = self.scale, 2.0
-        h, w = self.distance.shape
-        x0, y0, x1, y1 = (int(round(v * s)) for v in box)
-        n = max(1, int(round(r * s)))
-        total = bad = 0
-        for (l, t, rr, bb) in ((x0 - n, y0 - n, x1 + n, y0 + n), (x0 - n, y1 - n, x1 + n, y1 + n),
-                               (x0 - n, y0 + n, x0 + n, y1 - n), (x1 - n, y0 + n, x1 + n, y1 - n)):
-            l, t, rr, bb = max(0, l), max(0, t), min(w, rr), min(h, bb)
-            if rr <= l or bb <= t:
-                continue
-            c = self.ref_content[t:bb, l:rr]
-            total += int(c.sum())
-            bad += int((c & (self.distance[t:bb, l:rr] > 24)).sum())
-        return total, bad
+        x0, y0, x1, y1 = self._pixels(box)
+        n = max(1, int(round(2.0 * self.scale)))
+        sides = [self._count(*side) for side in ((x0 - n, y0 - n, x1 + n, y0 + n), (x0 - n, y1 - n, x1 + n, y1 + n),
+                                                 (x0 - n, y0 + n, x0 + n, y1 - n), (x1 - n, y0 + n, x1 + n, y1 - n))]
+        return sum(s[0] for s in sides), sum(s[1] for s in sides)
 
     def inside(self, box):
         """The same as `outline` for the whole area of the box."""
-        h, w = self.distance.shape
-        x0, y0, x1, y1 = (int(round(v * self.scale)) for v in box)
-        c = self.ref_content[max(0, y0):min(h, y1), max(0, x0):min(w, x1)]
-        d = self.distance[max(0, y0):min(h, y1), max(0, x0):min(w, x1)]
-        return int(c.sum()), int((c & (d > 24)).sum())
+        return self._count(*self._pixels(box))
+
+
+def _span(a, b):
+    """A slice from `a` to `b` that is empty rather than counted from the end below zero."""
+    return slice(max(0, a), max(0, b))
 
 
 def spread_pages(n, limit):
@@ -450,16 +533,31 @@ def look(doc):
     return t if 2 * sum(t.shown) >= len(t.shown) else t.seen()
 
 
+def _on_white(picture):
+    """An open picture as an array of red, green and blue."""
+    if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info:
+        picture = picture.convert("RGBA")
+        if picture.getextrema()[3][0] < 255:
+            paper = Image.new("RGBA", picture.size, (255, 255, 255, 255))
+            paper.alpha_composite(picture)
+            picture = paper
+    return np.asarray(picture.convert("RGB"))
+
+
+def png_pages(n, files):
+    """The pages that `compare_png` looks at when the PDF has `n` pages and there are so many files."""
+    return spread_pages(min(n, files), 3)
+
+
 def compare_png(cand, files):
     """The largest difference between the PNG files of a document and its PDF, on up to three pages."""
     worst = 0.0
-    for i in spread_pages(min(cand.n, len(files)), 3):
+    for i in png_pages(cand.n, len(files)):
         if max(cand.size(i)) * SCALE > 5000:
             continue
         with Image.open(files[i]) as f:
-            drawn = Image.new("RGBA", f.size, (255, 255, 255, 255))
-            drawn.alpha_composite(f.convert("RGBA"))
-        worst = max(worst, PageImages(np.asarray(drawn)[:, :, :3], cand.raster(i, SCALE), SCALE).difference)
+            drawn = _on_white(f)
+        worst = max(worst, PageImages(drawn, cand.raster(i, SCALE), SCALE).difference)
     return worst
 
 
@@ -478,12 +576,12 @@ def compare(cand, ref):
     for i in chosen:
         if i >= ref.n:
             _, bare = cand.mark_shown(i, page_scale(cand.size(i)), tc, sc.get(i, none))
-            ink += int(_ink(bare, _paper(bare)).sum())
+            ink += ink_pixels(bare)
             pages.append({"page": i + 1, "difference": 1.0, "absent": "reference"})
             continue
         if i >= cand.n:
             _, bare = ref.mark_shown(i, page_scale(ref.size(i)), tr, sr.get(i, none))
-            pictures[i] = int(_ink(bare, _paper(bare)).sum())
+            pictures[i] = ink_pixels(bare)
             ref_ink += pictures[i]
             n = sum(min(b[3] - b[1], b[4] - b[2]) >= MIN_SHAPE for b in ref.boxes(i))
             shapes += min(n, 400)
@@ -501,7 +599,7 @@ def compare(cand, ref):
             e["size"], e["ref_size"] = [round(v, 1) for v in cand.size(i)], [round(v, 1) for v in ref.size(i)]
         if p.blank:
             e["blank"] = True
-            pictures[i] = int(_ink(bare_b, _paper(bare_b)).sum())
+            pictures[i] = ink_pixels(bare_b)
         t = TILE / scale
         if p.missing:
             e["missing"] = [[round(v * t) for v in (c0, r0, c1, r1)] for r0, c0, r1, c1 in p.missing[:20]]

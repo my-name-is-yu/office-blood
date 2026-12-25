@@ -17,6 +17,14 @@ box and shares no code with it. It needs Python 3.11 or later on Linux with `pyp
 
 Runs go to `out/score/NAME`: `run.json` (summary), `records.json`, `files/ID.json`, `pdf/`, `montage/`.
 
+### What is kept between runs
+
+What was read from a source, everything taken from a reference PDF, and the result for an output PDF stay in `score-cache` beside
+the scoring data (`$OFFICE_SCORE_CACHE` or `--cache DIR` name another place), and all worktrees use them together. Entries are
+found by the content of the files and of the scorer's own code, so they are never out of date; those that a scorer of other code left
+are deleted when nobody has used them for three days. The program itself always runs. `--no-cache` works everything out again.
+Nothing is kept of a private set.
+
 ## What to score
 
 | Option | Meaning |

@@ -8,6 +8,7 @@ import ctypes
 import io
 import json
 import os
+import pickle
 import shutil
 import subprocess
 import sys
@@ -22,12 +23,15 @@ import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 
+import cache
 import engines
 import judge
 import metrics
+import onefile
 import pdfread
 import sets
 import source
+from raster import Raster
 
 
 def write_pdf(path, pages, size=(595, 842), page=""):
@@ -280,7 +284,7 @@ class Drawn(unittest.TestCase):
     def test_colours_and_fonts_of_a_page(self):
         d = pdfread.Document(write_pdf(os.path.join(self.d, "a.pdf"), [[("box", 0, 0, 595, 842, (1, 0, 0)), ("text", 72, 80, 10, "Text")]]))
         metrics.look(d)
-        self.assertEqual(d.raster(0, 0.1)[40, 30].tolist(), [255, 0, 0])
+        self.assertEqual(d.raster(0, 0.1).array()[40, 30].tolist(), [255, 0, 0])
         self.assertEqual(d.loose_fonts, {"Helvetica"})
         d.close()
 
@@ -380,6 +384,82 @@ class Edges(unittest.TestCase):
         self.assertEqual(metrics.PageImages(a, b, 1.0).difference, 0.0)
 
 
+class Rasters(unittest.TestCase):
+    """The shortcuts for empty paper give the same values as working through every pixel."""
+
+    def page(self, rng, h, w, ground, blocks):
+        a = np.empty((h, w, 3), dtype=np.uint8)
+        a[:] = ground
+        for _ in range(blocks):
+            r, c = int(rng.integers(0, h)), int(rng.integers(0, w))
+            a[r:r + int(rng.integers(1, 60)), c:c + int(rng.integers(1, 60))] = rng.integers(0, 256, 3) if rng.random() < 0.5 else rng.integers(0, 256)
+        return a
+
+    def test_round_trip(self):
+        rng = np.random.default_rng(1)
+        for ground in ((255, 255, 255), (10, 20, 200)):
+            for blocks in (0, 1, 5):
+                a = self.page(rng, 211, 333, ground, blocks)
+                r = Raster.unpack(pickle.loads(pickle.dumps(Raster.of(a).pack())))
+                self.assertTrue(np.array_equal(r.array(), a))
+
+    def test_the_box_changes_nothing(self):
+        rng = np.random.default_rng(2)
+        for k in range(12):
+            h, w = 400, 500 + 7 * k
+            ground = (255, 255, 255) if k % 3 else (10, 20, 200)
+            a, b = self.page(rng, h, w, ground, k % 4), self.page(rng, h, w, ground, 2)
+            boxed, full = [Raster.of(x) for x in (a, b)], []
+            for r in boxed:
+                box = (0, 0, r.h, r.w)
+                full.append(Raster(r.h, r.w, r.ground, box, r.part(box, 3)))
+            p, q = metrics.PageImages(*boxed, 1.0), metrics.PageImages(*full, 1.0)
+            for name in ("fine", "coarse", "blank", "missing", "added", "ink", "ref_ink", "unmatched", "lost"):
+                self.assertEqual(getattr(p, name), getattr(q, name), name)
+            for box in ((0, 0, w, h), (-5, -5, 40, 40), (100, 100, 200, 180), (w - 30, h - 30, w + 9, h + 9)):
+                self.assertEqual((p.outline(box), p.inside(box), p.draws(box)), (q.outline(box), q.inside(box), q.draws(box)))
+
+
+class Cached(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="score-test-")
+        self.addCleanup(shutil.rmtree, self.d)
+        self.store = cache.Cache(os.path.join(self.d, "cache"))
+        self.ref, self.cand = os.path.join(self.d, "r.pdf"), os.path.join(self.d, "c.pdf")
+        page = [("text", 72, 100, 12, "Some words of text"), ("box", 72, 200, 90, 40, (200, 0, 0)), ("text", 72, 300, 12, "and more")]
+        write_pdf(self.ref, [page, page])
+        write_pdf(self.cand, [page[:2], page])
+
+    def compared(self, make):
+        cand, ref = pdfread.Document(self.cand), make()
+        try:
+            out, mine, theirs = metrics.compare(cand, ref)
+            return out, mine.string(), mine.words(), theirs.string(), theirs.words()
+        finally:
+            cand.close()
+            ref.close()
+
+    def test_a_cached_reference_gives_the_same(self):
+        plain = self.compared(lambda: pdfread.Document(self.ref))
+        made = lambda: cache.Reference(self.store, self.ref, "digest")
+        self.assertEqual(self.compared(made), plain)
+        os.rename(self.ref, self.ref + "-gone")         # the second time it is not even opened
+        self.assertEqual(self.compared(made), plain)
+
+    def test_another_page_size_asks_the_pdf(self):
+        write_pdf(self.cand, [[("text", 72, 100, 12, "Some words of text")]] * 2, size=(3000, 4000))
+        plain = self.compared(lambda: pdfread.Document(self.ref))
+        for _ in range(2):
+            self.assertEqual(self.compared(lambda: cache.Reference(self.store, self.ref, "digest")), plain)
+
+    def test_a_damaged_entry_is_made_again(self):
+        self.store.put("result", {"a": 1}, "k")
+        self.assertEqual(self.store.get("result", "k"), {"a": 1})
+        with open(self.store._path("result", ("k",)), "wb") as f:
+            f.write(b"xx")
+        self.assertIsNone(self.store.get("result", "k"))
+
+
 class Verdicts(unittest.TestCase):
     good = {"id": "x", "ext": "docx", "name": "x.docx", "has_ref": True, "outcome": "ok", "wall": 0.01, "cpu": 0.01, "rss": 50.0, "features": {},
             "report": {"clean": True, "kinds": []}, "text": {"recall": 1.0, "extra": 0.0, "bad_share": 0.0},
@@ -395,9 +475,11 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(judge.difference(r), 1.0)
 
     def test_silent_feature_fails(self):
-        r = {**self.good, "features": {"math": "word/document.xml"}}
+        judge.FEATURES["made-up"] = {"kinds": ["MadeUp"], "office-blood": False}
+        self.addCleanup(judge.FEATURES.pop, "made-up")
+        r = {**self.good, "features": {"made-up": "word/document.xml"}}
         self.assertFalse(judge.items(r, "office-blood")["clean"])
-        r["report"] = {"clean": False, "kinds": ["Math"]}
+        r["report"] = {"clean": False, "kinds": ["MadeUp"]}
         self.assertEqual(judge.honesty(r, "office-blood"), [])
         self.assertFalse(judge.items(r, "office-blood")["clean"])
 
@@ -455,7 +537,7 @@ class Program(unittest.TestCase):
         write_pdf(os.path.join(self.d, "made.pdf"), [prose(6) + CHART])
         d = pdfread.Document(os.path.join(self.d, "made.pdf"))
         from PIL import Image
-        Image.fromarray(d.raster(0, metrics.SCALE)).save(os.path.join(self.d, "good.png"))
+        Image.fromarray(d.raster(0, metrics.SCALE).array()).save(os.path.join(self.d, "good.png"))
         Image.new("RGB", (793, 1123), "white").save(os.path.join(self.d, "bad.png"))
         d.close()
         self.source = os.path.join(self.d, "in.docx")
@@ -474,7 +556,7 @@ class Program(unittest.TestCase):
         engine = engines.make({"kind": "office-blood", "bin": program})
         self.addCleanup(engine.close)
         item = {"id": "in", "ext": "docx", "name": "in.docx", "source": self.source, "ref": os.path.join(self.d, "made.pdf")}
-        r = score.score_file(item, engine, os.path.join(self.d, "out.pdf"), self.d, True)
+        r = onefile.score_file(item, engine, os.path.join(self.d, "out.pdf"), self.d, cache.Cache(None), True)
         self.assertEqual(r["compare"].pop("loose_fonts"), ["Helvetica"])     # that of the made file
         return judge.items(r, "office-blood"), r
 
@@ -565,7 +647,7 @@ class Damaged(unittest.TestCase):
         ok = len(boxes) == 1 and len(d.boxes(0)) == 1
         if ok:
             _, x0, y0, x1, y1 = boxes[0]
-            ok = d.raster(0, 1.0)[int(y0) + 5:int(y1) - 5, int(x0) + 5:int(x1) - 5].std() > 15
+            ok = d.raster(0, 1.0).array()[int(y0) + 5:int(y1) - 5, int(x0) + 5:int(x1) - 5].std() > 15
         d.close()
         return ok
 

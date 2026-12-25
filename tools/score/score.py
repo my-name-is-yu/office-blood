@@ -25,66 +25,14 @@ SCORING_LIMIT = 180     # seconds for reading and comparing the PDFs of one file
 MIN_PRIVATE = 20        # files per format, below which an aggregate would describe single files
 
 
-# ---- one file ------------------------------------------------------------------------------------------
-
-def score_file(item, engine, pdf, work, png=False):
-    import metrics
-    import pdfread
-    import source
-    rec = {"id": item["id"], "ext": item["ext"], "name": item["name"], "has_ref": item["ref"] is not None}
-    rec["foreign"] = source.is_foreign(item["source"])
-    r = engine.convert(item, item["source"], pdf, work)
-    rec.update(outcome=r["outcome"], status=r.get("status"), wall=r["wall"], cpu=r["cpu"], rss=r["rss"])
-    if r["stderr"].strip():
-        rec["stderr"] = r["stderr"].strip()[-1500:]
-    report = r["report"]
-    if isinstance(report, dict):
-        if "error" in report:
-            rec["error"] = report["error"]
-        else:
-            found = [w if isinstance(w, dict) else {"kind": str(w)} for w in report.get("warnings") or ()]
-            counted = [w for w in found if w.get("level") != "Info" or w.get("kind") not in judge.INFORMATION]
-            rec["report"] = {"clean": report.get("clean") is True and not counted, "kinds": sorted({str(w.get("kind")) for w in counted}),
-                             "warnings": found[:40]}
-    src = None
-    try:
-        src = source.read(item["source"])
-        rec["features"], rec["tracked"] = src.features, src.tracked
-    except source.Unreadable as e:
-        rec["source_error"] = str(e)
-    if rec["outcome"] != "ok":
-        return rec
-    try:
-        cand = pdfread.Document(pdf)
-    except Exception as e:
-        rec["unreadable"] = str(e)
-        return rec
-    try:
-        ref_text = None
-        if item["ref"]:
-            ref = pdfread.Document(item["ref"])
-            rec["compare"], text, ref_text = metrics.compare(cand, ref)
-            ref.close()
-        else:
-            text = metrics.look(cand)
-            rec["loose_fonts"] = sorted(cand.loose_fonts)[:20]
-        if src is not None:
-            rec["text"] = source.compare_text(src, text, pdfread.fold_text, ref_text)
-        elif item["ref"]:
-            rec["text"] = {"recall": round(rec["compare"]["aligned"], 4), "extra": 0.0, "bad_share": 0.0, "lost": []}
-        if png and hasattr(engine, "png"):
-            made = engine.png(item["source"], work)
-            rec["png"] = {"outcome": made["outcome"], "pages": len(made["files"]), "expected": cand.n}
-            if made["outcome"] == "ok":
-                rec["png"]["difference"] = round(metrics.compare_png(cand, made["files"]), 4)
-    finally:
-        cand.close()
-    return rec
-
+# ---- many files ----------------------------------------------------------------------------------------
 
 def worker(conn, cfg, run_dir, keep):
+    import cache
+    import onefile
     work = tempfile.mkdtemp(prefix="score-")
     engine = engines.make(cfg)
+    store = cache.Cache(cfg.get("cache"))
     try:
         while True:
             item = conn.recv()
@@ -92,7 +40,7 @@ def worker(conn, cfg, run_dir, keep):
                 break
             pdf = os.path.join(run_dir, "pdf", item["id"] + ".pdf") if keep else os.path.join(work, "out.pdf")
             try:
-                rec = score_file(item, engine, pdf, work, cfg.get("png", False))
+                rec = onefile.score_file(item, engine, pdf, work, store, cfg.get("png", False))
             except Exception as e:
                 import traceback
                 rec = {"id": item["id"], "ext": item["ext"], "name": item["name"], "has_ref": item["ref"] is not None, "foreign": False,
@@ -243,6 +191,7 @@ def pick(a):
 
 
 def cmd_run(a):
+    import cache
     items, private = pick(a)
     cfg = engine_config(a)
     if a.pdf_dir and private and not a.private:
@@ -256,6 +205,8 @@ def cmd_run(a):
     os.makedirs(os.path.join(run_dir, "pdf"))
     dump(os.path.join(run_dir, "run.json"), {"private": private, "engine": cfg["kind"], "finished": False})
     cfg["png"] = not a.no_png
+    # Of a private set nothing stays on disk but the aggregates.
+    cfg["cache"] = None if private or a.no_cache else os.path.abspath(a.cache or cache.default_dir(a.data))
     began = time.monotonic()
     records = run_all(items, cfg, run_dir, a.jobs, not private, not a.quiet)
     engine_name = "soffice" if a.pdf_dir and a.as_soffice else cfg["kind"] if cfg["kind"] != "folder" else "office-blood"
@@ -263,7 +214,7 @@ def cmd_run(a):
     if a.baseline == "soffice":
         # Only in memory, so that item 6 can be judged on a private set as well.
         room = tempfile.mkdtemp(prefix="score-base-")
-        base = {r["id"]: r for r in run_all(items, {"kind": "soffice", "limit": a.time_limit}, room, a.jobs, False, not a.quiet)}
+        base = {r["id"]: r for r in run_all(items, {"kind": "soffice", "limit": a.time_limit, "cache": cfg["cache"]}, room, a.jobs, False, not a.quiet)}
         shutil.rmtree(room, ignore_errors=True)
     elif a.baseline:
         meta = load_run(a.baseline)
@@ -500,6 +451,8 @@ def main(argv=None):
     choosing(s)
     s.add_argument("--jobs", type=int, default=4)
     s.add_argument("--baseline", help="for item 6: a run of LibreOffice against the same references, or `soffice` to make one now, which a private set needs")
+    s.add_argument("--cache", metavar="DIR", help="where work done before is kept for all worktrees (default $OFFICE_SCORE_CACHE, or score-cache beside the data)")
+    s.add_argument("--no-cache", action="store_true", help="work everything out again")
     s.add_argument("--no-png", action="store_true", help="skip the check that PNG output looks like the PDF")
     s.add_argument("--speed", help="a run made by the speed command, for items 8 and 9")
     s.add_argument("--as-soffice", action="store_true", help="with --pdf-dir: the PDFs come from LibreOffice")

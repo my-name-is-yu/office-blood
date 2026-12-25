@@ -6,6 +6,7 @@ from PIL import Image, ImageDraw
 
 import metrics
 import pdfread
+from raster import TILE
 
 GAP = 12
 WIDTH = 760             # of one page
@@ -32,8 +33,8 @@ def make(cand_path, ref_path, stem, pages, record):
     out = []
     for i in wanted:
         scale = metrics.page_scale(*(d.size(i) for d in (ref, cand) if d and i < d.n))
-        a = cand.raster(i, scale) if cand and i < cand.n else None
-        b = ref.raster(i, scale) if ref and i < ref.n else None
+        a = cand.raster(i, scale).array() if cand and i < cand.n else None
+        b = ref.raster(i, scale).array() if ref and i < ref.n else None
         note = "page %d" % (i + 1)
         panels = [("candidate", a), ("reference", b)]
         if a is not None and b is not None:
@@ -48,14 +49,16 @@ def make(cand_path, ref_path, stem, pages, record):
 
 def _heat(p, ref):
     """The reference in pale grey, differences in red and boxes round missing (blue) and added (green) regions."""
-    h, w = p.distance.shape
+    h, w = p.shape
     grey = np.full((h, w), 255, dtype=np.float32)
     g = ref.mean(axis=2)[:h, :w]
     grey[:g.shape[0], :g.shape[1]] = 200 + g * (55 / 255)
-    k = np.clip((p.distance.astype(np.float32) - 8) / 48, 0, 1)
+    k = np.zeros((h, w), dtype=np.float32)
+    dh, dw = p.distance.shape
+    k[p.top:p.top + dh, p.left:p.left + dw] = np.clip((p.distance.astype(np.float32) - 8) / 48, 0, 1)
     a = np.stack([grey * (1 - k) + 220 * k, grey * (1 - k), grey * (1 - k)], axis=2).astype(np.uint8)
     img = Image.fromarray(a)
-    d, t = ImageDraw.Draw(img), metrics.TILE
+    d, t = ImageDraw.Draw(img), TILE
     for regions, colour in ((p.missing, (0, 60, 230)), (p.added, (0, 150, 60))):
         for r0, c0, r1, c1 in regions:
             d.rectangle((c0 * t, r0 * t, c1 * t - 1, r1 * t - 1), outline=colour, width=2)

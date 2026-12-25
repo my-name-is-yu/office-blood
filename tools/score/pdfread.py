@@ -10,6 +10,8 @@ import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 
+from raster import Raster, common_box
+
 MAX_RASTER = 1600        # longest side of a page raster, in pixels
 MAX_CHARS = 60_000       # per page
 MAX_OBJECTS = 4_000      # per page
@@ -109,12 +111,19 @@ class Text:
         return out
 
 
+class Unopened(Exception):
+    """The PDF cannot be opened."""
+
+
 class Document:
-    """An open PDF. Raises `pdfium.PdfiumError` when it cannot be opened. `loose_fonts` are the names of the fonts
+    """An open PDF. Raises `Unopened` when it cannot be opened. `loose_fonts` are the names of the fonts
     that `mark_shown` met and that are not in the file, so that another machine shows other letters."""
 
     def __init__(self, path):
-        self.pdf = pdfium.PdfDocument(path)
+        try:
+            self.pdf = pdfium.PdfDocument(path)
+        except pdfium.PdfiumError as e:
+            raise Unopened(str(e)) from None
         self.n = len(self.pdf)
         self.loose_fonts = set()
 
@@ -136,7 +145,7 @@ class Document:
         return out
 
     def raster(self, i, scale):
-        """The page as an H x W x 3 array of 8-bit values."""
+        """The page as a Raster."""
         page = self.pdf[i]
         try:
             return _render(page, scale)
@@ -156,15 +165,7 @@ class Document:
             bare = _render(page, scale)
         finally:
             page.close()
-        changed = np.abs(whole.astype(np.int16) - bare).max(axis=2) >= INK
-        h, w = changed.shape
-        total = np.zeros((h + 1, w + 1), dtype=np.int32)
-        total[1:, 1:] = changed.cumsum(axis=0, dtype=np.int32).cumsum(axis=1)
-        b = np.array([text.box[k] for k in span]) * scale
-        x0, y0 = np.clip(np.floor(b[:, 0]), 0, w).astype(int), np.clip(np.floor(b[:, 1]), 0, h).astype(int)
-        x1, y1 = np.clip(np.ceil(b[:, 2]), 0, w).astype(int), np.clip(np.ceil(b[:, 3]), 0, h).astype(int)
-        x1, y1 = np.maximum(x0, x1), np.maximum(y0, y1)
-        text.shown[span.start:span.stop] = (total[y1, x1] - total[y0, x1] - total[y1, x0] + total[y0, x0] > 0).tolist()
+        mark(whole, bare, scale, text, span)
         return whole, bare
 
     def boxes(self, i):
@@ -186,12 +187,27 @@ class Document:
 
 
 def _render(page, scale):
-    bitmap = page.render(scale=scale, may_draw_forms=False)
-    a = bitmap.to_numpy()
-    a = np.array(a[:, :, 2::-1] if a.shape[2] >= 3 else       # PDFium has blue first
-                 np.repeat(a, 3, axis=2))
+    bitmap = page.render(scale=scale, may_draw_forms=False, prefer_bgrx=True)
+    a = Raster.of_bgrx(bitmap.to_numpy())
     bitmap.close()
     return a
+
+
+def mark(whole, bare, scale, text, span):
+    """Sets `text.shown` for the characters `span` from the rasters of their page with and without its text."""
+    r0, c0, r1, c1 = box = common_box((whole, bare))
+    k = max(len(whole.planes), len(bare.planes))
+    a, b = whole.part(box, k), bare.part(box, k)
+    changed = ((np.maximum(a, b) - np.minimum(a, b)) >= INK).any(axis=0)
+    h, w = changed.shape
+    total = np.zeros((h + 1, w + 1), dtype=np.int32)
+    np.cumsum(changed, axis=1, dtype=np.int32, out=total[1:, 1:])
+    np.cumsum(total[1:, 1:], axis=0, out=total[1:, 1:])
+    b = np.array([text.box[k] for k in span]) * scale
+    x0, y0 = np.clip(np.floor(b[:, 0]) - c0, 0, w).astype(int), np.clip(np.floor(b[:, 1]) - r0, 0, h).astype(int)
+    x1, y1 = np.clip(np.ceil(b[:, 2]) - c0, 0, w).astype(int), np.clip(np.ceil(b[:, 3]) - r0, 0, h).astype(int)
+    x1, y1 = np.maximum(x0, x1), np.maximum(y0, y1)
+    text.shown[span.start:span.stop] = (total[y1, x1] - total[y0, x1] - total[y1, x0] + total[y0, x0] > 0).tolist()
 
 
 def _hide_text(holder, is_form, loose, depth, left):
