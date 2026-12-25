@@ -22,6 +22,8 @@ struct Canvas {
     tile_shades: Map<u32, u64>
     textures: Vec<StoredTexture>
     row: Rows
+    /// Lines keep their width and rectangles their place, however small: for masks, where nothing has to look sharp.
+    exact: bool
 }
 /// Work space for one row of pixels.
 priv struct Rows { cover: Vec<u8>, colors: Vec<u8>, numbers: Vec<f32> }
@@ -66,6 +68,7 @@ fn Canvas.new(area: Area, fill: u8, scale_x: f64, scale_y: f64) -> Canvas {
         tile_shades: Map.new(),
         textures: [],
         row: .{ cover: [], colors: [], numbers: [] },
+        exact: false,
     }
 }
 priv fn Canvas.device(c: Canvas) -> office.base.Matrix { office.base.Matrix { a: c.scale_x, d: c.scale_y } }
@@ -96,7 +99,7 @@ fn Canvas.draw(
             },
             .FillRect { rect, paint } => if !hidden {
                 let shade = c.shade(source, paint, mut warnings)
-                c.fill_area(Area.snapped(c.device().apply_rect(rect.to_rect())), shade)
+                c.fill_upright(c.device().apply_rect(rect.to_rect()), shade)
             },
             .Stroke { path, style, paint } => if !hidden {
                 let shade = c.shade(source, paint, mut warnings)
@@ -334,10 +337,24 @@ priv fn Canvas.fill_area(mut c: Canvas, area: Area, ink: Ink) {
         }
     }
 }
+/// Fills an upright rectangle in pixels: whole ones, unless the canvas is `exact`.
+priv fn Canvas.fill_upright(mut c: Canvas, r: office.base.Rect, ink: Ink) {
+    if !c.exact { c.fill_area(Area.snapped(r), ink); return }
+    let area = Area.around(r).intersect(c.clip().area)
+    if area.is_empty() { return }
+    c.coverage.begin(area)
+    let (x, y, right, bottom) = (r.x, r.y, r.right(), r.bottom())
+    c.coverage.line(x, y, right, y)
+    c.coverage.line(right, y, right, bottom)
+    c.coverage.line(right, bottom, x, bottom)
+    c.coverage.line(x, bottom, x, y)
+    c.coverage.finish(.NonZero)
+    c.paint(ink)
+}
 priv fn Canvas.fill(mut c: Canvas, page: office.scene.Page, path: office.scene.PathId, rule: office.scene.FillRule, ink: Ink) {
     let range = page.range(path)
     let m = c.device()
-    if upright_rect(page.geometry, range) is .Some(r) { c.fill_area(Area.snapped(m.apply_rect(r)), ink); return }
+    if upright_rect(page.geometry, range) is .Some(r) { c.fill_upright(m.apply_rect(r), ink); return }
     let .Some(box) = page.geometry.range_bounds(range) else { return }
     let area = Area.around(m.apply_rect(box)).intersect(c.clip().area)
     if area.is_empty() { return }
@@ -370,7 +387,7 @@ priv fn Canvas.stroke(
     ink: Ink,
 ) {
     let scale = c.scale()
-    let pen = Pen.of(style, scale)
+    let pen = Pen.of(style, scale, if c.exact { 0.0 } else { 1.0 })
     let m = c.device().concat(m)
     let .Some(box) = path.range_bounds(range) else { return }
     let area = Area.around(m.apply_rect(box).outset(pen.margin() + 1.0)).intersect(c.clip().area)

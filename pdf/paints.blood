@@ -96,17 +96,58 @@ priv fn unrolled(g: office.scene.Gradient, page: office.base.Rect) -> Vec<office
         for i in 0..ramp.len() {
             let s = if turned { ramp[ramp.len() - 1 - i] } else { ramp[i] }
             let at = k + (if turned { 1.0 - s.offset } else { s.offset })
-            // Cut at the circle of no size.
-            let limit = if g.shape is .Radial { .. } { at.max(low) } else { at }
-            all.push(.{ offset: limit, color: s.color })
+            all.push(.{ offset: at, color: s.color })
         }
         k += 1.0
     }
+    if g.shape is .Radial { .. } { cut_ramp(mut all, low, high) }
     all
+}
+/// Ends the ramp at `low` and `high`, with the colours found there. A radial gradient has no circles beyond the one
+/// of no size.
+priv fn cut_ramp(mut ramp: Vec<office.scene.Stop>, low: f64, high: f64) {
+    let n = ramp.len()
+    if n < 2 || !(low < high) { return }
+    let from: u64 = 0
+    while from + 2 < n && ramp[from + 1].offset <= low { from += 1 }
+    let to = n - 1
+    while to > from + 1 && ramp[to - 1].offset >= high { to -= 1 }
+    let (first, last) = (stop_at(ramp[from], ramp[from + 1], low), stop_at(ramp[to - 1], ramp[to], high))
+    ramp[from] = first
+    ramp[to] = last
+    ramp.truncate(to + 1)
+    ramp.reverse()
+    ramp.truncate(to + 1 - from)
+    ramp.reverse()
+}
+/// The colour at `t`, which is moved to lie between the two stops.
+priv fn stop_at(a: office.scene.Stop, b: office.scene.Stop, t: f64) -> office.scene.Stop {
+    if t <= a.offset { return a }
+    if t >= b.offset { return b }
+    .{ offset: t, color: a.color.lerp(b.color, (t - a.offset) / (b.offset - a.offset)) }
+}
+priv fn change(a: u8, b: u8) -> u64 { std.num.max(a, b).to_u64() - std.num.min(a, b).to_u64() }
+/// PDFium looks the colours up in 256 steps and paints everything past the end with the last of them, which lies just
+/// before the end. Where the colour still changes fast there, the ramp goes on a little in its last colour.
+priv fn settle_ramp(mut ramp: Vec<office.scene.Stop>) {
+    let n = ramp.len()
+    if n < 2 { return }
+    let (last, length) = (ramp[n - 1], ramp[n - 1].offset - ramp[0].offset)
+    if !(length > 0.0) { return }
+    let near = last
+    for i in 1..n {
+        let at = last.offset - length / 256.0
+        if ramp[i].offset >= at { near = stop_at(ramp[i - 1], ramp[i], at); break }
+    }
+    let (a, b) = (near.color, last.color)
+    let near_enough = change(a.r, b.r) + change(a.g, b.g) + change(a.b, b.b) + change(a.a, b.a) < 4
+    if !near_enough { ramp.push(.{ offset: last.offset + length / 100.0, color: b }) }
 }
 
 priv fn Canvas.shading_pattern(mut c: Canvas, g: office.scene.Gradient, ramp: [office.scene.Stop], gray: bool) -> u32 {
     if g.shape is .Rect { inner, outer } { return c.ring_pattern(g, inner, outer, ramp, gray) }
+    let ramp = ramp.to_vec()
+    settle_ramp(mut ramp)
     let (t0, t1) = (ramp[0].offset, ramp[ramp.len() - 1].offset)
     let o = Object.plain([])
     o.body.push_str("<</Type/Pattern/PatternType 2/Matrix[")
@@ -190,6 +231,12 @@ priv fn Canvas.ring_pattern(
     gray: bool,
 ) -> u32 {
     let area = if g.matrix.invert() is .Some(back) { back.apply_rect(c.page_box).outset(1.0) } else { outer }
+    // A side that both rectangles share keeps a hair of space, so that the last colour still lies beyond it.
+    let hair = outer.w.max(outer.h) / 1000.0
+    let outer = office.base.Rect.from_edges(
+        outer.x.min(inner.x - hair), outer.y.min(inner.y - hair),
+        outer.right().max(inner.right() + hair), outer.bottom().max(inner.bottom() + hair),
+    )
     let ring = Ring { inner, outer }
     let end = ramp[ramp.len() - 1].offset
     let far = ring.at(end)
@@ -201,7 +248,7 @@ priv fn Canvas.ring_pattern(
     for _ in 0..40 {
         let r = ring.at(t)
         if r.y <= around.y && r.bottom() >= around.bottom() && r.x <= around.x && r.right() >= around.right() { break }
-        if t > 1.0e5 { break }
+        if t > 1.0e8 { break }
         t *= 2.0
     }
     let r = ring.at(t)
@@ -221,16 +268,21 @@ priv fn Canvas.ring_pattern(
         put_use(mut content, .Pattern(object))
         content.push_str(" scn\n")
         let wedges = office.base.Path.new()
-        wedges.move_to(.{ x: inner.x, y: inner.y })
-        wedges.line_to(.{ x: r.x, y: r.y })
-        wedges.line_to(.{ x: r.right(), y: r.y })
-        wedges.line_to(.{ x: inner.right(), y: inner.y })
-        wedges.close()
-        wedges.move_to(.{ x: inner.x, y: inner.bottom() })
-        wedges.line_to(.{ x: inner.right(), y: inner.bottom() })
-        wedges.line_to(.{ x: r.right(), y: r.bottom() })
-        wedges.line_to(.{ x: r.x, y: r.bottom() })
-        wedges.close()
+        // Cut to what can be seen: a wedge can be far wider than any page, and readers limit coordinates.
+        for wedge in [
+            [
+                office.base.Point { x: inner.x, y: inner.y }, office.base.Point { x: r.x, y: r.y },
+                office.base.Point { x: r.right(), y: r.y }, office.base.Point { x: inner.right(), y: inner.y },
+            ],
+            [
+                office.base.Point { x: inner.x, y: inner.bottom() }, office.base.Point { x: inner.right(), y: inner.bottom() },
+                office.base.Point { x: r.right(), y: r.bottom() }, office.base.Point { x: r.x, y: r.bottom() },
+            ],
+        ] {
+            let seen = cut_polygon(wedge, around)
+            for i in 0..seen.len() { if i == 0 { wedges.move_to(seen[i]) } else { wedges.line_to(seen[i]) } }
+            wedges.close()
+        }
         put_path(mut content, wedges.segs(), m)
         content.push_str("f\n")
     }
@@ -240,6 +292,25 @@ priv fn Canvas.ring_pattern(
     o.put_resources(uses)
     o.data = c.packer.pack(mut o.body, move content)
     c.add(move o)
+}
+/// The part of a convex polygon inside `r`.
+priv fn cut_polygon(points: [office.base.Point], r: office.base.Rect) -> Vec<office.base.Point> {
+    let all = points.to_vec()
+    for side in 0..4u64 {
+        let out: Vec<office.base.Point> = []
+        for i in 0..all.len() {
+            let (a, b) = (all[i], all[(i + 1) % all.len()])
+            let (p, q) = (inside_by(a, r, side), inside_by(b, r, side))
+            if p >= 0.0 { out.push(a) }
+            if (p >= 0.0) != (q >= 0.0) { out.push(a.lerp(b, p / (p - q))) }
+        }
+        all = move out
+    }
+    all
+}
+/// How far `p` is inside one side of `r`; negative outside.
+priv fn inside_by(p: office.base.Point, r: office.base.Rect, side: u64) -> f64 {
+    match side { 0 => p.x - r.x, 1 => r.right() - p.x, 2 => p.y - r.y, _ => r.bottom() - p.y }
 }
 /// The stops along a line through the middle: down to the inner rectangle, across it, and out again.
 /// The three lengths give the place of each part.
@@ -328,40 +399,55 @@ fn Canvas.tile_shade(mut c: Canvas, shared: Shared, t: office.scene.Tile) -> Sha
     .Pattern { object: c.add(move o), alpha: t.opacity.max(0.0).min(1.0), mask: .None, sheet: .None }
 }
 
-/// A two-colour pattern: the background as a rectangle with the foreground bits as a stencil on top.
+/// A two-colour pattern as an 8 by 8 picture, with a mask where the two let the page through in different degrees.
+/// Drawing one colour over the other would mix them.
 fn Canvas.pattern_shade(mut c: Canvas, p: office.scene.Pattern) -> Shade {
     let side = p.cell * 8.0
     let o = tiling_body(c.flip.concat(office.base.Matrix.translation(p.origin.x, p.origin.y)), side, side)
     let content: Vec<u8> = []
-    let uses: Vec<Use> = []
+    put_matrix(mut content, office.base.Matrix.scaling(side, side).concat(IMAGE_FLIP), 5)
+    content.push_str(" cm")
     let alike = p.foreground.a == p.background.a
-    for (color, is_ground) in [(p.background, true), (p.foreground, false)] {
-        if color.a == 0 { continue }
-        if !alike {
-            let u = Use.Alpha { fill: color.a, stroke: color.a }
-            uses.push(u)
-            put_use(mut content, u)
-            content.push_str(" gs\n")
-        }
-        put_rgb(mut content, color)
-        content.push_str(" rg\n")
-        if is_ground {
-            content.push_str("0 0 ")
-            put_number(mut content, side, 5)
-            separate(mut content)
-            put_number(mut content, side, 5)
-            content.push_str(" re f\n")
-        } else {
-            content.push_str("q ")
-            put_matrix(mut content, office.base.Matrix.scaling(side, side).concat(IMAGE_FLIP), 5)
-            content.push_str(" cm\nBI/IM true/W 8/H 8/BPC 1/D[1 0]ID ")
-            content.push_u64_be(p.bits)
-            content.push_str("\nEI Q\n")
-        }
+    if alike {
+        content.push_str("\nBI/W 8/H 8/BPC 1/CS[/I/RGB 1")
+        put_pair_of_colors(mut content, p)
+        content.push_str("]ID ")
+        content.push_u64_be(p.bits)
+        content.push_str("\nEI\n")
+        o.put_resources([])
+    } else {
+        let bits: Vec<u8> = []
+        bits.push_u64_be(p.bits)
+        let mask = pattern_picture(bits)
+        mask.body.push_str("/DeviceGray/Decode[")
+        put_unit(mut mask.body, p.background.a)
+        separate(mut mask.body)
+        put_unit(mut mask.body, p.foreground.a)
+        mask.body.push_byte(']')
+        let mask = c.add(move mask)
+        let picture = pattern_picture(bits)
+        picture.body.push_str("[/Indexed/DeviceRGB 1")
+        put_pair_of_colors(mut picture.body, p)
+        picture.body.push_str("]/SMask ")
+        picture.put_ref(mask)
+        let u = Use.Form(c.add(move picture))
+        put_use(mut content, u)
+        content.push_str(" Do\n")
+        o.put_resources([u])
+        c.transparent = true
     }
-    o.put_resources(uses)
     o.data = c.packer.pack(mut o.body, move content)
-    let alpha = if alike { p.foreground.a.to_f64() / 255.0 } else { 1.0 }
-    if !alike { c.transparent = true }
-    .Pattern { object: c.add(move o), alpha, mask: .None, sheet: .None }
+    .Pattern { object: c.add(move o), alpha: if alike { p.foreground.a.to_f64() / 255.0 } else { 1.0 }, mask: .None, sheet: .None }
+}
+/// The 8 by 8 picture of these bits, up to its colour space.
+priv fn pattern_picture(bits: [u8]) -> Object {
+    let o = Object.stream([], bits.to_vec())
+    o.body.push_str("/Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 1/ColorSpace")
+    o
+}
+/// The palette for bits that are not set and bits that are.
+priv fn put_pair_of_colors(mut out: Vec<u8>, p: office.scene.Pattern) {
+    out.push_byte('<')
+    for color in [p.background, p.foreground] { for v in [color.r, color.g, color.b] { out.push_hex(v.to_u64(), 2, .Upper) } }
+    out.push_byte('>')
 }

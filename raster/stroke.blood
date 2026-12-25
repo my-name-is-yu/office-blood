@@ -32,9 +32,9 @@ priv const MAX_DASH_EDGES: u64 = 2_000_000
 
 fn Stroker.new() -> Stroker { Stroker { line: [], dash: [], spent: 0 } }
 
-/// The pen for `style` at `scale` pixels per point. No line is thinner than one pixel.
-fn Pen.of(style: office.scene.StrokeStyle, scale: f64) -> Pen {
-    Pen { reach: (style.width * scale).max(1.0).min(1e7) / 2.0, cap: style.cap, join: style.join, miter_limit: style.miter_limit }
+/// The pen for `style` at `scale` pixels per point. No line is thinner than `thinnest` pixels.
+fn Pen.of(style: office.scene.StrokeStyle, scale: f64, thinnest: f64) -> Pen {
+    Pen { reach: (style.width * scale).max(thinnest).min(1e7) / 2.0, cap: style.cap, join: style.join, miter_limit: style.miter_limit }
 }
 /// How far the line can reach from its path.
 fn Pen.margin(p: Pen) -> f64 { p.reach * if p.join == .Miter { p.miter_limit.max(1.5).min(1000.0) } else { 1.5 } }

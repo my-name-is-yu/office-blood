@@ -313,6 +313,27 @@ test "an effect mask covers the shadow at its scale" {
     let middle = m.alpha[(m.height.to_u64() / 2) * m.width.to_u64() + m.width.to_u64() / 2]
     assert middle == 255 && m.alpha[0] < 3
 }
+test "a small effect mask weighs thin lines as they are" {
+    let document = office.scene.Document.new()
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    b.line(.{ x: 20.0, y: 50.0 }, .{ x: 80.0, y: 50.0 }, .{ width: 0.5 }, .Solid(office.base.BLACK))
+    b.fill_rect(.{ x: 20.0, y: 20.4, w: 60.0, h: 0.5 }, .Solid(office.base.BLACK))
+    document.pages.push(b.finish())
+    let fonts = office.font.Db.empty()
+    let w = office.base.Warnings.new()
+    let shadow = office.scene.Shadow { matrix: .{}, blur: 0.0, color: office.base.BLACK }
+    let bounds = office.base.Rect { x: 10.0, y: 10.0, w: 80.0, h: 80.0 }
+    for op in 0u64..2 {
+        let made = effect_mask(document, document.pages[0], op, op + 1, bounds, .Shadow(shadow), fonts, 0.5, .{}, mut w) ?? .None
+        // 60 by half a point, at half a pixel per point.
+        if made is .Some(m) {
+            let sum: f64 = 0.0
+            for a in m.alpha { sum += a.to_f64() / 255.0 }
+            assert (sum - 7.5).abs() < 0.5
+        } else { assert false }
+    }
+    fonts.close()
+}
 test "a damaged image gives a warning and no picture" {
     let images = office.scene.ImageStore.new()
     // A PNG header with nothing behind it.

@@ -1,0 +1,221 @@
+/// Development tool: draws a scene written as text, as a PDF and by the rasteriser as a PNG, for
+/// `tools/check_scene.py` to compare with other renderers.
+///
+///     blood build --release office.tools.scene_draw.main -o out/scene_draw
+///     ./out/scene_draw DPI FILE...     writes FILE.pdf and FILE.png for each FILE
+///
+/// A scene has one instruction on a line, its words separated by spaces. The path stays until the next `path`.
+///
+///     size W H                                      first
+///     path m X Y l X Y q X Y X Y c X Y X Y X Y z ..
+///     rect X Y W H PAINT
+///     fill nz|eo PAINT
+///     stroke WIDTH butt|round|square miter|round|bevel LIMIT PHASE DASH,DASH..|- PAINT
+///     clip nz|eo                                    unclip
+///     save                                          restore
+///     concat A B C D E F
+///     layer OPACITY                                 unlayer
+///     shadow OPACITY DX DY BLUR COLOR               a layer with a shadow
+///     image FILE A B C D E F CROPX CROPY CROPW CROPH OPACITY
+///     text SIZE X Y PAINT FAMILY_WITH_UNDERSCORES TEXT..
+///
+/// PAINT is `#rrggbbaa`, or one of
+///
+///     linear pad|repeat|reflect X0 Y0 X1 Y1 COUNT OFFSET COLOR ..
+///     radial pad|repeat|reflect X0 Y0 R0 X1 Y1 R1 COUNT OFFSET COLOR ..
+///     box X Y W H X Y W H COUNT OFFSET COLOR ..     the inner and the outer rectangle
+///     pattern BITS_HEX CELL X Y COLOR COLOR
+///     tile FILE none|x|y|xy A B C D E F OPACITY
+namespace office.tools.scene_draw
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 { std.sys.Stdio.eprintln("usage: scene_draw DPI FILE..."); return 2 }
+    let dpi = std.num.parse_f64(args[0]) ?? 96.0
+    let fonts = office.font.Db.scan(office.font.system_dirs(""))
+    let status: u8 = 0
+    provide { std.tasks.PoolTasks } {
+        for path in args.view_of()[1..args.len()] {
+            try { convert(path, fonts, dpi)? } catch {
+                std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot read or write $path"); status = 1 },
+                std.Malformed { .. } => { std.sys.Stdio.eprintln("$path is not UTF-8"); status = 1 },
+                e => { std.sys.Stdio.eprintln(e.message()); status = 1 },
+            }
+        }
+    }
+    fonts.close()
+    status
+}
+
+priv fn convert(path: str, fonts: office.font.Db, dpi: f64) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed, office.base.Error } {
+    let document = office.scene.Document.new()
+    let page = read_scene(std.sys.Fs.read_text(path)?, fonts, mut document.images)?
+    document.pages.push(move page)
+    let warnings = office.base.Warnings.new()
+    let pdf = office.pdf.write(document, fonts, .{}, mut warnings)?
+    office.cli.write_file("$path.pdf", pdf)?
+    let pictures = office.raster.render_pngs(document, 0, 1, fonts, dpi, .{}, mut warnings)?
+    office.cli.write_file("$path.png", pictures[0])?
+}
+
+/// The words of one line, read from the left. A missing or broken word reads as 0 or as nothing.
+priv struct Words { all: Vec<str>, next: u64 = 0 }
+priv fn Words.word(mut w: Words) -> str {
+    w.next += 1
+    if w.next <= w.all.len() { w.all[w.next - 1].clone() } else { "" }
+}
+priv fn Words.number(mut w: Words) -> f64 { std.num.parse_f64(w.word()) ?? 0.0 }
+priv fn Words.point(mut w: Words) -> office.base.Point {
+    let x = w.number()
+    let y = w.number()
+    .{ x, y }
+}
+priv fn Words.rect(mut w: Words) -> office.base.Rect {
+    let p = w.point()
+    let q = w.point()
+    .{ x: p.x, y: p.y, w: q.x, h: q.y }
+}
+priv fn Words.matrix(mut w: Words) -> office.base.Matrix {
+    let (p, q, r) = (w.point(), w.point(), w.point())
+    .{ a: p.x, b: p.y, c: q.x, d: q.y, e: r.x, f: r.y }
+}
+priv fn Words.color(mut w: Words) -> office.base.Color { read_color(w.word()) }
+priv fn read_color(word: str) -> office.base.Color {
+    if !word.starts_with("#") { return .{} }
+    let v = hex(word[1..])
+    .{ r: (v >> 24 & 255).to_u8(), g: (v >> 16 & 255).to_u8(), b: (v >> 8 & 255).to_u8(), a: (v & 255).to_u8() }
+}
+priv fn hex(s: view str) -> u64 {
+    let v: u64 = 0
+    for i in 0..std.num.min(s.len(), 16) {
+        let c = s.byte(i)
+        v = v << 4 | (if c >= 97 { c - 87 } else { c - std.num.min(c, 48) }).to_u64() & 15
+    }
+    v
+}
+priv fn Words.stops(mut w: Words) -> Vec<office.scene.Stop> {
+    let stops: Vec<office.scene.Stop> = []
+    for _ in 0..w.number().to_u64() {
+        let offset = w.number()
+        stops.push(.{ offset, color: w.color() })
+    }
+    stops
+}
+priv fn Words.rule(mut w: Words) -> office.scene.FillRule { if w.word() == "eo" { .EvenOdd } else { .NonZero } }
+
+priv fn read_scene(text: str, fonts: office.font.Db, mut images: office.scene.ImageStore) -> office.scene.Page needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    let path = office.base.Path.new()
+    let warnings = office.base.Warnings.new()
+    for line in text.lines() {
+        let w = Words { all: line.split(" ") }
+        match w.word() {
+            "size" => { let p = w.point(); b = office.scene.PageBuilder.new(p.x, p.y) },
+            "path" => read_path(mut w, mut path),
+            "rect" => { let r = w.rect(); let paint = read_paint(mut w, mut b, mut images)?; b.fill_rect(r, paint) },
+            "fill" => { let rule = w.rule(); let paint = read_paint(mut w, mut b, mut images)?; b.fill(path, rule, paint) },
+            "stroke" => {
+                let style = read_style(mut w)
+                let paint = read_paint(mut w, mut b, mut images)?
+                b.stroke(path, style, paint)
+            },
+            "clip" => b.push_clip(path, w.rule()),
+            "unclip" => b.pop_clip(),
+            "save" => b.save(),
+            "restore" => b.restore(),
+            "concat" => b.concat(w.matrix()),
+            "layer" => b.push_layer(.{ opacity: w.number() }),
+            "shadow" => {
+                let opacity = w.number()
+                let by = w.point()
+                let blur = w.number()
+                let color = w.color()
+                b.push_layer(.{ opacity, shadow: .Some(.{ matrix: office.base.Matrix.translation(by.x, by.y), blur, color }) })
+            },
+            "unlayer" => b.pop_layer(),
+            "image" => {
+                let bytes = std.sys.Fs.read(w.word())?
+                let matrix = w.matrix()
+                let crop = w.rect()
+                if images.add(move bytes) is .Some(image) { b.image(.{ image, matrix, crop, opacity: w.number() }) }
+            },
+            "text" => {
+                let size = w.number()
+                let at = w.point()
+                let paint = read_paint(mut w, mut b, mut images)?
+                let family = w.word().replace("_", " ")
+                let said = std.text.join(w.all.slice(std.num.min(w.next, w.all.len()), w.all.len()), " ")
+                let names = office.text.FontNames { latin: family.clone(), east_asian: move family }
+                let style = office.text.RunStyle.new(fonts, names, .{}, size, mut warnings)
+                style.kern = true
+                let shaped = office.text.Shaped.new()
+                office.text.shape(fonts, said, [.{ end: said.len(), style: move style }], .{}, mut shaped, mut warnings)
+                shaped.draw(mut b, 0, shaped.len(), at, .{}, [.{ paint }])
+            },
+            _ => {},
+        }
+    }
+    b.finish()
+}
+
+priv fn read_path(mut w: Words, mut path: office.base.Path) {
+    path.clear()
+    loop {
+        match w.word() {
+            "m" => path.move_to(w.point()),
+            "l" => path.line_to(w.point()),
+            "q" => { let (p, q) = (w.point(), w.point()); path.quad_to(p, q) },
+            "c" => { let (p, q, r) = (w.point(), w.point(), w.point()); path.cubic_to(p, q, r) },
+            "z" => path.close(),
+            _ => break,
+        }
+    }
+}
+
+priv fn read_style(mut w: Words) -> office.scene.StrokeStyle {
+    let width = w.number()
+    let cap: office.scene.LineCap = match w.word() { "round" => .Round, "square" => .Square, _ => .Butt }
+    let join: office.scene.LineJoin = match w.word() { "round" => .Round, "bevel" => .Bevel, _ => .Miter }
+    let miter_limit = w.number()
+    let dash_phase = w.number()
+    let list = w.word()
+    let dash: Vec<f64> = if list == "-" { [] } else { [std.num.parse_f64(d) ?? 0.0 for d in list.split(",")] }
+    .{ width, cap, join, miter_limit, dash: move dash, dash_phase }
+}
+
+priv fn read_paint(mut w: Words, mut b: office.scene.PageBuilder, mut images: office.scene.ImageStore) -> office.scene.Paint needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kind = w.word()
+    match kind {
+        "linear" | "radial" => {
+            let spread: office.scene.Spread = match w.word() { "repeat" => .Repeat, "reflect" => .Reflect, _ => .Pad }
+            let from = w.point()
+            let from_radius = if kind == "radial" { w.number() } else { 0.0 }
+            let to = w.point()
+            let shape: office.scene.GradientShape = if kind == "radial" {
+                .Radial { from, from_radius, to, to_radius: w.number() }
+            } else { .Linear { from, to } }
+            b.add_gradient(.{ shape, spread, stops: w.stops() })
+        },
+        "box" => {
+            let (inner, outer) = (w.rect(), w.rect())
+            b.add_gradient(.{ shape: .Rect { inner, outer }, stops: w.stops() })
+        },
+        "pattern" => {
+            let bits = hex(w.word())
+            let cell = w.number()
+            let origin = w.point()
+            let foreground = w.color()
+            b.add_pattern(.{ bits, foreground, background: w.color(), cell, origin })
+        },
+        "tile" => {
+            let bytes = std.sys.Fs.read(w.word())?
+            let mirror = w.word()
+            let matrix = w.matrix()
+            let opacity = w.number()
+            let .Some(image) = images.add(move bytes) else { return .None }
+            b.add_tile(.{ image, matrix, mirror_x: mirror.starts_with("x"), mirror_y: mirror.ends_with("y"), opacity })
+        },
+        "none" => .None,
+        _ => .Solid(read_color(kind)),
+    }
+}

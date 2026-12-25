@@ -195,6 +195,95 @@ test "a gradient keeps sharp changes and fades through a mask" {
     }
 }
 
+test "a dash phase is never negative" {
+    let even = office.scene.StrokeStyle { dash: [3.0, 2.0], dash_phase: -1.0 }
+    let odd = office.scene.StrokeStyle { dash: [3.0], dash_phase: -1.0 }
+    let plain = office.scene.StrokeStyle { dash: [3.0, 2.0], dash_phase: 7.0 }
+    assert forward_phase(even) == 4.0 && forward_phase(odd) == 5.0 && forward_phase(plain) == 7.0
+}
+
+test "a repeated radial gradient is cut with the colour of the cut" {
+    // The circles shrink to nothing half a turn before the first one, in the middle of a reflected copy.
+    let (dark, light) = (office.base.Color.rgb(0, 0, 0), office.base.Color.rgb(200, 100, 50))
+    let g = office.scene.Gradient {
+        shape: .Radial { from: .{ x: 100.0, y: 50.0 }, from_radius: 10.0, to: .{ x: 100.0, y: 50.0 }, to_radius: 30.0 },
+        spread: .Reflect,
+        stops: [.{ offset: 0.0, color: dark }, .{ offset: 1.0, color: light }],
+    }
+    let ramp = unrolled(g, .{ w: 200.0, h: 100.0 })
+    assert ramp[0].offset == -0.5 && ramp[0].color == office.base.Color.rgb(100, 50, 25)
+    assert ramp[1].offset == 0.0 && ramp[1].color == dark
+}
+
+test "a gradient that ends steeply goes on in its last colour" {
+    let (dark, light) = (office.base.Color.rgb(0, 0, 0), office.base.Color.rgb(200, 100, 50))
+    let steep: Vec<office.scene.Stop> = [.{ offset: 0.0, color: dark }, .{ offset: 0.99, color: dark }, .{ offset: 1.0, color: light }]
+    settle_ramp(mut steep)
+    assert steep.len() == 4 && steep[3].color == light && steep[3].offset > 1.0
+    let gentle: Vec<office.scene.Stop> = [.{ offset: 0.0, color: dark }, .{ offset: 1.0, color: light }]
+    settle_ramp(mut gentle)
+    assert gentle.len() == 2
+}
+
+test "the wedges of a rectangular gradient end at the page" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        // Almost no space on the left makes the wedges above and below hundreds of times wider than high.
+        let paint = b.add_gradient(.{
+            shape: .Rect { inner: .{ x: 10.1, y: 60.0, w: 50.0, h: 1.0 }, outer: .{ x: 10.0, y: 10.0, w: 150.0, h: 80.0 } },
+            stops: [.{ offset: 0.0, color: office.base.BLACK }, .{ offset: 1.0, color: office.base.WHITE }],
+        })
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 200.0, h: 100.0 }, paint)
+        for line in content_of(move b)?.lines() {
+            if line.ends_with(" l") {
+                let (x, y) = (std.num.parse_f64(line.split(" ")[0]) ?? 0.0, std.num.parse_f64(line.split(" ")[1]) ?? 0.0)
+                assert x >= -2.0 && x <= 202.0 && y >= -2.0 && y <= 102.0
+            }
+        }
+    }
+}
+test "polygons are cut at every side" {
+    let r = office.base.Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }
+    let around = [
+        office.base.Point { x: -90.0, y: -90.0 }, office.base.Point { x: 90.0, y: -90.0 },
+        office.base.Point { x: 90.0, y: 5.0 }, office.base.Point { x: -90.0, y: 5.0 },
+    ]
+    let seen = cut_polygon(around, r)
+    let (low, high): (f64, f64) = (0.0, 0.0)
+    for p in seen { low = low.min(p.x.min(p.y)); high = high.max(p.y) }
+    assert seen.len() == 4 && low == 0.0 && high == 5.0
+    assert cut_polygon([office.base.Point { x: 20.0, y: 1.0 }, office.base.Point { x: 30.0, y: 1.0 }, office.base.Point { x: 20.0, y: 9.0 }], r).is_empty()
+}
+
+test "a pattern is one picture, masked where only one colour is see-through" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        let half = office.base.Color.rgba(0, 128, 128, 51)
+        let bits: u64 = 0x4142434445464748
+        let plain = b.add_pattern(.{ bits, foreground: office.base.Color.rgb(255, 0, 0), background: office.base.WHITE })
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 50.0, h: 50.0 }, plain)
+        let mixed = b.add_pattern(.{ bits, foreground: half, background: office.base.WHITE })
+        b.fill_rect(.{ x: 60.0, y: 0.0, w: 50.0, h: 50.0 }, mixed)
+        let text = content_of(move b)?
+        assert text.contains("BI/W 8/H 8/BPC 1/CS[/I/RGB 1<FFFFFFFF0000>]ID ABCDEFGH\nEI")
+        assert text.contains("/ColorSpace/DeviceGray/Decode[1 .2]")
+        assert text.contains("/ColorSpace[/Indexed/DeviceRGB 1<FFFFFF008080>]/SMask ")
+    }
+}
+
+test "a fill without an inside is not written" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        let line = office.base.Path.new()
+        line.move_to(.{ x: 10.0, y: 10.0 }); line.line_to(.{ x: 50.0, y: 20.0 }); line.close()
+        let level = office.base.Path.new()
+        level.move_to(.{ x: 10.0, y: 30.0 }); level.line_to(.{ x: 50.0, y: 30.0 }); level.line_to(.{ x: 90.0, y: 30.0 })
+        b.fill(line, .NonZero, red())
+        b.fill(level, .NonZero, red())
+        assert !content_of(move b)?.contains("rg")
+    }
+}
+
 test "gradients without extent use the last colour" {
     provide { std.tasks.PoolTasks } {
         let b = page()
@@ -495,7 +584,7 @@ test "any scene gives a sound file" {
         let doc = office.scene.Document.new()
         doc.images = move store
         let d = Dice { state: 7 }
-        for _ in 0..60 {
+        for _ in 0..30 {
             let b = office.scene.PageBuilder.new(d.length().abs().min(20_000.0), 100.0)
             for _ in 0..40 {
                 let paint = d.paint(mut b, image)

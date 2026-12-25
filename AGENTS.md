@@ -31,3 +31,6 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
 - `blood run office.tools.showcase.main -- OUT.pdf` draws every feature of the display list as a PDF and, by the
   rasteriser, as PNG files beside it. Extend it when the display list grows.
 - `office.tools.emf_scan.main` draws metafiles one on a page, and lists their warnings.
+- `python3 -I tools/check_scene.py out/scene_draw WORK_DIR` draws random scenes with `office.tools.scene_draw.main` and
+  compares the PNG and the PDF with cairo and with the definitions in `scene/page.blood`. Run it after a change to
+  `pdf` or `raster`, with a few hundred scenes and another `--seed`.

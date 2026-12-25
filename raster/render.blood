@@ -192,6 +192,7 @@ pub fn effect_mask(
     let scale = if largest > MAX_EFFECT_PIXELS { scale * (MAX_EFFECT_PIXELS / largest).sqrt() } else { scale }
     let m = office.base.Matrix.scaling(scale, scale)
     let canvas = Canvas.new(Area.around(m.apply_rect(source).outset(2.0)), 0, scale, scale)
+    canvas.exact = true
     canvas.draw(.{ page, images: document.images, placed: [] }, fonts, from, end, options.limits, mut warnings)?
     let alpha = Mask.of_surface(canvas.surface)
     let within = Area.around(m.apply_rect(result))
