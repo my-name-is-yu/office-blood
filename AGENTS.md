@@ -6,3 +6,14 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
 - `blood guide`, `blood guide std`, `blood guide language`, `blood guide traps` for the language.
 - Before committing: `blood check`, `blood test`, `blood lint`.
 - Everything in this repository is in English: documents, code, identifiers, comments, test names, messages and commits. Text in other languages appears only as data, such as font names, Unicode tables and sample text in tests.
+
+## Blood, as met here
+
+- Names are written in full: `office.base.Rect`. Where the type is known, `.{ x: 1.0 }` and `.Solid(c)` do.
+- A test title is a name in its namespace too: write a sentence, and no `Name.` at its start.
+- `priv` on a `T.method` or on a type hides it from the other files of the module. Leave it bare to share it there.
+- A cursor for `for` must hold `view Owner`, not a `[T]` slice, or the loop is refused (`cannot_mutate_immutable_borrow`).
+- No source file may be called `package.blood`.
+- `s[a..b]` of a `str` has type `str`: own it with `.clone()`. A `view str` is owned with `.to_owned()`.
+- `font.Db` is linear: tests end with `db.close()`. Code that needs `std.tasks.Tasks` is tested inside
+  `provide { std.tasks.PoolTasks } { .. }`.

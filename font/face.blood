@@ -7,6 +7,7 @@
 namespace office.font
 
 /// One face of a font file, borrowed from its `Db`.
+@derive(Copy)
 pub struct Face {
     pub id: office.base.FontId
     /// The bytes of the whole file.

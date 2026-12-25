@@ -20,7 +20,7 @@ A module may use only modules listed before it (plus the Blood packages `zip xml
 | `chart` | Chart parts to scene ops |
 | `emf` | EMF / EMF+ / WMF to scene ops |
 | `pptx` `xlsx` `docx` | Reading and layout for one format |
-| `cli` | `office-blood IN OUT.pdf|OUT.png [--page N] [--dpi N] [--font-dir DIR]... [--warnings FILE.json] [--batch DIR]` |
+| `cli` | `office-blood [options] IN OUT.pdf|OUT.png`, or `--batch DIR IN...`; `office-blood --help` lists the options |
 
 ## Rules
 
@@ -32,3 +32,45 @@ A module may use only modules listed before it (plus the Blood packages `zip xml
 - Tests live beside code as `<dir>/<name>_tests.blood`. Fixtures are made by scripts in `tools/`, never copied from LibreOffice's test files.
 - Names must be unique in a namespace even when private: prefix private helpers with the file stem.
 - Doc comments say what a function returns and its limits. No comments narrating the work.
+
+## Contracts
+
+The doc comments in the source are the full contract; `blood map --sig DIR` prints the signatures. The shape of it:
+
+    data -> opc.Package.open -> pptx|xlsx|docx.convert(package, main, mut fonts, options, mut warnings)
+         -> scene.Document -> pdf.write(document, fonts, options, mut warnings)            -> bytes
+                           -> raster.render(document, page, fonts, dpi, options, mut warnings) -> image.Image
+
+`cli.convert(data, mut fonts, options, mut warnings)` does the first line for any format, told apart by content type.
+
+**Ownership and threads**
+
+- `font.Db` is filled first (`scan`, then `add` for fonts inside the document) and only read afterwards. Layout and
+  writers take it as a plain read borrow and need no `Fs`. Font files are memory maps, which makes `Db` linear: the
+  one owner (`cli.main`, or a test) calls `close`. `Face` is a view built on demand by `db.face(id)`; do not store it.
+- `scene.Page` is immutable, stands alone and refers to nothing but `ImageId` and `FontId`. Writers may map over
+  `document.pages` with `std.tasks.par_map_dynamic`. Give each task its own `Warnings` and `merge` them in page order,
+  so that output does not depend on the number of threads.
+- Layout owns one `scene.ImageStore` (it becomes `Document.images`) and any number of `scene.PageBuilder`s. The two
+  are separate values, so a function can take both as `mut`.
+- Reuse scratch buffers: `Path.clear`, `text.Shaped`, `Vec<Glyph>`. `PageBuilder` copies out of what it is given.
+- Content that comes back on many pages (masters, headers, metafiles) is built once as a `Page` and drawn with
+  `PageBuilder.append` under the current transform. The same call puts layers built in another order on top of each other.
+
+**Conventions**
+
+- Points, x right, y down, everywhere but inside `font`, which counts in parts of the font size with y up.
+  `Matrix.concat(outer, inner)` applies `inner` first. Positive angles turn clockwise on the page.
+- `PageBuilder` applies the transform when a call is made; the finished page holds page coordinates only. Shadow
+  offsets, blur and glow in a `Layer` are page points and are not transformed.
+- Paints from `add_gradient`, `add_tile` and `add_pattern` belong to that one builder.
+- Arrow heads, compound lines, underlines, highlights and borders are ordinary fills and strokes made by the caller.
+- Colours are straight sRGB with alpha. Theme colours and their transforms are resolved in `dml`.
+- `opc` names elements and attributes by the usual prefix (`a:ln`, `w:val`, `r:id`; `x:` for spreadsheets), whatever
+  the file declares, and picks the `mc:AlternateContent` branch while parsing. Lookups on a missing node find nothing,
+  so chains need no checks. Large sheets go through `opc.Reader`, not `Tree`.
+- Line heights come from `font.Match.line`, the metrics of the font that was asked for, and not from the face used.
+- `base.Error` ends a conversion; anything less is `Warnings`. `Warnings.set_location(part)` first, then `add` or
+  `add_in(kind, place, detail)`. `Info` entries do not count against a clean conversion: a substituted font is one.
+- Loops that the input controls call `options.limits.check_time()` about once per page, row or thousand steps, and
+  recursion passes a depth to `check_depth`.

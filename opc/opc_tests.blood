@@ -139,6 +139,7 @@ priv fn sample(main_type: str) -> Vec<u8> fails { zip.Error } {
     a.put("word/document.xml", "<d/>", .Deflated)?
     a.put("word/_rels/document.xml.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='a' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink' Target='http://x.test/a#b' TargetMode='External'/><Relationship Id='b' Type='x/image' Target='media/i.png'/><Relationship Id='c' Type='x/hyperlink' Target='#place'/></Relationships>", .Stored)?
     a.put("word/media/i.png", b"png", .Stored)?
+    a.put("word/_rels/broken.xml.rels", "<a", .Stored)?
     zip.Archive.to_bytes(a)
 }
 
@@ -147,18 +148,19 @@ test "a package finds its parts, types and relationships" {
     let (main, format) = p.main_part()?
     assert main == "word/document.xml" && format == .Docx
     assert p.content_type("word/media/i.png") == "image/png"
-    let rels = p.rels(main)
+    let rels = p.rels(main)?
     let .Some(link) = rels.by_id("a") else { assert false; return }
     assert link.external && link.target == "http://x.test/a#b" && link.kind == "hyperlink"
     let .Some(img) = rels.by_kind("image") else { assert false; return }
     assert img.target == "word/media/i.png" && p.has("/WORD/media/I.png") && p.size(img.target) == 3
     assert rels.items[2].target == "" && rels.items[2].fragment == "place"
-    assert p.rels("word/media/i.png").items.is_empty()
+    assert p.rels("word/media/i.png")?.items.is_empty()
     let w = office.base.Warnings.new()
     let t = p.tree_or_empty("word/styles.xml", mut w)
     assert !t.root().exists() && w.has(.MissingPart)
     let _ = p.tree_or_empty("word/media/i.png", mut w)
-    assert w.has(.MalformedPart)
+    assert w.has(.MalformedPart) && w.items.len() == 2
+    assert p.rels_or_empty("word/broken.xml", mut w).items.is_empty() && w.items.len() == 3
 }
 
 test "files that are not Office packages are refused" {

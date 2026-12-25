@@ -30,7 +30,8 @@ priv fn run(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, st
             warnings.to_json()
         } catch { e => {
             status = 1
-            std.sys.Stdio.eprintln("office-blood: ${job.input}: ${e.message()}")
+            let place = if e is .Io { .. } { "" } else { "${job.input}: " }
+            std.sys.Stdio.eprintln("office-blood: $place${e.message()}")
             let out = std.bytes.Bytes.new()
             out.push_str("{\"error\":")
             std.json.push_str(mut out, e.message())

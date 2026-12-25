@@ -90,6 +90,7 @@ pub fn Tree.descendants<N: Name>(t: Tree, n: Node, name: N) -> Descendants {
     Descendants { tree: t, top: n.index, at: n.index, key: name.key() }
 }
 
+@derive(Copy)
 pub struct Children { priv tree: view Tree, priv next: u32 }
 impl std.Iter<Node> for Children {
     @inline
@@ -100,6 +101,7 @@ impl std.Iter<Node> for Children {
         .Some(Node { index: n })
     }
 }
+@derive(Copy)
 pub struct NamedChildren { priv tree: view Tree, priv next: u32, priv key: Key }
 impl std.Iter<Node> for NamedChildren {
     @inline
@@ -113,6 +115,7 @@ impl std.Iter<Node> for NamedChildren {
         .None
     }
 }
+@derive(Copy)
 pub struct Descendants { priv tree: view Tree, priv top: u32, priv at: u32, priv key: Key }
 impl std.Iter<Node> for Descendants {
     fn next(mut c: Self) -> Option<Node> {

@@ -118,16 +118,16 @@ pub struct Rel {
 /// The relationships of one part.
 pub struct Rels { pub items: Vec<Rel> }
 
-/// The relationships of `part`, or of the package for an empty name. A part without any, or with a damaged
-/// relationship part, has none.
-pub fn Package.rels(p: Package, part: view str) -> Rels {
+/// The relationships of `part`, or of the package for an empty name. A part without any has an empty list;
+/// a damaged relationship part fails.
+pub fn Package.rels(p: Package, part: view str) -> Rels fails { office.base.Error } {
     let slash = (try part.to_owned().rfind("/")).ok()
     let split = if slash is .Some(i) { i + 1 } else { 0 }
     let (dir, file): (view str, view str) = (part[..split], part[split..])
     let name = "${dir}_rels/${file}.rels"
     let items: Vec<Rel> = []
     if !p.has(name) { return .{ items: move items } }
-    let t = p.tree(name) catch { _ => return .{ items: move items } }
+    let t = p.tree(name)?
     for c in t.each(t.root(), "rel:Relationship") {
         let id = t.attr(c, "Id") ?? continue
         let raw = t.attr(c, "Target") ?? ""
@@ -145,6 +145,13 @@ pub fn Package.rels(p: Package, part: view str) -> Rels {
         })
     }
     .{ items: move items }
+}
+/// The relationships of `part`; a damaged list becomes a warning and an empty one.
+pub fn Package.rels_or_empty(p: Package, part: view str, mut warnings: office.base.Warnings) -> Rels {
+    p.rels(part) catch { e => {
+        warnings.add_in(.MalformedPart, part.to_owned(), e.message())
+        .{ items: [] }
+    } }
 }
 /// The part a relative or absolute reference in `source` means. `..` past the root stays at the root.
 pub fn resolve_target(source: view str, target: view str) -> str {
@@ -176,7 +183,7 @@ pub fn Rels.by_kind(r: Rels, kind: str) -> Option<view Rel> {
 /// The part the package is about, such as `ppt/presentation.xml`, and which of the three formats it is.
 /// Fails with `Unsupported` for any other document.
 pub fn Package.main_part(p: Package) -> (str, Format) fails { office.base.Error } {
-    let rels = p.rels("")
+    let rels = p.rels("")?
     let .Some(rel) = rels.by_kind("officeDocument") else { fail .Unsupported("the package has no main document") }
     let kind = p.content_type(rel.target)
     let format = if kind.contains("presentationml") || kind.contains("ms-powerpoint") { Format.Pptx }
