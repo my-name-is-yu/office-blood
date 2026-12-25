@@ -326,7 +326,7 @@ priv fn Disk.slice_holds(d: Disk, s: Slice, c: office.base.Point, w: f64, h: f64
 /// Moves labels beside the pie up and down until they stop covering each other.
 priv fn spread_labels(mut labels: Vec<PieLabel>, first: u64, disk: Disk, slices: [Slice], room: office.base.Rect) {
     let center = disk.center
-    let pulled = 0.0
+    let pulled: f64 = 0.0
     for x in slices { pulled = pulled.max(x.pulled) }
     let reach = disk.radius * (1.0 + pulled) + 4.25
     for side in [-1.0f64, 1.0] {
