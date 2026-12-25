@@ -85,7 +85,7 @@ to be refused without a crash; and items 3 to 6 leave out files that have no ref
 | 4 | Characters are grouped into lines by geometry, both texts are aligned, and F1 is taken over the line ends. A gap of 1.5 em ends a line, as between cells; gaps near that width count neither way. Text counts only where it is shown |
 | 5 | Elements are words (or every tenth character in text without spaces), images, and visible paths of at least 6 pt. A word agrees when its origin is on the same page within 2 pt in x and y, it is shown, and its size is within 20%. A shape agrees when an object with the same four edges exists and shows something there, or when its outline and most of its area look the same, since programs cut drawings into objects differently |
 | 6 | See below |
-| 7 | The visible text is read from the XML. At least 98% of it must be in the PDF, at most 1% of the characters may lack a Unicode value, and at most 20% of the letters may be ones that occur nowhere in the source or the reference. The last check is left out for files with metafiles, whose text the scorer does not read. Text that the reference does not show either is not required, and in XLSX the first four characters of a string are enough where the reference cuts the string as well. Formatted numbers are taken from the reference: at least 90% of them, up to the number of cells with numbers, must be there |
+| 7 | The visible text is read from the XML. At least 98% of it must be in the PDF, at most 1% of the characters may lack a Unicode value, and at most 20% of the letters may be ones that occur nowhere in the source or the reference. The last check is left out for files with metafiles, whose text the scorer does not read. Text that the reference does not show either is not required, and in XLSX the first four characters of a string are enough where the reference cuts the string as well. Formatted numbers are taken from the reference: at least 90% of them, up to the number of cells with numbers, must be there. Excel shows at most 11 characters of a number without a format, so decimals may be rounded to four places or more |
 | 8, 9 | Wall time, alone on the machine, best of `--repeat`. A file without output counts with the whole time limit. Without a measured baseline, the times in `SCOPE.md` are used |
 | 10 | Peak resident memory of the process. Memory-mapped fonts count |
 
@@ -101,7 +101,9 @@ image difference; on further pages all text counts as shown.
 A warning of level `Info` counts in full unless `features.json` lists its kind under `information`. A clean report fails item 2 when
 
 - a feature outside v1 that `source.py` finds in the package has none of its warning kinds in `features.json`;
-- 10% of the source text, 20% of the reference text (without tracked changes) or 10% of the formatted numbers are gone;
+- 10% of the source text, 20% of the reference text (without tracked changes) or 10% of the formatted numbers are gone. Text that stands elsewhere
+  on the pages is not gone, nor are messages that LibreOffice shows in place of content: `Err:508`, `#NAME?`, `###`, and the text for programs without
+  the new kinds of charts;
 - a page is blank or absent that has content in the reference, unless all it has is text that stands on another page, or
   the output has the page count that Word itself stored in the file, the reference has more, and no text of the source is gone;
 - pictures are gone: solid areas or whole regions of the reference are paper in the output, and the output has fewer such
