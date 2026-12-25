@@ -17,8 +17,8 @@
     "chart-ofpie":           {"kinds": ["ChartOfPie", "ChartType"], "office-blood": false, "soffice": true},
     "chart-surface":         {"kinds": ["ChartSurface", "ChartType"], "office-blood": false, "soffice": false},
     "chart-extended":        {"kinds": ["ChartExtended", "ChartType"], "office-blood": false, "soffice": false},
-    "sparkline":             {"kinds": ["Sparkline"], "office-blood": false, "soffice": true},
+    "sparkline":             {"kinds": ["Sparkline"], "office-blood": true, "soffice": true},
     "slicer":                {"kinds": ["Slicer"], "office-blood": false, "soffice": false},
-    "formula-without-value": {"kinds": ["FormulaWithoutValue"], "office-blood": false, "soffice": true}
+    "formula-without-value": {"kinds": ["FormulaWithoutValue"], "office-blood": true, "soffice": true}
   }
 }

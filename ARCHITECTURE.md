@@ -19,7 +19,9 @@ A module may use only modules listed before it (plus the Blood packages `zip xml
 | `math` | Office Math (`m:oMath`) to a measured box that draws itself; the caller's `MathHost` reads run properties |
 | `emf` | `render`: EMF, EMF+ and WMF pictures (also compressed) to a scene page. It takes the pattern and line helpers of `dml` |
 | `dml` | DrawingML shared by all formats: theme, colours and transforms, fills, lines, effects, preset and custom geometry, text body, tables, pictures, groups |
+| `numfmt` | Excel number formats: a format code, a number and a context to text with colour, fill characters and spaces of a given width. Dates of both systems. Used by `chart`, `formula` and `xlsx` |
 | `chart` | Chart parts to scene ops |
+| `formula` | Formulas: parser and evaluator over a `Source` of cells, names and tables. Conditional formats need it, and cells saved without a value |
 | `pptx` `xlsx` `docx` | Reading and layout for one format |
 | `cli` | `office-blood [options] IN OUT.pdf|OUT.png`, or `--batch DIR IN...`; `office-blood --help` lists the options |
 

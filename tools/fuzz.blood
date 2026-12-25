@@ -6,8 +6,8 @@
 ///     ./out/fuzz TARGET LIST 0 plain              every file of the list as it is
 ///     ./out/fuzz TARGET LIST NUMBER pdf|png       one file of the list as it is, with its time and memory
 ///
-/// TARGET is `opc`, `xml`, `image`, `emf`, `metafile`, `text` or `font`, and LIST a file with a path on each line. `metafile` and
-/// `text` make their input up and do not look at them. A case number always gives the same bytes. A trap ends the program: `tools/fuzz.py` starts it again after the case and collects traps, slow
+/// TARGET is `document` (whole conversions of packages with damaged parts), `opc`, `xml`, `image`, `emf`, `metafile`, `text`, `formula` (number
+/// formats too) or `font`, and LIST a file with a path on each line. `metafile`, `formula` and `text` make their input up and do not look at them. A case number always gives the same bytes. A trap ends the program: `tools/fuzz.py` starts it again after the case and collects traps, slow
 /// cases and large ones.
 namespace office.tools.fuzz
 
@@ -29,7 +29,7 @@ fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let plain = args[3] == "plain" || one
     let save = args[3] == "save"
     let count = if one { 1u64 } else if plain { files.len() - std.num.min(first, files.len()) } else if save { 1u64 } else { std.num.parse_u64(args[3]) ?? 0 }
-    let fonts = if args[0] == "emf" || args[0] == "metafile" || args[0] == "text" { office.font.Db.scan(office.font.system_dirs("")) } else { office.font.Db.empty() }
+    let fonts = if args[0] == "emf" || args[0] == "metafile" || args[0] == "text" || args[0] == "document" { office.font.Db.scan(office.font.system_dirs("")) } else { office.font.Db.empty() }
     let made: u64 = 0
     let shaper = office.text.Shaper.new()
     for i in first..first + count {
@@ -37,7 +37,7 @@ fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         for _ in 0..3u64 { let _ = roll(mut x, 2) }
         let path = files[if plain { i } else { roll(mut x, files.len()) }]
         let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
-        if !plain { data = if args[0] == "metafile" { make_metafile(mut x) } else if args[0] == "xml" { damage_xml(data, mut x) } else { damage(data, args[0], mut x) } }
+        if !plain { data = if args[0] == "metafile" { make_metafile(mut x) } else if args[0] == "xml" { damage_xml(data, mut x) } else if args[0] == "document" { damage_package(data, mut x) } else { damage(data, args[0], mut x) } }
         if save {
             if (try office.cli.write_file(args[4], data)).is_err() { std.sys.Stdio.eprintln("cannot write ${args[4]}") }
             std.sys.Stdio.eprintln(path)
@@ -53,6 +53,8 @@ fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
             "image" => fuzz_image(move data, x),
             "emf" | "metafile" => fuzz_emf(data, fonts, x),
             "text" => fuzz_text(fonts, mut shaper, x),
+            "document" => fuzz_document(data, mut fonts),
+            "formula" => fuzz_formula(mut x),
             "font" => fuzz_font(move data, x),
             _ => break,
         }
