@@ -106,6 +106,7 @@ def cases():
         "headings-and-grid": lambda: xlsx(ends + '<printOptions headings="1" gridLines="1"/>'),
         # Text.
         "text-over-the-sheet": lambda: xlsx(data("".join('<row r="%d">%s<c r="XFD%d"><v>1</v></c></row>' % (i, text_cell(f"A{i}", "text " * 6000), i) for i in range(1, 40)))),
+        "text-without-spaces": lambda: xlsx(data("".join('<row r="%d">%s</row>' % (i, text_cell(f"A{i}", "x" * 8000)) for i in range(1, 300)))),
         "text-wrapped": lambda: xlsx(data("".join('<row r="%d">%s</row>' % (i, text_cell(f"A{i}", "x " * 16000, 1)) for i in range(1, 200))), styles=book_styles(xfs='<xf applyAlignment="1"><alignment wrapText="1" vertical="justify" horizontal="justify"/></xf>')),
         "text-turned": lambda: xlsx(data("".join('<row r="%d">%s</row>' % (i, text_cell(f"A{i}", "text " * 200, i % 5 + 1)) for i in range(1, 500))), styles=book_styles(xfs="".join(f'<xf applyAlignment="1"><alignment textRotation="{r}" indent="{n}"/></xf>' for r, n in ((45, 250), (255, 0), (135, 4294967295), (4294967295, 1), (90, 0))))),
         "text-filling": lambda: xlsx('<cols><col min="1" max="1" width="255"/></cols>' + data('<row r="1" ht="409">' + text_cell("A1", ".", 1) + "</row>") + '<pageSetup scale="400"/>', styles=book_styles('<font><sz val="0.01"/></font>', xfs='<xf fontId="1" applyAlignment="1"><alignment horizontal="fill"/></xf>')),
@@ -133,6 +134,7 @@ def cases():
         "formulas-matching-wildcards": lambda: xlsx(data("".join(f'<row r="{i}"><c r="A{i}"><f>COUNTIF(B:B,&quot;{"*a" * 30}*b&quot;)</f></c>' + text_cell(f"B{i}", "a" * 3000) + "</row>" for i in range(1, 200)))),
         "formulas-of-lambdas": lambda: xlsx(formula_cells(100, lambda i: "LET(f,LAMBDA(f,x,f(f,x+1)+f(f,x+1)),f(f,1))")),
         "formulas-of-sequences": lambda: xlsx(formula_cells(300, lambda i: "SUM(SEQUENCE(1048576,16384))+SUM(SORT(SEQUENCE(1048576)))+COMBIN(1e9,5e8)+FACT(1e9)+MOD(1e300,3)")),
+        "formulas-that-sum-by-key": lambda: xlsx(data("".join(f'<row r="{i}">' + text_cell(f"A{i}", f"k{i % 900}") + f'<c r="B{i}"><v>{i}</v></c><c r="C{i}"><f>SUMIF(A:A,A{i},B:B)+COUNTIFS(A:A,A{i},B:B,"&gt;{i}")</f></c><c r="D{i}"><f>SUMIFS(C:C,A:A,A{i})</f></c></row>' for i in range(1, 30001)))),
         # Conditional formats.
         "rules-over-everything": lambda: xlsx(ends + rule(whole, "<formula>COUNTIF(A:XFD,A1)&gt;1</formula>", 500), styles=filled),
         "rules-many": lambda: xlsx(rows(300, 30) + rule("A1:AD300", "<formula>SUM(A$1:A1)&gt;1</formula>", 2000), styles=filled),
@@ -140,6 +142,10 @@ def cases():
         "rules-of-bars": lambda: xlsx(rows(2000, 20) + rule(whole, '<dataBar><cfvo type="percentile" val="1e300"/><cfvo type="formula" val="SUM(A:XFD)"/><color rgb="FF638EC6"/></dataBar>', 200, dxf="", kind="dataBar"), styles=filled),
         "rules-of-tops": lambda: xlsx(rows(5000, 20) + rule(whole, "", 300, kind="top10", more=' rank="4294967295" percent="1"'), styles=filled),
         "rules-of-ranges": lambda: xlsx(rows(200, 20) + rule(" ".join(f"A{i}:XFD{i}" for i in range(1, 20000)), "<formula>A1=1</formula>", 5), styles=filled),
+        "pivots-over-everything": lambda: xlsx(rows(60000, 3), links=[("rIdP", "pivotTable", "../pivotTables/p.xml")], more={"xl/pivotTables/p.xml": (
+            f'<pivotTableDefinition {S}><location ref="{whole}" firstDataRow="4294967295" firstDataCol="1" rowPageCount="99" colPageCount="99999999999"/><rowFields>' + '<field x="1"/>' * 5000
+            + "</rowFields><rowItems>" + '<i t="default"><x/></i><i r="4294967295"><x/></i>' * 200000 + "</rowItems><colItems>" + '<i t="default"/>' * 20000 + "</colItems>"
+            + '<pivotTableStyleInfo name="PivotStyleMedium9" showRowHeaders="1" showColHeaders="1" showRowStripes="1"/></pivotTableDefinition>', SHEET + "pivotTable+xml")}),
         # Objects.
         "objects-over-everything": lambda: xlsx(lone, drawing=two_cells((0, 0), (16383, LAST_ROW - 1), drawn())),
         "objects-beyond-the-end": lambda: xlsx(lone, drawing=two_cells((-5, -5), (2147483647, 2147483647), drawn(), 9223372036854775807)),

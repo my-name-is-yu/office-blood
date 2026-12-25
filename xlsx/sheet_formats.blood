@@ -16,6 +16,10 @@ pub struct SheetFormats {
     /// Differential formats that rules bring themselves.
     own_dxfs: Vec<Dxf>
     regions: Vec<Region>
+    /// Places in `regions` of those over several rows, and of the others with their row, by rising row: pivot tables have
+    /// one for every line with a total.
+    tall_regions: Vec<u32>
+    flat_regions: Vec<(u32, u32)>
     sparklines: Vec<Sparkline>
     groups: Vec<SparklineGroup>
     pivots: Vec<PivotTable>
@@ -42,7 +46,7 @@ pub struct CellPaint {
 }
 pub fn SheetFormats.new() -> SheetFormats {
     SheetFormats {
-        looks: [], plain: [], mixed: Map.new(), rules: [], rule_ids: Map.new(), own_dxfs: [], regions: [], sparklines: [], groups: [], pivots: [], row: .None,
+        looks: [], plain: [], mixed: Map.new(), rules: [], rule_ids: Map.new(), own_dxfs: [], regions: [], tall_regions: [], flat_regions: [], sparklines: [], groups: [], pivots: [], row: .None,
         row_rules: [], row_answers: [], row_regions: [], options: .{}, counts: .new(),
     }
 }
@@ -73,6 +77,13 @@ pub fn SheetFormats.prepare(
     f.options = options.clone()
     for t in workbook.tables { if t.sheet == sheet { table_regions(t, workbook.styles, mut warnings, mut f.regions) } }
     for p in f.pivots { p.add_regions(workbook.styles, mut warnings, mut f.regions) }
+    f.tall_regions.clear()
+    f.flat_regions.clear()
+    for i in 0..f.regions.len() {
+        let r = f.regions[i].range
+        if r.top == r.bottom { f.flat_regions.push((r.top, i.to_u32())) } else { f.tall_regions.push(i.to_u32()) }
+    }
+    f.flat_regions.sort()
     for r in mut f.rules { options.limits.check_time()?; r.collect(sheets, sheet, workbook, options.limits)? }
     f.rule_ids.clear()
     f.rules.sort_by { a, b => a.priority.cmp(b.priority) }
@@ -99,7 +110,12 @@ priv fn SheetFormats.enter_row(mut f: SheetFormats, row: u32) {
     f.row_answers.clear()
     f.row_regions.clear()
     for i in 0..f.rules.len() { let b = f.rules[i].box; if row >= b.top && row <= b.bottom { f.row_rules.push(i.to_u32()); f.row_answers.push(.None) } }
-    for i in 0..f.regions.len() { let b = f.regions[i].range; if row >= b.top && row <= b.bottom { f.row_regions.push(i.to_u32()) } }
+    for i in f.tall_regions { let b = f.regions[i.to_u64()].range; if row >= b.top && row <= b.bottom { f.row_regions.push(i) } }
+    let (low, high) = (0u64, f.flat_regions.len())
+    while low < high { let mid = (low + high) / 2; if f.flat_regions[mid].0 < row { low = mid + 1 } else { high = mid } }
+    while low < f.flat_regions.len() && f.flat_regions[low].0 == row { f.row_regions.push(f.flat_regions[low].1); low += 1 }
+    // Later ones lie over earlier ones.
+    f.row_regions.sort()
 }
 /// Adds the differential formats of the rules that hold to `key`, the most important one first.
 priv fn SheetFormats.apply_rules(mut f: SheetFormats, workbook: Workbook, sheets: [Cells], sheet: u64, row: u32, column: u32, mut key: Vec<u32>) -> CellPaint {
