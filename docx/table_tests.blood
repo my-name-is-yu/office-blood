@@ -295,3 +295,10 @@ test "a page break in a paragraph after a table needs the room of its line" {
     let d = lay(m)?
     assert d.pages.len() == 3 && page_texts(d.pages[1]).is_empty() && page_texts(d.pages[2])[0].0 == "next"
 }
+test "text that has no room below a floating table goes to the next page" {
+    let t = Table { fixed: true, float: .Some(.{ vertical: .{ from: .Margin, at: .Offset(0.0) } }), grid: [160.0], rows: [.{ height: .Some(150.0), cells: [Cell { width: .Points(160.0), blocks: lines(1, 0) }] }] }
+    let m = sample([.Table(move t), .Paragraph(words("next", 0))])
+    m.paras[0] = even_lines()
+    let d = lay(m)?
+    assert d.pages.len() == 2 && page_texts(d.pages[1])[0].0 == "next"
+}

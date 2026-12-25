@@ -285,11 +285,14 @@ priv fn Engine.place_box(
     let k = start
     let ends: LineEnding = .Wrap
     let height = f.notes_height
+    // Below a floating table that takes the page there may be no room, even if the text has not begun.
+    let below = start == 0 && f.body && b.anchors.is_empty() && pos.block > 0 && y > f.top + 1.0 && blocks[pos.block - 1] is .Table(t) && t.float.is_some()
+    let at_top = f.at_top && !below
     while k < n {
         let bottom = y + b.span(start, k + 1) - b.lines[k].spare
-        let more: Option<f64> = if f.body { e.notes_of_line(cx, f, b, k, f.foot - bottom - height, f.at_top && k == start, mut notes)? } else { .Some(0.0) }
+        let more: Option<f64> = if f.body { e.notes_of_line(cx, f, b, k, f.foot - bottom - height, at_top && k == start, mut notes)? } else { .Some(0.0) }
         let .Some(extra) = more else { break }
-        if (bottom > f.bottom + HAIR || bottom + height + extra > f.foot + HAIR) && !(f.at_top && k == start) { break }
+        if (bottom > f.bottom + HAIR || bottom + height + extra > f.foot + HAIR) && !(at_top && k == start) { break }
         height += extra
         ends = b.lines[k].ends
         k += 1
@@ -312,7 +315,7 @@ priv fn Engine.place_box(
             if n - k == 1 && k > start { k -= 1 }
             if start == 0 && k == 1 { k = 0 }
         }
-        if k == start && f.at_top { k = std.num.max(found, start + 1) }
+        if k == start && at_top { k = std.num.max(found, start + 1) }
     }
     for x in move notes {
         let LineNote { line, height: h, story, rest } = move x
