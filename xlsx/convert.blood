@@ -18,7 +18,7 @@ pub fn convert(
     let all: Vec<Cells> = []
     for e in workbook.sheets {
         options.limits.check_time()?
-        let cells = Cells.new()
+        let cells = Cells.of_workbook(workbook)
         // A missing sheet has been reported with the workbook.
         sheets.push(if e.part.is_empty() { Sheet.empty(e.name, e.part) } else if e.kind == .Chartsheet {
             Sheet { tree: package.tree_or_empty(e.part, mut warnings), ..Sheet.empty(e.name, e.part) }
