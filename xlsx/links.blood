@@ -27,8 +27,8 @@ fn read_links(sheet: Sheet, rels: office.opc.Rels) -> Vec<CellLink> {
 /// Puts the links of the cells of a page over them. `m` maps the first cell of the page to its place, titles left out.
 fn add_links(mut page: office.scene.PageBuilder, links: [CellLink], grid: Grid, part: PagePart, m: office.base.Matrix) {
     if links.is_empty() { return }
-    let origin = office.base.Point { x: grid.x(part.cells.left), y: grid.y(part.cells.top) }
-    if part.title_columns is .Some(s) { origin.x -= grid.x(s.last + 1) - grid.x(s.first) }
+    let origin = grid.area(part.cells).origin()
+    if part.title_columns is .Some(s) { if !grid.mirrored { origin.x -= grid.x(s.last + 1) - grid.x(s.first) } }
     if part.title_rows is .Some(s) { origin.y -= grid.y(s.last + 1) - grid.y(s.first) }
     for l in links {
         let shown = l.range.intersect(part.cells) ?? continue

@@ -1,0 +1,133 @@
+namespace office.xlsx
+
+/// A workbook of one sheet: the XML inside its `x:worksheet`, that inside `x:workbook` after the sheets, and the styles.
+priv fn workbook_of(sheet: str, names: str, styles: str) -> office.opc.Package fails { office.base.Error, zip.Error } {
+    let main = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    let a = zip.Archive.new()
+    a.put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>", .Stored)?
+    a.put("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"$rel/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>", .Stored)?
+    a.put("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"$rel/worksheet\" Target=\"sheet1.xml\"/><Relationship Id=\"r2\" Type=\"$rel/styles\" Target=\"styles.xml\"/></Relationships>", .Stored)?
+    a.put("xl/workbook.xml", "<workbook $main><sheets><sheet name=\"One\" sheetId=\"1\" r:id=\"r1\"/></sheets>$names</workbook>", .Stored)?
+    a.put("xl/sheet1.xml", "<worksheet $main>$sheet</worksheet>", .Stored)?
+    a.put("xl/styles.xml", "<styleSheet $main><fonts><font><sz val=\"10\"/><name val=\"Test\"/></font></fonts>$styles</styleSheet>", .Stored)?
+    office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
+}
+priv fn pages_of(sheet: str, names: str) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } {
+    let package = workbook_of(sheet, names, "")?
+    let fonts = office.font.Db.empty()
+    let warnings = office.base.Warnings.new()
+    let result = try convert(package, "xl/workbook.xml", mut fonts, .{}, mut warnings)
+    fonts.close()
+    match result { .Ok(d) => d, .Err(e) => fail e }
+}
+priv fn text_on(p: office.scene.Page) -> str {
+    let out = ""
+    for r in p.runs { if !out.is_empty() { out.push("|") }; out.push(p.text_of(r)) }
+    out
+}
+priv fn rows_of(count: u64) -> str {
+    let out = "<sheetData>"
+    for i in 1..count + 1 { out.push("<row r='$i'><c r='A$i' t='str'><v>r$i</v></c></row>") }
+    out.push("</sheetData>")
+    out
+}
+priv const A4: str = "<pageMargins left='1' right='1' top='1' bottom='1' header='0.5' footer='0.5'/><pageSetup paperSize='9'/>"
+
+test "rows go on to the next page where the height ends, and titles repeat there" {
+    provide { std.tasks.PoolTasks } {
+        // 697.9 points of height hold 34 rows of 20 points.
+        let sheet = "<sheetFormatPr defaultRowHeight='20'/>${rows_of(60)}$A4"
+        let d = pages_of(sheet, "")?
+        assert d.pages.len() == 2
+        assert text_on(d.pages[0]).ends_with("|r34") && text_on(d.pages[1]).starts_with("r35|")
+        let titled = pages_of(sheet, "<definedNames><definedName name='_xlnm.Print_Titles' localSheetId='0'>One!$$1:$$2</definedName></definedNames>")?
+        assert text_on(titled.pages[1]).starts_with("r1|r2|r35|") && titled.pages.len() == 2
+        assert titled.bookmarks[0].title == "One"
+    }
+}
+
+test "manual breaks, print areas and the order of pages" {
+    provide { std.tasks.PoolTasks } {
+        let cells = "<sheetData><row r='1'><c r='A1' t='str'><v>a</v></c><c r='C1' t='str'><v>c</v></c></row><row r='3'><c r='A3' t='str'><v>b</v></c><c r='C3' t='str'><v>d</v></c></row></sheetData>"
+        let breaks = "<rowBreaks><brk id='2' man='1'/></rowBreaks><colBreaks><brk id='1' man='1'/></colBreaks>"
+        let down = pages_of("$cells$A4$breaks", "")?
+        let order = ""
+        for p in down.pages { order.push(text_on(p)) }
+        assert order == "abcd"
+        let across = pages_of("$cells<pageSetup paperSize='9' pageOrder='overThenDown'/>$breaks", "")?
+        order = ""
+        for p in across.pages { order.push(text_on(p)) }
+        assert order == "acbd"
+        let area = pages_of("$cells$A4", "<definedNames><definedName name='_xlnm.Print_Area' localSheetId='0'>One!$$C$$3,One!$$A$$1:$$B$$2</definedName></definedNames>")?
+        assert area.pages.len() == 2 && text_on(area.pages[0]) == "d" && text_on(area.pages[1]) == "a"
+    }
+}
+
+test "fitting takes the largest whole percent" {
+    provide { std.tasks.PoolTasks } {
+        let sheet = "<sheetPr><pageSetUpPr fitToPage='1'/></sheetPr><sheetFormatPr defaultRowHeight='20'/>${rows_of(60)}<pageMargins left='1' right='1' top='1' bottom='1' header='0' footer='0'/><pageSetup paperSize='9' fitToHeight='1'/>"
+        let d = pages_of(sheet, "")?
+        assert d.pages.len() == 1
+        // 697.9 points hold 1200 at 58%.
+        assert (d.pages[0].runs[0].matrix.a - 0.58).abs() < 0.0001
+    }
+}
+
+test "text spills over empty cells only, and numbers that do not fit show as hashes" {
+    provide { std.tasks.PoolTasks } {
+        let cols = "<cols><col min='1' max='4' width='3'/></cols>"
+        let d = pages_of("$cols<sheetData><row r='1'><c r='A1' t='str'><v>long text here</v></c></row><row r='2'><c r='A2'><v>1234567890123</v></c></row></sheetData>$A4", "")?
+        let p = d.pages[0]
+        assert text_on(p).starts_with("long text here|#")
+        let blocked = pages_of("$cols<sheetData><row r='1'><c r='A1' t='str'><v>long text here</v></c><c r='B1' t='str'><v>x</v></c></row></sheetData>$A4", "")?
+        let narrow = false
+        for op in blocked.pages[0].ops { if op is .PushClipRect { rect } { if rect.w < 25.0 { narrow = true } } }
+        assert narrow
+    }
+}
+
+test "headers show their fields and fonts" {
+    provide { std.tasks.PoolTasks } {
+        let head = "<headerFooter differentFirst='1'><oddHeader>&amp;L&amp;A&amp;R&amp;P+1 of &amp;N</oddHeader><firstHeader>&amp;C&amp;\"Arial,Bold\"&amp;18first &amp;&amp;</firstHeader></headerFooter>"
+        let d = pages_of("<sheetFormatPr defaultRowHeight='20'/>${rows_of(40)}$A4$head", "")?
+        assert text_on(d.pages[0]).ends_with("|first &") && text_on(d.pages[1]).ends_with("|One|3 of 2")
+        let title = d.pages[0].runs[d.pages[0].runs.len() - 1]
+        assert title.size == 18.0 && title.matrix.f > 36.0 && title.matrix.f < 72.0
+    }
+    let spare = office.base.Warnings.new()
+    let theme_color = read_header("&K04-050x", .{}, Workbook.load(workbook_of("", "", "")?, "xl/workbook.xml", .{}, mut spare)?, mut spare)
+    assert theme_color.center[0].font.color == .Some(office.dml.excel_tint(office.dml.Theme.standard().colors[4], -0.5))
+}
+
+test "sheets from right to left stand at the right margin" {
+    provide { std.tasks.PoolTasks } {
+        let cells = "<sheetViews><sheetView rightToLeft='1'/></sheetViews><cols><col min='1' max='2' width='10'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c><c r='B1' t='str'><v>b</v></c></row></sheetData>$A4"
+        let d = pages_of(cells, "")?
+        let runs = d.pages[0].runs
+        assert runs[0].matrix.e > runs[1].matrix.e && runs[0].matrix.e > 450.0
+    }
+}
+
+test "paper sizes and lengths" {
+    let read = "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'>"
+    let t = office.opc.Tree.parse("$read<pageSetup paperSize='8' orientation='landscape' scale='400'/></worksheet>", "s", .{})?
+    let p = PageSetup.read(t, t.root(), false)
+    assert (p.width - 1190.55).abs() < 0.1 && (p.height - 841.89).abs() < 0.1 && p.scale == 4.0 && p.top == 72.0
+    let u = office.opc.Tree.parse("$read<pageSetup paperWidth='100mm' paperHeight='5in'/></worksheet>", "s", .{})?
+    let q = PageSetup.read(u, u.root(), true)
+    assert q.width == 360.0 && (q.height - 283.46).abs() < 0.01
+}
+
+test "the heavier of two borders shows, and lines that go on are one" {
+    let net = BorderNet.new()
+    net.reset(3, 1)
+    let thin = BorderLine { kind: .Thin }
+    let thick = BorderLine { kind: .Thick }
+    for c in 0..3u64 { net.add(c, 0, .{ bottom: thin, right: if c == 0 { thick } else { BorderLine {} }, left: thin }, (true, true, true, true)) }
+    assert net.down[1] == thick
+    let page = office.scene.PageBuilder.new(100.0, 100.0)
+    net.draw(mut page, [0.0, 10.0, 20.0, 30.0], [0.0, 10.0], .None)
+    // One line below, and three at the sides.
+    assert page.finish().ops.len() == 4
+}

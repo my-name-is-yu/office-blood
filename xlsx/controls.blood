@@ -228,7 +228,7 @@ fn draw_previews(c: ControlContext, rels: office.opc.Rels, mut kit: office.dml.D
         if !anchor.exists() || !(t.attr_bool(look, "print") ?? true) { continue }
         let picture = kit.picture_part(c.package, rel.target) ?? continue
         let (a, b) = (read_anchor_corner(t, t.child(anchor, "x:from"), c.v.grid), read_anchor_corner(t, t.child(anchor, "x:to"), c.v.grid))
-        let box = office.base.Rect.from_edges(a.x, a.y, b.x.max(a.x), b.y.max(a.y))
+        let box = anchor_box(a, b, c.v.grid)
         let page = office.scene.PageBuilder.new(box.w.max(1.0), box.h.max(1.0))
         draw_plain_picture(mut kit, mut page, c.package, c.v, c.fonts, c.options, picture, box)
         out.push(.{ box, area: box, page: page.finish() })

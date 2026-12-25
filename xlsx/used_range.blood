@@ -40,9 +40,9 @@ fn used_range(
     }
     if used is .Some(u) { used = .Some(.{ right: v.text_edge(mut formats, mut writer, mut kit, fonts, u, limits)?, ..u }) }
     for o in objects {
-        if o.box.x < 0.0 || o.box.y < 0.0 { continue }
+        if !v.grid.mirrored && o.box.x < 0.0 || o.box.y < 0.0 { continue }
         // An edge on the line between two cells belongs to the first.
-        let (column, row) = (v.grid.column_at((o.box.right() - 0.01).max(0.0)), v.grid.row_at((o.box.bottom() - 0.01).max(0.0)))
+        let (column, row) = (v.grid.column_at((if v.grid.mirrored { -o.box.x } else { o.box.right() } - 0.01).max(0.0)), v.grid.row_at((o.box.bottom() - 0.01).max(0.0)))
         used = .Some(extended(used, row, column))
     }
     used
@@ -54,7 +54,9 @@ priv fn extended(used: Option<CellRange>, row: u32, column: u32) -> CellRange {
 /// Whether an empty cell with this look leaves a mark.
 fn CellLook.is_visible(l: CellLook) -> bool {
     let b = l.borders
-    l.fill != .None || b.left.kind != .None || b.right.kind != .None || b.top.kind != .None || b.bottom.kind != .None
+    // White cells look like the paper: Excel does not add pages for them.
+    let filled = match l.fill { .None => false, .Solid(c) => c != office.base.WHITE, _ => true }
+    filled || b.left.kind != .None || b.right.kind != .None || b.top.kind != .None || b.bottom.kind != .None
         || b.diagonal.kind != .None && (b.diagonal_up || b.diagonal_down)
 }
 /// The last column that text spilling out of the last cell of a row reaches.
@@ -63,6 +65,8 @@ priv fn SheetView.text_edge(
     limits: office.base.Limits,
 ) -> u32 fails { office.base.Error } {
     let cells = v.all[v.index]
+    // From right to left, text spills towards the start of the sheet.
+    if v.grid.mirrored { return used.right }
     let edge = v.grid.x(used.right + 1)
     for row in cells.rows {
         if v.grid.height(row.index) <= 0.0 { continue }

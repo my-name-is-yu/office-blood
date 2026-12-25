@@ -40,7 +40,7 @@ fn RegionDrawer.draw(
 ) fails { office.base.Error } {
     d.collect(v, mut formats, range, limits)?
     if d.columns.is_empty() || d.rows.is_empty() { return }
-    let origin = office.base.Point { x: v.grid.x(range.left), y: v.grid.y(range.top) }
+    let origin = v.grid.area(range).origin()
     page.save()
     page.translate(-origin.x, -origin.y)
     page.push_clip_rect(v.grid.area(range).outset(1.2))
@@ -68,9 +68,9 @@ priv fn RegionDrawer.collect(mut d: RegionDrawer, v: SheetView, mut formats: She
     d.slots.clear()
     d.merged.clear()
     for c in range.left..range.right + 1 {
-        if v.grid.width(c) > 0.0 { d.columns.push(c); d.xs.push(v.grid.x(c)) }
+        if v.grid.width(c) > 0.0 { d.columns.push(c); d.xs.push(v.grid.edge(c)) }
     }
-    d.xs.push(v.grid.x(range.right + 1))
+    d.xs.push(v.grid.edge(range.right + 1))
     v.merges.inside(range, mut d.merged)
     let next = first_row_from(cells.rows, range.top)
     let plain = !formats.touches(range.top, range.bottom, range.left, range.right)
@@ -204,7 +204,7 @@ priv fn RegionDrawer.draw_gridlines(d: RegionDrawer, v: SheetView, formats: Shee
             let shown = c < width && d.edge_shows(formats, if r > 0 { .Some((r - 1) * width + c) } else { .None }, if r < height { .Some(r * width + c) } else { .None })
             if shown && start.is_none() { start = .Some(c) }
             if !shown && start is .Some(s) {
-                page.fill_rect(.{ x: d.xs[s], y: d.ys[r] - half, w: d.xs[c] - d.xs[s], h: GRID_WIDTH }, paint)
+                page.fill_rect(office.base.Rect.from_edges(d.xs[s], d.ys[r] - half, d.xs[c], d.ys[r] + half), paint)
                 start = .None
             }
         }
@@ -252,7 +252,9 @@ priv fn RegionDrawer.collect_borders(mut d: RegionDrawer, v: SheetView, formats:
                     r + 1 < height && d.slots[(r + 1) * width + c].merge != s.merge || m.bottom <= d.rows[r],
                 )
             }
-            d.net.add(c, r, look.borders, open)
+            let b = look.borders
+            if v.grid.mirrored { b = .{ left: b.right, right: b.left, ..b } }
+            d.net.add(c, r, b, open)
         }
     }
 }
@@ -265,16 +267,14 @@ priv fn RegionDrawer.draw_row_text(
     let cells = v.all[v.index]
     let row = d.rows[r]
     let width = d.columns.len()
-    let any = false
     for c in 0..width {
         let s = d.slots[r * width + c]
-        if s.cell != 0 && cells.cells[s.cell.to_u64() - 1].kind != .Empty { any = true }
         if s.merge != 0 {
             // Drawn where the merged cells first show in the block.
             let m = d.merged[s.merge.to_u64() - 1]
             if (c == 0 || d.slots[r * width + c - 1].merge != s.merge) && (r == 0 || d.slots[(r - 1) * width + c].merge != s.merge) {
                 let (paint, cell) = merged_paint(v, mut formats, m)
-                d.draw_text(v, formats, mut kit, mut page, fonts, paint, cell, m, true)
+                d.draw_text(v, formats, mut kit, mut page, fonts, paint, cell, m, true, .None)
             }
             continue
         }
@@ -284,7 +284,7 @@ priv fn RegionDrawer.draw_row_text(
             continue
         }
         let cell: Option<Cell> = if s.cell != 0 { .Some(cells.cells[s.cell.to_u64() - 1]) } else { .None }
-        d.draw_text(v, formats, mut kit, mut page, fonts, s.paint, cell, CellRange.cell(row, d.columns[c]), false)
+        d.draw_text(v, formats, mut kit, mut page, fonts, s.paint, cell, CellRange.cell(row, d.columns[c]), false, .None)
     }
     // Text from both sides of the block that reaches into it.
     let all = cells.row(row)
@@ -317,13 +317,15 @@ priv fn RegionDrawer.draw_beside(
     let look = formats.look(paint.look)
     if look.align.wraps() || look.align.shrink || look.align.stacked { return }
     if gap > 0.0 && gap > strings.get(cell.text_id()).len().to_f64() * look.font.size * 1.5 { return }
-    d.draw_text(v, formats, mut kit, mut page, fonts, paint, .Some(cell), CellRange.cell(row, column), false)
+    d.draw_text(v, formats, mut kit, mut page, fonts, paint, .Some(cell), CellRange.cell(row, column), false, .Some(v.grid.area(range)))
 }
 
-/// Draws the icon, the text and the diagonals of one cell or of merged cells.
+/// Draws the icon, the text and the diagonals of one cell or of merged cells. With `seen`, text that does not reach into
+/// that area is left out.
 priv fn RegionDrawer.draw_text(
     mut d: RegionDrawer, v: SheetView, formats: SheetFormats, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder,
     fonts: office.font.Db, paint: CellPaint, cell: Option<Cell>, range: CellRange, merged: bool,
+    seen: Option<office.base.Rect>,
 ) {
     let look = formats.look(paint.look)
     let area = v.grid.area(range)
@@ -336,13 +338,17 @@ priv fn RegionDrawer.draw_text(
     }
     let .Some(c) = cell else { return }
     if paint.hide_value || c.kind == .Empty { return }
-    let digits = ((area.w - 3.0) / v.grid.digit + 0.05).max(0.0).to_u64()
+    let digits = ((area.w - 1.0) / v.grid.digit).max(0.0).to_u64()
     if !d.writer.load(mut kit, fonts, v.workbook, v.all[v.index], c, paint.look, look, digits, v.setup.errors, v.ink) { return }
     let reach = Reach { left: 0.0, right: 0.0 }
     if !merged && !d.writer.is_number && !look.align.wraps() && !look.align.shrink && look.align.horizontal != .Fill {
-        if look.align.horizontal == .CenterContinuous { area.w = v.centered_end(formats, range, paint.look) - area.x }
+        if look.align.horizontal == .CenterContinuous { area = v.grid.area(.{ right: v.centered_end(range) - 1, ..range }) }
         d.writer.break_lines(.None)
         if d.writer.width > area.w - 3.0 || look.align.indent > 0 || look.align.rotation != 0 { reach = v.reach(range.top, range.left) }
+        if seen is .Some(block) {
+            let (from, to) = d.writer.extent(look.align, area, v.grid.space)
+            if from.max(area.x - reach.left) >= block.right() || to.min(area.right() + reach.right) <= block.x { return }
+        }
     }
     d.writer.place(mut kit, mut page, fonts, v.grid, look, area, reach)
 }
@@ -360,10 +366,11 @@ priv fn SheetView.reach(v: SheetView, row: u32, column: u32) -> Reach {
     for m in near {
         if m.left > column { right = std.num.min(right, m.left) } else if m.right < column { left = std.num.max(left, m.right + 1) }
     }
-    .{ left: v.grid.x(column) - v.grid.x(left), right: v.grid.x(right) - v.grid.x(column + 1) }
+    let (before, after) = (v.grid.x(column) - v.grid.x(left), v.grid.x(right) - v.grid.x(column + 1))
+    if v.grid.mirrored { .{ left: after, right: before } } else { .{ left: before, right: after } }
 }
-/// The right edge of the empty cells after a cell that are centred together with it.
-priv fn SheetView.centered_end(v: SheetView, formats: SheetFormats, range: CellRange, look: u32) -> f64 {
+/// The column after the empty cells that are centred together with the one before them.
+priv fn SheetView.centered_end(v: SheetView, range: CellRange) -> u32 {
     let all = v.all[v.index].row(range.top)
     let i = cells_before(all, range.left) + 1
     let end = range.left + 1
@@ -373,5 +380,5 @@ priv fn SheetView.centered_end(v: SheetView, formats: SheetFormats, range: CellR
         end += 1
         i += 1
     }
-    v.grid.x(end)
+    end
 }

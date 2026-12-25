@@ -88,6 +88,7 @@ fn BorderNet.draw(n: BorderNet, mut page: office.scene.PageBuilder, xs: [f64], y
 /// Draws a border along a line, a little longer than it, so that borders close at the corners.
 fn draw_border(mut page: office.scene.PageBuilder, line: BorderLine, from: office.base.Point, to: office.base.Point, ink: Option<office.base.Color>) {
     if line.kind == .None { return }
+    if to.x < from.x { return draw_border(mut page, line, to, from, ink) }
     let paint = office.scene.Paint.solid(ink ?? line.color)
     let width = line.kind.width()
     let level = from.y == to.y

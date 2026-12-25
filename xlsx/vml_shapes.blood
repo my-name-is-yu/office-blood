@@ -56,7 +56,7 @@ priv fn sheet_anchors(sheet: Sheet, grid: Grid) -> Map<u64, Option<office.base.R
             let anchor = t.child(look, "x:anchor")
             if !anchor.exists() { continue }
             let (a, b) = (read_anchor_corner(t, t.child(anchor, "x:from"), grid), read_anchor_corner(t, t.child(anchor, "x:to"), grid))
-            out.insert(id, .Some(office.base.Rect.from_edges(a.x, a.y, b.x.max(a.x), b.y.max(a.y))))
+            out.insert(id, .Some(anchor_box(a, b, grid)))
         }
     }
     out
@@ -69,19 +69,13 @@ priv fn vml_anchor(t: office.opc.Tree, data: office.opc.Node, grid: Grid) -> Opt
     let n: Vec<i64> = []
     for part in t.text(t.child(data, "xvml:Anchor")).to_owned().split(",") { n.push(office.opc.parse_whole(part.trim()) ?? 0) }
     if n.len() < 8 { return .None }
-    let place = [0u64, 2, 4, 6]
-    let at: Vec<f64> = []
-    for i in place {
-        let offset = office.base.px(std.num.clamp(n[i + 1], 0, 100_000).to_f64())
-        if i == 0 || i == 4 {
-            let c = std.num.clamp(n[i], 0, MAX_COLUMNS.to_i64() - 1).to_u32()
-            at.push(grid.x(c) + offset.min(grid.width(c)))
-        } else {
-            let r = std.num.clamp(n[i], 0, MAX_ROWS.to_i64() - 1).to_u32()
-            at.push(grid.y(r) + offset.min(grid.height(r)))
-        }
+    let corners: Vec<office.base.Point> = []
+    for i in [0u64, 4] {
+        let column = std.num.clamp(n[i], 0, MAX_COLUMNS.to_i64() - 1).to_u32()
+        let row = std.num.clamp(n[i + 2], 0, MAX_ROWS.to_i64() - 1).to_u32()
+        corners.push(grid.place(row, column, office.base.px(n[i + 1].to_f64()), office.base.px(n[i + 3].to_f64())))
     }
-    .Some(.{ x: at[0], y: at[1], w: (at[2] - at[0]).max(0.0), h: (at[3] - at[1]).max(0.0) })
+    .Some(anchor_box(corners[0], corners[1], grid))
 }
 /// `#RRGGBB`, `#RGB`, a name, or a system colour with its number such as `buttonFace [67]`.
 fn vml_color(s: view str, usual: office.base.Color) -> office.base.Color {

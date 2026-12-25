@@ -11,6 +11,8 @@ pub struct Grid {
     /// The width of a digit and of a space in the default font, in points.
     pub digit: f64
     pub space: f64
+    /// The columns run from right to left: column A is the rightmost one, and places on the sheet have x below 0.
+    pub mirrored: bool
 }
 @derive(Copy)
 priv struct GridRow { index: u32, top: f64, height: f64 }
@@ -65,7 +67,11 @@ pub fn Grid.new(sheet: Sheet, default_height: f64, digit: DigitWidth) -> Grid {
         x += (width * digit.printed * 20.0).round() / 20.0
     }
     lefts.push(x)
-    Grid { lefts: move lefts, rows: [], row_height: default_height, digit: digit.printed, space: digit.space }
+    Grid { lefts: move lefts, rows: [], row_height: default_height, digit: digit.printed, space: digit.space, mirrored: sheet_is_mirrored(sheet) }
+}
+priv fn sheet_is_mirrored(sheet: Sheet) -> bool {
+    let t = sheet.tree
+    t.attr_bool(t.child(sheet.element("x:sheetViews"), "x:sheetView"), "rightToLeft") ?? false
 }
 /// `heights` are those of the stored rows, in the order of `cells.rows`; hidden rows have none.
 pub fn Grid.set_heights(mut g: Grid, cells: Cells, heights: [f64]) {
@@ -80,7 +86,8 @@ pub fn Grid.set_heights(mut g: Grid, cells: Cells, heights: [f64]) {
     }
     g.rows = move rows
 }
-/// The left edge of a column; for one past the last, the right edge of the sheet.
+/// How far the edge of a column is from the start of the sheet, whichever way the columns run; for one past the last, the
+/// width of the sheet.
 @inline
 pub fn Grid.x(g: Grid, col: u32) -> f64 { g.lefts[std.num.min(col, MAX_COLUMNS).to_u64()] }
 @inline
@@ -97,11 +104,19 @@ pub fn Grid.y(g: Grid, row: u32) -> f64 {
     if r.index == row { r.top } else { r.top + r.height + (row - r.index - 1).to_f64() * g.row_height }
 }
 pub fn Grid.height(g: Grid, row: u32) -> f64 { g.y(row + 1) - g.y(row) }
+/// The place of the edge of a column on the sheet: the left one, or in mirrored sheets the right one.
+@inline
+pub fn Grid.edge(g: Grid, col: u32) -> f64 { if g.mirrored { -g.x(col) } else { g.x(col) } }
 /// The area of a range of cells.
 pub fn Grid.area(g: Grid, r: CellRange) -> office.base.Rect {
-    office.base.Rect.from_edges(g.x(r.left), g.y(r.top), g.x(r.right + 1), g.y(r.bottom + 1))
+    office.base.Rect.from_edges(g.edge(r.left), g.y(r.top), g.edge(r.right + 1), g.y(r.bottom + 1))
 }
-/// The column at `x`, or the last one for a place beyond them.
+/// A place inside a cell, `dx` and `dy` from its first corner. Offsets beyond the cell stop at its far edges.
+pub fn Grid.place(g: Grid, row: u32, col: u32, dx: f64, dy: f64) -> office.base.Point {
+    let x = dx.max(0.0).min(g.width(col))
+    .{ x: if g.mirrored { g.edge(col) - x } else { g.edge(col) + x }, y: g.y(row) + dy.max(0.0).min(g.height(row)) }
+}
+/// The column `x` from the start of the sheet, or the last one for a place beyond them.
 pub fn Grid.column_at(g: Grid, x: f64) -> u32 {
     let (low, high) = (0u32, MAX_COLUMNS - 1)
     while low < high {

@@ -206,6 +206,18 @@ fn CellWriter.place(
     }
     if clipped { page.pop_clip() }
 }
+/// How far to the left and right the lines of the loaded text go when they are not clipped.
+fn CellWriter.extent(w: CellWriter, a: Alignment, area: office.base.Rect, space: f64) -> (f64, f64) {
+    let indent = a.indent.to_f64() * 3.0 * space
+    // The box of turned text is no wider than text and lines together.
+    let width = if a.rotation == 0 { w.width } else { w.width + w.height }
+    let c = area.x + area.w / 2.0
+    match if a.horizontal == .General { w.usual } else { a.horizontal } {
+        .Right => (area.right() - PAD_X - indent - width, area.right()),
+        .Center | .CenterContinuous => if a.rotation == 0 { (c - width / 2.0, c + width / 2.0) } else { (c - width, c + width) },
+        _ => (area.x, area.x + PAD_X + indent + width),
+    }
+}
 /// The top edge of a block of lines `height` high.
 priv fn top_of(v: VerticalAlign, area: office.base.Rect, height: f64) -> f64 {
     match v {

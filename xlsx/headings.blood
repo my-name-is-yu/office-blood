@@ -1,6 +1,7 @@
 namespace office.xlsx
 
-/// Draws the letters of the columns above the cells and the numbers of the rows beside them.
+/// Draws the letters of the columns above the cells and the numbers of the rows beside them. The spans are in the order in
+/// which they stand on the page.
 fn CellWriter.draw_headings(
     mut w: CellWriter, v: SheetView, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db,
     columns: [Span], rows: [Span], heading: (f64, f64),
@@ -14,25 +15,27 @@ fn CellWriter.draw_headings(
     w.stacked = false
     let x: f64 = 0.0
     for s in columns {
-        for c in s.first..s.last + 1 {
+        for i in s.first..s.last + 1 {
+            let c = if v.grid.mirrored { s.last - (i - s.first) } else { i }
             let width = v.grid.width(c)
             if width <= 0.0 { continue }
             w.draw_heading(mut kit, mut page, fonts, column_name(c), .{ x, y: -heading.1, w: width, h: heading.1 })
             x += width
         }
     }
+    let beside = if v.grid.mirrored { x } else { -heading.0 }
     let y: f64 = 0.0
     for s in rows {
         for r in s.first..s.last + 1 {
             let height = v.grid.height(r)
             if height <= 0.0 { continue }
-            w.draw_heading(mut kit, mut page, fonts, "${r + 1}", .{ x: -heading.0, y, w: heading.0, h: height })
+            w.draw_heading(mut kit, mut page, fonts, "${r + 1}", .{ x: beside, y, w: heading.0, h: height })
             y += height
         }
     }
     let line = office.scene.StrokeStyle { width: 0.25 }
     let path = office.base.Path.new()
-    path.rect(.{ x: -heading.0, y: -heading.1, w: heading.0, h: heading.1 })
+    path.rect(.{ x: beside, y: -heading.1, w: heading.0, h: heading.1 })
     page.stroke(path, line, .Solid(office.base.BLACK))
 }
 priv fn CellWriter.draw_heading(

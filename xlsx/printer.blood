@@ -230,14 +230,17 @@ fn Printer.print(mut p: Printer, s: Source, mut job: SheetJob, mut document: off
         // The size of all that is on the page, before scaling.
         let (width, height) = page_size(v.grid, part, job.heading)
         let (w, h) = (width * job.scale, height * job.scale)
-        let x = body.x + if job.setup.center_x { ((body.w - w) / 2.0).max(0.0) } else { 0.0 }
+        let mirrored = job.grid.mirrored
+        let x = body.x + if job.setup.center_x { ((body.w - w) / 2.0).max(0.0) } else if mirrored { body.w - w } else { 0.0 }
         let y = body.y + if job.setup.center_y { ((body.h - h) / 2.0).max(0.0) } else { 0.0 }
         page.save()
         page.concat(.{ a: job.scale, d: job.scale, e: x, f: y })
-        page.translate(job.heading.0, job.heading.1)
+        // Headings stand on the side of column A.
+        let beside = if mirrored { 0.0 } else { job.heading.0 }
+        page.translate(beside, job.heading.1)
         p.drawer.draw_parts(v, mut job.formats, mut p.kit, mut page, s.fonts, part, job.objects, job.heading, limits)?
         page.restore()
-        add_links(mut page, job.links, v.grid, part, .{ a: job.scale, d: job.scale, e: x + job.heading.0 * job.scale, f: y + job.heading.1 * job.scale })
+        add_links(mut page, job.links, v.grid, part, .{ a: job.scale, d: job.scale, e: x + beside * job.scale, f: y + job.heading.1 * job.scale })
         values.page = p.next
         job.headers.draw(mut p.drawer.writer, mut p.kit, mut page, s.package, v, s.fonts, s.options, number, job.scale, values)
         document.pages.push(page.finish())
@@ -275,6 +278,7 @@ priv fn RegionDrawer.draw_parts(
     if part.title_rows is .Some(s) { rows.push(s) }
     columns.push(.{ first: body.left, last: body.right })
     rows.push(.{ first: body.top, last: body.bottom })
+    if v.grid.mirrored { columns.reverse() }
     let y: f64 = 0.0
     for r in rows {
         let x: f64 = 0.0

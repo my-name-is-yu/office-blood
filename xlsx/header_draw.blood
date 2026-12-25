@@ -113,6 +113,7 @@ priv fn Headers.draw_part(
     w.paints.clear()
     w.marks.clear()
     let shown: Option<(u64, u64)> = .None
+    let before = std.u64.MAX
     for r in runs {
         let i = w.shelf.of(fonts, r.font, mut kit.warnings)
         let object: Option<f64> = .None
@@ -123,6 +124,8 @@ priv fn Headers.draw_part(
             object = .Some(h.pictures[k].width)
             w.text.push("\u{FFFC}")
         } else { w.text.push(values.show(r.content)) }
+        if object.is_none() && i == before { let last = w.runs.len() - 1; w.runs[last].end = w.text.len(); continue }
+        before = if object.is_none() { i } else { std.u64.MAX }
         let f = w.shelf.fonts[i]
         let color = v.ink ?? (f.color ?? office.base.BLACK)
         w.paints.push(f.paint(color))

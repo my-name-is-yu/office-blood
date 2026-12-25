@@ -75,13 +75,17 @@ fn read_anchor_corner(t: office.opc.Tree, node: office.opc.Node, grid: Grid) -> 
     let column = std.num.clamp(office.opc.parse_whole(t.text(t.child(node, "xdr:col"))) ?? 0, 0, MAX_COLUMNS.to_i64() - 1).to_u32()
     let row = std.num.clamp(office.opc.parse_whole(t.text(t.child(node, "xdr:row"))) ?? 0, 0, MAX_ROWS.to_i64() - 1).to_u32()
     let (dx, dy) = (anchor_length(t.text(t.child(node, "xdr:colOff"))), anchor_length(t.text(t.child(node, "xdr:rowOff"))))
-    // An offset beyond the cell stops at its far edge.
-    .{ x: grid.x(column) + dx.max(0.0).min(grid.width(column)), y: grid.y(row) + dy.max(0.0).min(grid.height(row)) }
+    grid.place(row, column, dx, dy)
 }
 /// EMU, or in newer files a length with a unit.
 priv fn anchor_length(s: view str) -> f64 {
     if office.opc.parse_whole(s) is .Some(n) { return office.base.emu(n) }
     office.xlsx.paper_length(s) ?? 0.0
+}
+/// The box between two corners; empty when the second one comes before the first.
+fn anchor_box(a: office.base.Point, b: office.base.Point, grid: Grid) -> office.base.Rect {
+    if b.y < a.y || (if grid.mirrored { b.x > a.x } else { b.x < a.x }) { return .{ x: a.x, y: a.y } }
+    office.base.Rect.from_edges(a.x, a.y, b.x, b.y)
 }
 /// Where the object of an anchor goes. `.None` when the anchor cannot be read.
 priv fn read_anchor(t: office.opc.Tree, node: office.opc.Node, grid: Grid) -> Option<office.base.Rect> {
@@ -92,15 +96,15 @@ priv fn read_anchor(t: office.opc.Tree, node: office.opc.Node, grid: Grid) -> Op
         "xdr:twoCellAnchor" => {
             let a = read_anchor_corner(t, from, grid)
             let b = read_anchor_corner(t, t.child(node, "xdr:to"), grid)
-            .Some(office.base.Rect.from_edges(a.x, a.y, b.x.max(a.x), b.y.max(a.y)))
+            .Some(anchor_box(a, b, grid))
         },
         "xdr:oneCellAnchor" => {
             let a = read_anchor_corner(t, from, grid)
-            .Some(.{ x: a.x, y: a.y, w: size.x.max(0.0), h: size.y.max(0.0) })
+            .Some(.{ x: if grid.mirrored { a.x - size.x.max(0.0) } else { a.x }, y: a.y, w: size.x.max(0.0), h: size.y.max(0.0) })
         },
         "xdr:absoluteAnchor" => {
             let pos = t.child(node, "xdr:pos")
-            .Some(.{ x: office.base.emu(t.attr_i64(pos, "x") ?? 0), y: office.base.emu(t.attr_i64(pos, "y") ?? 0), w: size.x.max(0.0), h: size.y.max(0.0) })
+            .Some(.{ x: if grid.mirrored { -office.base.emu(t.attr_i64(pos, "x") ?? 0) - size.x } else { office.base.emu(t.attr_i64(pos, "x") ?? 0) }, y: office.base.emu(t.attr_i64(pos, "y") ?? 0), w: size.x.max(0.0), h: size.y.max(0.0) })
         },
         _ => .None,
     }
