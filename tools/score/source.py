@@ -244,6 +244,10 @@ def _a_paragraph(p, fields=True):
 EFFECTS_3D = ("extrusionH", "contourW", "z")
 
 
+# Filters that a drawing shows as buttons: of pivot tables, of tables, and of dates.
+SLICERS = (("slicer", b"office/drawing/2010/slicer"), ("table-slicer", b"office/drawing/2012/slicer"), ("timeline", b"office/drawing/2012/timeslicer"))
+
+
 def _shape_features(root, part, s):
     for e in root.iter(q("a:sp3d")):
         if any(e.get(k) not in (None, "0") for k in EFFECTS_3D) or e.find(q("a:bevelT")) is not None or e.find(q("a:bevelB")) is not None:
@@ -669,8 +673,9 @@ def _sheet(pkg, part, root, s, strings, formats, area, name):
             if tree is not None:
                 s.optional.extend(_a_paragraph(p) for p in tree.iter(q("a:p")))
                 _shape_features(tree, target, s)
-                if b"slicer" in (pkg.data(target) or b""):
-                    s.note("slicer", target)
+                for feature, uri in SLICERS:
+                    if uri in (pkg.data(target) or b""):
+                        s.note(feature, target)
             _chart_parts(pkg, target, s)
         elif kind == "vmlDrawing":
             tree = pkg.tree(target)

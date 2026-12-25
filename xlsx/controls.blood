@@ -6,6 +6,17 @@ fn CellWriter.draw_block(
     color: office.base.Color, box: office.base.Rect, how: HorizontalAlign, vertical: VerticalAlign,
 ) {
     if text.is_empty() || box.w <= 0.0 { return }
+    w.load_plain(mut kit, fonts, text, font, color)
+    w.break_lines(.Some(box.w))
+    let y = match vertical { .Top => box.y, .Bottom => box.bottom() - w.height, _ => box.y + (box.h - w.height) / 2.0 }
+    let clipped = w.height > box.h + 1.0
+    if clipped { page.push_clip_rect(box) }
+    w.draw_lines(mut page, fonts, .{}, how, box.x, if clipped { box.y } else { y }, box.w, 0.0, 1.0)
+    if clipped { page.pop_clip() }
+}
+
+/// Shapes a text in one font.
+fn CellWriter.load_plain(mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, text: str, font: CellFont, color: office.base.Color) {
     w.font = w.shelf.of(fonts, font, mut kit.warnings)
     w.color = color
     w.fill = .None
@@ -16,12 +27,6 @@ fn CellWriter.draw_block(
     w.paints.push(f.paint(color))
     w.marks.push(f.marks(color))
     kit.shaper.shape(fonts, text, f.runs, .{}, mut w.shaped, mut kit.warnings)
-    w.break_lines(.Some(box.w))
-    let y = match vertical { .Top => box.y, .Bottom => box.bottom() - w.height, _ => box.y + (box.h - w.height) / 2.0 }
-    let clipped = w.height > box.h + 1.0
-    if clipped { page.push_clip_rect(box) }
-    w.draw_lines(mut page, fonts, .{}, how, box.x, if clipped { box.y } else { y }, box.w, 0.0, 1.0)
-    if clipped { page.pop_clip() }
 }
 
 /// What drawing the legacy shapes of a sheet needs.
@@ -122,7 +127,7 @@ priv fn frame_line(mut page: office.scene.PageBuilder, box: office.base.Rect, li
     page.stroke(path, .{ width: 0.75, join: .Miter }, .Solid(line))
 }
 /// A triangle that points up, down, left or right (0 to 3) in the middle of a box.
-priv fn draw_triangle(mut page: office.scene.PageBuilder, box: office.base.Rect, way: u64) {
+fn draw_triangle(mut page: office.scene.PageBuilder, box: office.base.Rect, way: u64) {
     let c = box.center()
     let r = (box.w.min(box.h) / 5.0).max(0.5)
     let turn = office.base.Matrix.translation(c.x, c.y).concat(office.base.Matrix.rotation(match way { 0 => 0.0, 1 => 180.0, 2 => -90.0, _ => 90.0 }))

@@ -12,7 +12,7 @@ fn row_pixels(pixels: f64, ratio: f64) -> f64 {
     whole.max(1.0)
 }
 /// Excel makes no row higher.
-priv const HIGHEST: f64 = 409.5
+const HIGHEST: f64 = 409.5
 /// The height of rows that say nothing else.
 fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db, pixel: f64) -> f64 {
     if sheet.tree.attr_bool(sheet.element("x:sheetFormatPr"), "zeroHeight") ?? false { return 0.0 }

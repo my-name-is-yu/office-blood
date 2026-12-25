@@ -301,6 +301,8 @@ make of the rest. LibreOffice has no column of its own here.
 - **Cells with slanted sides** (`7062312c0f`, a workbook that tries 80 of them): of two neighbours the edge follows the right one if that leans, and is drawn once; tops go from edge to edge; the last one
   takes the next column into the range that is printed. The baseline of text in the middle begins `((ascent - descent) / 2 + descent cos a) / sin a` beside the middle of the cell. Merged cells do not lean.
 - **Sparklines** keep 5 pt from the sides of their cell and 16% of its height from the top and the bottom (16 in one workbook, their dimensions to about 1 pt).
+- **Slicers** (15 in four workbooks): 6.7 pt around the buttons and 2.1 pt between them, 3.4 pt below the heading, which is 7 pt higher than its text; a button is as high as `rowHeight` says, but no lower than its
+  text and 1.5 pt; what does not fit into a button ends in three points; a last row that lacks a tenth brings no scroll bar. `SlicerStyleLight1` and `SlicerStyleDark1` were seen with all values selected only.
 - **Pivot tables** with several fields in the rows (4 tables of `374d5d572a`) begin the labels of the outer field 10 pt further right than others, and those of the next one another 11.5 pt with an indent of 1.
 - **Sheets fitted to pages** are drawn at whole percents (30 sheets of 13 workbooks). Excel for Windows draws the scale that it saves, to the percent, in 8 of 14 such
   sheets; the others were changed after the last look at their pages. Excel for Mac saves 100 and works the scale out when it exports. Excel 2013 and PDFMaker now and then

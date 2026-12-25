@@ -5,7 +5,13 @@ namespace office.xlsx
 struct Floating { box: office.base.Rect, area: office.base.Rect, page: office.scene.Page }
 
 /// What `office.dml` asks of a workbook.
-struct SheetHost { workbook: view Workbook, all: view Vec<Cells>, limits: office.base.Limits }
+struct SheetHost {
+    workbook: view Workbook
+    all: view Vec<Cells>
+    limits: office.base.Limits
+    /// Read when the first of them is drawn.
+    slicers: Option<Vec<Slicer>> = .None
+}
 
 impl office.dml.DrawingHost for SheetHost {
     fn frame(
@@ -21,13 +27,28 @@ impl office.dml.DrawingHost for SheetHost {
                         draw_chart(mut kit, mut page, part.package, rel.target, h.workbook, h.all.view_of(), box, part.fonts, h.limits)?
                     },
                     "dgm:relIds" => office.dml.draw_diagram(mut kit, mut h, mut page, part, c, box)?,
-                    "sle:slicer" | "tsle:timeslicer" => kit.warnings.add(.Slicer, "slicer"),
+                    "sle:slicer" => h.draw_slicer(mut kit, mut page, part, (t.attr(c, "name") ?? "").to_owned(), box)?,
+                    "sle15:slicer" => kit.warnings.add(.Slicer, "slicer of a table"),
+                    "tsle:timeslicer" => kit.warnings.add(.Slicer, "timeline"),
                     _ => kit.warnings.add(.UnknownElement, t.name(c).to_owned()),
                 }
             }
             return
         }
     }
+}
+priv fn SheetHost.draw_slicer(
+    mut h: SheetHost, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: view office.dml.DrawingPart, name: str, box: office.base.Rect,
+) fails { office.base.Error } {
+    if h.slicers.is_none() { h.slicers = .Some(read_slicers(part.package, h.workbook, h.limits, mut kit.warnings)?) }
+    if h.slicers is .Some(slicers) {
+        for s in slicers {
+            if s.name != name { continue }
+            let writer = CellWriter.new()
+            return s.draw(mut writer, mut kit, mut page, part.fonts, h.workbook.styles.normal_font, box, h.limits)?
+        }
+    }
+    kit.warnings.add(.Slicer, "slicer")
 }
 /// Draws a chart part with the values of the workbook where the part has none.
 fn draw_chart(

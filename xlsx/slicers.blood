@@ -1,0 +1,326 @@
+namespace office.xlsx
+
+/// A filter of a pivot table that shows its values as buttons over the cells.
+struct Slicer {
+    name: str
+    caption: str
+    show_caption: bool
+    columns: u64
+    /// Of a button, in points.
+    row_height: f64
+    /// The first button that shows when there are more than fit.
+    first: u64
+    items: Vec<SlicerItem>
+    look: SlicerLook
+}
+struct SlicerItem {
+    text: str
+    selected: bool
+    /// The other filters leave rows with this value.
+    has_data: bool
+}
+/// What a style gives the parts of a slicer.
+struct SlicerLook {
+    whole: Dxf = Dxf {}
+    header: Dxf = Dxf {}
+    selected: Dxf = Dxf {}
+    selected_empty: Dxf = Dxf {}
+    unselected: Dxf = Dxf {}
+    unselected_empty: Dxf = Dxf {}
+}
+
+/// All slicers of a workbook whose values are known. Those of tables name no values and are left out.
+fn read_slicers(package: office.opc.Package, workbook: Workbook, limits: office.base.Limits, mut warnings: office.base.Warnings) -> Vec<Slicer> fails { office.base.Error } {
+    let rels = package.rels_or_empty(workbook.part, mut warnings)
+    let filters: Vec<(str, Vec<SlicerItem>)> = []
+    for rel in rels.items {
+        if rel.kind != "slicerCache" || rel.external { continue }
+        limits.check_time()?
+        let t = package.tree_or_empty(rel.target, mut warnings)
+        let data = t.child(t.root(), "x14:data")
+        let (tabular, olap) = (t.child(data, "x14:tabular"), t.child(data, "x14:olap"))
+        let items = if tabular.exists() {
+            let names = field_values(package, workbook, rels, t.attr(tabular, "pivotCacheId") ?? "", t.attr(t.root(), "sourceName") ?? "", limits, mut warnings)?
+            table_items(t, tabular, names)
+        } else if olap.exists() { cube_items(t, olap) } else { continue }
+        filters.push(((t.attr(t.root(), "name") ?? "").to_owned(), move items))
+    }
+    let out: Vec<Slicer> = []
+    if filters.is_empty() { return out }
+    let styles = SlicerStyles.read(package, workbook, rels, mut warnings)
+    for sheet in workbook.sheets {
+        if sheet.part.is_empty() { continue }
+        for rel in package.rels_or_empty(sheet.part, mut warnings).items {
+            if rel.kind != "slicer" || rel.external { continue }
+            limits.check_time()?
+            let t = package.tree_or_empty(rel.target, mut warnings)
+            for n in t.each(t.root(), "x14:slicer") {
+                let source = t.attr(n, "cache") ?? continue
+                for (name, items) in filters {
+                    if name != source { continue }
+                    let own = (t.attr(n, "name") ?? "").to_owned()
+                    limits.check_memory()?
+                    out.push(Slicer {
+                        caption: (t.attr(n, "caption") ?? own).to_owned(), name: own, show_caption: t.attr_bool(n, "showCaption") ?? true,
+                        columns: std.num.clamp(t.attr_i64(n, "columnCount") ?? 1, 1, 100).to_u64(),
+                        row_height: office.base.emu(t.attr_i64(n, "rowHeight") ?? 241_300).max(1.0).min(HIGHEST),
+                        first: std.num.clamp(t.attr_i64(n, "startItem") ?? 0, 0, MAX_ROWS.to_i64()).to_u64(),
+                        items: items.clone(), look: styles.find(workbook.styles, t.attr(n, "style") ?? styles.usual),
+                    })
+                    break
+                }
+            }
+        }
+    }
+    out
+}
+/// The buttons for the values of a field, in the order in which the file lists them.
+priv fn table_items(t: office.opc.Tree, tabular: office.opc.Node, names: [str]) -> Vec<SlicerItem> {
+    let out: Vec<SlicerItem> = []
+    for i in t.each(t.child(tabular, "x14:items"), "x14:i") {
+        let x = t.attr_i64(i, "x") ?? continue
+        if x < 0 || x.to_u64() >= names.len() { continue }
+        out.push(.{ text: names[x.to_u64()].clone(), selected: t.attr_bool(i, "s") ?? false, has_data: !(t.attr_bool(i, "nd") ?? false) })
+    }
+    out
+}
+/// The buttons of a field of a data model, whose values the slicer holds itself.
+priv fn cube_items(t: office.opc.Tree, olap: office.opc.Node) -> Vec<SlicerItem> {
+    let chosen: Map<str, bool> = Map.new()
+    for s in t.each(t.child(olap, "x14:selections"), "x14:selection") { chosen.insert((t.attr(s, "n") ?? "").to_owned(), true) }
+    let out: Vec<SlicerItem> = []
+    for level in t.each(t.child(olap, "x14:levels"), "x14:level") {
+        for range in t.each(t.child(level, "x14:ranges"), "x14:range") {
+            for i in t.each(range, "x14:i") {
+                let name = (t.attr(i, "n") ?? "").to_owned()
+                out.push(.{ text: (t.attr(i, "c") ?? "").to_owned(), selected: chosen.contains(name), has_data: !(t.attr_bool(i, "nd") ?? false) })
+            }
+        }
+    }
+    // The member that stands for all is none of the buttons.
+    let any = false
+    for i in out { if i.selected { any = true } }
+    if !any { for i in mut out { i.selected = true } }
+    out
+}
+/// What the values of a field of a pivot cache show, by their numbers.
+priv fn field_values(
+    package: office.opc.Package, workbook: Workbook, rels: office.opc.Rels, cache: view str, field: view str, limits: office.base.Limits, mut warnings: office.base.Warnings,
+) -> Vec<str> fails { office.base.Error } {
+    let out: Vec<str> = []
+    for rel in rels.items {
+        if rel.kind != "pivotCacheDefinition" || rel.external { continue }
+        limits.check_time()?
+        let t = package.tree_or_empty(rel.target, mut warnings)
+        let own: view str = ""
+        for d in t.descendants(t.child(t.root(), "x:extLst"), "x14:pivotCacheDefinition") { own = t.attr(d, "pivotCacheId") ?? "" }
+        if own != cache { continue }
+        for f in t.each(t.child(t.root(), "x:cacheFields"), "x:cacheField") {
+            if (t.attr(f, "name") ?? "") != field { continue }
+            let groups = t.child(t.child(f, "x:fieldGroup"), "x:groupItems")
+            for v in t.children(if groups.exists() { groups } else { t.child(f, "x:sharedItems") }) { out.push(value_text(t, v, workbook)) }
+            return out
+        }
+    }
+    out
+}
+priv fn value_text(t: office.opc.Tree, v: office.opc.Node, workbook: Workbook) -> str {
+    let value = (t.attr(v, "v") ?? "").to_owned()
+    if t.attr(v, "c") is .Some(caption) { return caption.to_owned() }
+    let context = office.numfmt.Context { japanese: workbook.japanese, country: workbook.styles.author.country, width: 11 }
+    match t.name(v) {
+        "x:m" => "(blank)",
+        "x:b" => workbook.styles.author.truth(value == "1" || value == "true"),
+        "x:n" => if (try std.num.parse_f64(value)).ok() is .Some(n) { workbook.styles.number_format(0).number(n, context).text } else { value },
+        _ => unescape(value),
+    }
+}
+
+/// The slicer styles of a workbook: which of its differential formats each part takes.
+priv struct SlicerStyles { usual: str, dxfs: Vec<Dxf>, styles: Vec<(str, Vec<(str, u64)>)> }
+priv fn SlicerStyles.read(package: office.opc.Package, workbook: Workbook, rels: office.opc.Rels, mut warnings: office.base.Warnings) -> SlicerStyles {
+    let out = SlicerStyles { usual: "SlicerStyleLight1", dxfs: [], styles: [] }
+    let .Some(rel) = rels.by_kind("styles") else { return out }
+    let t = package.tree_or_empty(rel.target, mut warnings)
+    for e in t.each(t.child(t.root(), "x:extLst"), "x:ext") {
+        for n in t.each(t.child(e, "x14:dxfs"), "x:dxf") { out.dxfs.push(Dxf.read(t, n, workbook.styles.colors)) }
+        let list = t.child(e, "x14:slicerStyles")
+        if t.attr(list, "defaultSlicerStyle") is .Some(name) { out.usual = name.to_owned() }
+        for s in t.each(list, "x14:slicerStyle") {
+            let parts: Vec<(str, u64)> = []
+            for p in t.each(t.child(s, "x14:slicerStyleElements"), "x14:slicerStyleElement") {
+                let dxf = t.attr_i64(p, "dxfId") ?? continue
+                if dxf >= 0 && parts.len() < 64 { parts.push(((t.attr(p, "type") ?? "").to_owned(), dxf.to_u64())) }
+            }
+            out.styles.push(((t.attr(s, "name") ?? "").to_owned(), move parts))
+        }
+    }
+    out
+}
+priv fn SlicerStyles.find(s: SlicerStyles, styles: Styles, name: view str) -> SlicerLook {
+    let custom = SlicerLook {}
+    let known = false
+    if !name.starts_with("SlicerStyle") {
+        if styles.table_style(name.to_owned()) is .Some(parts) {
+            known = true
+            if parts.get(.WholeTable) is .Some(p) { custom.whole = p.1.clone() }
+            if parts.get(.HeaderRow) is .Some(p) { custom.header = p.1.clone() }
+        }
+    }
+    for (own, parts) in s.styles {
+        if own != name { continue }
+        known = true
+        for (part, dxf) in parts {
+            if dxf >= s.dxfs.len() { continue }
+            let d = s.dxfs[dxf].clone()
+            match part {
+                "selectedItemWithData" => custom.selected = d,
+                "selectedItemWithNoData" => custom.selected_empty = d,
+                "unselectedItemWithData" => custom.unselected = d,
+                "unselectedItemWithNoData" => custom.unselected_empty = d,
+                _ => {},
+            }
+        }
+    }
+    if known { custom } else { SlicerLook.built_in(name, styles.colors) }
+}
+/// A style that Excel has built in: `SlicerStyleLight1` to `6` and `SlicerStyleDark1` to `6` by the accents of the theme, and
+/// `SlicerStyleOther1` and `2` in shades of the text colour.
+priv fn SlicerLook.built_in(name: view str, colors: Colors) -> SlicerLook {
+    let number = if name.is_empty() { 1u64 } else { std.num.clamp(name.byte(name.len() - 1).to_i64() - 48, 1, 6).to_u64() }
+    let accent = colors.palette.workbook(if name.starts_with("SlicerStyleOther") { 1 } else { 3 + number }) ?? office.base.BLACK
+    let dark = name.starts_with("SlicerStyleDark") || name == "SlicerStyleOther2"
+    let white = office.base.WHITE
+    let out = SlicerLook {
+        selected: button(if dark { accent } else { office.dml.excel_tint(accent, 0.6) }, if dark { accent } else { gray(0x99) }, if dark { white } else { office.base.BLACK }),
+        selected_empty: button(office.dml.excel_tint(accent, if dark { 0.4 } else { 0.8 }), if dark { office.dml.excel_tint(accent, 0.4) } else { gray(0xCC) }, if dark { white } else { gray(0x82) }),
+        unselected: button(if dark { office.dml.excel_tint(accent, 0.6) } else { white }, if dark { office.dml.excel_tint(accent, 0.6) } else { gray(0xCC) }, office.base.BLACK),
+        unselected_empty: button(if dark { office.dml.excel_tint(accent, 0.8) } else { white }, if dark { office.dml.excel_tint(accent, 0.8) } else { gray(0xE0) }, gray(0x82)),
+    }
+    let line = Option<BorderLine>.Some(.{ kind: .Thin, color: accent })
+    out.whole = Dxf { fill: .Some(.Solid(white)), left: line, right: line, top: line, bottom: line }
+    out.header.font.bold = .Some(true)
+    out.header.bottom = line
+    out
+}
+priv fn gray(shade: u8) -> office.base.Color { .rgb(shade, shade, shade) }
+priv fn button(fill: office.base.Color, line: office.base.Color, ink: office.base.Color) -> Dxf {
+    let edge = Option<BorderLine>.Some(.{ kind: .Thin, color: line })
+    let out = Dxf { fill: .Some(.Solid(fill)), left: edge, right: edge, top: edge, bottom: edge }
+    out.font.color = .Some(.Some(ink))
+    out
+}
+
+/// Around the buttons, and before the texts in them and in the heading, in points; those of three workbooks that Excel exported.
+priv const INSET: f64 = 6.7
+priv const TEXT_INSET: f64 = 6.85
+/// Between the buttons, and between the heading and the first of them.
+priv const BUTTON_GAP: f64 = 2.1
+priv const HEADING_GAP: f64 = 3.4
+/// How much higher than its text the heading is, and the least that a button is.
+priv const HEADING_ROOM: f64 = 7.0
+priv const BUTTON_ROOM_LEAST: f64 = 1.5
+/// The width of the scroll bar.
+priv const BAR: f64 = 13.0
+
+/// Draws a slicer into the box of its anchor.
+fn Slicer.draw(
+    s: Slicer, mut w: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db, normal: CellFont,
+    box: office.base.Rect, limits: office.base.Limits,
+) fails { office.base.Error } {
+    if box.w < 1.0 || box.h < 1.0 { return }
+    page.push_clip_rect(box.outset(1.0))
+    let plain = CellFont { name: normal.name.clone(), size: normal.size }
+    plain.change(s.look.whole.font)
+    draw_part(s.look.whole, mut page, box)
+    let top = box.y + INSET
+    if s.show_caption {
+        let font = plain.clone()
+        font.change(s.look.header.font)
+        let height = w.fit_line(mut kit, fonts, s.caption, font, box.w - 2.0 * TEXT_INSET) + HEADING_ROOM
+        let head = office.base.Rect { h: height.min(box.h), ..box }
+        draw_part(Dxf { fill: s.look.header.fill.clone() }, mut page, head)
+        w.draw_lines(mut page, fonts, .{}, .Left, box.x + TEXT_INSET, head.y + (head.h - w.height) / 2.0, box.w, 0.0, 1.0)
+        if s.look.header.bottom is .Some(line) {
+            draw_border(mut page, line, .{ x: box.x + INSET, y: head.bottom() }, .{ x: box.right() - INSET, y: head.bottom() }, .None)
+        }
+        top = head.bottom() + HEADING_GAP
+    }
+    let room = box.bottom() - INSET - top
+    let width = box.w - 2.0 * INSET
+    if room > 1.0 && width > 1.0 && !s.items.is_empty() { s.draw_buttons(mut w, mut kit, mut page, fonts, plain, .{ x: box.x + INSET, y: top, w: width, h: room }, limits)? }
+    page.pop_clip()
+}
+priv fn Slicer.draw_buttons(
+    s: Slicer, mut w: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db, plain: CellFont,
+    area: office.base.Rect, limits: office.base.Limits,
+) fails { office.base.Error } {
+    let height = s.row_height.max(w.fit_line(mut kit, fonts, "0", plain, 1e6) + BUTTON_ROOM_LEAST)
+    let rows = (s.items.len() + s.columns - 1) / s.columns
+    // The last row may lack a part before there is a scroll bar.
+    let shown = std.num.max(((area.h + height / 2.0 + BUTTON_GAP) / (height + BUTTON_GAP)).floor().to_u64(), 1)
+    let scrolls = rows > shown
+    let across = if scrolls { (area.w - BAR - BUTTON_GAP).max(1.0) } else { area.w }
+    let each = (across - BUTTON_GAP * (s.columns - 1).to_f64()) / s.columns.to_f64()
+    page.push_clip_rect(area.outset(0.5))
+    let first = if scrolls { std.num.min(s.first / s.columns, rows - shown) } else { 0 }
+    if each > 1.0 {
+        for i in first * s.columns..s.items.len() {
+            let y = area.y + (i / s.columns - first).to_f64() * (height + BUTTON_GAP)
+            if y >= area.bottom() { break }
+            limits.check_time()?
+            let item = s.items[i]
+            let box = office.base.Rect { x: area.x + (i % s.columns).to_f64() * (each + BUTTON_GAP), y, w: each, h: height }
+            let look = if item.selected { if item.has_data { s.look.selected } else { s.look.selected_empty } }
+                else if item.has_data { s.look.unselected } else { s.look.unselected_empty }
+            draw_part(look, mut page, box)
+            let font = plain.clone()
+            font.change(look.font)
+            let _ = w.fit_line(mut kit, fonts, item.text, font, each - 2.0 * TEXT_INSET)
+            w.draw_lines(mut page, fonts, .{}, .Left, box.x + TEXT_INSET, y + (height - w.height) / 2.0, each, 0.0, 1.0)
+        }
+    }
+    if scrolls {
+        let bar = office.base.Rect { x: area.right() - BAR, y: area.y, w: BAR, h: area.h }
+        let end = BAR.min(area.h / 2.0)
+        let track = area.h - 2.0 * end
+        page.fill_rect(bar, .Solid(.rgb(240, 240, 240)))
+        let part = office.base.Rect { y: bar.y + end + track * first.to_f64() / rows.to_f64(), h: track * shown.to_f64() / rows.to_f64(), ..bar }
+        page.fill_rect(part, .Solid(.rgb(205, 205, 205)))
+        draw_triangle(mut page, .{ h: end, ..bar }, 0)
+        draw_triangle(mut page, .{ y: bar.bottom() - end, h: end, ..bar }, 1)
+    }
+    page.pop_clip()
+}
+/// The fill and the borders of a part.
+priv fn draw_part(d: Dxf, mut page: office.scene.PageBuilder, box: office.base.Rect) {
+    if d.fill is .Some(fill) {
+        let paint = fill.paint(box, mut page)
+        page.fill_rect(box, paint)
+    }
+    let (a, b) = (office.base.Point { x: box.x, y: box.y }, office.base.Point { x: box.right(), y: box.bottom() })
+    if d.top is .Some(line) { draw_border(mut page, line, a, .{ x: b.x, y: a.y }, .None) }
+    if d.bottom is .Some(line) { draw_border(mut page, line, .{ x: a.x, y: b.y }, b, .None) }
+    if d.left is .Some(line) { draw_border(mut page, line, a, .{ x: a.x, y: b.y }, .None) }
+    if d.right is .Some(line) { draw_border(mut page, line, .{ x: b.x, y: a.y }, b, .None) }
+}
+/// Longer texts are cut before they are measured.
+priv const LONGEST: u64 = 255
+/// Sets a text on one line, with three points for what does not fit into `room`. Returns the height of the line.
+priv fn CellWriter.fit_line(mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, text: str, font: CellFont, room: f64) -> f64 {
+    let line = first_characters(text.replace("\n", " "), LONGEST)
+    w.load_plain(mut kit, fonts, line, font, font.color ?? office.base.BLACK)
+    w.break_lines(.None)
+    if w.lines[0].width <= room { return w.height }
+    // The most letters that fit, by halves.
+    let (least, most): (u64, u64) = (0, LONGEST)
+    while least < most {
+        let middle = (least + most + 1) / 2
+        w.load_plain(mut kit, fonts, "${first_characters(line, middle)}...", font, font.color ?? office.base.BLACK)
+        w.break_lines(.None)
+        if w.lines[0].width <= room { least = middle } else { most = middle - 1 }
+    }
+    w.load_plain(mut kit, fonts, "${first_characters(line, least)}...", font, font.color ?? office.base.BLACK)
+    w.break_lines(.None)
+    w.height
+}

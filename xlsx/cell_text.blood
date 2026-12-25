@@ -65,7 +65,7 @@ fn CellWriter.new() -> CellWriter {
 
 /// A cell holds no more characters.
 const MAX_TEXT: u64 = 32_767
-priv fn first_characters(text: str, count: u64) -> str {
+fn first_characters(text: str, count: u64) -> str {
     let seen: u64 = 0
     for i in 0..text.len() {
         if !text.is_char_boundary(i) { continue }

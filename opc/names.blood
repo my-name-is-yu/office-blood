@@ -101,6 +101,7 @@ priv fn microsoft_prefix(tail: view str) -> Option<str> {
         "drawing/2012/chartStyle" => "cs:",
         "drawing/2010/chartDrawing" => "cdr14:",
         "drawing/2010/slicer" => "sle:",
+        "drawing/2012/slicer" => "sle15:",
         "drawing/2012/timeslicer" => "tsle:",
         "drawing/2016/SVG/main" => "asvg:",
         "drawing/2016/ink" => "aink:",
@@ -124,7 +125,7 @@ priv fn is_understood(prefix: str) -> bool {
     match prefix {
         "wps:" | "wpg:" | "wpc:" | "wp14:" | "w14:" | "w15:" | "wp15:" | "w16se:" | "a14:" | "a15:" | "a16:"
             | "pic14:" | "c14:" | "c15:" | "c16:" | "cdr14:" | "p14:" | "p15:" | "x14:" | "x14ac:" | "x15:"
-            | "xdr14:" | "asvg:" | "v:" | "cx:" | "cx1:" | "cx2:" => true,
+            | "xdr14:" | "asvg:" | "v:" | "cx:" | "cx1:" | "cx2:" | "sle:" | "sle15:" | "tsle:" => true,
         _ => false,
     }
 }

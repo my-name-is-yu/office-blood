@@ -124,3 +124,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - XLSX turned text that is too long for its row shows its start, as in a PDF that Excel exported.
 - XLSX pivot tables: labels of grouped rows stand 10 pt further right, where Excel has the buttons of the groups; without a style, the header and the grand total are bold.
 - XLSX conditional formats whose solid fill has a foreground and no background colour: no fill, as in three PDFs that Excel exported; LibreOffice takes the foreground.
+- XLSX slicers of pivot tables: drawn from their filter, as in PDFs that Excel exported; LibreOffice leaves them out. How buttons that are not selected look in the built-in styles is not confirmed by a PDF. Slicers of tables and timelines give a warning.

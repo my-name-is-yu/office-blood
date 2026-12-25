@@ -18,7 +18,9 @@
     "chart-surface":         {"kinds": ["ChartSurface", "ChartType"], "office-blood": true, "soffice": false},
     "chart-extended":        {"kinds": ["ChartExtended", "ChartType"], "office-blood": true, "soffice": false},
     "sparkline":             {"kinds": ["Sparkline"], "office-blood": true, "soffice": true},
-    "slicer":                {"kinds": ["Slicer"], "office-blood": false, "soffice": false},
+    "slicer":                {"kinds": ["Slicer"], "office-blood": true, "soffice": false},
+    "table-slicer":          {"kinds": ["Slicer"], "office-blood": false, "soffice": false},
+    "timeline":              {"kinds": ["Slicer"], "office-blood": false, "soffice": false},
     "formula-without-value": {"kinds": ["FormulaWithoutValue"], "office-blood": true, "soffice": true}
   }
 }

@@ -367,9 +367,10 @@ class Sources(unittest.TestCase):
             "_rels\\.rels": RELS % OFFICE % "xl/workbook.xml", "xl\\workbook.xml": '<workbook xmlns="%s" xmlns:r="%s"><sheets><sheet name="A" r:id="a"/></sheets></workbook>' % (source.NS["x"], source.NS["r"]),
             "xl\\_rels\\workbook.xml.rels": RELS % ('<Relationship Id="a" Type="%sworksheet" Target="s.xml"/><Relationship Id="v" Type="urn:x/rdRichValue" Target="v.xml"/>' % kind),
             "xl\\s.xml": '<worksheet xmlns="%s"/>' % source.NS["x"], "xl\\v.xml": "<v/>", "xl\\_rels\\s.xml.rels": RELS % ('<Relationship Id="d" Type="%sdrawing" Target="d.xml"/>' % kind),
-            "xl\\d.xml": "<d/>", "xl\\_rels\\d.xml.rels": RELS % ('<Relationship Id="c" Type="%schart" Target="c.xml"/>' % kind), "xl\\c.xml": '<c:ser xmlns:c="%s"/>' % source.NS["c"]}))
+            "xl\\d.xml": '<d xmlns:s="http://schemas.microsoft.com/office/drawing/2010/slicer" xmlns:t="http://schemas.microsoft.com/office/drawing/2012/timeslicer"/>', "xl\\_rels\\d.xml.rels": RELS % ('<Relationship Id="c" Type="%schart" Target="c.xml"/>' % kind), "xl\\c.xml": '<c:ser xmlns:c="%s"/>' % source.NS["c"]}))
         self.assertIn("Series", s.optional)
         self.assertTrue(any("#SPILL!" in x for x in s.optional))
+        self.assertEqual(set(s.features), {"slicer", "timeline"})
 
     def test_numbers_and_cut_strings_of_a_sheet(self):
         s = source.Source()

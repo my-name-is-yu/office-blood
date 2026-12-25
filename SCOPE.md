@@ -77,7 +77,7 @@ Percentages are frequencies in LibreOffice's test files. Those files lean toward
 
 - Equations (DOCX 2.1%), wrapping along an outline (DOCX 1.9%), right-to-left text (DOCX 1.8%, PPTX 1.0%)
 - 3D effects on shapes (PPTX 5.3%), 3D charts, radar, stock and bubble charts
-- SmartArt without a saved drawing, sparklines, whole DOCX pages in vertical text
+- SmartArt without a saved drawing, sparklines, slicers, whole DOCX pages in vertical text
 - Formulas without a saved value (one XLSX file)
 
 ### Out of scope
