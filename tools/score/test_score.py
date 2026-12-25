@@ -461,6 +461,23 @@ class Cached(unittest.TestCase):
         self.assertIsNone(self.store.get("result", "k"))
 
 
+class Sets(unittest.TestCase):
+    def test_references_with_accepted_changes_go_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("ref/dev", "ref/dev-accepted", "ref/holdout-accepted", "lo"):
+                os.makedirs(os.path.join(d, name))
+            entries = [{"id": i, "ext": "docx", "path": i + ".docx"} for i in "ab"]
+            for name, some in (("dev", entries), ("holdout", [])):
+                with open(os.path.join(d, "ref", name + ".json"), "w", encoding="utf-8") as f:
+                    json.dump(some, f)
+            for name in ("dev/a", "dev/b", "dev-accepted/b"):
+                write_pdf(os.path.join(d, "ref", name + ".pdf"), [[("text", 72, 100, 12, "Some words")]])
+            items, private = sets.load("dev", d)
+            self.assertFalse(private)
+            self.assertEqual([(os.path.relpath(i["ref"], d), i.get("accepted", False)) for i in items],
+                             [("ref/dev/a.pdf", False), ("ref/dev-accepted/b.pdf", True)])
+
+
 class Causes(unittest.TestCase):
     """What is said about a failure is what was done to the page."""
     LINES = ["the first line of the text", "here is a second line of it", "with a third one below that", "and in the end comes the last"]

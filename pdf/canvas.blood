@@ -428,6 +428,9 @@ priv fn is_flat(p: office.base.Path, r: office.base.PathRange) -> bool {
 }
 /// Subpaths one painting operator may cover: readers slow down on very long paths.
 priv const MOST_JOINED: u64 = 400
+/// A rectangle thinner than this many points is a line, such as a border. Viewers fit a rectangle that is painted alone to
+/// the pixels, and draw one of several in a path in shades of grey.
+priv const LINE_WIDTH: f64 = 1.5
 
 /// Draws the operations `from` up to `end`.
 fn Canvas.draw(mut c: Canvas, shared: Shared, from: u64, end: u64) {
@@ -510,11 +513,19 @@ priv fn Canvas.write_clips(mut c: Canvas, shared: Shared) {
     }
 }
 
+/// A line without the last hundredth of a point of its width. At 96 dpi a line of 0.75 points is a pixel wide, and viewers
+/// round what is a trace wider up to two.
+priv fn slimmer(r: office.base.Rect) -> office.base.Rect {
+    if r.w.min(r.h) < 0.1 { return r }
+    if r.w < r.h { .{ x: r.x, y: r.y, w: r.w - 0.01, h: r.h } } else { .{ x: r.x, y: r.y, w: r.w, h: r.h - 0.01 } }
+}
+
 priv fn Canvas.fill_rect(mut c: Canvas, shared: Shared, r: office.base.Rect, paint: office.scene.Paint) {
     if r.intersect(c.page_box).is_none() { return }
     c.enter_clips(shared)
     if c.s.in_text { c.s.settle() }
-    if c.s.open_path == .Stroke || c.s.joined >= MOST_JOINED { c.s.paint_path() }
+    let line = r.w.min(r.h) < LINE_WIDTH
+    if c.s.open_path == .Stroke || line || c.s.joined >= MOST_JOINED { c.s.paint_path() }
     c.target = r
     if c.sheet_for(shared, paint) is .Some(s) {
         c.target = c.page_box
@@ -526,7 +537,7 @@ priv fn Canvas.fill_rect(mut c: Canvas, shared: Shared, r: office.base.Rect, pai
     }
     let wrapped = c.set_paint(shared, paint, false)
     c.target = c.page_box
-    put_rect(mut c.s.out, c.flip.apply_rect(r))
+    put_rect(mut c.s.out, c.flip.apply_rect(if line { slimmer(r) } else { r }))
     if wrapped {
         c.s.out.push_str("f\n")
         c.s.restore()
@@ -535,7 +546,7 @@ priv fn Canvas.fill_rect(mut c: Canvas, shared: Shared, r: office.base.Rect, pai
     c.s.open_path = .Fill
     c.s.joined += 1
     // Where rectangles overlap, one path would show a translucent paint once and not twice.
-    if c.s.state.fill_alpha != 255 || !(c.s.state.fill is .Rgb { .. }) { c.s.paint_path() }
+    if line || c.s.state.fill_alpha != 255 || !(c.s.state.fill is .Rgb { .. }) { c.s.paint_path() }
 }
 
 priv fn Canvas.stroke(mut c: Canvas, shared: Shared, path: office.scene.PathId, style: office.scene.StrokeId, paint: office.scene.Paint) {

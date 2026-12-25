@@ -57,7 +57,9 @@ Classes describe; they do not decide any verdict. `--cause TEXT` picks the files
 
 **The LibreOffice references are not the correct result.** They are what is at hand until Office PDFs exist. Where
 LibreOffice differs from Office, a correct converter loses points. LibreOffice also draws tracked changes, while
-`SCOPE.md` wants them accepted: such files are marked `(tracked changes)`.
+`SCOPE.md` wants them accepted, in the references as well. `python3 tools/score/accept_changes.py --set SET` lets LibreOffice accept them
+and exports those files again to `ref/SET-accepted`, which goes before `ref/SET`. Files without such a reference are marked
+`(tracked changes)`, and text that is gone is not held against them.
 
 `stable` converts every file of both sets to PDF and PNG and compares nothing. It lists the files of the development set that
 crash, hang or take more than 1 GB, and only counts those of the holdout set.

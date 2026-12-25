@@ -26,7 +26,7 @@ def score_file(item, engine, pdf, work, store, png=False):
             rec["report"] = {"clean": report.get("clean") is True and not counted, "kinds": sorted({str(w.get("kind")) for w in counted}),
                              "warnings": found[:40]}
     if src is not None:
-        rec["features"], rec["tracked"] = src.features, src.tracked
+        rec["features"], rec["tracked"] = src.features, src.tracked and not item.get("accepted", False)
     else:
         rec["source_error"] = source_error
     if rec["outcome"] != "ok":

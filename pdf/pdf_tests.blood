@@ -119,12 +119,22 @@ test "an empty document is still a file" {
 test "neighbouring rectangles share a path and touch" {
     provide { std.tasks.PoolTasks } {
         let b = page()
-        b.fill_rect(.{ x: 10.0, y: 10.0, w: 0.333, h: 10.0 }, red())
-        b.fill_rect(.{ x: 10.333, y: 10.0, w: 20.0, h: 10.0 }, red())
+        b.fill_rect(.{ x: 10.0, y: 10.0, w: 2.333, h: 10.0 }, red())
+        b.fill_rect(.{ x: 12.333, y: 10.0, w: 20.0, h: 10.0 }, red())
         b.fill_rect(.{ x: 500.0, y: 10.0, w: 20.0, h: 10.0 }, red())
         b.fill_rect(.{ x: 0.0, y: 99.0, w: 200.0, h: 0.001 }, .Solid(office.base.BLACK))
         let text = content_of(move b)?
-        assert text.contains("1 0 0 rg\n10 80 .33 10 re\n10.33 80 20 10 re\nf\n0 g\n0 1 200 .01 re\nf\n")
+        assert text.contains("1 0 0 rg\n10 80 2.33 10 re\n12.33 80 20 10 re\nf\n0 g\n0 1 200 .01 re\nf\n")
+    }
+}
+
+test "thin rectangles are painted alone" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, red())
+        b.fill_rect(.{ x: 0.0, y: 10.0, w: 20.0, h: 0.5 }, red())
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 0.5, h: 10.0 }, red())
+        assert content_of(move b)?.contains("0 90 10 10 re\nf\n0 89.51 20 .49 re\nf\n0 90 .49 10 re\nf\n")
     }
 }
 
