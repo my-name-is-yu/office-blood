@@ -1,0 +1,677 @@
+/// The document as the layout sees it: blocks, runs and objects with every style, theme, numbering and field
+/// already resolved.
+///
+/// `read_model` fills it and `lay_out` reads it; neither knows the other. All lengths are points. Properties lie in
+/// pools (`Model.runs`, `Model.paras`) that texts index, so that a long document with few formats stays small and the layout
+/// looks a font up once per format. Tracked changes are accepted, hidden text and text the output never shows are left out.
+namespace office.docx
+
+pub struct Model {
+    pub settings: Settings = Settings {}
+    pub body: Vec<Block> = []
+    /// In document order, at least one. Together they cover `body`.
+    pub sections: Vec<Section> = []
+    /// Headers and footers, which `Section` indexes.
+    pub stories: Vec<Vec<Block>> = []
+    pub footnotes: Vec<Note> = []
+    pub endnotes: Vec<Note> = []
+    /// What separates the notes from the text; empty lists stand for the usual short and long lines.
+    pub note_separators: NoteSeparators = NoteSeparators {}
+    pub paras: Vec<ParaProps> = []
+    pub runs: Vec<RunProps> = []
+    pub drawings: Vec<Drawing> = []
+    /// The targets of `TextRun.link`.
+    pub links: Vec<HyperLink> = []
+}
+pub struct HyperLink { pub target: office.scene.LinkTarget, pub tooltip: str = "" }
+pub struct Note { pub blocks: Vec<Block> }
+pub struct NoteSeparators {
+    pub footnote: Vec<Block> = []
+    pub footnote_continued: Vec<Block> = []
+    pub endnote: Vec<Block> = []
+    pub endnote_continued: Vec<Block> = []
+}
+
+pub enum Block {
+    Paragraph { paragraph: Paragraph }
+    Table { table: Table }
+}
+
+// Paragraphs
+
+pub struct Paragraph {
+    /// Index in `Model.paras`.
+    pub props: u32
+    /// The format of the paragraph mark, an index in `Model.runs`: an empty paragraph takes its height.
+    pub mark: u32
+    /// A tab is `\t`, a line break U+2028. Everything that is not text is one U+FFFC in a run of its own.
+    pub text: str = ""
+    /// Cover `text` in order.
+    pub runs: Vec<TextRun> = []
+    pub label: Option<Label> = .None
+    /// Where bookmarks start.
+    pub bookmarks: Vec<BookmarkStart> = []
+    /// Of the paragraph as an entry in the bookmarks of the PDF, counted from 0.
+    pub outline: Option<u32> = .None
+    /// The paragraph holds the end of a section and nothing else, so it takes no room when the section break lets it.
+    pub only_section_break: bool = false
+}
+/// Text in one format, up to byte `end` of `Paragraph.text`; it starts where the one before ends.
+pub struct TextRun {
+    pub end: u32
+    /// Index in `Model.runs`.
+    pub props: u32
+    pub kind: RunKind = .Text
+    /// Index in `Model.links`.
+    pub link: Option<u32> = .None
+}
+pub enum RunKind {
+    Text
+    /// `w:br w:type="page"`.
+    PageBreak
+    ColumnBreak
+    /// A line break that also moves below floating objects: `w:clear`.
+    ClearBreak { side: ClearSide }
+    /// `w:ptab`: a tab to a place that does not depend on tab stops.
+    PlacedTab { align: TabKind, to_indent: bool, leader: TabLeader }
+    /// `Model.drawings[index]`: in the line when it has no `anchor`, floating otherwise.
+    Drawing { index: u32 }
+    /// The text of the run is the saved result, which stands until the layout knows better.
+    Field { field: PageField }
+    /// A reference to `Model.footnotes[index]`. With `custom`, the text of the run is the mark; otherwise the text is one U+FFFC and
+    /// the layout puts the number there.
+    Footnote { index: u32, custom: bool }
+    Endnote { index: u32, custom: bool }
+    /// The number of the note this paragraph is in.
+    NoteMark
+    /// The text of the run is the base.
+    Ruby { ruby: Ruby }
+}
+@derive(Copy, Eq, Show)
+pub enum ClearSide { Left, Right, All }
+/// A field whose value depends on the pages. `format` is `.None` when the field has no switch for it: `PAGE` then uses that of the section.
+pub enum PageField {
+    Page { format: Option<NumberFormat> }
+    PageCount { format: Option<NumberFormat> }
+    SectionPages { format: Option<NumberFormat> }
+    Section { format: Option<NumberFormat> }
+    /// The page of a bookmark.
+    PageRef { bookmark: str, format: Option<NumberFormat> }
+    /// The text of the nearest paragraph of a style on the page: `STYLEREF`. `last` looks from the bottom up.
+    StyleRef { style: u32, last: bool }
+}
+pub struct Ruby {
+    pub text: str
+    /// Index in `Model.runs`; its size is that of the ruby.
+    pub props: u32
+    pub align: RubyAlign = .DistributeSpace
+    /// From the baseline of the base to that of the ruby.
+    pub raise: f64
+}
+@derive(Copy, Eq, Show)
+pub enum RubyAlign { Center, DistributeLetter, DistributeSpace, Left, Right }
+pub struct BookmarkStart { pub name: str, pub at: u32 }
+
+/// The number or bullet of a list item.
+pub struct Label {
+    /// Ready to draw.
+    pub text: str
+    /// Index in `Model.runs`.
+    pub props: u32
+    /// Where the text stands about the start of the first line.
+    pub align: LabelAlign = .Start
+    pub suffix: LabelSuffix = .Tab
+    /// A picture bullet, which stands in for the text.
+    pub picture: Option<u32> = .None
+    /// The tab stop of the level in old documents (`w:lvl/w:pPr/w:tabs`) is among those of the paragraph. `w:legacy` numbers have a
+    /// width and a distance of their own.
+    pub legacy: Option<LegacyLabel> = .None
+}
+@derive(Copy, Eq, Show)
+pub struct LegacyLabel { pub space: f64, pub indent: f64 }
+@derive(Copy, Eq, Show)
+pub enum LabelAlign { Start, Center, End }
+@derive(Copy, Eq, Show)
+pub enum LabelSuffix { Tab, Space, Nothing }
+
+@derive(Copy, Eq, Show)
+pub enum Align {
+    /// Where lines begin: the right in a right-to-left paragraph.
+    Start
+    Center
+    End
+    Both
+    /// Every letter spread, the last line too.
+    Distribute
+    /// Letters and spaces spread, but not in the last line.
+    ThaiDistribute
+}
+@derive(Copy, Eq, Show)
+pub enum LineSpacing {
+    /// A multiple of the height of the line.
+    Multiple { of: f64 }
+    Exact { height: f64 }
+    AtLeast { height: f64 }
+}
+@derive(Copy, Eq, Show)
+pub enum VerticalAlign { Auto, Top, Center, Baseline, Bottom }
+
+pub struct ParaProps {
+    /// Tells styles apart, for contextual spacing. Style names do not matter to the layout.
+    pub style: u32 = 0
+    pub align: Align = .Start
+    pub indent_start: f64 = 0.0
+    pub indent_end: f64 = 0.0
+    /// Added to `indent_start` for the first line; negative when it hangs.
+    pub first_line: f64 = 0.0
+    /// The same three in characters; they take the place of the lengths when given.
+    pub start_chars: Option<f64> = .None
+    pub end_chars: Option<f64> = .None
+    pub first_line_chars: Option<f64> = .None
+    pub mirror_indents: bool = false
+    pub space_before: f64 = 0.0
+    pub space_after: f64 = 0.0
+    /// In lines of the document grid; they take the place of the lengths when given.
+    pub before_lines: Option<f64> = .None
+    pub after_lines: Option<f64> = .None
+    /// `beforeAutospacing`: HTML paragraph spacing.
+    pub before_auto: bool = false
+    pub after_auto: bool = false
+    pub contextual_spacing: bool = false
+    pub line: LineSpacing = .Multiple(1.0)
+    pub snap_to_grid: bool = true
+    pub keep_next: bool = false
+    pub keep_lines: bool = false
+    pub page_break_before: bool = false
+    pub widow_control: bool = true
+    pub suppress_line_numbers: bool = false
+    pub suppress_hyphens: bool = false
+    pub suppress_overlap: bool = false
+    pub right_to_left: bool = false
+    pub kinsoku: bool = true
+    pub word_wrap: bool = true
+    pub overflow_punctuation: bool = true
+    pub top_line_punctuation: bool = false
+    pub space_latin: bool = true
+    pub space_digits: bool = true
+    pub vertical_align: VerticalAlign = .Auto
+    /// Sorted by position, those cleared by `w:val="clear"` already gone.
+    pub tabs: Vec<TabStop> = []
+    pub borders: Option<ParaBorders> = .None
+    pub shade: Option<office.base.Color> = .None
+    pub frame: Option<Frame> = .None
+}
+@derive(Copy, Eq, Show)
+pub enum TabKind { Start, Center, End, Decimal, Bar }
+@derive(Copy, Eq, Show)
+pub enum TabLeader { None, Dot, MiddleDot, Hyphen, Underscore, Heavy }
+/// `at` counts from the margin, not from the indent.
+@derive(Copy, Eq, Show)
+pub struct TabStop { pub at: f64, pub kind: TabKind = .Start, pub leader: TabLeader = .None }
+
+@derive(Copy, Eq, Show)
+pub struct ParaBorders {
+    pub top: Option<Border> = .None
+    pub bottom: Option<Border> = .None
+    pub left: Option<Border> = .None
+    pub right: Option<Border> = .None
+    /// Between neighbours with the same borders.
+    pub between: Option<Border> = .None
+    pub bar: Option<Border> = .None
+}
+/// A line. A border with style `nil` or `none` is `.None` where it is optional, except in tables: see `CellBorders`.
+@derive(Copy, Eq, Show)
+pub struct Border {
+    pub style: BorderStyle = .Single
+    /// Of the whole border: `w:sz` for a single line, and for others the width of one of its lines.
+    pub width: f64 = 0.5
+    /// `.None` is automatic: black, or white on a dark background.
+    pub color: Option<office.base.Color> = .None
+    /// The distance to what it goes around.
+    pub space: f64 = 0.0
+    pub shadow: bool = false
+}
+/// The names of `ST_Border`. The art borders of pages are `Art` with their number in the list, counted from 0.
+@derive(Copy, Eq, Show)
+pub enum BorderStyle {
+    /// Set to no line, which wins over one that a table style gives.
+    None
+    Single, Thick, Double, Dotted, Dashed, DotDash, DotDotDash, Triple
+    ThinThickSmall, ThickThinSmall, ThinThickThinSmall
+    ThinThickMedium, ThickThinMedium, ThinThickThinMedium
+    ThinThickLarge, ThickThinLarge, ThinThickThinLarge
+    Wave, DoubleWave, DashSmall, DashDotStroked, Emboss3d, Engrave3d, Outset, Inset
+    Art { index: u32 }
+}
+
+/// `w:framePr`: a paragraph in a frame. Neighbours with an equal one share the frame.
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    pub width: Option<f64> = .None
+    pub height: Option<f64> = .None
+    /// The height is exact, not the least.
+    pub exact: bool = false
+    pub horizontal: Place = Place { from: .Column, at: .Offset(0.0) }
+    pub vertical: Place = Place { from: .Paragraph, at: .Offset(0.0) }
+    pub space_x: f64 = 0.0
+    pub space_y: f64 = 0.0
+    pub wrap: FrameWrap = .Around
+    pub drop_cap: DropCap = .None
+    /// How many lines a drop cap is high.
+    pub lines: u32 = 1
+}
+@derive(Copy, Eq, Show)
+pub enum FrameWrap { Around, NotBeside, None }
+@derive(Copy, Eq, Show)
+pub enum DropCap { None, InText, InMargin }
+
+// Runs
+
+pub struct RunProps {
+    /// The families for each script, theme fonts resolved. `high_ansi` is empty when it is the same as `latin`.
+    pub fonts: office.text.FontNames
+    pub size: f64 = 10.0
+    pub bold: bool = false
+    pub italic: bool = false
+    /// For complex scripts.
+    pub complex_size: f64 = 10.0
+    pub complex_bold: bool = false
+    pub complex_italic: bool = false
+    /// `w:cs` or `w:rtl`: every character takes the complex font.
+    pub all_complex: bool = false
+    pub right_to_left: bool = false
+    /// `w:hint="eastAsia"`.
+    pub east_asian_hint: bool = false
+    /// From the East Asian language of the run.
+    pub han: office.font.HanStyle = .Japanese
+    /// `.None` is automatic: black, or white on a dark background.
+    pub color: Option<office.base.Color> = .None
+    pub caps: office.text.Caps = .AsWritten
+    pub underline: Option<office.text.Underline> = .None
+    pub underline_color: Option<office.base.Color> = .None
+    pub strike: office.text.Strike = .None
+    pub outline: bool = false
+    pub shadow: bool = false
+    pub emboss: bool = false
+    pub imprint: bool = false
+    pub highlight: Option<office.base.Color> = .None
+    pub shade: Option<office.base.Color> = .None
+    pub border: Option<Border> = .None
+    pub vertical_align: RunPosition = .Baseline
+    /// Upwards, on top of `vertical_align`.
+    pub raise: f64 = 0.0
+    pub letter_spacing: f64 = 0.0
+    /// 1.0 is the width of the font.
+    pub scale: f64 = 1.0
+    /// Kerning applies.
+    pub kern: bool = false
+    pub ligatures: office.font.Features = office.font.Features {}
+    pub emphasis: Emphasis = .None
+    pub fit_text: Option<FitText> = .None
+    pub snap_to_grid: bool = true
+    /// `w:eastAsianLayout`.
+    pub combine: Option<Combine> = .None
+    /// Side by side in a line of vertical text.
+    pub upright: bool = false
+    /// `w14:textFill` and `w14:textOutline`, when they say more than `color` and `outline`.
+    pub outline_line: Option<TextLine> = .None
+}
+@derive(Copy, Eq, Show)
+pub enum RunPosition { Baseline, Superscript, Subscript }
+@derive(Copy, Eq, Show)
+pub enum Emphasis { None, Dot, Comma, Circle, UnderDot }
+/// Neighbouring runs with the same `id` share the width.
+@derive(Copy, Eq, Show)
+pub struct FitText { pub width: f64, pub id: i64 }
+/// Two lines in one, with the brackets around them.
+@derive(Copy, Eq, Show)
+pub struct Combine { pub id: i64, pub brackets: CombineBrackets = .None }
+@derive(Copy, Eq, Show)
+pub enum CombineBrackets { None, Round, Square, Angle, Curly }
+@derive(Copy, Eq, Show)
+pub struct TextLine { pub width: f64, pub color: office.base.Color }
+
+/// `ST_NumberFormat`. `number_text` writes a number in one.
+@derive(Copy, Eq, Show)
+pub enum NumberFormat {
+    None, Decimal, UpperRoman, LowerRoman, UpperLetter, LowerLetter, Ordinal, CardinalText, OrdinalText, Hex, Chicago
+    IdeographDigital, JapaneseCounting, Aiueo, Iroha, DecimalFullWidth, DecimalHalfWidth, JapaneseLegal
+    JapaneseDigitalTenThousand, DecimalEnclosedCircle, DecimalFullWidth2, AiueoFullWidth, IrohaFullWidth, DecimalZero, Bullet
+    Ganada, Chosung, DecimalEnclosedFullstop, DecimalEnclosedParen, DecimalEnclosedCircleChinese
+    IdeographEnclosedCircle, IdeographTraditional, IdeographZodiac, IdeographZodiacTraditional
+    TaiwaneseCounting, IdeographLegalTraditional, TaiwaneseCountingThousand, TaiwaneseDigital
+    ChineseCounting, ChineseLegalSimplified, ChineseCountingThousand, KoreanDigital, KoreanCounting, KoreanLegal, KoreanDigital2
+    VietnameseCounting, RussianLower, RussianUpper, NumberInDash, Hebrew1, Hebrew2, ArabicAlpha, ArabicAbjad
+    HindiVowels, HindiConsonants, HindiNumbers, HindiCounting, ThaiLetters, ThaiNumbers, ThaiCounting
+}
+
+// Tables
+
+pub struct Table {
+    pub width: Length = .Auto
+    /// `w:tblLayout w:type="fixed"`.
+    pub fixed: bool = false
+    pub align: Align = .Start
+    pub indent: f64 = 0.0
+    /// `w:tblGrid`; the layout makes columns up where it is too short.
+    pub grid: Vec<f64> = []
+    /// Between cells, and between cells and the edge of the table: `w:tblCellSpacing`.
+    pub spacing: f64 = 0.0
+    /// Around the whole table, drawn when `spacing` is not 0. Otherwise the cells have them.
+    pub borders: CellBorders = CellBorders {}
+    pub shade: Option<office.base.Color> = .None
+    /// Columns run from right to left.
+    pub right_to_left: bool = false
+    pub float: Option<TableFloat> = .None
+    pub overlap: bool = true
+    /// The default cell margins, for the outer edge of the table.
+    pub margins: Edges = Edges {}
+    pub rows: Vec<Row> = []
+}
+@derive(Copy, Eq, Show)
+pub enum Length {
+    Auto
+    Points { points: f64 }
+    /// 1.0 is the whole width.
+    Part { part: f64 }
+}
+@derive(Copy, Eq, Show)
+pub struct Edges { pub left: f64 = 0.0, pub top: f64 = 0.0, pub right: f64 = 0.0, pub bottom: f64 = 0.0 }
+/// `w:tblpPr`.
+@derive(Copy, Eq, Show)
+pub struct TableFloat {
+    pub horizontal: Place = Place { from: .Column, at: .Offset(0.0) }
+    pub vertical: Place = Place { from: .Margin, at: .Offset(0.0) }
+    /// The distance to the text around it.
+    pub distance: Edges = Edges {}
+}
+pub struct Row {
+    /// Without a place for the cells that a vertical merge covers: they are there with `merge: .Continue`.
+    pub cells: Vec<Cell> = []
+    /// Grid columns left empty at the two ends.
+    pub before: u32 = 0
+    pub after: u32 = 0
+    pub before_width: Length = .Auto
+    pub after_width: Length = .Auto
+    pub height: Option<f64> = .None
+    pub exact_height: bool = false
+    pub cant_split: bool = false
+    /// Repeats at the top of every page, when the rows above do too.
+    pub header: bool = false
+    /// `w:jc` of the row, when it differs from that of the table.
+    pub align: Option<Align> = .None
+}
+pub struct Cell {
+    pub span: u32 = 1
+    pub merge: Merge = .None
+    pub width: Length = .Auto
+    pub margins: Edges = Edges {}
+    /// After table style, conditional formats, table and cell properties, but before neighbours are compared.
+    pub borders: CellBorders = CellBorders {}
+    pub shade: Option<office.base.Color> = .None
+    pub align: PageAlign = .Top
+    pub direction: TextDirection = .Horizontal
+    pub no_wrap: bool = false
+    /// Squeezes the text into the width of the cell.
+    pub fit_text: bool = false
+    /// `w:hideMark`: the mark of the last paragraph does not hold the row open.
+    pub hide_mark: bool = false
+    /// Never empty in a valid file.
+    pub blocks: Vec<Block> = []
+}
+@derive(Copy, Eq, Show)
+pub enum Merge { None, Start, Continue }
+/// `.None` means that nothing sets this edge, a border of style `None` that something asks for no line.
+@derive(Copy, Eq, Show)
+pub struct CellBorders {
+    pub top: Option<Border> = .None
+    pub bottom: Option<Border> = .None
+    pub left: Option<Border> = .None
+    pub right: Option<Border> = .None
+    pub down: Option<Border> = .None
+    pub up: Option<Border> = .None
+}
+/// How lines run. The names of `ST_TextDirection` in the two versions of the standard map to these.
+@derive(Copy, Eq, Show)
+pub enum TextDirection {
+    /// `lrTb`; also `lrTbV`.
+    Horizontal
+    /// Lines run down, columns from right to left; East Asian characters upright: `tbRl`, `tbRlV`.
+    Vertical
+    /// Everything turned clockwise: `vert` of shapes.
+    TurnedRight
+    /// Everything turned anticlockwise: `btLr`, `vert270`.
+    TurnedLeft
+    /// Upright, columns from left to right: `tbLrV`, `mongolianVert`.
+    VerticalLeft
+}
+
+// Sections and pages
+
+pub struct Section {
+    /// Its blocks are those of `Model.body` from the end of the section before to here.
+    pub end: u64
+    pub start: SectionStart = .NextPage
+    pub width: f64 = 612.0
+    pub height: f64 = 792.0
+    /// `top` and `bottom` count as given even when a header is taller if they are marked exact, which the file does by a negative value.
+    pub margins: Edges = Edges { left: 72.0, top: 72.0, right: 72.0, bottom: 72.0 }
+    pub exact_top: bool = false
+    pub exact_bottom: bool = false
+    pub gutter: f64 = 0.0
+    pub gutter_right: bool = false
+    pub header_distance: f64 = 36.0
+    pub footer_distance: f64 = 36.0
+    /// One or more; the gap follows its column.
+    pub columns: Vec<Column> = []
+    pub column_line: bool = false
+    pub right_to_left: bool = false
+    pub direction: TextDirection = .Horizontal
+    pub grid: Grid = Grid {}
+    /// The first page has headers of its own.
+    pub title_page: bool = false
+    /// Indices in `Model.stories`, after inheritance from earlier sections.
+    pub headers: Stories = Stories {}
+    pub footers: Stories = Stories {}
+    pub page_start: Option<i64> = .None
+    pub page_format: NumberFormat = .Decimal
+    /// `w:chapStyle`: the text before the page number, such as `3-`, comes from the number of the nearest heading of this level.
+    pub chapter_level: Option<u32> = .None
+    pub line_numbers: Option<LineNumbers> = .None
+    pub align: PageAlign = .Top
+    pub borders: Option<PageBorders> = .None
+    pub footnotes: NoteNumbering = NoteNumbering {}
+    pub endnotes: NoteNumbering = NoteNumbering { format: .LowerRoman }
+    pub no_endnotes: bool = false
+}
+@derive(Copy, Eq, Show)
+pub enum SectionStart { NextPage, Continuous, EvenPage, OddPage, NextColumn }
+@derive(Copy, Eq, Show)
+pub struct Column { pub width: f64, pub gap: f64 = 0.0 }
+@derive(Copy, Eq, Show)
+pub struct Stories { pub first: Option<u32> = .None, pub even: Option<u32> = .None, pub normal: Option<u32> = .None }
+@derive(Copy, Eq, Show)
+pub struct Grid {
+    pub kind: GridKind = .None
+    /// Of a line.
+    pub pitch: f64 = 0.0
+    /// Added to the size of the default font for the width of a character; may be negative.
+    pub char_space: f64 = 0.0
+}
+@derive(Copy, Eq, Show)
+pub enum GridKind { None, Lines, LinesAndChars, SnapToChars }
+@derive(Copy, Eq, Show)
+pub enum PageAlign { Top, Center, Bottom, Justified }
+@derive(Copy, Eq, Show)
+pub struct LineNumbers {
+    pub every: u32 = 1
+    pub start: u32 = 1
+    /// From the text; `.None` is automatic.
+    pub distance: Option<f64> = .None
+    pub restart: LineRestart = .Page
+    /// Index in `Model.runs`.
+    pub props: u32 = 0
+}
+@derive(Copy, Eq, Show)
+pub enum LineRestart { Page, Section, Never }
+@derive(Copy, Eq, Show)
+pub struct PageBorders {
+    pub top: Option<Border> = .None
+    pub bottom: Option<Border> = .None
+    pub left: Option<Border> = .None
+    pub right: Option<Border> = .None
+    /// The spaces count from the edge of the page, not from the text.
+    pub from_page: bool = false
+    pub pages: BorderPages = .All
+    pub behind: bool = false
+}
+@derive(Copy, Eq, Show)
+pub enum BorderPages { All, First, NotFirst }
+@derive(Copy, Eq, Show)
+pub struct NoteNumbering {
+    pub format: NumberFormat = .Decimal
+    pub start: u32 = 1
+    pub restart: NoteRestart = .Never
+    pub place: NotePlace = .PageBottom
+}
+@derive(Copy, Eq, Show)
+pub enum NoteRestart { Never, Section, Page }
+@derive(Copy, Eq, Show)
+pub enum NotePlace { PageBottom, BelowText, SectionEnd, DocumentEnd }
+
+/// `word/settings.xml` as far as it changes the layout.
+pub struct Settings {
+    /// `compatibilityMode`: 11, 12, 14 or 15. Word 2007 files without one count as 12.
+    pub mode: u32 = 15
+    pub default_tab: f64 = 36.0
+    pub even_and_odd: bool = false
+    pub mirror_margins: bool = false
+    pub gutter_at_top: bool = false
+    /// Behind every page; only shown when the settings say so.
+    pub background: Option<office.base.Color> = .None
+    /// A background with more than one colour: `Media.draw_art`.
+    pub background_art: Option<u32> = .None
+    pub compress_punctuation: bool = false
+    pub strict_kinsoku: bool = false
+    pub not_at_start: str = ""
+    pub not_at_end: str = ""
+    pub auto_hyphenation: bool = false
+    /// The run format that nothing else changes (the default paragraph style), an index in `Model.runs`: the width of a character
+    /// for `ParaProps.start_chars` and for the grid.
+    pub default_run: u32 = 0
+    pub compat: Compat = Compat {}
+}
+/// Flags of `w:compat`, all off in new documents.
+@derive(Copy, Eq, Show)
+pub struct Compat {
+    pub no_tab_hanging_indent: bool = false
+    pub no_leading: bool = false
+    pub no_column_balance: bool = false
+    pub balance_single_double_byte: bool = false
+    pub space_for_underline: bool = false
+    pub adjust_line_height_in_table: bool = false
+    pub do_not_expand_shift_return: bool = false
+    pub line_wrap_like_word6: bool = false
+    pub allow_space_of_same_style_in_table: bool = false
+    pub do_not_use_html_paragraph_auto_spacing: bool = false
+    pub suppress_space_before_after_page_break: bool = false
+    pub suppress_top_spacing: bool = false
+    pub suppress_top_spacing_at_top_of_page: bool = false
+    pub split_page_break_and_paragraph_mark: bool = false
+    pub do_not_break_wrapped_tables: bool = false
+    pub do_not_snap_to_grid_in_cell: bool = false
+    pub do_not_wrap_text_with_punct: bool = false
+    pub override_table_style_font_size: bool = false
+    pub use_fe_layout: bool = false
+    pub grow_autofit: bool = false
+    pub do_not_vertically_align_cell_with_shape: bool = false
+    pub overflow_punct_on: bool = false
+    pub ul_trail_space: bool = false
+}
+
+// Objects
+
+/// A picture, shape, group, chart, embedded object or equation.
+pub struct Drawing {
+    pub width: f64
+    pub height: f64
+    /// How far the object goes below the baseline: for equations and `w:position`.
+    pub descent: f64 = 0.0
+    /// How far shadows and turned corners reach over the box (`wp:effectExtent`). In a line, they take room.
+    pub extra: Edges = Edges {}
+    /// `.None` for an object in the line.
+    pub anchor: Option<Anchor> = .None
+    /// Drawn in order, the back first.
+    pub parts: Vec<DrawingPart> = []
+    pub link: Option<u32> = .None
+}
+/// `matrix` maps the space of the part, with its top left corner at (0, 0), onto the drawing as it is stored, `width` by `height`.
+pub enum DrawingPart {
+    /// Everything that is no text of the document: `Media.draw_art`.
+    Art { art: u32, width: f64, height: f64, matrix: office.base.Matrix }
+    Text { frame: TextBox, width: f64, height: f64, matrix: office.base.Matrix }
+}
+pub struct TextBox {
+    pub blocks: Vec<Block> = []
+    /// Inside the edges of the part.
+    pub margins: Edges = Edges { left: 7.2, top: 3.6, right: 7.2, bottom: 3.6 }
+    pub align: PageAlign = .Top
+    pub direction: TextDirection = .Horizontal
+    /// The drawing takes the height of its text, as `a:spAutoFit` asks.
+    pub grow: bool = false
+    /// Lines wrap at the width of the box; otherwise the box takes the width of the text.
+    pub wrap: bool = true
+    /// Text on a dark fill: automatic colours turn white.
+    pub fill: Option<office.base.Color> = .None
+    /// The text goes on in the next box of the same chain; `blocks` is then only filled in the first (`sequence` 0).
+    pub chain: Option<TextChain> = .None
+}
+@derive(Copy, Eq, Show)
+pub struct TextChain { pub id: u32, pub sequence: u32 }
+
+/// Where a floating object goes.
+pub struct Anchor {
+    pub horizontal: Place
+    pub vertical: Place
+    /// Sizes given as a part of the page or its margins; they take the place of `Drawing.width` and `height`.
+    pub part_width: Option<PartOf> = .None
+    pub part_height: Option<PartOf> = .None
+    pub wrap: Wrap = .None
+    pub side: WrapSide = .Both
+    pub distance: Edges = Edges {}
+    /// The outline for `.Tight` and `.Through`, in fractions of the box.
+    pub polygon: Vec<office.base.Point> = []
+    pub behind: bool = false
+    /// `relativeHeight` or `z-index`: higher ones on top.
+    pub order: i64 = 0
+    pub allow_overlap: bool = true
+    pub layout_in_cell: bool = true
+}
+@derive(Copy, Eq, Show)
+pub struct PartOf { pub from: RelativeFrom, pub part: f64 }
+@derive(Copy, Eq, Show)
+pub struct Place { pub from: RelativeFrom, pub at: PlaceAt }
+/// Everything `relativeFrom` can name on either axis. VML's `text` is `Column` across and `Paragraph` down.
+@derive(Copy, Eq, Show)
+pub enum RelativeFrom {
+    Page, Margin, Column, Character, Paragraph, Line, LeftMargin, RightMargin, TopMargin, BottomMargin, InsideMargin, OutsideMargin
+}
+@derive(Copy, Eq, Show)
+pub enum PlaceAt {
+    Offset { points: f64 }
+    /// Of the size of what it is relative to.
+    Part { part: f64 }
+    /// Left or top.
+    Low
+    Center
+    /// Right or bottom.
+    High
+    Inside
+    Outside
+    /// In the line of text: `inline` of `w:yAlign`.
+    Inline
+}
+@derive(Copy, Eq, Show)
+pub enum Wrap { None, Square, Tight, Through, TopAndBottom }
+@derive(Copy, Eq, Show)
+pub enum WrapSide { Both, Left, Right, Largest }

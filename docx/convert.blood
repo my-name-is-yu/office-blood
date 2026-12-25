@@ -1,4 +1,4 @@
-/// DOCX layout.
+/// DOCX: `read_model` makes a `Model` of the package, `lay_out` makes pages of the model.
 namespace office.docx
 
 /// Lays out an open DOCX package. `main` is its main part. Fonts inside the file are added to `fonts` and stay
@@ -10,5 +10,8 @@ pub fn convert(
     options: office.base.Options,
     mut warnings: office.base.Warnings,
 ) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
-    fail .Unsupported("DOCX layout is not written yet")
+    let (model, media) = read_model(package, main, mut fonts, options, mut warnings)?
+    let document = lay_out(model, move media, fonts, options, mut warnings)?
+    document.meta = package.properties().metadata()
+    document
 }

@@ -1,0 +1,4 @@
+namespace office.docx
+
+/// Writes `n` in a format, as page numbers, list labels and note marks do.
+pub fn number_text(format: NumberFormat, n: i64) -> str { if format == .None { "" } else { "$n" } }

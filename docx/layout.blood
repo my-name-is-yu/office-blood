@@ -1,0 +1,11 @@
+/// From a `Model` to pages.
+namespace office.docx
+
+/// Lays the document out. Images go from `media` to the result.
+pub fn lay_out(
+    model: Model, move media: Media, fonts: office.font.Db, options: office.base.Options, mut warnings: office.base.Warnings,
+) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
+    let document = office.scene.Document.new()
+    document.images = media.images
+    document
+}

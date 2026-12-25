@@ -1,0 +1,9 @@
+/// Reading a package into a `Model`.
+namespace office.docx
+
+/// Reads the package. `main` is its main part. Embedded fonts go into `fonts`.
+pub fn read_model(
+    package: office.opc.Package, main: str, mut fonts: office.font.Db, options: office.base.Options, mut warnings: office.base.Warnings,
+) -> (Model, Media) fails { office.base.Error } {
+    fail .Unsupported("DOCX files are not read yet")
+}

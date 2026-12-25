@@ -91,6 +91,22 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
   `check_time` also fails when the conversion has taken more than 1 GB of memory; after a step that alone can take hundreds
   of megabytes, call `check_memory`. XML parts of more than 150 MB make no tree, and of more than 400 MB no `Reader`.
 
+## DOCX
+
+    read_model(package, main, mut fonts, options, mut warnings) -> (Model, Media)
+    lay_out(model, media, fonts, options, mut warnings)         -> scene.Document
+
+`docx/model.blood` is the border between the two halves. The reader resolves everything that does not depend on where a line or
+a page ends: styles with table styles and their conditional formats, toggle properties, theme fonts and colours, numbering
+labels, fields other than those of `PageField`, content controls, tracked changes, which headers a section inherits, and the
+positions of VML and DrawingML objects in the same `Drawing`. The layout never opens the package. It owns page fields, note
+numbers, conflicts between the borders of neighbours, column widths and everything with a place.
+
+- `ParaProps` and `RunProps` are interned: equal ones share an entry as far as that is cheap.
+- A drawing is a list of parts. `Art` is drawn by `Media.draw_art` when the layout knows its size; `Text` has blocks of its own.
+  A group becomes its parts, each with a matrix.
+- `number_text` writes page numbers, labels and note marks alike.
+
 ## Effect masks
 
 Blurred shadows, glows and soft edges are rasterised in one place, `raster`, so that PDF and PNG agree. `raster` exposes a function that takes a page, an op range, an effect and a scale in pixels per point, and returns the alpha mask (width, height, bytes) with the page rectangle it covers. The mask size is bounded. `pdf` embeds that mask as an image, so `pdf` may use `raster`.

@@ -1,0 +1,13 @@
+namespace office.docx
+
+/// What `DrawingPart.Art` stands for, and the images of the document.
+pub struct Media { pub images: office.scene.ImageStore }
+
+pub fn Media.new() -> Media { Media { images: office.scene.ImageStore.new() } }
+
+/// Draws `art` into the box from (0, 0) to (`width`, `height`) of the current transform. The size may differ from the one in the file,
+/// for boxes that grow with their text.
+pub fn Media.draw_art(
+    mut media: Media, art: u32, width: f64, height: f64, fonts: office.font.Db, options: office.base.Options,
+    mut page: office.scene.PageBuilder, mut warnings: office.base.Warnings,
+) fails { office.base.Error } {}
