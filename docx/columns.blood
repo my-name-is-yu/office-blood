@@ -190,9 +190,14 @@ priv fn Engine.auto_widths(
                         continue
                     }
                     for k in from..to { sum.least += wishes[k].least; sum.best += wishes[k].best; sum.wanted += wishes[k].wanted }
+                    // Columns without a width of their own take what is over.
+                    let (free, free_best): (f64, f64) = (0.0, 0.0)
+                    for k in from..to { if wishes[k].wanted <= 0.0 { free += 1.0; free_best += wishes[k].best } }
                     let parts = (to - from).to_f64()
                     for k in from..to {
-                        let part = if sum.best > 0.0 { wishes[k].best / sum.best } else { 1.0 / parts }
+                        let part = if free > 0.0 {
+                            if wishes[k].wanted > 0.0 { 0.0 } else if free_best > 0.0 { wishes[k].best / free_best } else { 1.0 / free }
+                        } else if sum.best > 0.0 { wishes[k].best / sum.best } else { 1.0 / parts }
                         if least > sum.least { wishes[k].least += (least - sum.least) * part }
                         if best > sum.best { wishes[k].best += (best - sum.best) * part }
                         if wanted > sum.wanted && sum.wanted == 0.0 { wishes[k].wanted += (wanted - sum.wanted) * part }

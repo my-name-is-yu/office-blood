@@ -98,7 +98,7 @@ priv fn Setter.set(
         })
     }
     let options = office.text.ShapeOptions {
-        vertical: frame.vertical, space_latin: true, space_digits: true, compress_punctuation: true, hanging_punctuation: true,
+        vertical: frame.vertical, space_latin: true, space_digits: true, compress_punctuation: true, kern_punctuation: true, hanging_punctuation: true,
     }
     s.shaper.shape(fonts, text, runs, options, mut s.shaped, mut warnings)
     s.said.push(text)

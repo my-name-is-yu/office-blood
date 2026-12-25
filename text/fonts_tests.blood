@@ -24,10 +24,10 @@ test "Japanese lines with real fonts" {
         let b = bench(fonts)
 
         // Punctuation that meets shares its blank, when kerning is on.
-        b.shape(fonts, "あ」「い", .{ compress_punctuation: true })
+        b.shape(fonts, "あ」「い", .{ compress_punctuation: true, kern_punctuation: true })
         if b.real { assert near(b.shaped.width(0, 4, .{}), 40.0) }
         b.style.kern = true
-        b.shape(fonts, "あ」「い。）う", .{ compress_punctuation: true })
+        b.shape(fonts, "あ」「い。）う", .{ compress_punctuation: true, kern_punctuation: true })
         if b.real {
             assert near(b.shaped.width(0, 7, .{}), 60.0)
             assert b.shaped.clusters[1].kind == .Ideograph && near(b.shaped.clusters[1].glue.to_f64(), -5.0)
@@ -45,6 +45,15 @@ test "Japanese lines with real fonts" {
             b.shape(fonts, "あ、い、う、え", .{ compress_punctuation: true, hanging_punctuation: true })
             let f = b.shaped.fit(0, 48.0, true)
             assert f.end == 6 && near(f.squeeze, 0.8) && near(f.width, 48.0) && f.hanging == 0.0
+        }
+
+        // A bracket that starts a line stays where it is, and without kerning neighbours keep their blank.
+        b.style.kern = false
+        b.shape(fonts, "「あ」「い", .{ compress_punctuation: true, kern_punctuation: true })
+        if b.real {
+            assert near(b.shaped.width(0, 5, .{}), 50.0)
+            let f = b.shaped.fit(0, 46.0, true)
+            assert f.end == 5 && near(f.squeeze, 0.4) && near(b.shaped.width(0, 1, .{ squeeze: 0.5, start: 0 }), 10.0)
         }
 
         // A closing bracket may lose its blank half at the end of a line.

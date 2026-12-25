@@ -56,8 +56,11 @@ fn Engine.draw_items(mut e: Engine, cx: Context, mut page: office.scene.PageBuil
                 while j < items.len() && e.shares_box(cx, items[i], items[j]) { j += 1 }
                 let backdrop = e.backdrop
                 e.draw_para_box(cx, mut page, items[i..j], from == 0, pp)
-                if pp.shade.is_some() { e.backdrop = pp.shade }
-                for k in i..j { e.draw_lines(cx, mut page, items[k], true)? }
+                for k in i..j {
+                    let own = e.shade_of(cx, items[k])
+                    e.backdrop = if own.is_some() { own } else { backdrop }
+                    e.draw_lines(cx, mut page, items[k], true)?
+                }
                 e.backdrop = backdrop
                 i = j
                 continue
@@ -73,6 +76,9 @@ fn Engine.draw_items(mut e: Engine, cx: Context, mut page: office.scene.PageBuil
         }
         i += 1
     }
+}
+priv fn Engine.shade_of(e: Engine, cx: Context, it: Item) -> Option<office.base.Color> {
+    if it.kind is .Lines { para, .. } { cx.para(e.boxes[para.to_u64()].props).shade } else { .None }
 }
 /// Whether two items stand in one box of borders and shading.
 priv fn Engine.shares_box(e: Engine, cx: Context, a: Item, b: Item) -> bool {
@@ -101,9 +107,16 @@ priv fn Engine.draw_para_box(mut e: Engine, cx: Context, mut page: office.scene.
     let none = ParaBorders {}
     let lines = pp.borders ?? none
     let r = office.base.Rect.from_edges(left - border_room(lines.left), top - border_room(lines.top), right + border_room(lines.right), bottom + border_room(lines.bottom))
-    if pp.shade is .Some(c) {
-        // Neighbours of another colour begin where this one ends.
-        page.fill_rect(r, .Solid(c))
+    // Paragraphs in one box may have fills of their own: each begins where the one before ends.
+    let (i, y): (u64, f64) = (0, r.y)
+    while i < items.len() {
+        let shade = e.shade_of(cx, items[i])
+        let j = i + 1
+        while j < items.len() && e.shade_of(cx, items[j]) == shade { j += 1 }
+        let end = if j < items.len() { items[j].y } else { r.bottom() }
+        if shade is .Some(c) { page.fill_rect(.{ x: r.x, y, w: r.w, h: end - y }, .Solid(c)) }
+        y = end
+        i = j
     }
     if pp.borders.is_none() { return }
     let dark = e.backdrop

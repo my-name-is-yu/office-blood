@@ -80,6 +80,7 @@ priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool) -> office.text
         space_digits: pp.space_digits,
         half_width_spaces: s.compat.balance_single_double_byte,
         compress_punctuation: s.compress_punctuation,
+        kern_punctuation: s.kern_punctuation,
         hanging_punctuation: pp.overflow_punctuation,
     }
 }

@@ -10,7 +10,7 @@ priv fn cases() -> Vec<Case> {
     let full = Option.Some(office.text.Justify.Full)
     let mixed = "本プロジェクトの目的は、「PowerPoint」および『Excel』のファイルをPDFへ変換することです。処理時間は従来の1/10以下を目標とします（2025年度）。"
     let japanese = office.text.ShapeOptions {
-        space_latin: true, space_digits: true, compress_punctuation: true, hanging_punctuation: true,
+        space_latin: true, space_digits: true, compress_punctuation: true, kern_punctuation: true, hanging_punctuation: true,
     }
     let column = office.text.ShapeOptions { vertical: true, ..japanese.clone() }
     [

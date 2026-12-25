@@ -191,7 +191,8 @@ test "missing families get a stand-in with close widths and keep their own line 
         // Widths that Office wrote into PDFs count in place of those of the stand-in, for the letters of a font and for its kana.
         let proportional = db.find_latin("ＭＳ Ｐゴシック", Style {})
         assert proportional.known_advance('0') == .Some(0.5) && (proportional.known_advance('i') ?? 0.0) < 0.3
-        assert (db.find("ＭＳ Ｐゴシック", Style {}).known_advance(0x30C8) ?? 1.0) < 0.9
+        let letters = db.find("ＭＳ Ｐゴシック", Style {})
+        assert (letters.known_advance(0x30C8) ?? 1.0) < 0.9 && letters.known_advance(0xFF10) == .Some(0.684) && letters.known_advance(0xFF11) == .Some(0.684)
         assert calibri.known_advance('0').is_none() && db.find("Aptos", Style {}).known_advance(0xE9) == db.find("Aptos", Style {}).known_advance('e')
         // Word makes lines in East Asian fonts higher, half above and half below, but not those of the Yu fonts, which are high by themselves.
         let (up, down) = db.find("ＭＳ 明朝", Style {}).line.in_word()

@@ -77,7 +77,7 @@ pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
                 let next = Reach {
                     end: i + 1,
                     width: seen.width + gap + glue + c.advance.to_f64(),
-                    room: seen.room + seen.tail + std.num.max(-blank, 0.0),
+                    room: seen.room + seen.tail + (if i == from { 0.0 } else { std.num.max(-blank, 0.0) }),
                     tail: std.num.max(blank, 0.0),
                     core: seen.core,
                 }
@@ -155,7 +155,7 @@ pub fn Shaped.cluster_from(s: Shaped, from: u64, to: u64, x: f64) -> (u64, f64) 
 @inline
 fn Shaped.step(s: Shaped, i: u64, end: u64, gaps: Gaps) -> f64 {
     let c = s.clusters[i]
-    let own = c.advance.to_f64() - gaps.squeeze * c.blank.to_f64().abs()
+    let own = c.advance.to_f64() - gaps.taken(i, c.blank).abs()
     if i + 1 < end { own + c.glue.to_f64() + s.gap_after(i, end, gaps) } else if c.kind == .SoftHyphen && s.ends_line(i) { s.hyphen_width(i) } else { own }
 }
 /// Whether a soft hyphen that ends a range is seen: not when the paragraph or a forced line ends there.
@@ -191,6 +191,7 @@ pub fn Shaped.count_gaps(s: Shaped, from: u64, to: u64) -> (u64, u64) {
 /// same amount. A line with no such place, or one that is too long already, keeps its length.
 pub fn Shaped.justify(s: Shaped, from: u64, fit: Fit, width: f64, how: Justify) -> Gaps {
     let gaps = Gaps { squeeze: fit.squeeze }
+    if fit.squeeze > 0.0 { gaps.start = from }
     let missing = width - (fit.width - fit.hanging)
     if !(missing > 0.0) || fit.visible_end <= from + 1 { return gaps }
     match how {
@@ -350,10 +351,10 @@ pub fn Shaped.draw(
             let k = if span.right_to_left { span.to - 1 - (n - span.from) } else { n }
             let c = s.clusters[k]
             let step = s.step(k, end, gaps)
-            let own = c.advance.to_f64() - gaps.squeeze * c.blank.to_f64().abs()
+            let own = c.advance.to_f64() - gaps.taken(k, c.blank).abs()
             // Blank before the ink goes by moving the glyph back; a gap after a cluster is on its left when
             // the text runs to the left.
-            let x = pen + std.num.min(c.blank.to_f64(), 0.0) * gaps.squeeze + (if span.right_to_left { step - own } else { 0.0 })
+            let x = pen + gaps.taken(k, c.blank).min(0.0) + (if span.right_to_left { step - own } else { 0.0 })
             if c.kind != .SoftHyphen || k + 1 == end && s.ends_line(k) {
                 for g in s.glyphs[c.glyph.to_u64()..s.clusters[k + 1].glyph.to_u64()] {
                     let (gx, gy) = if upright { (g.x.to_f64(), x + g.y.to_f64()) } else { (x + g.x.to_f64(), g.y.to_f64()) }

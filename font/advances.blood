@@ -13,8 +13,8 @@ struct Advances {
     /// The signs of `ADVANCE_SIGNS`.
     signs: [u16; 16]
 }
-/// The same for the kana and punctuation of proportional Japanese fonts, U+3000 to U+30FF.
-struct KanaAdvances { key: str, bold: bool = false, kana: [u16; 256] }
+/// The same for proportional Japanese fonts: kana and punctuation, U+3000 to U+30FF, and full-width and half-width forms, U+FF00 to U+FFEF.
+struct KanaAdvances { key: str, bold: bool = false, kana: [u16; 256], forms: [u16; 240] }
 
 priv const ADVANCE_SIGNS: [u32; 16] = [
     0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0xB7, 0xD7, 0xB0, 0xA9, 0xAE, 0x2122, 0x20AC, 0xA7,
@@ -46,6 +46,9 @@ pub fn Match.known_advance(m: Match, cp: u32) -> Option<f64> {
     if cp >= 0x3000 && cp <= 0x30FF {
         let i = (m.advances >> 8).to_u64()
         if i > 0 { w = KANA_ADVANCES[i - 1].kana[(cp - 0x3000).to_u64()] }
+    } else if cp >= 0xFF00 && cp <= 0xFFEF {
+        let i = (m.advances >> 8).to_u64()
+        if i > 0 { w = KANA_ADVANCES[i - 1].forms[(cp - 0xFF00).to_u64()] }
     } else {
         let i = (m.advances & 255).to_u64()
         if i == 0 { return .None }

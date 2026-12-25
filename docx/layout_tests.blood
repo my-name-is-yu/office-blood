@@ -554,3 +554,10 @@ test "text stands in the middle of the grid lines that it takes" {
     let found = page_texts(lay(m)?.pages[0])
     assert (found[1].2 - found[0].2 - 40.0).abs() < 0.01
 }
+test "text keeps clear of the turned box of an object on its side" {
+    let a = Anchor { horizontal: .{ from: .Column, at: .Offset(0.0) }, vertical: .{ from: .Paragraph, at: .Offset(60.0) }, wrap: .TopAndBottom }
+    let d = Drawing { width: 160.0, height: 40.0 }
+    a.turn_outline(.{ box: .{ w: 160.0, h: 40.0 }, turn: 270.0 }, 160.0, 40.0)
+    let page = office.base.Rect { x: 0.0, y: 0.0, w: 200.0, h: 300.0 }
+    assert exclusion_of(a, d, .{ x: 20.0, y: 60.0, w: 160.0, h: 40.0 }, 0, page) is .Some(x) && x.rect.y == 0.0 && x.rect.h == 160.0
+}

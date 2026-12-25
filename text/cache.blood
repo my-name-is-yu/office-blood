@@ -71,6 +71,8 @@ struct Edge {
     gid: u16 = 0
     /// Whether kerning may reach across.
     kerned: bool = false
+    /// Whether the run asks for kerning.
+    tight: bool = false
     full_width: bool = false
 }
 

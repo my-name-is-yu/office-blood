@@ -20,6 +20,8 @@ pub fn Db.has(db: Db, family: view str) -> bool {
 priv fn Db.find_line(db: Db, family: view str, style: Style, latin: bool) -> Match {
     let m = db.find_use(family, style, latin)
     let key = english_key(name_key(family))
+    // `游ゴシック Light` is known by its first part.
+    while name_without_style(key) is .Some(w) { key = english_key(w.0) }
     if !m.east_asian && key != "arialunicodems" { m.line.leading = 0.0; return m }
     m.line.leading = WORD_LEADING
     if key.starts_with("yugothic") && !key.contains("ui") || key.starts_with("yumincho") {

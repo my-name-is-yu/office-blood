@@ -139,13 +139,17 @@ def write(tables, path):
         if len(digits) == 1:    # the digits of nearly all fonts are of one width
             for c in "0123456789":
                 t.setdefault(c, next(iter(digits)))
+        wide = {t[c] for c in "０１２３４５６７８９" if c in t}
+        if len(wide) == 1:
+            for c in "０１２３４５６７８９":
+                t.setdefault(c, next(iter(wide)))
         ascii_ = [t.get(chr(c), 0) for c in range(32, 127)]
         head = '.{ key: "%s", bold: %s, italic: %s, ' % (key, str(bold).lower(), str(italic).lower())
         if sum(w > 0 for w in ascii_) >= LEAST and sum(chr(c) in t for c in range(97, 123)) >= 12:
             latin.append("    %sascii: %s, signs: %s },\n" % (head, row(ascii_), [t.get(chr(c), 0) for c in SIGNS]))
         full = [t.get(chr(c), 0) for c in range(0x3000, 0x3100)]
         if not italic and sum(0 < w < 990 for w in full) >= 20:
-            kana.append('    .{ key: "%s", bold: %s, kana: %s },\n' % (key, str(bold).lower(), row(full)))
+            kana.append('    .{ key: "%s", bold: %s, kana: %s, forms: %s },\n' % (key, str(bold).lower(), row(full), row([t.get(chr(c), 0) for c in range(0xFF00, 0xFFF0)])))
     with open(path, "w", encoding="utf-8") as f:
         f.write("/// Written by tools/font_advances.py from PDFs that Office exported. Do not edit.\nnamespace office.font\n\n")
         f.write("const ADVANCES: [Advances; %d] = [\n%s]\n" % (len(latin), "".join(latin)))

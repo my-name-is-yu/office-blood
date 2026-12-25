@@ -281,6 +281,8 @@ fn Frames.size_of(f: Frames, d: Drawing, a: Anchor) -> (f64, f64) {
 
 /// Turns and mirrors the outline that text follows with its object, `w` by `h`: files give it for the object before that.
 fn Anchor.turn_outline(mut a: Anchor, own: office.dml.Placement, w: f64, h: f64) {
+    let half_turns = own.turn.abs() / 180.0
+    a.on_side = ((half_turns - half_turns.floor()) * 180.0 - 90.0).abs() <= 45.0
     if own.turn == 0.0 && !own.flip_x && !own.flip_y || !(w > 0.0 && h > 0.0) { return }
     let m = office.dml.Placement { box: .{ w, h }, turn: own.turn, flip_x: own.flip_x, flip_y: own.flip_y }.matrix()
     for p in mut a.polygon {
@@ -293,7 +295,9 @@ fn Anchor.turn_outline(mut a: Anchor, own: office.dml.Placement, w: f64, h: f64)
 fn exclusion_of(a: Anchor, d: Drawing, r: office.base.Rect, source: u32, full: office.base.Rect) -> Option<Exclusion> {
     let t = a.distance
     let x = d.extra
-    let outer = r.inset(-t.left - x.left, -t.top - x.top, -t.right - x.right, -t.bottom - x.bottom)
+    // `wp:extent` and `wp:effectExtent` of an object on its side are those of the box around it, lying down.
+    let box = if a.on_side { office.base.Rect { x: r.x + (r.w - r.h) / 2.0, y: r.y + (r.h - r.w) / 2.0, w: r.h, h: r.w } } else { r }
+    let outer = box.inset(-t.left - x.left, -t.top - x.top, -t.right - x.right, -t.bottom - x.bottom)
     match a.wrap {
         .None => .None,
         .TopAndBottom => .Some(.{ rect: .{ x: full.x, y: outer.y, w: full.w, h: outer.h }, side: .Both, full: true, source }),

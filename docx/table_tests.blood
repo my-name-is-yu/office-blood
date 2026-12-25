@@ -153,3 +153,20 @@ test "a row goes to the next page with an object that does not fit on this one" 
     // The two lines of the row would fit, but the object is three lines high.
     assert d.pages.len() == 2 && page_texts(d.pages[0]).len() == 6 && page_texts(d.pages[1]).len() == 2
 }
+test "a column that only wide cells cover takes the room its narrow neighbours leave" {
+    let narrow = Cell { width: .Part(0.02), blocks: [.Paragraph(words("", 0))] }
+    let wide = Cell { width: .Auto, span: 2, blocks: [.Paragraph(words("one two three four", 0))] }
+    let rows: Vec<Row> = [.{ cells: [wide.clone(), narrow.clone()] }, .{ cells: [narrow.clone(), wide.clone()] }]
+    let found = page_texts(lay(sample([.Table(Table { grid: [9.0, 142.0, 9.0], rows: move rows })]))?.pages[0])
+    assert found.len() == 2 && found[1].0 == "one two three four"
+}
+test "paragraphs in one box of borders keep fills of their own" {
+    let borders = ParaBorders { top: .Some(.{}), bottom: .Some(.{}), left: .Some(.{}), right: .Some(.{}) }
+    let m = sample([.Paragraph(words("a", 0)), .Paragraph(words("b", 1)), .Paragraph(words("c", 1)), .Paragraph(words("d", 0))])
+    let grey = office.base.Color { r: 192, g: 192, b: 192 }
+    m.paras = [ParaProps { borders: .Some(borders), ..even_lines() }, ParaProps { borders: .Some(borders), shade: .Some(grey), ..even_lines() }]
+    let found: Vec<(f64, f64)> = []
+    for op in lay(m)?.pages[0].ops { if op is .FillRect { rect, .. } { if rect.h > 10.0 && rect.w > 10.0 { found.push((rect.y.to_f64(), rect.h.to_f64())) } } }
+    // Half a point below the edge for the border.
+    assert found == [(40.5, 40.0)]
+}

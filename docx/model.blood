@@ -568,6 +568,8 @@ pub struct Settings {
     /// A background with more than one colour: `Media.draw_art`.
     pub background_art: Option<u32> = .None
     pub compress_punctuation: bool = false
+    /// Not switched off by `w:noPunctuationKerning`.
+    pub kern_punctuation: bool = true
     pub strict_kinsoku: bool = false
     pub not_at_start: str = ""
     pub not_at_end: str = ""
@@ -659,6 +661,8 @@ pub struct Anchor {
     pub distance: Edges = Edges {}
     /// The outline for `.Tight` and `.Through`, in fractions of the box.
     pub polygon: Vec<office.base.Point> = []
+    /// Turned by 45 to 135 degrees: text keeps clear of the turned box.
+    pub on_side: bool = false
     pub behind: bool = false
     /// `relativeHeight` or `z-index`: higher ones on top.
     pub order: i64 = 0

@@ -12,6 +12,7 @@ fn read_settings(t: office.opc.Tree) -> Settings {
         mirror_margins: t.flag(root, "w:mirrorMargins") ?? false,
         gutter_at_top: t.flag(root, "w:gutterAtTop") ?? false,
         compress_punctuation: (t.child_val(root, "w:characterSpacingControl") ?? "").starts_with("compress"),
+        kern_punctuation: !(t.flag(root, "w:noPunctuationKerning") ?? false),
         strict_kinsoku: t.flag(root, "w:strictFirstAndLastChars") ?? false,
         auto_hyphenation: t.flag(root, "w:autoHyphenation") ?? false,
     }

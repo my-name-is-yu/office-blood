@@ -231,7 +231,11 @@ priv fn Shaper.advance(
         return end
     }
     let found = s.pick(fonts, style, asked, plain_hyphen(fonts, asked.id, cp))
-    if found is .Some(m) { how.font = m } else {
+    if found is .Some(m) {
+        how.font = m
+        // The font of the file has what its stand-in lacks.
+        if asked.substituted && asked.line.leading > 0.0 { how.font.line = asked.line }
+    } else {
         warnings.add(.GlyphMissing, "U+${hex4(cp)}")
     }
     let single = i + std.num.max(std.text.decode_char(out.text, i).len, 1) >= end
@@ -347,7 +351,7 @@ priv fn Shaper.glue(mut s: Shaper, options: ShapeOptions, style: RunStyle, info:
     s.space_scripts(options, info, size, k, mut out)
     let e = s.edge
     // Like other kerning, this needs `w:kern`.
-    if options.compress_punctuation && e.full_width && full_width && style.kern {
+    if options.kern_punctuation && style.kern && e.tight && e.full_width && full_width {
         let (a, b) = (e.info.blank_side(), info.blank_side())
         if a == .After && b != .None {
             out.clusters[k - 1].glue = -out.clusters[k - 1].blank
@@ -375,8 +379,10 @@ priv fn Shaper.single(
     s.join(face, style, how, look.gid, !column, mut out)
     let (advance, x) = (look.advance.to_f64() * scale, look.x.to_f64() * how.size * style.stretch(how.font))
     if !column && !style.features.proportional && how.font.known_advance(cp) is .Some(w) {
-        x += (w * how.size * style.width_scale - advance) / 2.0
-        advance = w * how.size * style.width_scale
+        // Punctuation stays at the side where its ink is.
+        let wide = w * how.size * style.width_scale
+        x += match info.blank_side() { .After => 0.0, .Before => wide - advance, .None => (wide - advance) / 2.0 }
+        advance = wide
     }
     advance += style.letter_spacing
     let glyph = out.glyphs.len()
@@ -398,7 +404,7 @@ priv fn Shaper.single(
     s.glue(options, style, info, how.size, full, mut out)
     s.edge = Edge {
         info, size: how.size, font: how.font.id, gid: look.gid, kerned: style.kern && how.level % 2 == 0 && !column,
-        full_width: full,
+        full_width: full, tight: style.kern,
     }
 }
 

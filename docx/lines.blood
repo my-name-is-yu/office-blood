@@ -128,7 +128,7 @@ priv fn Engine.fill_line(
             text_x = pen
             stretch = .Some(fit)
             if fit.visible_end > at || fit.end > at {
-                let gaps = office.text.Gaps { squeeze: fit.squeeze }
+                let gaps = office.text.Gaps { squeeze: fit.squeeze, start: at }
                 b.segs.push(.{ from: at.to_u32(), to: std.num.max(fit.visible_end, at).to_u32(), x: pen, width: fit.width, gaps, tab: false, leader: .None })
                 pen += fit.width - fit.hanging
                 at = fit.end
@@ -136,7 +136,7 @@ priv fn Engine.fill_line(
             if fit.reason != .Tab { break }
             // Spaces before a tab do not hang.
             if fit.end > fit.visible_end {
-                let whole = b.shaped.width(text_from, fit.end, .{ squeeze: fit.squeeze })
+                let whole = b.shaped.width(text_from, fit.end, .{ squeeze: fit.squeeze, start: text_from })
                 let last = b.segs.len() - 1
                 b.segs[last].to = fit.end.to_u32()
                 b.segs[last].width = whole
@@ -338,7 +338,7 @@ priv fn Engine.size_line(
     let (blank_ascent, blank_descent): (f64, f64) = (0.0, 0.0)
     let any = false
     // The line of the text that the pictures would be.
-    let object_line = office.font.LineMetrics { ascent: 0.0, descent: 0.0, line_gap: 0.0 }
+    let object_line: f64 = 0.0
     if s.pieces.len() > 0 && to > from {
         let first = std.num.min(s.clusters[std.num.min(from, s.len())].piece.to_u64(), s.pieces.len() - 1)
         for k in first..s.pieces.len() {
@@ -351,7 +351,8 @@ priv fn Engine.size_line(
                     let o = b.objects[index.to_u64()]
                     ascent = ascent.max(o.height - o.descent + r.lift)
                     descent = descent.max(o.descent - r.lift)
-                    if p.line.height() > object_line.height() { object_line = p.line }
+                    let (up, down) = p.line.in_word()
+                    object_line = object_line.max(up + down)
                     any = true
                 },
                 .Mini { index } => {
@@ -435,7 +436,7 @@ priv fn Engine.size_line(
                 baseline = if descent > text_descent || ascent > text_ascent { ascent - (natural - height) } else { height * 0.8 }
             } else if of > 1.0 {
                 let own = text_ascent + text_descent
-                spare = (of - 1.0) * if !pictures { own } else if beside > 0.0 { beside } else { object_line.height() }
+                spare = (of - 1.0) * if !pictures { own } else if beside > 0.0 { beside } else { object_line }
                 height = natural + spare
             }
         },
