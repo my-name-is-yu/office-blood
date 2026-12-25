@@ -100,21 +100,34 @@ def pick(ext, ids=()):
 
 
 def convert(files, binary, jobs=2):
-    """Converts the files whose output is missing or older than the program."""
+    """Converts the files whose output is missing or was made by another program than this one."""
     os.makedirs(os.path.join(OUT, "pdf"), exist_ok=True)
-    age = os.path.getmtime(binary)
-    stale = [f for f in files if not os.path.exists(f.pdf[:-4] + ".json") or os.path.getmtime(f.pdf[:-4] + ".json") < age]
+    seen = os.stat(binary)
+    mark = "%s %d %d" % (os.path.realpath(binary), seen.st_mtime_ns, seen.st_size)
     running = []
-    for f in stale:
-        for p in (f.pdf, f.pdf[:-4] + ".json"):
+    for f in files:
+        stem = f.pdf[:-4]
+        if os.path.exists(stem + ".json") and _text(stem + ".by") == mark:
+            continue
+        for p in (f.pdf, stem + ".json"):
             if os.path.exists(p):
                 os.remove(p)
         if len(running) >= jobs:
             running.pop(0).wait()
-        running.append(subprocess.Popen([binary, "--warnings", f.pdf[:-4] + ".json", f.source, f.pdf],
+        running.append(subprocess.Popen([binary, "--warnings", stem + ".json", f.source, f.pdf],
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        with open(stem + ".by", "w", encoding="utf-8") as out:
+            out.write(mark)
     for p in running:
         p.wait()
+
+
+def _text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 def read_pdf(path):

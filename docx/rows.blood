@@ -445,7 +445,7 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
     let rest: f64 = 0.0
     for c in mut row.cells {
         let room = height - above - c.margins.top - c.margins.bottom
-        let tail: Option<Story> = if c.direction == .Horizontal && c.story.height > room { e.split_story(cx, mut c.story, room) } else { .None }
+        let tail: Option<Story> = if c.direction == .Horizontal && c.story.height > room { e.split_story(cx, mut c.story, room, true) } else { .None }
         let story = tail ?? Story.empty()
         rest = rest.max(story.height + c.margins.top + c.margins.bottom)
         cells.push(CellBox { story: move story, offset: c.margins.top, align: .Top, ..c.clone_frame() })
@@ -511,7 +511,7 @@ priv fn Engine.split_merges(mut e: Engine, cx: Context, mut f: Flow, start: u64,
                         let above = r.line_above
                         c.offset = above + c.margins.top
                         if c.story.height + above + c.margins.top + c.margins.bottom > room + 0.1 {
-                            if e.split_story(cx, mut c.story, room - above - c.margins.top - c.margins.bottom) is .Some(rest) {
+                            if e.split_story(cx, mut c.story, room - above - c.margins.top - c.margins.bottom, true) is .Some(rest) {
                                 row.cells[k].story = move rest
                             }
                         }
@@ -556,10 +556,12 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
 fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFloat) -> bool fails { office.base.Error } {
     let rest: Option<Story> = .None
     let r = x.rect
-    if f.body && r.bottom() > f.bottom + 0.1 && r.h > 0.0 {
-        let room = f.bottom - r.y
+    // A table that is moved up from its paragraph or into the top margin gains no room by that.
+    let from = r.y.max(if x.follows { f.y } else { f.margin.y })
+    if f.body && r.h > 0.0 && from + r.h > f.bottom + 0.1 {
+        let room = f.bottom - from
         let whole = cx.model.settings.compat.do_not_break_wrapped_tables
-        if !whole && room > 0.0 { rest = e.split_story(cx, mut x.stories[0], room) }
+        if !whole && room > 0.0 { rest = e.split_story(cx, mut x.stories[0], room, false) }
         let none = x.stories[0].items.is_empty()
         if rest.is_none() || none {
             if none { if std.mem.take(mut rest) is .Some(all) { x.stories[0] = move all } }
@@ -628,7 +630,7 @@ priv fn Engine.split_story_anyway(mut e: Engine, cx: Context, mut s: Story, room
     s.height -= less
     if s.items.len() < 2 { return .None }
     let h = s.items[0].y + s.items[0].height
-    e.split_story(cx, mut s, h)
+    e.split_story(cx, mut s, h, false)
 }
 /// A row whose text fits needs no more than the page has, whatever height the file asks for.
 priv fn RowBox.limit(mut r: RowBox, cx: Context, room: f64) {

@@ -40,6 +40,11 @@ From the metafiles, which our lines match to about half a point where the fonts 
   them. `fdo71834.docx` (a mark of 24 pt behind text of 11 pt) puts a line more on page 1 for the same reason.
 - **HTML paragraph spacing** (`w:beforeAutospacing`) falls away only between items of the same list (`w:numId`): between items of two
   lists there are 14 pt (`tdf106970.docx`).
+- **Rows over two pages**: the space after the last paragraph of a cell has to fit on the page with its last line, or that line moves on
+  (`floattable-split.docx`; in the 41 pages of tables in `tdf170672.docx` page starts drift by up to 18 lines with this rule and
+  by 158 without it).
+- **Floating tables** that are moved up, from their paragraph or into the top margin, gain no room: Word cuts them as if they began where the
+  paragraph or the margin does (`tdf109053.docx`, 17 pt above the margin).
 
 ## PowerPoint
 

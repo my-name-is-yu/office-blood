@@ -126,6 +126,19 @@ test "header rows repeat and rows follow each other over pages" {
         assert t.len() == 3 && t[0].0 == "r0" && t[1].0 == "r8"
     }
 }
+test "the space after the last paragraph of a cell stays with its line" {
+    provide { std.tasks.PoolTasks } {
+        let blocks = lines(7, 0)
+        blocks.push(.Paragraph(words("last", 1)))
+        let m = sample([.Table(Table { grid: [80.0], rows: [.{ cells: [Cell { width: .Points(80.0), blocks: move blocks }] }] })])
+        m.paras[0] = even_lines()
+        m.paras.push(even_lines())
+        assert lay(m)?.pages.len() == 1
+        m.paras[1].space_after = 5.0
+        let d = lay(m)?
+        assert d.pages.len() == 2 && page_texts(d.pages[1])[0].0 == "last"
+    }
+}
 test "columns between continuous sections are balanced" {
     provide { std.tasks.PoolTasks } {
         let m = sample(lines(5, 0))

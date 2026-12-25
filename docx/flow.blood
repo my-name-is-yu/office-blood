@@ -641,12 +641,18 @@ fn Engine.keeps_with_next(e: Engine, cx: Context, i: Item) -> bool {
     i.kind is .Lines { para, from, .. } && from == 0 && cx.para(e.boxes[para.to_u64()].props).keep_next
 }
 /// Cuts a story: what lies below `height` moves to the result, with its first line at the top. Without anything to cut there is none.
-fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64) -> Option<Story> {
+fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64, in_cell: bool) -> Option<Story> {
     let cut = s.items.len()
     let tail: Vec<Item> = []
     for i in 0..s.items.len() {
         let it = s.items[i]
-        if it.y + it.height <= height + 0.1 { continue }
+        // The space after the last paragraph of a cell belongs to the cell and has to fit as well.
+        let last: Option<(u64, f64)> = if in_cell && i + 1 == s.items.len() && it.kind is .Lines { para, .. } {
+            let b = e.boxes[para.to_u64()]
+            .Some((b.lines.len(), b.after))
+        } else { .None }
+        let below = if last is .Some((n, after)) && it.kind is .Lines { to, .. } && to.to_u64() == n { after } else { 0.0 }
+        if it.y + it.height + below <= height + 0.1 { continue }
         cut = i
         match it.kind {
             .Lines { para, from, to } => {
@@ -654,7 +660,7 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64) -> 
                 let pp = cx.para(b.props)
                 let (a, z) = (from.to_u64(), to.to_u64())
                 let k = a
-                while k < z && it.y + b.span(a, k + 1) <= height + 0.1 { k += 1 }
+                while k < z && it.y + b.span(a, k + 1) + (if k + 1 == z { below } else { 0.0 }) <= height + 0.1 { k += 1 }
                 if pp.keep_lines && a == 0 { k = a } else if pp.widow_control {
                     if k + 1 == z && k > a { k -= 1 }
                     if a == 0 && k == 1 && z > 1 { k = 0 }
@@ -731,7 +737,7 @@ priv fn Engine.split_floats(mut e: Engine, cx: Context, mut s: Story, height: f6
             continue
         }
         if x.kind != .Table || x.stories.is_empty() { s.floats.push(move x); continue }
-        let rest = e.split_story(cx, mut x.stories[0], height - x.rect.y)
+        let rest = e.split_story(cx, mut x.stories[0], height - x.rect.y, false)
         let begun = x.stories[0].items.len() > 0
         if move rest is .Some(tail) {
             let y: f64 = 0.0
