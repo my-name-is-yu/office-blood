@@ -32,6 +32,30 @@ The files are never added to this repository. They belong to others, mostly with
 **Fonts.** Office drew with the real fonts. `pairs.py fonts` takes the widths of all characters from the PDF and measures the font that
 stands in for each here. Only pairs in which 99.5% of the characters have the same width can be judged by their line breaks.
 
+### Results against Office
+
+2026-12-25. Files as in the scorer (`tools/score/README.md`), but the references are the PDFs of Office. Documents and workbooks: only pairs whose fonts all have stand-ins of the
+same widths. The halves were split before anyone looked, and nobody has seen the private one; the work of the day went by the development half.
+
+| | Files | Pages | Line breaks | Places | Text | Image difference, median |
+|---|---|---|---|---|---|---|
+| **DOCX**, development: ours | 90 | 96.7% | 96.7% | 81.1% | 100% | 0.016 |
+| LibreOffice 24.2 | 90 | 84.4% | 57.8% | 24.4% | 97.8% | 0.164 |
+| **DOCX**, private: ours | 83 | 92.8% | 81.9% | 54.2% | 98.8% | 0.037 |
+| LibreOffice | 83 | 88.0% | 59.0% | 25.3% | 100% | 0.149 |
+| **PPTX**, development: ours | 31 | 100% | 80.6% | 58.1% | 96.8% | 0.041 |
+| LibreOffice | 31 | 100% | 32.3% | 12.9% | 100% | 0.122 |
+| **PPTX**, private, any fonts: ours | 90 | 100% | 53.3% | 27.8% | 87.8% | 0.076 |
+| LibreOffice | 90 | 100% | 24.4% | 1.1% | 85.6% | 0.181 |
+| **XLSX**, development, Windows: ours | 25 | 92.0% | 76.0% | 36.0% | 100% | 0.286 |
+| LibreOffice | 25 | 80.0% | 56.0% | 0% | 88.0% | 0.454 |
+| **XLSX**, private, a third of it of Excel for Mac: ours | 31 | 80.6% | 67.7% | 19.4% | 90.3% | 0.614 |
+| LibreOffice | 31 | 80.6% | 61.3% | 0% | 83.9% | 0.587 |
+
+The set holds 361 documents, 197 presentations and 53 workbooks of Office for Windows, from 197, 125 and 35 repositories. Besides there are 26 workbooks that went through the PDF
+printer, and 190 exports of Office for Mac and through Adobe. On the development half the image difference of one document of 121 files is clearly worse than LibreOffice's.
+The private half is behind the development half, most of all in line breaks: part of what was learnt fits the files that were looked at better than others.
+
 # What Office saved
 
 `tools/truth/truth.py` compares our output, and LibreOffice's, with values that Office left in its files.
