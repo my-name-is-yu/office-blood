@@ -433,6 +433,17 @@ const EAST_ASIAN_LEADING: f64 = 0.27
 /// The least number of grid lines that hold `natural`.
 priv fn grid_height(natural: f64, grid: f64) -> f64 { ((natural - 0.05) / grid).ceil().max(1.0) * grid }
 
+/// The first height from the top of `room` on where a line of text finds a free stretch.
+fn line_place(room: Room) -> f64 {
+    let y = room.top
+    let spans: Vec<(f64, f64)> = []
+    for _ in 0..room.outs.len() + 1 {
+        let next = free_spans(room, false, 0.0, room.width, y, 1.0, mut spans)
+        if !spans.is_empty() { break }
+        y = next.max(y + 0.1)
+    }
+    y
+}
 /// The stretches of `left..right` that are free from `y` to `y + height`, in the direction of the text and counted from the left edge of
 /// the paragraph. Returns where to look next when there are none.
 priv fn free_spans(room: Room, mirrored: bool, left: f64, right: f64, y: f64, height: f64, mut out: Vec<(f64, f64)>) -> f64 {

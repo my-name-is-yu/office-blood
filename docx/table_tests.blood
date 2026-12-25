@@ -51,7 +51,7 @@ test "objects in cells know the page: as a part of it, and in old documents by t
         let p = Paragraph { props: 0, mark: 0, text: "*", runs: [.{ end: 1, props: 0, kind: .Drawing(0) }] }
         let m = sample([.Table(Table { grid: [50.0], rows: [.{ cells: [Cell { width: .Points(50.0), blocks: [.Paragraph(move p)] }] }] })])
         m.paras[0] = even_lines()
-        let frame = TextBox { blocks: [.Paragraph(words("abc def", 0))], margins: .{} }
+        let frame = TextBox { blocks: [.Paragraph(words("abcd efghi", 0))], margins: .{} }
         m.drawings = [Drawing { width: 100.0, height: 30.0, anchor: .Some(move anchor), parts: [.Text { frame: move frame, width: 100.0, height: 30.0, matrix: .{} }] }]
         m.settings.mode = 14
         let t = page_texts(lay(m)?.pages[0])

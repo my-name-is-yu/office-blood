@@ -542,11 +542,14 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
     let w = run.grid.width()
     let story = Story { items: std.mem.take(mut own.items), width: w, height: own.y }
     let after = if f.prev is .Some(q) { q.after } else { 0.0 }
-    let frames = f.frames(f.y + after)
+    // The place in the text is where a line can stand: below what leaves no room beside it.
+    let frames = f.frames(line_place(.{ left: f.left, top: f.y + after, width: f.width, outs: f.outs }))
     let rect = office.base.Rect.new(frames.place_x(p.horizontal, w), frames.place_y(p.vertical, story.height), w, story.height)
     // Up to Word 2010 the text of the first column lines up with the place, later the border does.
     if p.horizontal.at is .Offset { .. } { rect.x -= if cx.model.settings.mode < 15 { t.margins.left } else { -left_line(t) / 2.0 } }
     let source = 0x80000000u32 | block.to_u32()
+    // On another try at the page it stays where it was.
+    if f.is_known(source) is .Some(r) { rect.x = r.x; rect.y = r.y }
     e.settle_table(cx, mut f, .{ kind: .Table, rect, behind: false, order: 0, stories: [move story], source, gap: p.distance, follows: p.vertical.from is .Paragraph | .Line })?
 }
 /// Puts what fits of a floating table on the page and keeps the rest for the next one, which it says.
