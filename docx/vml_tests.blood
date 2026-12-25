@@ -15,7 +15,7 @@ test "VML paths use formulas, adjust values and curves" {
 }
 test "damaged VML paths do not trap" {
     let n = VmlNumbers { adjust: [] }
-    for text in ["", "m", "m,", "c1", "at1,2,3", "qb1,1,2,2,3", "m@99,#4l\u{3042}5,,,-", "wr0,0,0,0,0,0,0,0", "ae1,1,1,1,1e9,99999999999", "zz,,", "m1e999,1"] { let _ = VmlOutline.read(text, n).paths.len() }
+    for text in ["", "m", "m,", "c1", "at1,2,3", "qb1,1,2,2,3", "m@99,#4l\u{3042}5,,,-", "wr0,0,0,0,0,0,0,0", "ae1,1,1,1,1e9,99999999999", "zz,,", "m1e999,1"] { assert VmlOutline.read(text, n).paths.len() < 10 }
 }
 test "VML styles, lengths and colours" {
     let s = VmlStyle.parse("position:absolute; Width:12.5PT;width:1in;;x;rotation:-90")

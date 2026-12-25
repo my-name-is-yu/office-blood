@@ -222,8 +222,8 @@ priv fn Engine.combined_box(mut e: Engine, cx: Context, text: str, props: u32, h
     while seen < half && at < text.len() { at += std.text.decode_char(text, at).len; seen += 1 }
     let first = e.mini_part(cx, text[..at].clone(), props, 0.5)
     let second = e.mini_part(cx, text[at..].clone(), props, 0.5)
-    let left = e.mini_part(cx, open.clone(), props, 1.0)
-    let right = e.mini_part(cx, close.clone(), props, 1.0)
+    let left = e.mini_part(cx, open, props, 1.0)
+    let right = e.mini_part(cx, close, props, 1.0)
     let inner = first.width.max(second.width)
     first.x = left.width
     first.y = -0.45 * r.size

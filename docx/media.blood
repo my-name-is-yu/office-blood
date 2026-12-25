@@ -81,7 +81,7 @@ priv fn draw_one(
             office.dml.draw_object(mut kit, mut host, mut page, part, node, .Some(.{ box, ..place }))?
         },
         .Frame { node, .. } => draw_frame(mut kit, mut page, part, node, box)?,
-        .Vml { shape, .. } => shape.draw(mut kit, mut page, part, box)?,
+        .Vml { shape, .. } => shape.draw(mut kit, mut page, part, box),
         .Math { .. } => {},
     }
 }

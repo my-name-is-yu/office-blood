@@ -50,8 +50,12 @@ LibreOffice files consulted, by module.
 - `i18npool/source/defaultnumberingprovider/defaultnumberingprovider.cxx`: letters of the Arabic, Hebrew, Thai, Russian and Hindi number formats
 - `sw/source/core/layout/{flowfrm,calcmove}.cxx`: space between paragraphs across page breaks and cells
 - `sw/source/core/text/{porlay,txttab}.cxx`: heights of lines with blanks, default tab stops
-- `sw/source/writerfilter/dmapper/{DomainMapper_Impl,DomainMapperTableHandler,SettingsTable}.cxx`: frames, table indents, compatibility settings
-- `sw/qa/extras/{ooxmlexport,ooxmlimport,layout}`: what Word does with their test documents
+- `sw/source/writerfilter/dmapper/{DomainMapper_Impl,DomainMapper,DomainMapperTableHandler,TableManager,TDefTableHandler,SettingsTable}.cxx`: frames, table indents, compatibility settings
+- `sw/source/writerfilter/dmapper/GraphicImport.cxx`: distances and wrap polygons of anchored objects
+- `sw/source/core/layout/{tabfrm,fly,flycnt}.cxx`: row heights with margins and lines, which floating tables are cut
+- `sw/source/core/objectpositioning/anchoredobjectposition.cxx`: objects at the edges of the page and in cells
+- `oox/source/vml/vmlformatting.cxx`: units, gradients and washed out pictures
+- `sw/qa/extras/{ooxmlexport,ooxmlimport,layout}`, `sw/qa/core/layout` and `sw/qa/writerfilter`: what Word does with their test documents
 - `sw/source/writerfilter/dmapper/ConversionHelper.cxx`: names of number formats
 ## dml tables
 

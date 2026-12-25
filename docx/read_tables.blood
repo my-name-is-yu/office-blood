@@ -134,6 +134,8 @@ priv fn read_length(t: office.opc.Tree, n: office.opc.Node) -> Length {
 priv fn apply_margins(t: office.opc.Tree, n: office.opc.Node, mut out: Edges) {
     for e in t.children(n) {
         let .Points(v) = read_length(t, e) else { continue }
+        // More than the 22 inches that a page can have is damage.
+        if v > 1584.0 { continue }
         let v = v.max(0.0)
         match t.name(e) {
             "w:top" => out.top = v, "w:bottom" => out.bottom = v,

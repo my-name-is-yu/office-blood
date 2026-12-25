@@ -11,7 +11,7 @@ fn DocReader.push_drawing(mut r: DocReader, s: StoryPart, node: office.opc.Node,
     let d = Drawing {
         width: office.base.emu(std.num.clamp(t.attr_i64(extent, "cx") ?? 0, 0, 100_000_000)),
         height: office.base.emu(std.num.clamp(t.attr_i64(extent, "cy") ?? 0, 0, 100_000_000)),
-        extra: read_emu_edges(t, t.child(node, "wp:effectExtent"), "l", "t", "r", "b"),
+        extra: read_emu_edges(t, t.child(node, "wp:effectExtent"), ["l", "t", "r", "b"]),
     }
     if floating {
         let a = read_anchor(t, node)
@@ -36,8 +36,9 @@ fn DocReader.add_drawing(mut r: DocReader, move d: Drawing) -> u32 {
     r.model.drawings.push(move d)
     (r.model.drawings.len() - 1).to_u32()
 }
-priv fn read_emu_edges(t: office.opc.Tree, node: office.opc.Node, left: str, top: str, right: str, bottom: str) -> Edges {
-    .{ left: emu_edge(t, node, left), top: emu_edge(t, node, top), right: emu_edge(t, node, right), bottom: emu_edge(t, node, bottom) }
+/// `names` are those of the left, the top, the right and the bottom.
+priv fn read_emu_edges(t: office.opc.Tree, node: office.opc.Node, names: [str; 4]) -> Edges {
+    .{ left: emu_edge(t, node, names[0]), top: emu_edge(t, node, names[1]), right: emu_edge(t, node, names[2]), bottom: emu_edge(t, node, names[3]) }
 }
 priv fn emu_edge(t: office.opc.Tree, node: office.opc.Node, name: str) -> f64 { office.base.emu(std.num.clamp(t.attr_i64(node, name) ?? 0, 0, 50_000_000)) }
 
@@ -231,7 +232,7 @@ priv fn read_anchor(t: office.opc.Tree, node: office.opc.Node) -> Anchor {
     let a = Anchor {
         horizontal: read_position(t, t.child(node, "wp:positionH"), true),
         vertical: read_position(t, t.child(node, "wp:positionV"), false),
-        distance: read_emu_edges(t, node, "distL", "distT", "distR", "distB"),
+        distance: read_emu_edges(t, node, ["distL", "distT", "distR", "distB"]),
         behind: t.attr_bool(node, "behindDoc") ?? false,
         order: t.attr_i64(node, "relativeHeight") ?? 0,
         allow_overlap: t.attr_bool(node, "allowOverlap") ?? true,
