@@ -122,7 +122,7 @@ priv fn part_of(v: Value, at: u32, column: bool) -> Value {
     }
 }
 /// One item of a block by its place in it. Of an area it is a reference.
-priv fn Evaluator.item<S: Source>(mut e: Evaluator<S>, v: Value, row: u32, column: u32) -> Value fails { office.base.Error, Fault } {
+priv fn Evaluator.item<S: Source>(mut e: Evaluator<S>, v: Value, row: u32, column: u32) -> Value fails { Fault } {
     match v {
         .Ref(areas) => {
             let a = areas[0]

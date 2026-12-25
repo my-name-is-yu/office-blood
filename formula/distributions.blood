@@ -1,0 +1,250 @@
+namespace office.formula
+
+/// Probability distributions: densities, shares below a value, and their inverses.
+fn Args.distribution(a: Args, name: str) -> Option<Value> fails { Fault } {
+    let out: f64 = match name {
+        "GAMMALN" | "GAMMALN.PRECISE" => ln_gamma(positive(a.number(0)?)?),
+        "GAMMA" => {
+            let x = a.number(0)?
+            if x <= 0.0 && x == x.floor() || x > 171.7 { fail BAD_NUMBER }
+            if x > 0.0 { ln_gamma(x).exp() } else { std.f64.PI / ((std.f64.PI * x).sin() * ln_gamma(1.0 - x).exp()) }
+        },
+        "ERF" => { let x = error_function(a.number(0)?)?; if a.has(1) { error_function(a.number(1)?)? - x } else { x } },
+        "ERF.PRECISE" => error_function(a.number(0)?)?,
+        "ERFC" | "ERFC.PRECISE" => {
+            let x = a.number(0)?
+            if x < 0.0 { 2.0 - gamma_above(0.5, x * x)? } else { gamma_above(0.5, x * x)? }
+        },
+
+        "GAMMA.DIST" | "GAMMADIST" => {
+            let (x, shape, size) = (a.number(0)?, positive(a.number(1)?)?, positive(a.number(2)?)?)
+            if x < 0.0 { fail BAD_NUMBER }
+            if a.truth(3)? { gamma_below(shape, x / size)? } else { gamma_density(x / size, shape) / size }
+        },
+        "GAMMA.INV" | "GAMMAINV" => {
+            let (p, shape, size) = (share(a.number(0)?)?, positive(a.number(1)?)?, positive(a.number(2)?)?)
+            size * upwards<Fault>(p, 0.0) { x => gamma_below(shape, x)? }?
+        },
+        "CHISQ.DIST" => {
+            let (x, n) = (not_negative(a.number(0)?)?, degrees(a.number(1)?)?)
+            if a.truth(2)? { gamma_below(n / 2.0, x / 2.0)? } else { gamma_density(x / 2.0, n / 2.0) / 2.0 }
+        },
+        "CHISQ.DIST.RT" | "CHIDIST" => gamma_above(degrees(a.number(1)?)? / 2.0, not_negative(a.number(0)?)? / 2.0)?,
+        "CHISQ.INV" => { let (p, n) = (share(a.number(0)?)?, degrees(a.number(1)?)?); 2.0 * upwards<Fault>(p, 0.0) { x => gamma_below(n / 2.0, x)? }? },
+        "CHISQ.INV.RT" | "CHIINV" => { let (p, n) = (share(a.number(0)?)?, degrees(a.number(1)?)?); if p == 0.0 { fail BAD_NUMBER }; 2.0 * upwards<Fault>(-p, -1.0) { x => -gamma_above(n / 2.0, x)? }? },
+
+        "BETA.DIST" => {
+            let (p, q, low) = (positive(a.number(1)?)?, positive(a.number(2)?)?, a.number_or(4, 0.0)?)
+            let wide = positive(a.number_or(5, 1.0)? - low)?
+            let x = share((a.number(0)? - low) / wide)?
+            if a.truth(3)? { beta_below(x, p, q)? } else { beta_density(x, p, q) / wide }
+        },
+        "BETADIST" => {
+            let low = a.number_or(3, 0.0)?
+            beta_below(share((a.number(0)? - low) / positive(a.number_or(4, 1.0)? - low)?)?, positive(a.number(1)?)?, positive(a.number(2)?)?)?
+        },
+        "BETA.INV" | "BETAINV" => {
+            let (y, p, q, low) = (share(a.number(0)?)?, positive(a.number(1)?)?, positive(a.number(2)?)?, a.number_or(3, 0.0)?)
+            low + positive(a.number_or(4, 1.0)? - low)? * between<Fault>(y, 0.0, 1.0) { x => beta_below(x, p, q)? }?
+        },
+        "F.DIST" => {
+            let (x, m, n) = (not_negative(a.number(0)?)?, degrees(a.number(1)?)?, degrees(a.number(2)?)?)
+            if a.truth(3)? { f_below(x, m, n)? } else { f_density(x, m, n) }
+        },
+        "F.DIST.RT" | "FDIST" => 1.0 - f_below(not_negative(a.number(0)?)?, degrees(a.number(1)?)?, degrees(a.number(2)?)?)?,
+        "F.INV" => f_inverse(share(a.number(0)?)?, degrees(a.number(1)?)?, degrees(a.number(2)?)?)?,
+        "F.INV.RT" | "FINV" => f_inverse(1.0 - share(a.number(0)?)?, degrees(a.number(1)?)?, degrees(a.number(2)?)?)?,
+        "T.DIST" => { let (t, n) = (a.number(0)?, degrees(a.number(1)?)?); if a.truth(2)? { t_below(t, n)? } else { t_density(t, n) } },
+        "T.DIST.RT" => 1.0 - t_below(a.number(0)?, degrees(a.number(1)?)?)?,
+        "T.DIST.2T" => 2.0 * t_above(not_negative(a.number(0)?)?, degrees(a.number(1)?)?)?,
+        "TDIST" => {
+            let (t, n, sides) = (not_negative(a.number(0)?)?, degrees(a.number(1)?)?, a.number(2)?.trunc())
+            if sides != 1.0 && sides != 2.0 { fail BAD_NUMBER }
+            sides * t_above(t, n)?
+        },
+        "T.INV" => { let (p, n) = (inner_share(a.number(0)?)?, degrees(a.number(1)?)?); if p < 0.5 { -t_inverse(1.0 - p, n)? } else { t_inverse(p, n)? } },
+        "T.INV.2T" | "TINV" => {
+            let p = a.number(0)?
+            if p <= 0.0 || p > 1.0 { fail BAD_NUMBER }
+            t_inverse(1.0 - p / 2.0, degrees(a.number(1)?)?)?
+        },
+        "CONFIDENCE.T" => {
+            let (p, d, n) = (inner_share(a.number(0)?)?, positive(a.number(1)?)?, a.number(2)?.trunc())
+            if n < 2.0 { fail if n == 1.0 { DIVISION } else { BAD_NUMBER } }
+            t_inverse(1.0 - p / 2.0, n - 1.0)? * d / n.sqrt()
+        },
+        "CONFIDENCE" | "CONFIDENCE.NORM" => {
+            let (p, d, n) = (inner_share(a.number(0)?)?, positive(a.number(1)?)?, a.number(2)?.trunc())
+            if n < 1.0 { fail BAD_NUMBER }
+            normal_quantile(1.0 - p / 2.0)? * d / n.sqrt()
+        },
+
+        "LOGNORM.DIST" | "LOGNORMDIST" => {
+            let (x, d) = (positive(a.number(0)?)?, positive(a.number(2)?)?)
+            let z = (x.ln() - a.number(1)?) / d
+            if name == "LOGNORMDIST" || a.truth(3)? { normal_below(z) } else { density(z) / (d * x) }
+        },
+        "LOGNORM.INV" | "LOGINV" => (a.number(1)? + positive(a.number(2)?)? * normal_quantile(a.number(0)?)?).exp(),
+        "WEIBULL" | "WEIBULL.DIST" => {
+            let (x, k, size) = (not_negative(a.number(0)?)?, positive(a.number(1)?)?, positive(a.number(2)?)?)
+            let at = (x / size).pow(k)
+            if a.truth(3)? { 1.0 - (-at).exp() } else { k / size * (x / size).pow(k - 1.0) * (-at).exp() }
+        },
+        "BINOM.INV" | "CRITBINOM" => {
+            let (n, p, wanted) = (a.number(0)?.trunc(), inner_share(a.number(1)?)?, inner_share(a.number(2)?)?)
+            if n < 0.0 || n > MOST_STEPS { fail BAD_NUMBER }
+            let (k, sum) = (0.0f64, 0.0f64)
+            loop {
+                sum += (ln_choose(n, k) + k * p.ln() + (n - k) * (1.0 - p).ln()).exp()
+                if sum >= wanted || k >= n { break k }
+                k += 1.0
+            }
+        },
+        "NEGBINOM.DIST" | "NEGBINOMDIST" => {
+            let (fails, wins, p) = (not_negative(a.number(0)?.trunc())?, degrees(a.number(1)?)?, inner_share(a.number(2)?)?)
+            if name == "NEGBINOM.DIST" && a.truth(3)? { beta_below(p, wins, fails + 1.0)? }
+            else { (ln_choose(fails + wins - 1.0, wins - 1.0) + wins * p.ln() + fails * (1.0 - p).ln()).exp() }
+        },
+        "HYPGEOM.DIST" | "HYPGEOMDIST" => {
+            let (k, n, good, all) = (a.number(0)?.trunc(), a.number(1)?.trunc(), a.number(2)?.trunc(), a.number(3)?.trunc())
+            if k < 0.0 || n <= 0.0 || good <= 0.0 || all <= 0.0 || n > all || good > all || k > n.min(good) || k > MOST_STEPS { fail BAD_NUMBER }
+            let (sum, i) = (0.0f64, if name == "HYPGEOM.DIST" && a.truth(4)? { (n - all + good).max(0.0) } else { k })
+            while i <= k { sum += (ln_choose(good, i) + ln_choose(all - good, n - i) - ln_choose(all, n)).exp(); i += 1.0 }
+            sum
+        },
+        _ => return .None,
+    }
+    // The last digits of the series are not certain.
+    .Some(number(office.numfmt.round_digits(out)))
+}
+/// Whether the share below a value is asked for, and not the density.
+priv fn Args.truth(a: Args, i: u64) -> bool fails { Fault } { if i >= a.items.len() { fail BAD_VALUE }; a.items[i].to_bool()? }
+priv fn positive(x: f64) -> f64 fails { Fault } { if !(x > 0.0) { fail BAD_NUMBER }; x }
+priv fn not_negative(x: f64) -> f64 fails { Fault } { if !(x >= 0.0) { fail BAD_NUMBER }; x }
+priv fn degrees(x: f64) -> f64 fails { Fault } { let n = x.trunc(); if !(n >= 1.0 && n <= 1e10) { fail BAD_NUMBER }; n }
+priv fn share(p: f64) -> f64 fails { Fault } { if !(p >= 0.0 && p <= 1.0) { fail BAD_NUMBER }; p }
+priv fn inner_share(p: f64) -> f64 fails { Fault } { if !(p > 0.0 && p < 1.0) { fail BAD_NUMBER }; p }
+/// The most terms of a series.
+priv const MOST_STEPS: f64 = 20_000.0
+
+/// The logarithm of the gamma function above 0, by Lanczos.
+fn ln_gamma(x: f64) -> f64 {
+    let c: [f64; 9] = [
+        0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313, -176.61502916214059, 12.507343278686905,
+        -0.13857109526572012, 0.0000099843695780195716, 0.00000015056327351493116,
+    ]
+    if x < 0.5 { return (std.f64.PI / (std.f64.PI * x).sin()).ln() - ln_gamma(1.0 - x) }
+    let z = x - 1.0
+    let sum = c[0]
+    for i in 1..9u64 { sum += c[i] / (z + i.to_f64()) }
+    let t = z + 7.5
+    0.5 * (2.0 * std.f64.PI).ln() + (z + 0.5) * t.ln() - t + sum.ln()
+}
+priv fn ln_choose(n: f64, k: f64) -> f64 { if k < 0.0 || k > n { -1e300 } else { ln_gamma(n + 1.0) - ln_gamma(k + 1.0) - ln_gamma(n - k + 1.0) } }
+priv fn error_function(x: f64) -> f64 fails { Fault } { let y = gamma_below(0.5, x * x)?; if x < 0.0 { -y } else { y } }
+
+priv fn gamma_density(x: f64, shape: f64) -> f64 {
+    if x == 0.0 { return if shape == 1.0 { 1.0 } else if shape > 1.0 { 0.0 } else { std.f64.INFINITY } }
+    ((shape - 1.0) * x.ln() - x - ln_gamma(shape)).exp()
+}
+priv fn gamma_below(shape: f64, x: f64) -> f64 fails { Fault } { if x < shape + 1.0 { gamma_series(shape, x)? } else { 1.0 - gamma_fraction(shape, x)? } }
+priv fn gamma_above(shape: f64, x: f64) -> f64 fails { Fault } { if x < shape + 1.0 { 1.0 - gamma_series(shape, x)? } else { gamma_fraction(shape, x)? } }
+priv fn gamma_series(shape: f64, x: f64) -> f64 fails { Fault } {
+    if x <= 0.0 { return 0.0 }
+    let (term, k) = (1.0 / shape, 1.0f64)
+    let sum = term
+    while term > sum * 1e-17 {
+        if k > MOST_STEPS { fail BAD_NUMBER }
+        term = term * x / (shape + k)
+        sum += term
+        k += 1.0
+    }
+    sum * (shape * x.ln() - x - ln_gamma(shape)).exp()
+}
+priv fn gamma_fraction(shape: f64, x: f64) -> f64 fails { Fault } {
+    if x > 1e300 { return 0.0 }
+    let b = x + 1.0 - shape
+    let (c, d) = (1e300f64, 1.0 / b)
+    let (h, k) = (d, 1.0f64)
+    loop {
+        if k > MOST_STEPS { fail BAD_NUMBER }
+        let part = -k * (k - shape)
+        b += 2.0
+        d = 1.0 / away_from_zero(part * d + b)
+        c = away_from_zero(b + part / c)
+        h = h * d * c
+        if (d * c - 1.0).abs() < 1e-16 { break }
+        k += 1.0
+    }
+    h * (shape * x.ln() - x - ln_gamma(shape)).exp()
+}
+priv fn away_from_zero(x: f64) -> f64 { if x.abs() < 1e-300 { 1e-300 } else { x } }
+
+priv fn ln_beta(p: f64, q: f64) -> f64 { ln_gamma(p) + ln_gamma(q) - ln_gamma(p + q) }
+priv fn beta_density(x: f64, p: f64, q: f64) -> f64 {
+    if x <= 0.0 || x >= 1.0 {
+        let edge = if x <= 0.0 { p } else { q }
+        return if edge > 1.0 { 0.0 } else if edge == 1.0 { (-ln_beta(p, q)).exp() } else { std.f64.INFINITY }
+    }
+    ((p - 1.0) * x.ln() + (q - 1.0) * (1.0 - x).ln() - ln_beta(p, q)).exp()
+}
+/// The share of a beta distribution below `x`.
+priv fn beta_below(x: f64, p: f64, q: f64) -> f64 fails { Fault } {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    let front = (p * x.ln() + q * (1.0 - x).ln() - ln_beta(p, q)).exp()
+    if x < (p + 1.0) / (p + q + 2.0) { front * beta_fraction(x, p, q)? / p } else { 1.0 - front * beta_fraction(1.0 - x, q, p)? / q }
+}
+priv fn beta_fraction(x: f64, p: f64, q: f64) -> f64 fails { Fault } {
+    let (c, d) = (1.0f64, 1.0 / away_from_zero(1.0 - (p + q) * x / (p + 1.0)))
+    let (h, k) = (d, 1.0f64)
+    loop {
+        if k > MOST_STEPS { fail BAD_NUMBER }
+        let even = k * (q - k) * x / ((p + 2.0 * k - 1.0) * (p + 2.0 * k))
+        d = 1.0 / away_from_zero(1.0 + even * d)
+        c = away_from_zero(1.0 + even / c)
+        h = h * d * c
+        let odd = -(p + k) * (p + q + k) * x / ((p + 2.0 * k) * (p + 2.0 * k + 1.0))
+        d = 1.0 / away_from_zero(1.0 + odd * d)
+        c = away_from_zero(1.0 + odd / c)
+        h = h * d * c
+        if (d * c - 1.0).abs() < 1e-16 { return h }
+        k += 1.0
+    }
+}
+fn f_below(x: f64, m: f64, n: f64) -> f64 fails { Fault } { beta_below(m * x / (m * x + n), m / 2.0, n / 2.0)? }
+priv fn f_density(x: f64, m: f64, n: f64) -> f64 {
+    if x == 0.0 { return if m == 2.0 { 1.0 } else if m > 2.0 { 0.0 } else { std.f64.INFINITY } }
+    (m / 2.0 * (m * x / n).ln() - (m + n) / 2.0 * (1.0 + m * x / n).ln() - x.ln() - ln_beta(m / 2.0, n / 2.0)).exp()
+}
+priv fn f_inverse(p: f64, m: f64, n: f64) -> f64 fails { Fault } {
+    if p >= 1.0 { fail BAD_NUMBER }
+    let y = between<Fault>(p, 0.0, 1.0) { y => beta_below(y, m / 2.0, n / 2.0)? }?
+    if y >= 1.0 { fail BAD_NUMBER }
+    n * y / (m * (1.0 - y))
+}
+/// The share of Student's distribution above a `t` that is not negative.
+fn t_above(t: f64, n: f64) -> f64 fails { Fault } { beta_below(n / (n + t * t), n / 2.0, 0.5)? / 2.0 }
+priv fn t_below(t: f64, n: f64) -> f64 fails { Fault } { if t < 0.0 { t_above(-t, n)? } else { 1.0 - t_above(t, n)? } }
+priv fn t_density(t: f64, n: f64) -> f64 { (-(n + 1.0) / 2.0 * (1.0 + t * t / n).ln() - ln_beta(n / 2.0, 0.5)).exp() / n.sqrt() }
+/// The value that a share `p` of at least one half lies below.
+priv fn t_inverse(p: f64, n: f64) -> f64 fails { Fault } { upwards<Fault>(p, 0.0) { t => 1.0 - t_above(t, n)? }? }
+
+/// Where a rising function comes to `wanted`, between two places.
+priv fn between<E>(wanted: f64, from: f64, to: f64, f: f64 -> f64 fails E) -> f64 fails { E } {
+    let (low, high) = (from, to)
+    for _ in 0..200 {
+        let middle = (low + high) / 2.0
+        if middle <= low || middle >= high { break }
+        if f(middle)? < wanted { low = middle } else { high = middle }
+    }
+    (low + high) / 2.0
+}
+/// The same from 0, where the function is `least`, upwards; it rises by 1 in all, and what it never reaches is infinitely far.
+priv fn upwards<E>(wanted: f64, least: f64, f: f64 -> f64 fails E) -> f64 fails { E } {
+    if wanted >= least + 1.0 { return std.f64.INFINITY }
+    if wanted <= least { return 0.0 }
+    let high = 1.0f64
+    while f(high)? < wanted { high *= 2.0; if high > 1e12 { return std.f64.INFINITY } }
+    between<E>(wanted, 0.0, high) { x => f(x)? }?
+}

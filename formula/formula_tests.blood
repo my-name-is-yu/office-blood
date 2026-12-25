@@ -29,9 +29,10 @@ impl Source for TestBook {
     fn unsaved(s: TestBook, sheet: u32, row: u32, column: u32) -> Option<Unsaved> {
         if sheet == 0 && row == 8 { .Some(.{ formula: if column == 9 { "A9+1" } else { "A1+1" }, row: 8, column: 0 }) } else { .None }
     }
+    fn hidden(s: TestBook, sheet: u32, row: u32) -> Hiding { .None }
     fn has_formula(s: TestBook, sheet: u32, row: u32, column: u32) -> bool { row == 8 }
     fn defined_name(s: TestBook, name: str, sheet: u32) -> Option<str> {
-        match name.lower() { "rate" => .Some("0.1"), "above" => .Some("Data!A1"), "list" => .Some("Data!$$A$$1:$$A$$5"), "round" => .Some("round+1"), _ => .None }
+        match name.lower() { "rate" => .Some("0.1"), "above" => .Some("Data!A1"), "list" => .Some("Data!$$A$$1:$$A$$5"), "own" => if sheet == 1 { .Some("7") } else { .None }, "round" => .Some("round+1"), _ => .None }
     }
     fn table(s: TestBook, name: str, sheet: u32, row: u32, column: u32) -> Option<Table> {
         if name != "T1" && !name.is_empty() { return .None }
@@ -55,11 +56,15 @@ priv fn compute_in(code: str, arrays: bool) -> str {
     let f = Formula.parse(code) ?? { return "syntax" }
     show(e.run(f, .{ sheet: 0, row: 2, column: 6, base_row: 2, base_column: 6 }, arrays) ?? .Text("limit"))
 }
-priv fn check(code: str, want: str) {
-    let got = compute_in(code, false)
-    if got != want { let _ = dbg("$code: [$got], not [$want]"); assert false }
+/// Shows every formula that gives something else.
+priv fn check_all(cases: [(str, str)]) {
+    let wrong: u64 = 0
+    for (code, want) in cases {
+        let got = compute_in(code, false)
+        if got != want { let _ = dbg("$code: [$got], not [$want]"); wrong += 1 }
+    }
+    assert wrong == 0
 }
-priv fn check_all(cases: [(str, str)]) { for (code, want) in cases { check(code, want) } }
 
 test "operators bind as in Excel" {
     check_all([
@@ -72,7 +77,7 @@ test "operators bind as in Excel" {
 test "references, names and tables" {
     check_all([
         ("SUM(A1:A5)", "15"), ("SUM(A:A)", "17"), ("SUM(1:2)", "90009"), ("'My sheet'!A1", "42"), ("SUM('Data:My sheet'!A1)", "43"), ("Nope!A1", "#REF!"), ("A1:A5", "3"), ("D1:D5 A3:Z3", "45010"),
-        ("SUM((A1,A3))", "4"), ("rate*10", "1"), ("above", ""), ("SUM(list)", "15"), ("nothing", "#NAME?"), ("round", "#NAME?"), ("SUM(T1[Count])", "26"), ("T1[[#Totals],[Count]]", "26"), ("T1[[#Headers],[Count]]", "Count"),
+        ("SUM((A1,A3))", "4"), ("rate*10", "1"), ("above", ""), ("SUM(list)", "15"), ("'My sheet'!own*2", "14"), ("own", "#NAME?"), ("nothing", "#NAME?"), ("round", "#NAME?"), ("SUM(T1[Count])", "26"), ("T1[[#Totals],[Count]]", "26"), ("T1[[#Headers],[Count]]", "Count"),
         ("T1[@Count]", "7"), ("T1[[#This Row],[Fruit]]", "Banana"), ("COUNTA(T1[#All])", "12"), ("ROWS(T1[])", "4"), ("SUM(A1:INDEX(A:A,3))", "6"), ("[1]Sheet1!A1", "#REF!"), ("A9", "2"), ("SUM(A9:B9)", "#VALUE!"), ("J9", "1"),
         ("$$A$$1", "1"), ("#REF!+1", "#REF!"), ("Data!#REF!", "#REF!"),
     ])
@@ -132,6 +137,19 @@ test "mathematics and finance" {
         ("CEILING.MATH(-5.5)", "-5"), ("MROUND(10,3)", "9"), ("EVEN(1.5)", "2"), ("ODD(-2)", "-3"), ("SQRT(-1)", "#NUM!"), ("FACT(5)", "120"), ("COMBIN(5,2)", "10"), ("PERMUT(5,2)", "20"), ("LOG(8,2)", "3"), ("LN(1)", "0"), ("ATAN2(1,1)*4=PI()", "TRUE"), ("0^0", "#NUM!"), ("ROMAN(1994)", "MCMXCIV"), ("BASE(255,16,4)", "00FF"),
         ("DEC2BIN(-2)", "1111111110"), ("HEX2DEC(\"FF\")", "255"), ("BITXOR(5,3)", "6"), ("ROUND(PMT(0.05/12,360,100000),2)", "-536.82"), ("ROUND(FV(0.05,10,-100),2)", "1257.79"), ("ROUND(PV(0.05,10,-100),2)", "772.17"), ("ROUND(RATE(10,-100,772.17),4)", "0.05"), ("ROUND(NPER(0.05,-100,772.17),2)", "10"),
         ("ROUND(NORM.S.DIST(1.96,TRUE),4)", "0.975"), ("ROUND(NORM.S.INV(0.975),4)", "1.96"), ("ROUND(NORM.S.DIST(-5,TRUE),10)", "0.0000002867"), ("ROUND(IPMT(0.1/12,1,36,8000),2)", "-66.67"), ("BINOM.DIST(6,10,0.5,FALSE)", "0.205078125"),
+    ])
+}
+test "distributions, their inverses and tests of samples" {
+    check_all([
+        ("ROUND(BETA.DIST(2,8,10,TRUE,1,3),7)", "0.6854706"), ("ROUND(BETA.DIST(2,8,10,FALSE,1,3),7)", "1.4837646"), ("ROUND(BETA.INV(0.685470581,8,10,1,3),6)", "2"), ("BINOM.INV(6,0.5,0.75)", "4"),
+        ("ROUND(CHISQ.DIST(0.5,1,TRUE),8)", "0.52049988"), ("ROUND(CHIDIST(18.307,10),7)", "0.0500006"), ("ROUND(CHISQ.INV(0.93,1),6)", "3.28302"), ("ROUND(CHIINV(0.050001,10),4)", "18.307"),
+        ("ROUND(ERF(1),8)", "0.84270079"), ("ROUND(ERFC(1),8)", "0.15729921"), ("ROUND(GAMMA(2.5),6)", "1.32934"), ("ROUND(GAMMALN(4),6)", "1.791759"), ("ROUND(GAMMA.DIST(10.00001131,9,2,TRUE),6)", "0.068094"), ("ROUND(GAMMA.INV(0.068094,9,2),4)", "10"),
+        ("ROUND(F.DIST(15.2069,6,4,TRUE),4)", "0.99"), ("ROUND(FDIST(15.2069,6,4),4)", "0.01"), ("ROUND(FINV(0.01,6,4),4)", "15.2069"), ("ROUND(T.DIST(60,1,TRUE),6)", "0.994695"), ("ROUND(TDIST(1.959999998,60,2),6)", "0.054645"), ("ROUND(TINV(0.054645,60),4)", "1.96"),
+        ("ROUND(T.INV(0.75,2),5)", "0.8165"), ("ROUND(CONFIDENCE.NORM(0.05,2.5,50),6)", "0.692952"), ("ROUND(CONFIDENCE.T(0.05,1,50),6)", "0.284197"), ("ROUND(LOGNORMDIST(4,3.5,1.2),6)", "0.039084"), ("ROUND(LOGINV(0.039084,3.5,1.2),4)", "4"),
+        ("ROUND(WEIBULL(105,20,100,TRUE),6)", "0.929581"), ("ROUND(NEGBINOMDIST(10,5,0.25),7)", "0.0550487"), ("ROUND(HYPGEOMDIST(1,4,8,20),6)", "0.363261"), ("ROUND(CHISQ.INV.RT(1E-20,1),4)", "87.1617"), ("CHIDIST(-1,2)", "#NUM!"), ("T.INV(1,2)", "#NUM!"), ("GAMMAINV(0.5,1E300,1)", "#NUM!"),
+        ("ROUND(T.TEST({3,4,5,8,9,1,2,4,5},{6,19,3,2,14,4,5,17,1},2,1),6)", "0.196016"), ("ROUND(F.TEST({6,7,9,15,21},{20,28,31,38,40}),6)", "0.648318"), ("ROUND(Z.TEST({3,6,7,8,6,5,4,2,1,9},4),6)", "0.090574"),
+        ("ROUND(XNPV(0.09,{-10000,2750,4250,3250,2750},{39448,39508,39751,39859,39904}),2)", "2086.65"), ("ROUND(XIRR({-10000,2750,4250,3250,2750},{39448,39508,39751,39859,39904}),6)", "0.373363"),
+        ("ROUND(MIRR({-120000,39000,30000,21000,37000,46000},0.1,0.12),4)", "0.1261"), ("AGGREGATE(9,6,E1:E6)", "8"), ("AGGREGATE(14,6,A1:A5/(A1:A5<4),1)", "3"), ("AGGREGATE(9,4,E1:E6)", "#DIV/0!"),
     ])
 }
 test "areas count item by item in array formulas" {

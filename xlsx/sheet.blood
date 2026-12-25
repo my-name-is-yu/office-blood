@@ -55,6 +55,7 @@ pub fn Sheet.parse(
     }
     let sheet = Sheet { name: name.clone(), part: part.clone(), columns: [], merges: [], tree: move tree }
     sheet.read_columns()
+    cells.filter = CellRange.parse(sheet.tree.attr(sheet.element("x:autoFilter"), "ref") ?? "")
     for m in sheet.tree.each(sheet.element("x:mergeCells"), "x:mergeCell") {
         if CellRange.parse(sheet.tree.attr(m, "ref") ?? "") is .Some(range) {
             if range.top != range.bottom || range.left != range.right { sheet.merges.push(range) }

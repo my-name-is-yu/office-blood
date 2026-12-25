@@ -133,14 +133,12 @@ priv fn show_fraction(s: Section, d: Decimal, mut out: Shown) {
     let empty = s.whole > 0 && top == 0.0
     let (numerator, denominator) = (Decimal.of(top), "${bottom.to_u64()}")
     let (left, top_left, shown) = (s.whole.to_i64(), tops.to_i64(), 0u64)
-    let after_whole = false
     for t in s.tokens {
         match t {
             .Whole(ch) => {
                 // `# ?/?` shows a proper fraction without a zero before it.
                 push_whole(s, count, ch, left, left == s.whole.to_i64(), mut out.text)
                 left -= 1
-                after_whole = true
             },
             .Numerator(ch) => {
                 if empty { out.text.push(" ") } else if numerator.is_zero() { out.text.push(if top_left == 1 { "0" } else if ch == '0' { "0" } else if ch == '?' { " " } else { "" }) }

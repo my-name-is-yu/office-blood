@@ -149,7 +149,6 @@ test "built-in table styles colour header, stripes and totals under the cell's o
     assert f.look(f.cell(book, sheets, 0, 0, 0, 0).look).fill == .None && f.look(f.cell(book, sheets, 0, 1, 4, 0).look).fill == .None
 }
 test "all built-in table styles exist" {
-    let colors = test_styles("")?.colors
     for (family, count) in [("Light", 21u64), ("Medium", 28), ("Dark", 11)] {
         for i in 1..count + 1 { let s = test_styles("")?; assert s.table_style("TableStyle$family$i").is_some() }
     }

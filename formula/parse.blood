@@ -17,8 +17,8 @@ enum Node {
     Error { fault: Fault }
     Missing
     Ref { index: u32 }
-    /// A sheet, or empty, and a name.
-    Name { text: u32 }
+    /// `sheet` stands before the name when it is one of that sheet.
+    Name { text: u32, sheet: Option<u32> }
     /// `Table[[#This Row],[Column]]`: the whole text.
     Table { text: u32 }
     /// `texts[name]` in capitals, and `count` children at `args[first]`.
@@ -277,13 +277,8 @@ priv fn FormulaParser.name_or_ref(mut p: FormulaParser, s: view str) -> u32 fail
     let upper = word.upper()
     if upper == "TRUE" { return p.add(.Bool(true)) }
     if upper == "FALSE" { return p.add(.Bool(false)) }
-    if sheet is .Some(_) && last_sheet.is_none() {
-        // The name of a sheet before a name matters only when several sheets have it.
-        let i = p.add_text(move word)
-        return p.add(.Name(i))
-    }
     let i = p.add_text(move word)
-    p.add(.Name(i))
+    p.add(.Name { text: i, sheet })
 }
 /// Whether an unquoted sheet name, or two with a colon, starts here.
 priv fn sheet_ends(s: view str, from: u64) -> bool {

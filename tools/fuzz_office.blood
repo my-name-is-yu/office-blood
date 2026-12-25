@@ -130,6 +130,7 @@ impl office.formula.Source for GridSource {
     }
     fn extent(s: GridSource, sheet: u32) -> (u32, u32) { (9, 9) }
     fn unsaved(s: GridSource, sheet: u32, row: u32, column: u32) -> Option<office.formula.Unsaved> { .None }
+    fn hidden(s: GridSource, sheet: u32, row: u32) -> office.formula.Hiding { .None }
     fn has_formula(s: GridSource, sheet: u32, row: u32, column: u32) -> bool { false }
     fn defined_name(s: GridSource, name: str, sheet: u32) -> Option<str> { .None }
     fn table(s: GridSource, name: str, sheet: u32, row: u32, column: u32) -> Option<office.formula.Table> {

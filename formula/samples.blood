@@ -1,0 +1,107 @@
+namespace office.formula
+
+/// Tests that compare samples, and payments on given days.
+fn Evaluator.samples<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    if args.len() < 2 { fail BAD_VALUE }
+    match name {
+        "XNPV" | "XIRR" => {
+            let from: u64 = if name == "XNPV" { 1 } else { 0 }
+            if args.len() < from + 2 { fail BAD_VALUE }
+            let (sums, days) = (e.numbers(args[from..from + 1], false, false)?, e.numbers(args[from + 1..from + 2], false, false)?)
+            if sums.is_empty() || sums.len() != days.len() { fail BAD_NUMBER }
+            for d in days { if d < days[0] { fail BAD_NUMBER } }
+            if name == "XNPV" { return number(value_on_days(sums, days, e.one(args, 0)?)) }
+            return rate_on_days(sums, days)
+        },
+        "MIRR" => {
+            let (flows, paid, earned) = (e.numbers(args[0..1], false, false)?, 1.0 + e.one(args, 1)?, 1.0 + e.one(args, 2)?)
+            let (gains, costs, last) = (0.0f64, 0.0f64, flows.len().to_f64() - 1.0)
+            for i in 0..flows.len() {
+                if flows[i] > 0.0 { gains += flows[i] * earned.pow(last - i.to_f64()) } else { costs -= flows[i] / paid.pow(i.to_f64()) }
+            }
+            if gains == 0.0 || costs == 0.0 || last <= 0.0 { fail DIVISION }
+            return number((gains / costs).pow(1.0 / last) - 1.0)
+        },
+        "CHISQ.TEST" | "CHITEST" => {
+            let (seen, expected) = (e.to_array(args[0])?, e.to_array(args[1])?)
+            if seen.rows != expected.rows || seen.columns != expected.columns { fail NOT_FOUND }
+            let sum = 0.0f64
+            for i in 0..seen.items.len() {
+                let (x, y) = (seen.items[i].to_number()?, expected.items[i].to_number()?)
+                if y == 0.0 { fail DIVISION }
+                sum += (x - y) * (x - y) / y
+            }
+            let (r, c) = (seen.rows.to_f64(), seen.columns.to_f64())
+            let free = if r > 1.0 && c > 1.0 { (r - 1.0) * (c - 1.0) } else { r * c - 1.0 }
+            return scalar_function("CHISQ.DIST.RT", [.Number(sum), .Number(free)], .{ now: 0, date1904: false })
+        },
+        "Z.TEST" | "ZTEST" => {
+            let s = Sample.of(e.numbers(args[0..1], false, false)?)
+            if s.count == 0.0 { fail NOT_FOUND }
+            let d = if args.len() > 2 { e.one(args, 2)? } else { s.variance().sqrt() }
+            if !(d > 0.0) { fail DIVISION }
+            return scalar_function("NORMSDIST", [.Number((e.one(args, 1)? - s.mean) * s.count.sqrt() / d)], .{ now: 0, date1904: false })
+        },
+        "F.TEST" | "FTEST" => {
+            let (a, b) = (Sample.of(e.numbers(args[0..1], false, false)?), Sample.of(e.numbers(args[1..2], false, false)?))
+            if a.count < 2.0 || b.count < 2.0 || a.squares == 0.0 || b.squares == 0.0 { fail DIVISION }
+            let p = f_below(a.variance() / b.variance(), a.count - 1.0, b.count - 1.0)?
+            return number(office.numfmt.round_digits(2.0 * p.min(1.0 - p)))
+        },
+        "T.TEST" | "TTEST" => return e.student_test(args)?,
+        _ => { e.note_unknown(name); error(BAD_NAME) },
+    }
+}
+priv fn Evaluator.student_test<S: Source>(mut e: Evaluator<S>, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    let (sides, kind) = (e.one(args, 2)?.trunc(), e.one(args, 3)?.trunc())
+    if sides != 1.0 && sides != 2.0 || kind < 1.0 || kind > 3.0 { fail BAD_NUMBER }
+    let (t, free): (f64, f64) = if kind == 1.0 {
+        let (x, y) = (e.to_array(args[0])?, e.to_array(args[1])?)
+        if x.items.len() != y.items.len() { fail NOT_FOUND }
+        let steps: Vec<f64> = []
+        for i in 0..x.items.len() { if x.items[i] is .Number(p) { if y.items[i] is .Number(q) { steps.push(p - q) } } }
+        let s = Sample.of(steps)
+        if s.count < 2.0 || s.squares == 0.0 { fail DIVISION }
+        (s.mean / (s.variance() / s.count).sqrt(), s.count - 1.0)
+    } else {
+        let (a, b) = (Sample.of(e.numbers(args[0..1], false, false)?), Sample.of(e.numbers(args[1..2], false, false)?))
+        if a.count < 2.0 || b.count < 2.0 || a.squares + b.squares == 0.0 { fail DIVISION }
+        if kind == 2.0 {
+            let free = a.count + b.count - 2.0
+            ((a.mean - b.mean) / ((a.squares + b.squares) / free * (1.0 / a.count + 1.0 / b.count)).sqrt(), free)
+        } else {
+            let (p, q) = (a.variance() / a.count, b.variance() / b.count)
+            ((a.mean - b.mean) / (p + q).sqrt(), (p + q) * (p + q) / (p * p / (a.count - 1.0) + q * q / (b.count - 1.0)))
+        }
+    }
+    number(office.numfmt.round_digits(sides * t_above(t.abs(), free)?))
+}
+/// What tests ask of a list of numbers; `squares` is the sum of the squares of the distances from the mean.
+@derive(Copy)
+priv struct Sample { count: f64, mean: f64, squares: f64 }
+priv fn Sample.of(xs: Vec<f64>) -> Sample {
+    let (count, sum, squares) = (xs.len().to_f64(), 0.0f64, 0.0f64)
+    for x in xs { sum += x }
+    let mean = if count > 0.0 { sum / count } else { 0.0 }
+    for x in xs { squares += (x - mean) * (x - mean) }
+    .{ count, mean, squares }
+}
+priv fn Sample.variance(s: Sample) -> f64 { if s.count > 1.0 { s.squares / (s.count - 1.0) } else { 0.0 } }
+
+/// What payments on several days are worth on the first of them.
+priv fn value_on_days(sums: [f64], days: [f64], rate: f64) -> f64 {
+    let total = 0.0f64
+    for i in 0..sums.len() { total += sums[i] / (1.0 + rate).pow((days[i].floor() - days[0].floor()) / 365.0) }
+    total
+}
+/// The rate at which the payments are worth nothing.
+priv fn rate_on_days(sums: [f64], days: [f64]) -> Value {
+    let (low, high) = (-0.999999f64, 1.0f64)
+    let below = value_on_days(sums, days, low)
+    while (value_on_days(sums, days, high) > 0.0) == (below > 0.0) { high *= 4.0; if high > 1e9 { return error(BAD_NUMBER) } }
+    for _ in 0..100 {
+        let middle = (low + high) / 2.0
+        if (value_on_days(sums, days, middle) > 0.0) == (below > 0.0) { low = middle } else { high = middle }
+    }
+    number((low + high) / 2.0)
+}

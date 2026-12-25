@@ -18,22 +18,28 @@ fn function_kind(name: str) -> FunctionKind {
         "IF" | "IFS" | "IFERROR" | "IFNA" | "SWITCH" | "CHOOSE" | "LET" | "ISREF" | "ISFORMULA" | "FORMULATEXT" | "ROW" | "COLUMN"
             | "OFFSET" | "CELL" | "SINGLE" => .Lazy,
         "SUMPRODUCT" | "MMULT" | "FREQUENCY" | "TRANSPOSE" | "MDETERM" | "UNIQUE" | "SORT" | "FILTER" | "SUMX2MY2" | "SUMX2PY2" | "SUMXMY2"
-            | "TOCOL" | "TOROW" => .ListOfArrays,
-        "SUM" | "PRODUCT" | "SUMSQ" | "SUBTOTAL" | "AGGREGATE" | "SUMIF" | "SUMIFS" | "COUNTIF" | "COUNTIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS" | "MINIFS"
-            | "AVERAGE" | "AVERAGEA" | "COUNT" | "COUNTA" | "COUNTBLANK" | "MIN" | "MAX" | "MINA" | "MAXA" | "MEDIAN" | "MODE" | "MODE.SNGL"
+            | "TOCOL" | "TOROW" | "AGGREGATE" => .ListOfArrays,
+        "SUM" | "PRODUCT" | "SUMSQ" | "SUBTOTAL" | "SUMIF" | "SUMIFS" | "COUNTIF" | "COUNTIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS" | "MINIFS"
+            | "AVERAGE" | "AVERAGEA" | "COUNT" | "COUNTA" | "COUNTBLANK" | "MIN" | "MAX" | "MINA" | "MAXA" | "MEDIAN" | "MODE" | "MODE.SNGL" | "MODE.MULT"
             | "STDEV" | "STDEV.S" | "STDEV.P" | "STDEVP" | "STDEVA" | "STDEVPA" | "VAR" | "VAR.S" | "VAR.P" | "VARP" | "VARA" | "VARPA"
             | "LARGE" | "SMALL" | "RANK" | "RANK.EQ" | "RANK.AVG" | "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC" | "QUARTILE" | "QUARTILE.INC" | "QUARTILE.EXC"
             | "PERCENTRANK" | "PERCENTRANK.INC" | "CORREL" | "PEARSON" | "SLOPE" | "INTERCEPT" | "RSQ" | "FORECAST" | "FORECAST.LINEAR" | "COVAR" | "COVARIANCE.P" | "COVARIANCE.S"
             | "GEOMEAN" | "HARMEAN" | "AVEDEV" | "DEVSQ" | "SKEW" | "KURT" | "TRIMMEAN" | "GCD" | "LCM" | "MULTINOMIAL"
             | "AND" | "OR" | "XOR" | "VLOOKUP" | "HLOOKUP" | "LOOKUP" | "XLOOKUP" | "MATCH" | "XMATCH" | "INDEX" | "INDIRECT" | "ROWS" | "COLUMNS" | "AREAS"
             | "SHEET" | "SHEETS" | "SHEETNAME" | "CONCAT" | "TEXTJOIN" | "PHONETIC" | "NETWORKDAYS" | "NETWORKDAYS.INTL" | "WORKDAY" | "WORKDAY.INTL" | "NPV" | "IRR" | "SERIESSUM"
-            | "DSUM" | "DCOUNT" | "DCOUNTA" | "DAVERAGE" | "DMAX" | "DMIN" | "DGET" | "DPRODUCT" | "ISBLANK" | "TYPE" | "N" | "T" => .List,
+            | "DSUM" | "DCOUNT" | "DCOUNTA" | "DAVERAGE" | "DMAX" | "DMIN" | "DGET" | "DPRODUCT" | "ISBLANK" | "TYPE" | "N" | "T"
+            | "XNPV" | "XIRR" | "MIRR" | "CHISQ.TEST" | "CHITEST" | "Z.TEST" | "ZTEST" | "F.TEST" | "FTEST" | "T.TEST" | "TTEST" => .List,
         "ABS" | "INT" | "TRUNC" | "ROUND" | "ROUNDUP" | "ROUNDDOWN" | "MROUND" | "CEILING" | "CEILING.MATH" | "CEILING.PRECISE" | "ISO.CEILING" | "FLOOR" | "FLOOR.MATH" | "FLOOR.PRECISE"
             | "MOD" | "QUOTIENT" | "SIGN" | "SQRT" | "SQRTPI" | "POWER" | "EXP" | "LN" | "LOG" | "LOG10" | "PI" | "RADIANS" | "DEGREES" | "SIN" | "COS" | "TAN" | "COT" | "SEC" | "CSC"
             | "ASIN" | "ACOS" | "ATAN" | "ATAN2" | "ACOT" | "SINH" | "COSH" | "TANH" | "ASINH" | "ACOSH" | "ATANH" | "EVEN" | "ODD" | "FACT" | "FACTDOUBLE" | "COMBIN" | "COMBINA" | "PERMUT"
             | "RAND" | "RANDBETWEEN" | "ROMAN" | "ARABIC" | "BASE" | "DECIMAL" | "BITAND" | "BITOR" | "BITXOR" | "BITLSHIFT" | "BITRSHIFT" | "DELTA" | "GESTEP"
             | "DEC2HEX" | "HEX2DEC" | "DEC2BIN" | "BIN2DEC" | "DEC2OCT" | "OCT2DEC" | "HEX2BIN" | "BIN2HEX"
             | "NORM.DIST" | "NORMDIST" | "NORM.S.DIST" | "NORMSDIST" | "NORM.INV" | "NORMINV" | "NORM.S.INV" | "NORMSINV" | "STANDARDIZE" | "PHI" | "GAUSS" | "EXPON.DIST" | "EXPONDIST" | "POISSON.DIST" | "POISSON" | "BINOM.DIST" | "BINOMDIST"
+            | "GAMMALN" | "GAMMALN.PRECISE" | "GAMMA" | "ERF" | "ERF.PRECISE" | "ERFC" | "ERFC.PRECISE" | "GAMMA.DIST" | "GAMMADIST" | "GAMMA.INV" | "GAMMAINV"
+            | "CHISQ.DIST" | "CHISQ.DIST.RT" | "CHIDIST" | "CHISQ.INV" | "CHISQ.INV.RT" | "CHIINV" | "BETA.DIST" | "BETADIST" | "BETA.INV" | "BETAINV"
+            | "F.DIST" | "F.DIST.RT" | "FDIST" | "F.INV" | "F.INV.RT" | "FINV" | "T.DIST" | "T.DIST.RT" | "T.DIST.2T" | "TDIST" | "T.INV" | "T.INV.2T" | "TINV"
+            | "CONFIDENCE" | "CONFIDENCE.NORM" | "CONFIDENCE.T" | "LOGNORM.DIST" | "LOGNORMDIST" | "LOGNORM.INV" | "LOGINV" | "WEIBULL" | "WEIBULL.DIST"
+            | "BINOM.INV" | "CRITBINOM" | "NEGBINOM.DIST" | "NEGBINOMDIST" | "HYPGEOM.DIST" | "HYPGEOMDIST"
             | "TRUE" | "FALSE" | "NOT" | "ISNUMBER" | "ISTEXT" | "ISNONTEXT" | "ISERROR" | "ISERR" | "ISNA" | "ISLOGICAL" | "ISEVEN" | "ISODD" | "NA" | "ERROR.TYPE"
             | "LEN" | "LENB" | "LEFT" | "LEFTB" | "RIGHT" | "RIGHTB" | "MID" | "MIDB" | "FIND" | "FINDB" | "SEARCH" | "SEARCHB" | "SUBSTITUTE" | "REPLACE" | "TRIM" | "CLEAN" | "UPPER" | "LOWER" | "PROPER"
             | "CONCATENATE" | "TEXT" | "VALUE" | "NUMBERVALUE" | "FIXED" | "DOLLAR" | "YEN" | "CHAR" | "CODE" | "UNICHAR" | "UNICODE" | "REPT" | "EXACT" | "ASC" | "JIS" | "DBCS"

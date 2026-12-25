@@ -64,7 +64,7 @@ fn Evaluator.lazy_function<S: Source>(mut e: Evaluator<S>, f: Formula, name: str
             if n < 3 || n % 2 == 0 { return error(BAD_VALUE) }
             let before = e.scope.len()
             for i in 0..n / 2 {
-                let .Name(text) = f.nodes[args[2 * i].to_u64()] else { return error(BAD_NAME) }
+                let .Name { text, .. } = f.nodes[args[2 * i].to_u64()] else { return error(BAD_NAME) }
                 let v = e.node(f, args[2 * i + 1], depth)?
                 e.scope.push((f.texts[text.to_u64()].clone(), move v))
             }
@@ -84,7 +84,13 @@ fn Evaluator.lazy_function<S: Source>(mut e: Evaluator<S>, f: Formula, name: str
             }
             match name {
                 "ISFORMULA" => .Bool(e.source.has_formula(at.sheet, at.top, at.left)),
-                "FORMULATEXT" => { e.note_unknown(name); error(NOT_FOUND) },
+                "FORMULATEXT" => {
+                    if e.source.unsaved(at.sheet, at.top, at.left) is .Some(u) {
+                        if u.row == at.top && u.column == at.left { return .Text("=${u.formula.replace("_xlfn.", "").replace("_xlws.", "")}") }
+                    }
+                    if e.source.has_formula(at.sheet, at.top, at.left) { e.note_unknown(name) }
+                    error(NOT_FOUND)
+                },
                 "ROW" => if at.top == at.bottom || !e.arrays { .Number(at.top.to_f64() + 1.0) } else { count_up(e.clip(at).rows(), at.top, true) },
                 "COLUMN" => if at.left == at.right || !e.arrays { .Number(at.left.to_f64() + 1.0) } else { count_up(e.clip(at).columns(), at.left, false) },
                 _ => e.cell_information(f, args, at, depth)?,

@@ -113,6 +113,20 @@ test "blanks at the end of a cell count, and a tab does not start a line" {
     assert widths[1] > widths[0] && widths[2] > widths[3]
 }
 
+test "subtotals leave out other subtotals and rows that a filter hides" {
+    let rows = "<sheetData><row r='1'><c r='A1'><f>SUBTOTAL(9,A3:A8)</f></c><c r='B1'><f>SUBTOTAL(109,A3:A8)</f></c></row><row r='3'><c r='A3'><v>1</v></c></row><row r='4' hidden='1'><c r='A4'><v>10</v></c></row><row r='5'><c r='A5'><f>SUBTOTAL(9,A3:A4)</f></c></row><row r='7' hidden='1'><c r='A7'><v>100</v></c></row><row r='8'><c r='A8'><v>1000</v></c></row></sheetData>"
+    let warnings = office.base.Warnings.new()
+    let package = workbook_of("$rows<autoFilter ref='A2:A5'/>", "", "")?
+    let book = Workbook.load(package, "xl/workbook.xml", .{}, mut warnings)?
+    let cells = Cells.new()
+    let _ = Sheet.load(package, book.sheets[0].part, "One", mut cells, mut warnings)?
+    let all: Vec<Cells> = []
+    all.push(move cells)
+    compute_missing(book, mut all, .{}, mut warnings)?
+    let first = all[0].row(0)
+    assert first[0].value == 1101.0 && first[1].value == 1001.0 && all[0].row(4)[0].value == 1.0
+}
+
 test "headers show their fields and fonts" {
     provide { std.tasks.PoolTasks } {
         let head = "<headerFooter differentFirst='1'><oddHeader>&amp;L&amp;A&amp;R&amp;P+1 of &amp;N</oddHeader><firstHeader>&amp;C&amp;\"Arial,Bold\"&amp;18first &amp;&amp;</firstHeader></headerFooter>"

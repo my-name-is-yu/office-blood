@@ -44,7 +44,7 @@ priv fn push_listed(v: Value, all: bool, skip_errors: bool, mut out: Vec<f64>) f
         _ => {},
     }
 }
-priv fn Evaluator.one<S: Source>(mut e: Evaluator<S>, args: [Value], i: u64) -> f64 fails { office.base.Error, Fault } {
+fn Evaluator.one<S: Source>(mut e: Evaluator<S>, args: [Value], i: u64) -> f64 fails { office.base.Error, Fault } {
     if i >= args.len() { fail BAD_VALUE }
     e.single(args[i])?.to_number()?
 }
@@ -117,11 +117,15 @@ fn Evaluator.aggregate<S: Source>(mut e: Evaluator<S>, name: str, args: [Value])
             let code = e.one(args, 0)?.to_i64()
             let from: u64 = if name == "AGGREGATE" { 2 } else { 1 }
             if n <= from { fail BAD_VALUE }
-            let inner = match code % 100 {
+            let own = if name == "AGGREGATE" { e.one(args, 1)?.to_i64() } else { 0 }
+            let inner = match if name == "SUBTOTAL" && code > 100 { code - 100 } else { code } {
                 1 => "AVERAGE", 2 => "COUNT", 3 => "COUNTA", 4 => "MAX", 5 => "MIN", 6 => "PRODUCT", 7 => "STDEV.S", 8 => "STDEV.P", 9 => "SUM", 10 => "VAR.S", 11 => "VAR.P",
-                12 => "MEDIAN", 13 => "MODE.SNGL", 14 => "LARGE", 15 => "SMALL", 16 => "PERCENTILE.INC", 17 => "QUARTILE.INC", _ => fail BAD_VALUE,
+                12 => "MEDIAN", 13 => "MODE.SNGL", 14 => "LARGE", 15 => "SMALL", 16 => "PERCENTILE.INC", 17 => "QUARTILE.INC", 18 => "PERCENTILE.EXC", 19 => "QUARTILE.EXC", _ => fail BAD_VALUE,
             }
-            return e.aggregate(inner, args[from..])?
+            let skip = Skipped { totals: own <= 3, hidden: if name == "AGGREGATE" { own % 2 == 1 } else { code > 100 }, errors: own == 2 || own == 3 || own >= 6 }
+            let left: Vec<Value> = []
+            for i in from..n { left.push(if code >= 14 && i > from { args[i].clone() } else { e.without(args[i], skip)? }) }
+            return e.aggregate(inner, left)?
         },
         "CONCAT" | "TEXTJOIN" => {
             let (mark, skip, from) = ("", true, 0u64)
@@ -159,6 +163,7 @@ fn Evaluator.aggregate<S: Source>(mut e: Evaluator<S>, name: str, args: [Value])
             for x in xs { factor *= rate; total += x / factor }
             return number(total)
         },
+        "XNPV" | "XIRR" | "MIRR" | "CHISQ.TEST" | "CHITEST" | "Z.TEST" | "ZTEST" | "F.TEST" | "FTEST" | "T.TEST" | "TTEST" => return e.samples(name, args)?,
         "CORREL" | "PEARSON" | "SLOPE" | "INTERCEPT" | "RSQ" | "FORECAST" | "FORECAST.LINEAR" | "COVAR" | "COVARIANCE.P" | "COVARIANCE.S" => return e.pairs(name, args)?,
         _ => {},
     }
@@ -213,7 +218,7 @@ fn Evaluator.aggregate<S: Source>(mut e: Evaluator<S>, name: str, args: [Value])
             number(r)
         },
         "MULTINOMIAL" => { let (s, p) = (0.0f64, 1.0f64); for x in xs { s += x.trunc(); p *= factorial(x.trunc()) }; number((factorial(s) / p).round()) },
-        "MODE" | "MODE.SNGL" => {
+        "MODE" | "MODE.SNGL" | "MODE.MULT" => {
             // The first of the most frequent ones in the order given.
             let seen: Map<u64, (f64, u64)> = Map.new()
             for x in xs { let k = x.to_bits(); let (_, c) = seen.lookup(k) ?? (x, 0); seen.insert(k, (x, c + 1)) }
@@ -270,6 +275,36 @@ fn Evaluator.aggregate<S: Source>(mut e: Evaluator<S>, name: str, args: [Value])
         _ => { e.note_unknown(name); error(BAD_NAME) },
     }
 }
+/// What SUBTOTAL and AGGREGATE leave out besides rows that a filter hides: other subtotals, rows hidden by hand, and errors.
+@derive(Copy)
+priv struct Skipped { totals: bool, hidden: bool, errors: bool }
+/// The values of an argument that count, as one column.
+priv fn Evaluator.without<S: Source>(mut e: Evaluator<S>, v: Value, skip: Skipped) -> Value fails { office.base.Error } {
+    let items: Vec<Value> = []
+    match v {
+        .Ref(areas) => {
+            for a in areas {
+                let at = Cursor {}
+                loop {
+                    let .Some(x) = e.source.next_cell(a, mut at) else { break }
+                    e.tick()?
+                    match e.source.hidden(a.sheet, x.row) { .None => {}, .Filtered => continue, .ByHand => { if skip.hidden { continue } } }
+                    if x.unsaved {
+                        if skip.totals { if e.source.unsaved(a.sheet, x.row, x.column) is .Some(u) { if holds_total(u.formula) { continue } } }
+                        x.value = e.cell(a.sheet, x.row, x.column)?
+                    }
+                    if skip.errors && x.value.is_error() { continue }
+                    if items.len() >= MAX_ITEMS { return error(BAD_NUMBER) }
+                    items.push(move x.value)
+                }
+            }
+        },
+        .Array(a) => { for x in a.items { if !(skip.errors && x.is_error()) { items.push(x.clone()) } } },
+        _ => return v.clone(),
+    }
+    .Array(.{ rows: items.len().to_u32(), columns: 1, items: move items })
+}
+priv fn holds_total(formula: str) -> bool { let f = formula.upper(); f.contains("SUBTOTAL(") || f.contains("AGGREGATE(") }
 /// The truth values among cells or a list, which `numbers` leaves out.
 priv fn Evaluator.truths<S: Source>(mut e: Evaluator<S>, v: Value) -> Vec<bool> fails { office.base.Error } {
     let out: Vec<bool> = []

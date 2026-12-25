@@ -94,7 +94,10 @@ fn Evaluator.node<S: Source>(mut e: Evaluator<S>, f: Formula, n: u32, depth: u64
         .Error(fault) => .Error(fault),
         .Missing => .Missing,
         .Ref(index) => e.resolve(f, f.refs[index.to_u64()]),
-        .Name(i) => e.name(f.texts[i.to_u64()], depth)?,
+        .Name { text, sheet } => {
+            let from: Option<u32> = if sheet is .Some(i) { e.source.find_sheet(f.texts[i.to_u64()]) } else { .None }
+            e.name(f.texts[text.to_u64()], from ?? e.place.sheet, depth)?
+        },
         .Table(i) => e.table(f.texts[i.to_u64()]),
         .Array { rows, columns, first } => {
             let items: Vec<Value> = []
@@ -201,10 +204,10 @@ priv fn shift(at: u32, fixed: bool, place: u32, base: u32, size: u32) -> u32 {
     let v = at.to_i64() + place.to_i64() - base.to_i64()
     (((v % size.to_i64()) + size.to_i64()) % size.to_i64()).to_u32()
 }
-priv fn Evaluator.name<S: Source>(mut e: Evaluator<S>, name: str, depth: u64) -> Value fails { office.base.Error } {
+priv fn Evaluator.name<S: Source>(mut e: Evaluator<S>, name: str, sheet: u32, depth: u64) -> Value fails { office.base.Error } {
     let i = e.scope.len()
     while i > 0 { i -= 1; if e.scope[i].0.lower() == name.lower() { return e.scope[i].1.clone() } }
-    let .Some(formula) = e.source.defined_name(name, e.place.sheet) else {
+    let .Some(formula) = e.source.defined_name(name, sheet) else {
         // The name of a table alone stands for its cells.
         if e.source.table(name, 0, 0, 0) is .Some(t) { return table_columns(t, 1, 0, t.columns.len().to_u32()) }
         e.note_unknown(name)

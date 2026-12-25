@@ -14,6 +14,8 @@ pub struct Cells {
     pub marked: Vec<(u32, u32, u32)>
     /// The first cell of each shared formula and the formula there.
     shared: Map<u64, SharedFormula>
+    /// What the filter of the sheet covers.
+    filter: Option<CellRange>
 }
 @derive(Copy, Eq, Show)
 pub struct Row {
@@ -53,7 +55,7 @@ struct SharedFormula { row: u32, column: u32, formula: str }
 pub enum CellKind { Empty, Number, Bool, Error, Shared, Inline }
 
 
-pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new(), missing: [], last_column: 0, marked: [], shared: Map.new() } }
+pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new(), missing: [], last_column: 0, marked: [], shared: Map.new(), filter: .None } }
 /// No cells yet; texts in them will have the colours and the standard font of the workbook.
 pub fn Cells.of_workbook(w: Workbook) -> Cells {
     Cells { strings: Strings.with(w.styles.colors.clone(), w.styles.normal_font.clone()), ..Cells.new() }

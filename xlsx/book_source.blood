@@ -72,6 +72,15 @@ impl office.formula.Source for BookSource {
         if sheet.to_u64() >= s.sheets.len() { return false }
         if s.sheets[sheet.to_u64()].at(row, column) is .Some(c) { c.formula } else { false }
     }
+    fn hidden(s: BookSource, sheet: u32, row: u32) -> office.formula.Hiding {
+        if sheet.to_u64() >= s.sheets.len() { return .None }
+        let cells = s.sheets[sheet.to_u64()]
+        let i = cells.find_row(row) ?? { return .None }
+        if !cells.rows[i].hidden { return .None }
+        if cells.filter is .Some(f) { if row >= f.top && row <= f.bottom { return .Filtered } }
+        for t in s.workbook.tables { if t.sheet == sheet.to_u64() && row >= t.range.top && row <= t.range.bottom { return .Filtered } }
+        .ByHand
+    }
     fn defined_name(s: BookSource, name: str, sheet: u32) -> Option<str> {
         let want = name.lower()
         let general: Option<str> = .None

@@ -24,7 +24,7 @@ fn scalar_function(name: str, args: [Value], context: ScalarContext) -> Value {
     try { a.compute(name, context)? } catch { Fault { code } => error(.{ code }) }
 }
 priv fn Args.compute(a: Args, name: str, context: ScalarContext) -> Value fails { Fault } {
-    a.math(name)? ?? (a.text_function(name)? ?? (a.date_function(name, context)? ?? (a.other_function(name)? ?? error(BAD_NAME))))
+    a.math(name)? ?? (a.text_function(name)? ?? (a.date_function(name, context)? ?? (a.other_function(name)? ?? (a.distribution(name)? ?? error(BAD_NAME)))))
 }
 
 /// The arguments of a function, with defaults for those left out.
@@ -319,9 +319,9 @@ priv fn interest_of(r: f64, k: f64, p: f64, pv: f64, due: f64) -> f64 {
     let v = future(r, k - 1.0, p, pv, due)
     if due != 0.0 { (v - p) * r / (1.0 + r) * (1.0 + r) / (1.0 + r) } else { v * r }
 }
-priv fn density(z: f64) -> f64 { (-z * z / 2.0).exp() / (2.0 * std.f64.PI).sqrt() }
+fn density(z: f64) -> f64 { (-z * z / 2.0).exp() / (2.0 * std.f64.PI).sqrt() }
 /// The share of a normal distribution below `z`.
-priv fn normal_below(z: f64) -> f64 {
+fn normal_below(z: f64) -> f64 {
     let x = z.abs()
     if x > 38.0 { return if z > 0.0 { 1.0 } else { 0.0 } }
     // A series near the middle and a continued fraction in the tails.
@@ -337,7 +337,7 @@ priv fn normal_below(z: f64) -> f64 {
     }
     if z > 0.0 { 1.0 - tail } else { tail }
 }
-priv fn normal_quantile(p: f64) -> f64 fails { Fault } {
+fn normal_quantile(p: f64) -> f64 fails { Fault } {
     if !(p > 0.0 && p < 1.0) { fail BAD_NUMBER }
     let (low, high) = (-40.0f64, 40.0f64)
     for _ in 0..200 { let mid = (low + high) / 2.0; if normal_below(mid) < p { low = mid } else { high = mid } }

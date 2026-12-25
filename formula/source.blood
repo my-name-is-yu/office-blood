@@ -14,6 +14,7 @@ pub trait Source {
     /// The formula of a cell that was saved without a value, and the cell its references are relative to.
     fn unsaved(s: Self, sheet: u32, row: u32, column: u32) -> Option<Unsaved>
     fn has_formula(s: Self, sheet: u32, row: u32, column: u32) -> bool
+    fn hidden(s: Self, sheet: u32, row: u32) -> Hiding
     /// The formula of a defined name; names of the given sheet go first.
     fn defined_name(s: Self, name: str, sheet: u32) -> Option<str>
     /// A table by its name, or with an empty name the one around a cell.
@@ -22,6 +23,8 @@ pub trait Source {
 /// Where a walk over cells stands. Its fields mean what the source makes of them; it starts with zeros.
 @derive(Copy)
 pub struct Cursor { pub started: bool = false, pub row: u64 = 0, pub cell: u64 = 0 }
+/// Why a row does not show.
+@derive(Copy, Eq) pub enum Hiding { None, Filtered, ByHand }
 pub struct Found { pub row: u32, pub column: u32, pub value: Value, pub unsaved: bool }
 pub struct Unsaved { pub formula: str, pub row: u32, pub column: u32 }
 /// `area` holds the header and totals rows as well.
