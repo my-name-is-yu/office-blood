@@ -1,0 +1,54 @@
+namespace office.chart
+
+priv fn plain_axis() -> Axis { Axis { node: office.opc.NIL, kind: .Value, id: "1", cross_id: "2", side: .Left } }
+priv fn auto_limits(min: f64, max: f64, steps: f64) -> (f64, f64, f64) {
+    let s = value_scale(plain_axis(), .{ min, max, steps })
+    (s.min, s.max, s.major)
+}
+priv fn near(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9 && (a.2 - b.2).abs() < 1e-9
+}
+
+test "the limits of value axes are those of Excel" {
+    // The chart that PowerPoint inserts: 1.8 to 5.
+    assert near(auto_limits(1.8, 5.0, 10.0), (0.0, 6.0, 1.0))
+    assert near(auto_limits(20.0, 100.0, 10.0), (0.0, 120.0, 20.0))
+    // Values within a sixth of each other leave out 0.
+    assert near(auto_limits(95.0, 100.0, 10.0), (92.0, 101.0, 1.0))
+    assert near(auto_limits(-5.0, -1.8, 10.0), (-6.0, 0.0, 1.0))
+    assert near(auto_limits(-30.0, 50.0, 10.0), (-40.0, 60.0, 10.0))
+    assert near(auto_limits(0.0, 0.0, 10.0), (0.0, 1.0, 0.1)) || near(auto_limits(0.0, 0.0, 10.0), (0.0, 1.2, 0.2))
+    // Less room, fewer steps.
+    assert near(auto_limits(20.0, 100.0, 3.0), (0.0, 150.0, 50.0))
+}
+test "limits and units in the file hold" {
+    let axis = Axis { min: .Some(5.0), max: .Some(25.0), major: .Some(10.0), ..plain_axis() }
+    let s = value_scale(axis, .{ min: 0.0, max: 100.0 })
+    assert s.min == 5.0 && s.max == 25.0 && s.ticks(false) == [5.0, 15.0, 25.0]
+    // A unit that would draw millions of lines does not.
+    let fine = Axis { major: .Some(0.00001), ..plain_axis() }
+    assert value_scale(fine, .{ min: 0.0, max: 100.0 }).ticks(false).len() < 20
+}
+test "logarithmic axes go by powers and place values by them" {
+    let axis = Axis { log_base: .Some(10.0), ..plain_axis() }
+    let s = value_scale(axis, .{ min: 3.0, max: 2500.0 })
+    assert s.min == 1.0 && s.max == 10000.0 && s.ticks(false).len() == 5
+    assert (s.at(100.0) - 0.5).abs() < 1e-9
+    assert s.ticks(true).len() == 32
+}
+test "odd ranges end" {
+    for v in [std.f64.NAN, 0.0, 1e300, -1e300, 1e-300, 4.9e-324] {
+        for w in [std.f64.NAN, 0.0, 1e300, 1e-300, 7.0] {
+            let s = value_scale(plain_axis(), .{ min: v, max: w })
+            assert s.max > s.min && s.ticks(false).len() < 1000
+        }
+    }
+}
+test "categories lie in the middle of their steps or on the ends" {
+    let s = category_scale(plain_axis(), 4, true)
+    assert s.at(1.0) == 0.125 && s.at(4.0) == 0.875
+    let edge = category_scale(plain_axis(), 5, false)
+    assert edge.at(1.0) == 0.0 && edge.at(5.0) == 1.0 && edge.at(3.0) == 0.5
+    let turned = category_scale(Axis { reversed: true, ..plain_axis() }, 4, true)
+    assert turned.at(1.0) == 0.875
+}

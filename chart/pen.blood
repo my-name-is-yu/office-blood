@@ -21,6 +21,9 @@ struct Source {
     palette: view office.dml.Palette
     rels: view office.opc.Rels
     language: str
+    /// The size of the chart in points: layouts are parts of it.
+    width: f64
+    height: f64
 }
 
 /// The image behind a relationship of the chart part.

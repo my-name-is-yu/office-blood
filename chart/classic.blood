@@ -1,0 +1,136 @@
+namespace office.chart
+
+/// Draws a `c:chartSpace`: ground, title, legend, axis titles, and the plot in what is left.
+fn draw_classic(mut pen: Pen, source: Source, chart: Chart, bare: bool) fails { office.base.Error } {
+    let (w, h) = (source.width, source.height)
+    let last: u64 = 0
+    for g in chart.groups { for s in g.series { last = std.num.max(last, s.index) } }
+    let looks = Looks { source, style: chart.style, last_index: last, text: chart.text, bare }
+    let page = office.base.Rect { x: 0.0, y: 0.0, w, h }
+    let ground = looks.of(.Ground, chart.shape, mut pen.warnings)
+    // The frame lies inside the chart, so that nothing cuts half of it off.
+    let half = if ground.line.is_visible() { (ground.line.width ?? 0.75) / 2.0 } else { 0.0 }
+    let frame = page.inset(half, half, half, half)
+    let path = office.base.Path.new()
+    if chart.rounded { path.round_rect(frame, 9.0f64.min(w / 4.0), 9.0f64.min(h / 4.0)) } else { path.rect(frame) }
+    pen.shape(source, path, ground, page)
+
+    let room = page
+    let title: Option<(TitleBlock, office.base.Point)> = .None
+    if chart.title is .Some(t) {
+        if TitleBlock.lay(mut pen, source, looks, t, .Title, 0.0, w * 0.8) is .Some(block) {
+            let gap = h * 0.02 + 3.83
+            let height = block.size().1
+            title = .Some((block, .{ x: w / 2.0, y: gap + height / 2.0 }))
+            if !t.overlay { room = .{ y: height + gap, h: h - height - gap, ..room } }
+        }
+    }
+    let legend: Option<(LegendBox, Vec<LegendEntry>, office.base.Rect)> = .None
+    if chart.legend is .Some(l) {
+        let entries = legend_entries(chart, looks, l, mut pen.warnings)
+        let size: Option<(f64, f64)> = if l.layout.w is .Some(lw) { if l.layout.h is .Some(lh) { .Some((lw * w, lh * h)) } else { .None } } else { .None }
+        if LegendBox.lay(mut pen, source, entries, l.side, room, size) is .Some(box) {
+            let place = legend_place(l, box, room, page)
+            if !l.overlay { room = room_beside(l.side, box, room) }
+            legend = .Some((box, entries, place))
+        }
+    }
+    if room.w > 1.0 && room.h > 1.0 { draw_plot(mut pen, source, looks, chart, room)? }
+    if legend is .Some((box, entries, place)) {
+        if chart.legend is .Some(l) { pen.shape_rect(source, place, looks.of(.Plain, l.node, mut pen.warnings)) }
+        box.draw(mut pen, source, entries, place.origin())
+    }
+    if title is .Some((block, at)) { if chart.title is .Some(t) { block.draw(mut pen, source, t.layout, at) } }
+}
+/// The margins of LibreOffice: 2.1 mm beside a legend and 1.85 mm above or below it.
+priv const LEGEND_SIDE: f64 = 5.95
+priv const LEGEND_EDGE: f64 = 5.24
+priv fn legend_place(l: Legend, box: LegendBox, room: office.base.Rect, page: office.base.Rect) -> office.base.Rect {
+    let (w, h) = (box.width, box.height)
+    let (x, y) = match l.side {
+        .Left => (LEGEND_SIDE, (page.h - h) / 2.0),
+        .Right => (page.w - LEGEND_SIDE - w, if l.corner { room.y + LEGEND_EDGE } else { (page.h - h) / 2.0 }),
+        .Top => ((page.w - w) / 2.0, room.y + LEGEND_EDGE),
+        .Bottom => ((page.w - w) / 2.0, room.bottom() - LEGEND_EDGE - h),
+    }
+    if l.layout.x is .Some(v) { x = if l.layout.x_edge { v * page.w } else { x + v * page.w } }
+    if l.layout.y is .Some(v) { y = if l.layout.y_edge { v * page.h } else { y + v * page.h } }
+    if x + w > page.w { x = (page.w - w).max(0.0) }
+    if y + h > page.h { y = (page.h - h).max(0.0) }
+    .{ x, y, w, h }
+}
+priv fn room_beside(side: Side, box: LegendBox, room: office.base.Rect) -> office.base.Rect {
+    match side {
+        .Left => .{ x: room.x + box.width + LEGEND_SIDE, w: room.w - box.width - LEGEND_SIDE, ..room },
+        .Right => .{ w: room.w - box.width - LEGEND_SIDE, ..room },
+        .Top => .{ y: room.y + box.height + LEGEND_EDGE, h: room.h - box.height - LEGEND_EDGE, ..room },
+        .Bottom => .{ h: room.h - box.height - LEGEND_EDGE, ..room },
+    }
+}
+
+/// An axis title on its way to the page.
+priv struct AxisTitle { set: u64, run: Run, block: TitleBlock, layout: Layout }
+
+/// Draws the plot area with its axes and their titles into what the legend and the title leave.
+priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, space: office.base.Rect) fails { office.base.Error } {
+    let (w, h) = (source.width, source.height)
+    if chart.groups.is_empty() { return }
+    let round = chart.groups[0].is_round()
+    let titles: Vec<AxisTitle> = []
+    let room = space
+    if !round {
+        let sets = axis_sets(chart)
+        for i in 0..sets.len() {
+            for run in [Run.Across, Run.Up] {
+                let axis = if run == .Across { sets[i].x_axis } else { sets[i].y_axis }
+                let flat = (run == .Across) != sets[i].swap
+                let t = axis.title ?? { continue }
+                if axis.deleted { continue }
+                let block = TitleBlock.lay(mut pen, source, looks, t, .AxisTitle, if flat { 0.0 } else { -90.0 }, if flat { w * 0.8 } else { h * 0.8 }) ?? { continue }
+                if !t.overlay {
+                    let (bw, bh) = block.size()
+                    let far = (axis.crossing == .Max) != (if run == .Across { sets[i].y_axis.reversed } else { sets[i].x_axis.reversed })
+                    if flat {
+                        room.h -= bh + 11.9
+                        if far { room.y += bh + 11.9 }
+                    } else {
+                        room.w -= bw + 12.75
+                        if !far { room.x += bw + 12.75 }
+                    }
+                }
+                titles.push(.{ set: i, run, block, layout: t.layout })
+            }
+        }
+    }
+    let margin: (f64, f64) = if round { (9.92, 9.92) } else { (w * 0.02, h * 0.02) }
+    room = room.inset(margin.0, margin.1, margin.0, margin.1)
+    let fixed: Option<office.base.Rect> = .None
+    let l = chart.plot_layout
+    if !l.is_auto() {
+        let box = office.base.Rect {
+            x: if l.x is .Some(v) { if l.x_edge { v * w } else { room.x + v * w } } else { room.x },
+            y: if l.y is .Some(v) { if l.y_edge { v * h } else { room.y + v * h } } else { room.y }, w: room.w, h: room.h,
+        }
+        if l.w is .Some(v) { box.w = if l.w_edge { v * w - box.x } else { v * w } }
+        if l.h is .Some(v) { box.h = if l.h_edge { v * h - box.y } else { v * h } }
+        box.w = box.w.min(w - box.x)
+        box.h = box.h.min(h - box.y)
+        if box.w > 0.0 && box.h > 0.0 { if l.inner { fixed = .Some(box) } else { room = box } }
+    }
+    if room.w <= 1.0 || room.h <= 1.0 { return }
+    if round { draw_pies(mut pen, source, looks, chart, fixed ?? room, fixed.is_some())?; return }
+    let placed = draw_cartesian(mut pen, source, looks, chart, room, fixed)?
+    for t in titles {
+        let p = placed[t.set]
+        let axis = if t.run == .Across { p.set.x_axis } else { p.set.y_axis }
+        let view = if t.run == .Across { p.x_view } else { p.y_view }
+        let bounds = view.bounds(axis, p.field)
+        let edge = p.field.label_edge(t.run, axis)
+        let (bw, bh) = t.block.size()
+        let c = p.field.box.center()
+        let at: office.base.Point = if edge.out.y > 0.0 { .{ x: c.x, y: bounds.bottom() + h * 0.02 + bh / 2.0 } }
+            else if edge.out.y < 0.0 { .{ x: c.x, y: bounds.y - h * 0.02 - bh / 2.0 } }
+            else if edge.out.x < 0.0 { .{ x: bounds.x - w * 0.02 - bw / 2.0, y: c.y } } else { .{ x: bounds.right() + w * 0.02 + bw / 2.0, y: c.y } }
+        t.block.draw(mut pen, source, t.layout, at)
+    }
+}

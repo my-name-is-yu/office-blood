@@ -1,0 +1,101 @@
+namespace office.chart
+
+/// Days since 1970 of a date of the Gregorian calendar.
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+priv fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, doy - (153 * mp + 2) / 5 + 1)
+}
+/// 1899-12-30, day 0 of a workbook, in days since 1970.
+priv const DAY_ZERO: i64 = -25569
+/// Serial dates beyond these are of no calendar that Office knows.
+priv const LAST_DAY: f64 = 2958465.0
+
+/// Which day, month or year a serial date falls in: months and years count from the year 0.
+fn TimeUnit.of_days(u: TimeUnit, serial: f64) -> f64 {
+    let day = serial.max(0.0).min(LAST_DAY).floor()
+    if u == .Days { return day }
+    let (y, m, _) = civil_from_days(day.to_i64() + DAY_ZERO)
+    if u == .Months { (y * 12 + m - 1).to_f64() } else { y.to_f64() }
+}
+/// The serial date on which a day, month or year begins.
+fn TimeUnit.to_days(u: TimeUnit, value: f64) -> f64 {
+    let v = value.max(0.0).min(LAST_DAY).to_i64()
+    match u {
+        .Days => value,
+        .Months => (days_from_civil(v / 12, v % 12 + 1, 1) - DAY_ZERO).to_f64(),
+        .Years => (days_from_civil(v, 1, 1) - DAY_ZERO).to_f64(),
+    }
+}
+priv fn TimeUnit.length(u: TimeUnit) -> f64 { match u { .Days => 1.0, .Months => 30.0, .Years => 365.0 } }
+
+/// The scale of a date axis. `days` are the dates of the points, serial and in any order; `length` is that of the axis
+/// and `label` what one label takes of it.
+fn date_scale(axis: Axis, days: [f64], between: bool, length: f64, label: f64) -> Scale {
+    let sorted: Vec<f64> = []
+    for d in days { if !d.is_nan() { sorted.push(d.floor()) } }
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let unit = axis.base_time ?? natural_unit(sorted)
+    let (low, high): (f64, f64) = if sorted.is_empty() { (1.0, 1.0) } else { (sorted[0], sorted[sorted.len() - 1]) }
+    if axis.min is .Some(v) { low = v }
+    if axis.max is .Some(v) { high = v }
+    let (min, max) = (unit.of_days(low), unit.of_days(high))
+    if max < min { max = min }
+    let count = max - min + 1.0
+    // The first of these steps whose labels stay clear of each other.
+    let room = (length / label.max(1.0)).max(1.0)
+    let (step, step_unit): (f64, TimeUnit) = (1.0, unit)
+    let steps: [(f64, TimeUnit); 14] = [
+        (1.0, .Days), (2.0, .Days), (7.0, .Days), (14.0, .Days), (1.0, .Months), (2.0, .Months), (3.0, .Months), (6.0, .Months),
+        (1.0, .Years), (2.0, .Years), (5.0, .Years), (10.0, .Years), (20.0, .Years), (100.0, .Years),
+    ]
+    for (n, u) in steps {
+        if u < unit { continue }
+        step = n
+        step_unit = u
+        if count * unit.length() / (n * u.length()) <= room { break }
+    }
+    if axis.major is .Some(n) { if n >= 1.0 && axis.major_time >= unit { step = n.round(); step_unit = axis.major_time } }
+    let (minor, minor_unit) = (step, step_unit)
+    if axis.minor is .Some(n) { if n >= 1.0 && axis.minor_time >= unit { minor = n.round(); minor_unit = axis.minor_time } }
+    Scale { kind: .Date, min, max, major: step, minor, reversed: axis.reversed, between, unit, major_unit: step_unit, minor_unit }
+}
+/// Years when the dates are whole years apart, months when they are whole months apart, and days otherwise.
+priv fn natural_unit(days: [f64]) -> TimeUnit {
+    if days.len() < 2 { return .Days }
+    let (month, year) = (true, true)
+    for i in 1..days.len() {
+        let (a, b) = (days[i - 1], days[i])
+        if a == b { continue }
+        if TimeUnit.Months.of_days(a) == TimeUnit.Months.of_days(b) { month = false }
+        if TimeUnit.Years.of_days(a) == TimeUnit.Years.of_days(b) { year = false }
+    }
+    if year && month { .Years } else if month { .Months } else { .Days }
+}
+/// The ticks of a date axis in its units.
+fn Scale.date_ticks(s: Scale, minor: bool) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let (step, unit) = if minor { (s.minor, s.minor_unit) } else { (s.major, s.major_unit) }
+    if minor && step == s.major && unit == s.major_unit { return out }
+    let from = unit.of_days(s.unit.to_days(s.min))
+    let i = 0.0
+    while out.len() < 5000 {
+        let at = if unit == s.unit { from + i * step } else { s.unit.of_days(unit.to_days(from + i * step)) }
+        if at > s.max { break }
+        if at >= s.min { out.push(at) } else if i == 0.0 { out.push(s.min) }
+        i += 1.0
+    }
+    out
+}

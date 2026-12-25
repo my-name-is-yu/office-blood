@@ -12,12 +12,11 @@ pub struct Context {
     pub palette: view office.dml.Palette
     /// The language of text that names none, such as `ja-JP`, for theme fonts.
     pub language: str = ""
-    /// The type size of text that names none, in points. PowerPoint uses 18 where Word and Excel use 10.
-    pub text_size: f64 = 10.0
     /// Values of cells for charts that were saved without them. Ask `missing_ranges` which ones to give.
     pub cells: Vec<CellRange> = []
-    /// Whether the caller draws in a workbook, whose charts have a white ground and a frame when they do not say.
-    pub in_workbook: bool = false
+    /// Charts that do not say otherwise have no ground and no frame, as in PowerPoint. In Word and Excel they are white
+    /// with a thin line around.
+    pub bare: bool = false
 }
 
 /// The cells a formula of a chart refers to, row by row.
@@ -47,8 +46,38 @@ pub fn draw(
     mut warnings: office.base.Warnings,
 ) fails { office.base.Error } {
     limits.check_time()?
+    let (w, h) = (rect.w, rect.h)
+    if !(w >= 1.0 && h >= 1.0 && w < 1.0e5 && h < 1.0e5) { return }
+    warnings.set_location(part.to_owned())
     let tree = package.tree_or_empty(part, mut warnings)
-    warnings.add(.ChartType, tree.name(tree.root()).to_owned())
+    let rels = package.rels_or_empty(part, mut warnings)
+    // The parts of the caller go into one value while the chart is drawn, and back whatever happens.
+    let pen = Pen {
+        page: std.mem.replace(mut page, office.scene.PageBuilder.new(1.0, 1.0)), shaper: std.mem.replace(mut shaper, office.text.Shaper.new()),
+        images: std.mem.replace(mut images, office.scene.ImageStore.new()), warnings: std.mem.replace(mut warnings, office.base.Warnings.new()),
+        fonts, package, limits, pictures: Map.new(),
+    }
+    let result = try draw_in_place(mut pen, tree, rels, context, rect)
+    let Pen { page: p, shaper: s, images: i, warnings: a, .. } = move pen
+    page = move p
+    shaper = move s
+    images = move i
+    warnings = move a
+    result?
+}
+priv fn draw_in_place(mut pen: Pen, tree: office.opc.Tree, rels: office.opc.Rels, context: Context, rect: office.base.Rect) fails { office.base.Error } {
+    let source = Source { tree, theme: context.theme, palette: context.palette, rels, language: context.language.clone(), width: rect.w, height: rect.h }
+    let root = tree.root()
+    pen.page.save()
+    pen.page.translate(rect.x, rect.y)
+    let result = try {
+        if tree.is(root, "c:chartSpace") {
+            let chart = read_chart(source, context.cells, pen.limits, mut pen.warnings)?
+            draw_classic(mut pen, source, chart, context.bare)?
+        } else if root.exists() { pen.warnings.add(.ChartType, tree.name(root).to_owned()) }
+    }
+    pen.page.restore()
+    result?
 }
 
 /// The formulas in `part` whose values the file leaves out, for `Context.cells`. Files written by programs other than

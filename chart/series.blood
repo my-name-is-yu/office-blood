@@ -1,0 +1,137 @@
+namespace office.chart
+
+/// How a series looks, and its points where they differ.
+struct SeriesView {
+    look: office.dml.Look
+    marker: Option<Marker>
+    /// Points with properties of their own.
+    points: Map<u64, office.dml.Look>
+    point_markers: Map<u64, Option<Marker>>
+    /// Every point has the colour of its number.
+    varied: bool
+}
+struct Marker {
+    symbol: Symbol
+    size: f64
+    look: office.dml.Look
+}
+@derive(Copy, Eq, Show)
+enum Symbol { Circle, Square, Diamond, Triangle, Cross, Star, Plus, Dash, Dot }
+
+/// Which automatic look the series of a group have.
+priv fn Group.part(g: Group, index: u64) -> Part {
+    match g.kind {
+        .Line | .Scatter | .Stock => .SeriesLine { index },
+        .Radar => if g.look == "filled" { .SeriesFill { index } } else { .SeriesLine { index } },
+        _ => if g.solid { .SeriesSolid { index } } else { .SeriesFill { index } },
+    }
+}
+/// Whether points take their own colours: in pies always when the file asks, elsewhere with a single series.
+fn Group.is_varied(g: Group) -> bool {
+    if g.is_round() { return g.vary_colors }
+    g.vary_colors && g.series.len() == 1 && match g.kind { .Area | .Surface | .Stock | .Radar => false, _ => true }
+}
+/// The looks for a group: where points take their own colours, these are spread over the points.
+fn Looks.for_group(l: Looks, g: Group) -> Looks {
+    if !g.is_varied() { return l }
+    let n: u64 = 1
+    for s in g.series { n = std.num.max(n, s.values.items.len()) }
+    Looks { last_index: n - 1, ..l }
+}
+fn SeriesView.new(looks: Looks, group: Group, s: Series, mut warnings: office.base.Warnings) -> SeriesView {
+    let varied = group.is_varied()
+    let out = SeriesView {
+        look: looks.of(group.part(if varied { 0 } else { s.index }), s.shape, mut warnings), marker: .None, points: Map.new(),
+        point_markers: Map.new(), varied,
+    }
+    let with_markers = match group.kind { .Line | .Stock => group.markers, .Scatter => true, .Radar => group.look == "marker", _ => false }
+    if with_markers || s.marker.exists() && (group.kind is .Line | .Scatter | .Radar | .Stock) {
+        out.marker = Marker.read(looks, s.marker, .None, s.index, mut warnings)
+    }
+    let t = looks.source.tree
+    for i in s.points.keys_view() {
+        let node = s.points.lookup(i) ?? { continue }
+        if out.points.len() < MAX_OWN_POINTS && t.has(node, "c:spPr") {
+            let own = looks.of(group.part(if varied { i } else { s.index }), s.shape, mut warnings)
+            own.apply(t, t.child(node, "c:spPr"), looks.source.palette.to_owned(), mut warnings)
+            out.points.insert(i, own)
+        }
+        if t.has(node, "c:marker") { out.point_markers.insert(i, Marker.read(looks, t.child(node, "c:marker"), .Some(s.marker), s.index, mut warnings)) }
+    }
+    out
+}
+priv const MAX_OWN_POINTS: u64 = 20_000
+
+/// The look of point `i`.
+fn SeriesView.of_point(v: SeriesView, looks: Looks, group: Group, s: Series, i: u64, mut warnings: office.base.Warnings) -> office.dml.Look {
+    if v.points.get_view(i) is .Some(own) { return own.to_owned() }
+    if !v.varied { return v.look.clone() }
+    looks.of(group.part(i), s.shape, mut warnings)
+}
+/// Whether point `i` looks like the rest of the series.
+fn SeriesView.is_plain(v: SeriesView, i: u64) -> bool { !v.varied && !v.points.contains(i) }
+/// A copy of the marker of point `i`.
+fn SeriesView.marker_of(v: SeriesView, i: u64) -> Option<Marker> {
+    if v.point_markers.get_view(i) is .Some(own) { return own.to_owned() }
+    v.marker.clone()
+}
+fn SeriesView.draw_marker(v: SeriesView, mut pen: Pen, source: Source, i: u64, at: office.base.Point) {
+    if v.point_markers.get_view(i) is .Some(own) {
+        if own is .Some(m) { m.draw(mut pen, source, at, 1.0) }
+        return
+    }
+    if v.marker is .Some(m) { m.draw(mut pen, source, at, 1.0) }
+}
+
+/// Reads a `c:marker`; `below` is that of the series for the marker of a point. `.None` for no marker.
+fn Marker.read(looks: Looks, node: office.opc.Node, below: Option<office.opc.Node>, index: u64, mut warnings: office.base.Warnings) -> Option<Marker> {
+    let t = looks.source.tree
+    let base = below ?? office.opc.NIL
+    let order: [Symbol; 9] = [.Diamond, .Square, .Triangle, .Cross, .Star, .Circle, .Plus, .Dot, .Dash]
+    let symbol: Symbol = match t.child_val(node, "c:symbol") ?? t.child_val(base, "c:symbol") ?? "auto" {
+        "none" => return .None,
+        "circle" => .Circle, "square" => .Square, "diamond" => .Diamond, "triangle" => .Triangle, "x" => .Cross,
+        "star" => .Star, "plus" => .Plus, "dash" => .Dash, "dot" => .Dot,
+        "picture" => { warnings.add(.ChartFeature, "picture marker"); .Square },
+        _ => order[index % 9],
+    }
+    let size = t.attr_f64(t.child(node, "c:size"), "val") ?? t.attr_f64(t.child(base, "c:size"), "val") ?? 5.0
+    let look = looks.automatic(.SeriesFill { index }, mut warnings)
+    look.line = looks.of(.SeriesLine { index }, office.opc.NIL, mut warnings).line
+    look.line.width = .Some(office.dml.DEFAULT_LINE_WIDTH)
+    let palette = looks.source.palette.with_placeholder(.Some(looks.series_color(index)))
+    for n in [base, node] { if t.has(n, "c:spPr") { look.apply(t, t.child(n, "c:spPr"), palette, mut warnings) } }
+    .Some(.{ symbol, size: size.max(1.0).min(72.0), look })
+}
+/// Draws a marker with its centre at `at`; `scale` makes it smaller for a legend.
+fn Marker.draw(m: Marker, mut pen: Pen, source: Source, at: office.base.Point, scale: f64) {
+    let r = m.size * scale / 2.0
+    let box = office.base.Rect { x: at.x - r, y: at.y - r, w: r * 2.0, h: r * 2.0 }
+    let path = office.base.Path.with_capacity(12, 14)
+    match m.symbol {
+        .Circle => path.ellipse(box),
+        .Square => path.rect(box),
+        .Dash => path.rect(.{ x: box.x, y: at.y - r * 0.25, w: box.w, h: r * 0.5 }),
+        .Dot => path.rect(.{ x: at.x, y: at.y - r * 0.25, w: r, h: r * 0.5 }),
+        .Diamond => {
+            path.move_to(.{ x: at.x, y: box.y }); path.line_to(.{ x: box.right(), y: at.y }); path.line_to(.{ x: at.x, y: box.bottom() })
+            path.line_to(.{ x: box.x, y: at.y }); path.close()
+        },
+        .Triangle => {
+            path.move_to(.{ x: at.x, y: box.y }); path.line_to(.{ x: box.right(), y: box.bottom() })
+            path.line_to(.{ x: box.x, y: box.bottom() }); path.close()
+        },
+        .Cross | .Star | .Plus => {
+            // Lines only: the fill has nothing to fill.
+            if m.symbol != .Plus {
+                path.move_to(.{ x: box.x, y: box.y }); path.line_to(.{ x: box.right(), y: box.bottom() })
+                path.move_to(.{ x: box.right(), y: box.y }); path.line_to(.{ x: box.x, y: box.bottom() })
+            }
+            if m.symbol != .Cross { path.move_to(.{ x: at.x, y: box.y }); path.line_to(.{ x: at.x, y: box.bottom() }) }
+            if m.symbol == .Plus { path.move_to(.{ x: box.x, y: at.y }); path.line_to(.{ x: box.right(), y: at.y }) }
+            pen.stroke(path, m.look.line)
+            return
+        },
+    }
+    pen.shape(source, path, m.look, box)
+}

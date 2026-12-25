@@ -1,0 +1,202 @@
+namespace office.chart
+
+/// Where the values of an axis lie along it, everything decided.
+struct Scale {
+    kind: ScaleKind
+    min: f64
+    max: f64
+    /// The distance of labels and major ticks; on a logarithmic axis the factor between them.
+    major: f64
+    minor: f64
+    /// A value that has a tick.
+    anchor: f64 = 0.0
+    reversed: bool = false
+    /// Category and date axes: every value takes a whole step of its own, instead of lying on the ends.
+    between: bool = false
+    /// Date axes: what the values count, and the units of the ticks.
+    unit: TimeUnit = .Days
+    major_unit: TimeUnit = .Days
+    minor_unit: TimeUnit = .Days
+}
+@derive(Copy, Eq, Show)
+enum ScaleKind {
+    Linear
+    Log
+    /// Values are 1 for the first category and so on.
+    Category
+    /// Values are days, or months or years since 1900: see `Scale.unit`.
+    Date
+}
+
+/// More ticks than this and the axis chooses for itself, whatever the file wants.
+priv const MAX_TICKS: f64 = 500.0
+
+/// The place of a value: 0 at the start of the axis and 1 at its end, beyond them outside. Not reversed.
+fn Scale.fraction(s: Scale, v: f64) -> f64 {
+    match s.kind {
+        .Linear => (v - s.min) / (s.max - s.min),
+        .Log => if v > 0.0 { (v / s.min).ln() / (s.max / s.min).ln() } else { -1.0e6 },
+        .Category | .Date => {
+            let n = s.max - s.min + 1.0
+            if s.between { (v - s.min + 0.5) / n } else if n > 1.0 { (v - s.min) / (n - 1.0) } else { 0.5 }
+        },
+    }
+}
+/// The place of a value with the direction of the axis.
+fn Scale.at(s: Scale, v: f64) -> f64 { if s.reversed { 1.0 - s.fraction(v) } else { s.fraction(v) } }
+/// `at`, kept within the axis.
+fn Scale.at_inside(s: Scale, v: f64) -> f64 { s.at(v).max(0.0).min(1.0) }
+/// Whether a value lies on the axis.
+fn Scale.holds(s: Scale, v: f64) -> bool {
+    let f = s.fraction(v)
+    f >= -1.0e-9 && f <= 1.0 + 1.0e-9
+}
+/// The length of the axis that one category takes, as a part of it.
+fn Scale.step(s: Scale) -> f64 {
+    let n = s.max - s.min + 1.0
+    if s.between { 1.0 / n } else if n > 1.0 { 1.0 / (n - 1.0) } else { 1.0 }
+}
+/// The value that lines and bars start from: 0, or the end of the axis nearest to it.
+fn Scale.base(s: Scale) -> f64 { if s.kind == .Log { s.min } else { 0.0f64.max(s.min).min(s.max) } }
+
+/// The places of the major ticks of a value axis, or of the minor ones without the major.
+fn Scale.ticks(s: Scale, minor: bool) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if s.kind == .Log {
+        let v = s.min
+        while v <= s.max * 1.000001 && out.len() < 2000 {
+            if minor {
+                let k = 2.0
+                while k < s.major && k <= 10.0 { if v * k < s.max { out.push(v * k) }; k += 1.0 }
+            } else { out.push(v) }
+            v *= s.major
+        }
+        return out
+    }
+    let step = if minor { s.minor } else { s.major }
+    if !(step > 0.0) || (s.max - s.min) / step > MAX_TICKS * 10.0 { return out }
+    let first = ((s.min - s.anchor) / step - 1.0e-9).ceil()
+    let i = 0.0
+    loop {
+        let v = s.anchor + (first + i) * step
+        if !(v <= s.max + step * 1.0e-9) { break }
+        // Sums of fractions leave dust where 0 should be.
+        if v.abs() < step * 1.0e-9 { v = 0.0 }
+        let k = (v - s.anchor) / s.major
+        if !minor || (k - k.round()).abs() > 1.0e-6 { out.push(v) }
+        i += 1.0
+    }
+    out
+}
+
+/// What an axis is asked to show.
+@derive(Copy)
+struct Range {
+    /// The least and the greatest value; NaN without any.
+    min: f64
+    max: f64
+    /// How many steps there is room for, 2 to 10.
+    steps: f64 = 10.0
+    /// Shares of a whole: the axis runs from 0 to 1.
+    percent: bool = false
+    /// Leave space beyond the values. Charts with depth do not.
+    margin: bool = true
+}
+/// The scale that Office picks for a value axis: article 214075 of its knowledge base, "How chart axis limits are
+/// determined", with the steps that LibreOffice takes. Limits and units that the file gives stay.
+fn value_scale(axis: Axis, range: Range) -> Scale {
+    if axis.log_base is .Some(base) { return log_scale(axis, range, base) }
+    let (fixed_min, fixed_max) = (axis.min, axis.max)
+    let (low, high): (f64, f64) = if range.percent {
+        // Shares of negative totals lie below 0.
+        (if range.min < 0.0 { -1.0 } else { 0.0 }, if range.max > 0.0 || !(range.min < 0.0) { 1.0 } else { 0.0 })
+    } else if range.min.is_nan() || range.max.is_nan() { (0.0, 1.0) } else { (range.min, range.max) }
+    if fixed_min is .Some(v) { low = v }
+    if fixed_max is .Some(v) { high = v }
+    if low > high { if fixed_max.is_none() || fixed_min.is_some() { high = low } else { low = high } }
+    // Negative values are treated as their mirror image.
+    let flip = low < 0.0 && high <= 0.0
+    let (auto_low, auto_high) = (fixed_min.is_none(), fixed_max.is_none())
+    if flip {
+        let (l, al) = (low, auto_low)
+        low = -high
+        high = -l
+        auto_low = auto_high
+        auto_high = al
+    }
+    let (from, to) = (low, high)
+    if auto_low && from > 0.0 {
+        // Values that differ by less than a sixth get an axis that does not start at 0.
+        if from == to || from / to < 5.0 / 6.0 { from = 0.0 } else { from -= (to - from) / 2.0 }
+    }
+    if from == to {
+        if auto_high || !auto_low { to = if to == 0.0 { 1.0 } else { to + to.abs() } } else { from = if from == 0.0 { -1.0 } else { from - from.abs() / 2.0 } }
+    }
+    let given = axis.major
+    if given is .Some(d) { if (to - from) / d > MAX_TICKS { given = .None } }
+    let steps = range.steps.max(2.0).min(10.0)
+    let step = given ?? nice_step((to - from) / steps)
+    let anchor = if !auto_low { from } else if !auto_high { to } else { 0.0 }
+    let (a, b) = (from, to)
+    loop (tries: u64 = 0) {
+        a = from
+        b = to
+        if auto_low {
+            a = anchor + ((from - anchor) / step + 1.0e-9).floor() * step
+            if range.margin && !range.percent && a != 0.0 && (b - low) / (b - a) > 20.0 / 21.0 { a -= step }
+        }
+        if auto_high {
+            b = anchor + ((to - anchor) / step - 1.0e-9).ceil() * step
+            if range.margin && !range.percent && b != 0.0 && (high - a) / (b - a) > 20.0 / 21.0 { b += step }
+        }
+        if given.is_some() || tries > 60 || ((b - a) / step + 1.0e-9).floor() <= steps { break }
+        step = nice_step(step * 1.01)
+        continue(tries + 1)
+    }
+    if !(b > a) { b = a + step }
+    if flip { let c = a; a = -b; b = -c; anchor = -anchor }
+    let minor = axis.minor ?? step / 5.0
+    if minor > step || (b - a) / minor > MAX_TICKS { minor = step }
+    Scale { kind: .Linear, min: a, max: b, major: step, minor, anchor, reversed: axis.reversed }
+}
+/// The next number of the kind 1, 2 or 5 times a power of ten that is not below `v`.
+priv fn nice_step(v: f64) -> f64 {
+    if !(v > 1.0e-300) { return 1.0e-300 }
+    if !v.is_finite() { return 1.0e300 }
+    let power = 10.0f64.pow(v.log10().floor())
+    let k = v / power
+    // The logarithm of a power of ten may fall just short of a whole number.
+    let k = if k <= 1.0 + 1.0e-9 { 1.0 } else if k <= 2.0 + 1.0e-9 { 2.0 } else if k <= 5.0 + 1.0e-9 { 5.0 } else { 10.0 }
+    // Dividing by the inverse gives 0.1 and not 0.1000001.
+    let e = v.log10().floor()
+    if e < 0.0 { k / 10.0f64.pow(-e) } else { k * power }
+}
+priv fn log_scale(axis: Axis, range: Range, base: f64) -> Scale {
+    let (low, high) = (range.min, range.max)
+    if range.percent { low = 0.01; high = 1.0 }
+    if !(low > 0.0) { low = 1.0 }
+    if !(high > 0.0) { high = 10.0 }
+    let from = (low.ln() / base.ln() + 1.0e-9).floor()
+    let to = (high.ln() / base.ln() - 1.0e-9).ceil()
+    // It starts at 1 when no value is smaller.
+    if from > 0.0 && low / high < 5.0 / 6.0 { from = 0.0 }
+    if to <= from { to = from + 1.0 }
+    let a = base.pow(from)
+    let b = base.pow(to)
+    if axis.min is .Some(v) { if v > 0.0 { a = v } }
+    if axis.max is .Some(v) { if v > 0.0 { b = v } }
+    if !(b > a) || !b.is_finite() || !(a > 0.0) { a = 1.0; b = base }
+    let major = base
+    if axis.major is .Some(v) { if v >= base { major = v } }
+    let decades = (b / a).ln() / major.ln()
+    let steps = range.steps.max(2.0).min(10.0)
+    if axis.major.is_none() && decades > steps { major = base.pow((decades / steps).ceil()) }
+    Scale { kind: .Log, min: a, max: b, major, minor: 1.0, reversed: axis.reversed }
+}
+/// The scale of a category axis with `count` categories.
+fn category_scale(axis: Axis, count: u64, between: bool) -> Scale {
+    Scale {
+        kind: .Category, min: 1.0, max: std.num.max(count, 1).to_f64(), major: (axis.mark_skip ?? 1).to_f64(), minor: 1.0,
+        reversed: axis.reversed, between,
+    }
+}

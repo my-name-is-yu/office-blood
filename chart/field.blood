@@ -1,0 +1,67 @@
+namespace office.chart
+
+/// The area between a pair of axes, and how values become points in it.
+struct Field {
+    box: office.base.Rect
+    /// The axis of categories, or the horizontal one of scatter charts.
+    x: Scale
+    y: Scale
+    /// Categories run upwards and values to the right, as in horizontal bar charts.
+    swap: bool
+}
+/// The point for parts of the two axes, 0 to 1 in the direction that a reader would count.
+fn Field.place(f: Field, a: f64, b: f64) -> office.base.Point {
+    if f.swap { .{ x: f.box.x + b * f.box.w, y: f.box.bottom() - a * f.box.h } } else { .{ x: f.box.x + a * f.box.w, y: f.box.bottom() - b * f.box.h } }
+}
+fn Field.point(f: Field, x: f64, y: f64) -> office.base.Point { f.place(f.x.at(x), f.y.at(y)) }
+
+/// Which axis of a field.
+@derive(Copy, Eq, Show)
+enum Run { Across, Up }
+fn Field.scale(f: Field, run: Run) -> view Scale { if run == .Across { f.x } else { f.y } }
+fn Field.other(f: Field, run: Run) -> view Scale { if run == .Across { f.y } else { f.x } }
+/// Whether the axis lies flat on the page.
+fn Field.is_flat(f: Field, run: Run) -> bool { (run == .Across) != f.swap }
+fn Field.length(f: Field, run: Run) -> f64 { if f.is_flat(run) { f.box.w } else { f.box.h } }
+/// A point at part `a` of the axis and part `b` of the other one.
+fn Field.on(f: Field, run: Run, a: f64, b: f64) -> office.base.Point { if run == .Across { f.place(a, b) } else { f.place(b, a) } }
+
+/// A line along an axis at a place of the other one, and the way out of the plot from it.
+@derive(Copy)
+struct Edge {
+    /// The part of the other axis, its direction included.
+    at: f64
+    /// One step away from the plot.
+    out: office.base.Point
+}
+/// The edge at the start or at the end of the other axis.
+priv fn Field.end_edge(f: Field, run: Run, end: bool) -> Edge {
+    let high = end != f.other(run).reversed
+    let way = if high { 1.0 } else { -1.0 }
+    Edge { at: if high { 1.0 } else { 0.0 }, out: if f.is_flat(run) { .{ x: 0.0, y: -way } } else { .{ x: way, y: 0.0 } } }
+}
+/// Where the axis itself runs.
+fn Field.axis_edge(f: Field, run: Run, crossing: Crossing) -> Edge {
+    let other = f.other(run)
+    let part = match crossing {
+        .Min => 0.0,
+        .Max => 1.0,
+        .Auto => match other.kind { .Linear => other.fraction(other.base()), _ => 0.0 },
+        .At(value) => match other.kind {
+            // Between categories the axis goes before the one it names.
+            .Category | .Date => other.fraction(value) - (if other.between { other.step() / 2.0 } else { 0.0 }),
+            _ => other.fraction(value),
+        },
+    }
+    let part = part.max(0.0).min(1.0)
+    let edge = f.end_edge(run, part > 0.999999)
+    Edge { at: if other.reversed { 1.0 - part } else { part }, ..edge }
+}
+/// Where the labels of the axis go.
+fn Field.label_edge(f: Field, run: Run, axis: Axis) -> Edge {
+    match axis.label_place {
+        .Low => f.end_edge(run, false),
+        .High => f.end_edge(run, true),
+        _ => f.axis_edge(run, axis.crossing),
+    }
+}

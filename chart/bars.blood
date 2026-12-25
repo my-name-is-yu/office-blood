@@ -1,0 +1,122 @@
+namespace office.chart
+
+/// How the bars of a group share the step of a category, as parts of that step.
+@derive(Copy)
+struct BarSlots { width: f64, start: f64, advance: f64 }
+fn Group.bar_slots(g: Group, series: u64) -> BarSlots {
+    let n = if g.is_stacked() || g.grouping == .Standard { 1.0 } else { std.num.max(series, 1).to_f64() }
+    let overlap = g.overlap / 100.0
+    let width = 1.0 / (n - (n - 1.0) * overlap + g.gap / 100.0)
+    BarSlots { width, start: -0.5 + g.gap / 200.0 * width, advance: if n > 1.0 { width * (1.0 - overlap) } else { 0.0 } }
+}
+
+/// Bars or columns, with labels, the lines between stacked ones, and error bars.
+fn draw_bars(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: Group, field: Field, categories: Categories, count: u64) fails { office.base.Error } {
+    let own = looks.for_group(group)
+    let stacks = group.stacks(count, chart.blanks)
+    let slots = group.bar_slots(group.series.len())
+    let step = field.x.step()
+    let base = field.y.base()
+    if group.series_lines.exists() && group.is_stacked() { draw_series_lines(mut pen, looks, group, field, stacks, slots, count) }
+    for k in 0..group.series.len() {
+        pen.limits.check_time()?
+        let s = group.series[k]
+        let view = SeriesView.new(own, group, s, mut pen.warnings)
+        let inverted: Option<office.dml.Look> = if s.invert { .Some(inverted_look(source, view.look, s)) } else { .None }
+        for i in 0..count {
+            let (low, high) = (stacks[k].low[i], stacks[k].high[i])
+            if high.is_nan() { continue }
+            let box = bar_box(field, step, slots, k, i, low, high, base)
+            // Bars beyond the axis are cut by the clip; those wholly outside need no drawing.
+            let clip = box.intersect(field.box)
+            if clip.is_none() && box.w > 0.0 && box.h > 0.0 { continue }
+            let value = s.values.at(i)
+            if value < 0.0 && inverted is .Some(look) { if view.is_plain(i) { pen.shape_rect(source, clip ?? box, look); continue } }
+            if view.is_plain(i) { pen.shape_rect(source, clip ?? box, view.look) }
+            else { let look = view.of_point(own, group, s, i, mut pen.warnings); pen.shape_rect(source, clip ?? box, look) }
+        }
+    }
+}
+/// The box of a bar from `low` to `high`; `base` is where unstacked bars start.
+fn bar_box(field: Field, step: f64, slots: BarSlots, k: u64, i: u64, low: f64, high: f64, base: f64) -> office.base.Rect {
+    let offset = slots.start + slots.advance * k.to_f64()
+    let center = field.x.fraction((i + 1).to_f64())
+    let (a, b) = (center + offset * step, center + (offset + slots.width) * step)
+    let (a, b) = if field.x.reversed { (1.0 - a, 1.0 - b) } else { (a, b) }
+    let from = field.y.at_inside(if low == 0.0 { base } else { low })
+    let to = field.y.at_inside(high)
+    office.base.Rect.from_corners(field.place(a, from), field.place(b, to))
+}
+/// What `c:invertIfNegative` makes of a solid fill: white, or the colour that the file adds for it.
+priv fn inverted_look(source: Source, look: office.dml.Look, s: Series) -> office.dml.Look {
+    let out = look.clone()
+    let t = source.tree
+    if look.fill is .Some(.Solid(_)) | .None {
+        let own = t.child(find_ext(t, s.node, "c14:invertSolidFillFmt"), "c14:spPr")
+        let color = office.dml.read_color(t, t.child(own, "a:solidFill"), source.palette) ?? office.base.WHITE
+        out.fill = .Some(.Solid(color))
+    }
+    out
+}
+priv fn draw_series_lines(mut pen: Pen, looks: Looks, group: Group, field: Field, stacks: [Stack], slots: BarSlots, count: u64) {
+    let line = looks.of(.OtherLine, group.series_lines, mut pen.warnings).line
+    let path = office.base.Path.new()
+    let step = field.x.step()
+    for s in stacks {
+        for i in 1..count {
+            let (from, to) = (s.high[i - 1], s.high[i])
+            if from.is_nan() || to.is_nan() { continue }
+            let a = field.x.fraction(i.to_f64()) + (slots.start + slots.width) * step
+            let b = field.x.fraction((i + 1).to_f64()) + slots.start * step
+            path.move_to(field.place(if field.x.reversed { 1.0 - a } else { a }, field.y.at_inside(from)))
+            path.line_to(field.place(if field.x.reversed { 1.0 - b } else { b }, field.y.at_inside(to)))
+        }
+    }
+    if !path.is_empty() { pen.stroke(path, line) }
+}
+
+/// The labels of bars, drawn after everything else.
+fn draw_bar_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: Group, field: Field, categories: Categories, count: u64) fails { office.base.Error } {
+    let own = looks.for_group(group)
+    let stacks = group.stacks(count, chart.blanks)
+    let slots = group.bar_slots(group.series.len())
+    let base = field.y.base()
+    for k in 0..group.series.len() {
+        pen.limits.check_time()?
+        let s = group.series[k]
+        let book = LabelBook.read(looks, group, s, mut pen.warnings)
+        if book.is_empty() { continue }
+        let view = SeriesView.new(own, group, s, mut pen.warnings)
+        for i in 0..count {
+            let high = stacks[k].high[i]
+            if high.is_nan() { continue }
+            let spec = book.of(i) ?? { continue }
+            let box = bar_box(field, field.x.step(), slots, k, i, stacks[k].low[i], high, base)
+            if box.outset(0.5).intersect(field.box).is_none() { continue }
+            let value = s.values.at(i)
+            // The way that the bar grows on the page.
+            let grows = if value < 0.0 { -1.0 } else { 1.0 } * if field.y.reversed { -1.0 } else { 1.0 }
+            let way: office.base.Point = if field.swap { .{ x: grows, y: 0.0 } } else { .{ x: 0.0, y: -grows } }
+            let middle = box.center()
+            let half: office.base.Point = .{ x: way.x * box.w / 2.0, y: way.y * box.h / 2.0 }
+            let place: LabelSpot = if spec.place is .Usual | .BestFit | .Above | .Below | .Left | .Right { if group.is_stacked() { .Center } else { .OutsideEnd } } else { spec.place }
+            let (anchor, out): (office.base.Point, f64) = match place {
+                .OutsideEnd => (middle.add(half), 1.0),
+                .InsideEnd => (middle.add(half), -1.0),
+                .InsideBase => (middle.sub(half), 1.0),
+                _ => (middle, 0.0),
+            }
+            let block = book.block(mut pen, source, spec, facts_of(s, categories, i, chart.date_1904), chart.date_1904, 0.0)
+            let center = beside(block, spec.turn, anchor, way.scale(out), 2.83)
+            let key: Option<LegendKey> = if spec.key { .Some(.Box(view.of_point(own, group, s, i, mut pen.warnings))) } else { .None }
+            book.draw(mut pen, source, spec, block, center, anchor, key)
+        }
+    }
+}
+/// What a label can say about point `i` of a series.
+fn facts_of(s: Series, categories: Categories, i: u64, date_1904: bool) -> LabelFacts {
+    LabelFacts {
+        index: i, series: s.name.clone(), category: categories.label(i, NumberLook.parse("General"), false, date_1904), value: s.values.at(i),
+        format: s.values.format_at(i).to_owned(),
+    }
+}

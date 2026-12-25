@@ -1,0 +1,4 @@
+namespace office.chart
+
+fn draw_pies(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: office.base.Rect, fixed: bool) fails { office.base.Error } {
+}

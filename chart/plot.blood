@@ -1,0 +1,138 @@
+namespace office.chart
+
+/// Groups that share a pair of axes, with what is needed to place their points.
+struct AxisSet {
+    /// Indexes into `Chart.groups`.
+    groups: Vec<u64>
+    x_axis: Axis
+    y_axis: Axis
+    /// The group and the series that name the categories.
+    named_by: Option<(u64, u64)>
+    /// How many categories there are.
+    count: u64
+    swap: bool
+    percent: bool
+    secondary: bool
+}
+priv fn Axis.missing(kind: AxisKind, side: Side) -> Axis { Axis { node: office.opc.NIL, kind, id: "", cross_id: "", side, deleted: true } }
+
+/// Sorts the groups of a chart with axes by those axes, the primary ones first.
+fn axis_sets(chart: Chart) -> Vec<AxisSet> {
+    let out: Vec<AxisSet> = []
+    for secondary in [false, true] {
+        let set = AxisSet {
+            groups: [], x_axis: .missing(.Category, .Bottom), y_axis: .missing(.Value, .Left), named_by: .None, count: 0, swap: false,
+            percent: false, secondary,
+        }
+        for i in 0..chart.groups.len() {
+            let g = chart.groups[i]
+            if g.secondary != secondary || g.is_round() { continue }
+            if set.groups.is_empty() { set.find_axes(chart, g) }
+            set.groups.push(i)
+            if g.horizontal { set.swap = true }
+            if g.grouping == .Percent { set.percent = true }
+            for k in 0..g.series.len() {
+                let s = g.series[k]
+                set.count = std.num.max(set.count, std.num.max(s.values.items.len(), s.categories.count))
+                if set.named_by.is_none() && s.categories.count > 0 { set.named_by = .Some((i, k)) }
+            }
+        }
+        if !set.groups.is_empty() { out.push(move set) }
+    }
+    // A second pair of axes often has no labels of its own.
+    if out.len() == 2 {
+        if out[1].named_by.is_none() { out[1].named_by = out[0].named_by }
+        if !chart.groups[out[1].groups[0]].has_values_across() && !chart.groups[out[0].groups[0]].has_values_across() {
+            let n = std.num.max(out[0].count, out[1].count)
+            out[0].count = n
+            out[1].count = n
+        }
+    }
+    out
+}
+priv fn AxisSet.find_axes(mut set: AxisSet, chart: Chart, g: Group) {
+    let (first, second): (Option<u64>, Option<u64>) = (.None, .None)
+    for i in 0..chart.axes.len() {
+        let a = chart.axes[i]
+        if a.kind == .Series || !g.axis_ids.contains(a.id) { continue }
+        if a.kind != .Value { first = .Some(i) } else if g.has_values_across() && !a.side.is_upright() && first.is_none() { first = .Some(i) }
+        else if second.is_none() { second = .Some(i) } else if first.is_none() { first = .Some(i) }
+    }
+    if first is .Some(i) { set.x_axis = chart.axes[i].clone() }
+    if second is .Some(i) { set.y_axis = chart.axes[i].clone() }
+}
+/// The categories of the set.
+fn AxisSet.categories(set: AxisSet, chart: Chart) -> Categories {
+    if set.named_by is .Some(at) { chart.groups[at.0].series[at.1].categories.clone() } else { Categories { count: set.count } }
+}
+
+/// Where the points of a series begin and end on the value axis: stacked series begin where the one below ends.
+struct Stack { low: Vec<f64>, high: Vec<f64> }
+/// The stacks of a group, a series each. NaN marks a point that is not drawn.
+fn Group.stacks(g: Group, count: u64, blanks: Blanks) -> Vec<Stack> {
+    let out: Vec<Stack> = []
+    let stacked = g.is_stacked()
+    let (up, down, total): (Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [])
+    if stacked {
+        for i in 0..count {
+            up.push(0.0)
+            down.push(0.0)
+            let sum = 0.0
+            if g.grouping == .Percent { for s in g.series { let v = s.values.at(i); if !v.is_nan() { sum += v.abs() } } }
+            total.push(sum)
+        }
+    }
+    // Lines and areas add up as they come; bars put negative values below the axis.
+    let apart = g.kind == .Bar
+    for s in g.series {
+        let stack = Stack { low: [], high: [] }
+        for i in 0..count {
+            let v = s.values.at(i)
+            if !stacked {
+                if v.is_nan() && (g.kind == .Area || blanks == .Zero && g.kind != .Bar) { v = 0.0 }
+                stack.low.push(0.0)
+                stack.high.push(v)
+                continue
+            }
+            if v.is_nan() {
+                if g.kind == .Bar { stack.low.push(v); stack.high.push(v); continue }
+                v = 0.0
+            }
+            if g.grouping == .Percent { v = if total[i] > 0.0 { v / total[i] } else { 0.0 } }
+            if apart && v < 0.0 {
+                stack.low.push(down[i])
+                down[i] += v
+                stack.high.push(down[i])
+            } else {
+                stack.low.push(up[i])
+                up[i] += v
+                stack.high.push(up[i])
+            }
+        }
+        out.push(move stack)
+    }
+    out
+}
+
+/// The least and the greatest value of the groups of a set.
+fn AxisSet.value_range(set: AxisSet, chart: Chart) -> Range {
+    let out = Range { min: std.f64.NAN, max: std.f64.NAN, percent: set.percent }
+    for i in set.groups {
+        let g = chart.groups[i]
+        if g.solid { out.margin = false }
+        for s in g.stacks(set.count, chart.blanks) { for v in s.high { out.add(v) } }
+    }
+    out
+}
+fn Range.add(mut r: Range, v: f64) {
+    if v.is_nan() { return }
+    if !(v >= r.min) { r.min = v }
+    if !(v <= r.max) { r.max = v }
+}
+/// The place of point `i` on the horizontal axis of a scatter or bubble chart.
+fn Series.across_at(s: Series, i: u64) -> f64 { if s.across.items.is_empty() { (i + 1).to_f64() } else { s.across.at(i) } }
+fn AxisSet.across_range(set: AxisSet, chart: Chart) -> Range {
+    let out = Range { min: std.f64.NAN, max: std.f64.NAN }
+    for i in set.groups { for s in chart.groups[i].series { for k in 0..s.values.items.len() { if !s.values.at(k).is_nan() { out.add(s.across_at(k)) } } } }
+    out
+}

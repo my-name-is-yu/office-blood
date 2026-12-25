@@ -1,0 +1,208 @@
+namespace office.chart
+
+/// What the data labels of a series, or the label of one point, show and where they stand.
+struct LabelSpec {
+    node: office.opc.Node
+    deleted: bool = false
+    value: bool = false
+    category: bool = false
+    series: bool = false
+    percent: bool = false
+    size: bool = false
+    key: bool = false
+    /// Text from cells, for the points that have some.
+    cell: bool = false
+    place: LabelSpot = .Usual
+    separator: Option<str> = .None
+    format: Option<str> = .None
+    layout: Layout = Layout {}
+    style: TextStyle
+    look: office.dml.Look
+    turn: f64 = 0.0
+    /// `c:rich` of a label with its own text.
+    rich: office.opc.Node = office.opc.NIL
+}
+@derive(Copy, Eq, Show)
+enum LabelSpot { Usual, Center, InsideEnd, InsideBase, OutsideEnd, Above, Below, Left, Right, BestFit }
+
+/// The labels of one series.
+struct LabelBook {
+    /// `.None` when only single points have labels.
+    base: Option<LabelSpec>
+    own: Map<u64, LabelSpec>
+    cells: Map<u64, str>
+    /// Lines from labels that were moved to their points.
+    leader: Option<office.dml.LineStyle>
+}
+/// What a label can say about a point.
+struct LabelFacts {
+    index: u64
+    series: str
+    category: str
+    value: f64
+    format: str
+    /// The whole that percentages are of.
+    sum: f64 = 0.0
+    size: f64 = 0.0
+}
+
+fn LabelBook.empty() -> LabelBook { LabelBook { base: .None, own: Map.new(), cells: Map.new(), leader: .None } }
+fn LabelBook.is_empty(b: LabelBook) -> bool { b.base.is_none() && b.own.len() == 0 }
+/// The labels of a series: its own `c:dLbls`, or those of the group.
+fn LabelBook.read(looks: Looks, group: Group, s: Series, mut warnings: office.base.Warnings) -> LabelBook {
+    let t = looks.source.tree
+    let node = if s.labels.exists() { s.labels } else { group.labels }
+    let out = LabelBook.empty()
+    if !node.exists() { return out }
+    let plain = LabelSpec { node, style: looks.text_style(.Other, mut warnings), look: office.dml.Look.empty() }
+    let base = plain.with(looks, group, node, mut warnings)
+    if s.labels.exists() {
+        for c in t.each(s.labels, "c:dLbl") {
+            if out.own.len() >= 20_000 { break }
+            let i = t.attr_i64(t.child(c, "c:idx"), "val") ?? continue
+            if i < 0 { continue }
+            out.own.insert(i.to_u64(), base.with(looks, group, c, mut warnings))
+        }
+        out.cells = read_label_cells(t, s.node)
+    }
+    if base.is_shown() { out.base = .Some(move base) }
+    let ext = find_ext(t, node, "c15:showLeaderLines")
+    let round = group.is_round()
+    let wanted = if round { chart_flag(t, node, "c:showLeaderLines", true) } else { ext.exists() && (t.attr_bool(ext, "val") ?? true) }
+    if wanted {
+        let holder = if round { t.child(node, "c:leaderLines") } else { find_ext(t, node, "c15:leaderLines") }
+        out.leader = .Some(looks.of(.OtherLine, holder, mut warnings).line)
+    }
+    out
+}
+/// The element `name` in the extensions of `node`.
+fn find_ext(t: office.opc.Tree, node: office.opc.Node, name: str) -> office.opc.Node {
+    for e in t.each(t.child(node, "c:extLst"), "c:ext") { if t.has(e, name) { return t.child(e, name) } }
+    office.opc.NIL
+}
+priv fn read_label_cells(t: office.opc.Tree, series: office.opc.Node) -> Map<u64, str> {
+    let out: Map<u64, str> = Map.new()
+    let cache = t.child(find_ext(t, series, "c15:datalabelsRange"), "c15:dlblRangeCache")
+    for p in t.each(cache, "c:pt") {
+        if t.attr_i64(p, "idx") is .Some(i) { if i >= 0 { out.insert(i.to_u64(), t.text(t.child(p, "c:v")).to_owned()) } }
+    }
+    out
+}
+fn LabelSpec.is_shown(s: LabelSpec) -> bool {
+    !s.deleted && (s.value || s.category || s.series || s.percent || s.size || s.cell || s.key || s.rich.exists())
+}
+/// This spec with what a `c:dLbls` or `c:dLbl` says on top. Office takes a missing `c:showVal` and the like for true.
+priv fn LabelSpec.with(s: LabelSpec, looks: Looks, group: Group, node: office.opc.Node, mut warnings: office.base.Warnings) -> LabelSpec {
+    let t = looks.source.tree
+    let out = s.clone()
+    out.node = node
+    out.deleted = chart_flag(t, node, "c:delete", false)
+    if out.deleted { return out }
+    out.value = chart_flag(t, node, "c:showVal", true)
+    out.category = chart_flag(t, node, "c:showCatName", true)
+    out.series = chart_flag(t, node, "c:showSerName", true)
+    out.key = chart_flag(t, node, "c:showLegendKey", true)
+    out.percent = group.is_round() && (chart_flag(t, node, "c:showPercent", true))
+    out.size = group.kind == .Bubble && (chart_flag(t, node, "c:showBubbleSize", true))
+    let cell = find_ext(t, node, "c15:showDataLabelsRange")
+    out.cell = cell.exists() && (t.attr_bool(cell, "val") ?? true)
+    if t.has(node, "c:separator") { out.separator = .Some(t.text(t.child(node, "c:separator")).to_owned()) }
+    let format = t.child(node, "c:numFmt")
+    if format.exists() { out.format = if t.attr_bool(format, "sourceLinked") ?? false { .None } else { .Some((t.attr(format, "formatCode") ?? "General").to_owned()) } }
+    out.place = match t.child_val(node, "c:dLblPos") {
+        .Some("ctr") => .Center, .Some("inEnd") => .InsideEnd, .Some("inBase") => .InsideBase, .Some("outEnd") => .OutsideEnd,
+        .Some("t") => .Above, .Some("b") => .Below, .Some("l") => .Left, .Some("r") => .Right, .Some("bestFit") => .BestFit, _ => s.place,
+    }
+    out.layout = read_layout(t, node)
+    let body = t.child(node, "c:txPr")
+    if body.exists() {
+        out.style.apply_body(looks.source, body, mut warnings)
+        out.turn = body_turn(looks.source, body) ?? 0.0
+    }
+    let shape = t.child(node, "c:spPr")
+    if shape.exists() { out.look.apply(t, shape, looks.source.palette.to_owned(), mut warnings) }
+    out.rich = t.child(t.child(node, "c:tx"), "c:rich")
+    if out.rich.exists() { if body_turn(looks.source, out.rich) is .Some(turn) { out.turn = turn } }
+    out
+}
+/// The spec for point `i`, or `.None` when it has no label.
+fn LabelBook.of(b: LabelBook, i: u64) -> Option<LabelSpec> {
+    if b.own.get_view(i) is .Some(s) { return if s.is_shown() { .Some(s.to_owned()) } else { .None } }
+    b.base.clone()
+}
+
+/// The text of a label.
+fn LabelBook.block(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, facts: LabelFacts, date_1904: bool, wrap: f64) -> TextBlock {
+    let value = NumberLook.parse(if s.format is .Some(f) { if s.percent { facts.format } else { f } } else { facts.format }).show(facts.value, date_1904)
+    let share = if facts.sum != 0.0 { (facts.value / facts.sum).abs() } else { 0.0 }
+    let percent = NumberLook.parse(s.format ?? "0%").show(share, date_1904)
+    let cell = if b.cells.get_view(facts.index) is .Some(c) { c.to_owned() } else { "" }
+    let paragraphs = if s.rich.exists() {
+        rich_text(source, s.rich, s.style, { kind: view str => match kind {
+            "VALUE" | "YVALUE" => .Some(value.clone()),
+            "PERCENTAGE" => .Some(percent.clone()),
+            "SERIESNAME" => .Some(facts.series.clone()),
+            "CATEGORYNAME" | "XVALUE" => .Some(facts.category.clone()),
+            "CELLRANGE" => .Some(cell.clone()),
+            _ => .None,
+        } }, mut pen.warnings)
+    } else {
+        let parts: Vec<str> = []
+        if s.cell && !cell.is_empty() { parts.push(cell) }
+        if s.series { parts.push(facts.series.clone()) }
+        if s.category { parts.push(facts.category.clone()) }
+        if s.value { parts.push(value) }
+        if s.percent { parts.push(percent) }
+        if s.size && !facts.size.is_nan() { parts.push(NumberLook.parse(s.format ?? "General").show(facts.size, date_1904)) }
+        let between = s.separator ?? (if s.percent && !s.value { "\n" } else { "; " })
+        let text = ""
+        for p in parts {
+            if p.is_empty() { continue }
+            if !text.is_empty() { text.push(between) }
+            text.push(p)
+        }
+        plain_text(text, s.style, 0.5)
+    }
+    TextBlock.lay(mut pen, source, paragraphs, wrap)
+}
+
+/// Draws a label with its centre at `center`. `from` is the point it belongs to, for a line from there when the file
+/// moved the label. The label stays on the chart.
+fn LabelBook.draw(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, block: TextBlock, center: office.base.Point, from: office.base.Point, key: Option<LegendKey>) {
+    if block.is_empty() { return }
+    let framed = s.look.line.is_visible() || (match s.look.fill { .None | .Some(.None) => false, _ => true })
+    let key_size = if key.is_some() { s.style.size * 0.6 } else { 0.0 }
+    let extra = if key.is_some() { key_size + 2.83 } else { 0.0 }
+    let (w, h) = (block.width + extra + (if framed { 6.0 } else { 0.0 }), block.height + (if framed { 3.0 } else { 0.0 }))
+    let at = center
+    let moved = false
+    if s.layout.x is .Some(x) { at.x = if s.layout.x_edge { x * source.width + w / 2.0 } else { at.x + x * source.width }; moved = moved || x != 0.0 }
+    if s.layout.y is .Some(y) { at.y = if s.layout.y_edge { y * source.height + h / 2.0 } else { at.y + y * source.height }; moved = moved || y != 0.0 }
+    let (tw, th) = turned_size(w, h, s.turn)
+    if !moved {
+        at.x = at.x.min(source.width - tw / 2.0).max(tw / 2.0)
+        at.y = at.y.min(source.height - th / 2.0).max(th / 2.0)
+    } else if b.leader is .Some(line) {
+        // To the nearest point of the label's box.
+        let to = office.base.Point { x: from.x.max(at.x - tw / 2.0).min(at.x + tw / 2.0), y: from.y.max(at.y - th / 2.0).min(at.y + th / 2.0) }
+        if to.distance(from) > source.width.hypot(source.height) * 0.01 {
+            let path = office.base.Path.new()
+            path.move_to(from)
+            path.line_to(to)
+            pen.stroke(path, line)
+        }
+    }
+    let turned = s.turn != 0.0
+    if turned { pen.page.save(); pen.page.concat(office.base.Matrix.rotation_about(s.turn, at)) }
+    let box = office.base.Rect { x: at.x - w / 2.0, y: at.y - h / 2.0, w, h }
+    if framed { pen.shape_rect(source, box, s.look) }
+    if key is .Some(k) { draw_key(mut pen, source, k, .{ x: box.x + (if framed { 3.0 } else { 0.0 }), y: at.y - key_size / 2.0, w: key_size, h: key_size }) }
+    block.draw(mut pen, .{ x: at.x + extra / 2.0 - block.width / 2.0, y: at.y - block.height / 2.0 })
+    if turned { pen.page.restore() }
+}
+/// The centre of a label of the size of `block` that stands beside `anchor` in the direction `way`; `(0, 0)` puts it
+/// on the anchor.
+fn beside(block: TextBlock, turn: f64, anchor: office.base.Point, way: office.base.Point, gap: f64) -> office.base.Point {
+    let (w, h) = block.turned_size(turn)
+    .{ x: anchor.x + way.x * (gap + w / 2.0), y: anchor.y + way.y * (gap + h / 2.0) }
+}

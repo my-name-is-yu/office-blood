@@ -1,0 +1,58 @@
+/// Development tool: draws the charts of packages, one on a page, and lists their warnings.
+///
+///     blood build office.tools.chart_draw.main -o out/chart_draw
+///     out/chart_draw OUT_DIR FILE...
+///
+/// Writes `OUT_DIR/FILE.pdf` for every package with charts. A package with one slide gives its size to the page;
+/// others get 480 by 288 points.
+namespace office.tools.chart_draw
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 { std.sys.Stdio.eprintln("usage: chart_draw OUT_DIR FILE..."); return 2 }
+    let fonts = office.font.Db.scan(office.font.system_dirs(""))
+    let failed: u8 = 0
+    for i in 1..args.len() {
+        let name = office.cli.file_stem(args[i])
+        let warnings = office.base.Warnings.new()
+        try {
+            let data = std.sys.Fs.read(args[i])?
+            let started = std.perf.now_ns()
+            let document = charts_of(data, fonts, mut warnings)?
+            let bytes = provide { std.tasks.PoolTasks } { office.pdf.write(document, fonts, .{}, mut warnings)? }
+            let spent = (std.perf.now_ns() - started) / 1000
+            office.cli.write_file("${args[0]}/$name.pdf", bytes)?
+            std.sys.Stdio.eprintln("$name $spent us")
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("$name: cannot read or write $path"); failed = 1 },
+            e => { std.sys.Stdio.eprintln("$name: ${office.base.Error.message(e)}"); failed = 1 },
+        }
+        for w in warnings.items { if w.level != .Info { std.sys.Stdio.eprintln("  ${w.kind.name()}: ${w.detail} (${w.at})") } }
+    }
+    fonts.close()
+    failed
+}
+/// A page for every chart part.
+fn charts_of(data: [u8], fonts: office.font.Db, mut warnings: office.base.Warnings) -> office.scene.Document fails { office.base.Error } {
+    let limits = office.base.Limits.starting_now(60)
+    let package = office.opc.Package.open(data, limits)?
+    let out = office.scene.Document.new()
+    let shaper = office.text.Shaper.new()
+    let size = package.tree_or_empty("ppt/presentation.xml", mut warnings)
+    let node = size.child(size.root(), "p:sldSz")
+    let (w, h) = (office.base.emu(size.attr_i64(node, "cx") ?? 6096000), office.base.emu(size.attr_i64(node, "cy") ?? 3657600))
+    let theme = office.dml.Theme.standard()
+    for part in package.part_names() {
+        if package.content_type(part).ends_with("theme+xml") { theme = office.dml.Theme.load(package, part, mut warnings); break }
+    }
+    let palette = theme.palette(office.dml.ColorMap.standard())
+    for part in package.part_names() {
+        let kind = package.content_type(part)
+        if !kind.ends_with("drawingml.chart+xml") && !kind.ends_with("chartex+xml") { continue }
+        let page = office.scene.PageBuilder.new(w, h)
+        let context = office.chart.Context { theme, palette, bare: node.exists() }
+        office.chart.draw(package, part, .{ x: 0.0, y: 0.0, w, h }, context, mut page, fonts, mut shaper, mut out.images, limits, mut warnings)?
+        out.pages.push(page.finish())
+    }
+    out
+}

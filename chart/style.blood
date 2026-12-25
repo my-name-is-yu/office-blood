@@ -1,0 +1,158 @@
+namespace office.chart
+
+/// The parts of a chart that have a look of their own when the file gives none: section 21.2.2.227 of the standard,
+/// table by table. `c:style` counts from 1 in rows of eight: grey, all accents, then accents 1 to 6 one by one.
+@derive(Copy, Eq, Show)
+enum Part {
+    Ground
+    PlotArea
+    Wall
+    Axis
+    MajorGrid
+    MinorGrid
+    /// Trend lines, error bars, drop lines and the like.
+    OtherLine
+    UpBar
+    DownBar
+    TableLine
+    /// A line series, and an area, bar or slice.
+    SeriesLine { index: u64 }
+    SeriesFill { index: u64 }
+    SeriesSolid { index: u64 }
+    /// Titles, legends, labels: nothing.
+    Plain
+}
+@derive(Copy, Eq, Show)
+enum TextPart { Title, AxisTitle, Other }
+
+/// What the automatic looks of one chart depend on.
+@derive(Copy)
+struct Looks {
+    source: view Source
+    style: u64
+    /// The highest index of a series, or of a point where points differ in colour.
+    last_index: u64
+    /// `c:txPr` of the chart.
+    text: office.opc.Node
+    /// Without ground and frame unless the file gives them, as in PowerPoint.
+    bare: bool
+}
+priv fn Looks.row(l: Looks) -> u64 { (l.style - 1) / 8 }
+priv fn Looks.column(l: Looks) -> u64 { (l.style - 1) % 8 }
+
+/// A theme colour with a tint (positive, how much of it stays) or a shade (negative).
+priv fn Looks.color(l: Looks, name: str, change: f64) -> office.base.Color {
+    let c = l.source.palette.scheme(name) ?? office.base.BLACK
+    if change > 0.0 { office.dml.transform_color(c, "tint", change * 100000.0) }
+    else if change < 0.0 { office.dml.transform_color(c, "shade", -change * 100000.0) } else { c }
+}
+priv fn accent(n: u64) -> str { "accent${n % 6 + 1}" }
+/// The colour the accent columns use for bars and walls, or `dk1` in the grey and the many-coloured one.
+priv fn Looks.accent_or(l: Looks, dark: str, change: f64) -> office.base.Color {
+    l.color(if l.column() < 2 { dark.clone() } else { accent(l.column() - 2) }, change)
+}
+/// The automatic colour of the series with index `index`.
+fn Looks.series_color(l: Looks, index: u64) -> office.base.Color {
+    let cycle: u64 = if l.column() < 2 { 6 } else { 1 }
+    let base = match l.column() {
+        0 => {
+            let greys: [f64; 6] = if l.row() == 5 { [0.05, 0.55, 0.78, 0.15, 0.70, 0.30] } else { [0.885, 0.55, 0.78, 0.925, 0.70, 0.30] }
+            l.color("dk1", greys[index % 6])
+        },
+        1 => l.color(accent(index), 0.0),
+        c => l.color(accent(c - 2), 0.0),
+    }
+    // Each time the colours start again they get lighter, from a shade to a tint, evenly over the chart.
+    let change = (index / cycle + 1).to_f64() / (l.last_index / cycle + 2).to_f64() * 1.4 - 0.7
+    if change < -0.0001 { office.dml.transform_color(base, "shade", (1.0 + change) * 100000.0) }
+    else if change > 0.0001 { office.dml.transform_color(base, "tint", (1.0 - change) * 100000.0) } else { base }
+}
+/// The look of a part before the file has its say.
+fn Looks.automatic(l: Looks, part: Part, mut warnings: office.base.Warnings) -> office.dml.Look {
+    let (row, column) = (l.row(), l.column())
+    // Rows three, four and six have the strong fills and effects of the theme.
+    let strong = row == 2 || row == 3 || row == 5
+    // `scheme` names the text colour that styles above 32 replace with the one of the theme itself.
+    let text = if row < 4 { "tx1" } else { "dk1" }
+    let fill: Option<office.base.Color> = match part {
+        .Ground => if l.bare && row < 4 { .None } else { .Some(l.color(if row < 4 { "bg1" } else if row == 4 { "lt1" } else { "dk1" }, 0.0)) },
+        .PlotArea | .Wall => if row < 4 { .None } else if row == 4 { .Some(l.accent_or("dk1", 0.2)) } else { .Some(l.color("dk1", 0.95)) },
+        .SeriesFill { index } | .SeriesSolid { index } => .Some(l.series_color(index)),
+        .UpBar => .Some(if row == 4 || row == 5 && column == 1 { l.color("lt1", 0.0) } else if column == 0 { l.color("dk1", 0.25) }
+            else if column == 1 { l.color("dk1", 0.05) } else { l.accent_or("dk1", 0.25) }),
+        .DownBar => .Some(if column == 0 { l.color("dk1", 0.85) } else if column == 1 { l.color("dk1", if row == 5 { 0.0 } else { 0.95 }) }
+            else { l.accent_or("dk1", -0.25) }),
+        _ => .None,
+    }
+    let line: Option<(office.base.Color, f64)> = match part {
+        .Ground => if l.bare { .None } else { .Some((office.base.Color.from_rgb24(0xD9D9D9), 1.0)) },
+        .Wall | .TableLine => if row == 5 { .None } else { .Some((l.color(text, 0.75), 1.0)) },
+        .Axis | .MajorGrid => .Some((l.color(text, 0.75), 1.0)),
+        .MinorGrid => .Some((l.color("tx1", if row == 5 { 0.9 } else { 0.5 }), 1.0)),
+        .OtherLine => .Some((if row == 5 { l.color("lt1", 0.0) } else if row == 4 && column >= 2 { l.color("dk1", -0.25) } else { l.color(text, 0.0) }, 1.0)),
+        .SeriesLine { index } => .Some((l.series_color(index), match row { 0 => 3.0, 3 => 7.0, _ => 5.0 })),
+        .SeriesFill { index } | .SeriesSolid { index } => match row {
+            1 => .Some((l.color("lt1", 0.0), 1.0)),
+            4 => .Some((if column == 1 { l.color(accent(index), -0.5) } else { l.accent_or("dk1", -0.5) }, 1.0)),
+            _ => .None,
+        },
+        .UpBar | .DownBar => match row {
+            0 | 1 => .Some((l.color("tx1", 0.0), 1.0)),
+            4 => .Some((if column < 2 { l.color("dk1", 0.0) } else { l.accent_or("dk1", -0.25) }, 1.0)),
+            _ => .None,
+        },
+        _ => .None,
+    }
+    let bold = match part {
+        .SeriesFill { .. } | .UpBar | .DownBar => strong,
+        .SeriesSolid { .. } => strong && column == 1,
+        _ => false,
+    }
+    let out = office.dml.Look.empty()
+    if fill is .Some(color) {
+        let palette = l.source.palette.with_placeholder(.Some(color))
+        out.fill = .Some(l.source.theme.fill(if bold { 3 } else { 1 }, palette, mut warnings))
+        if bold { out.effects = l.source.theme.effects(3, palette, mut warnings) }
+    }
+    if line is .Some((color, scale)) {
+        out.line = l.source.theme.line(1, l.source.palette.with_placeholder(.Some(color)), mut warnings)
+        out.line.width = .Some((out.line.width ?? office.dml.DEFAULT_LINE_WIDTH) * scale)
+    }
+    out
+}
+/// The look of a part with the properties of `shape`, a `c:spPr` or the parent of one, on top.
+fn Looks.of(l: Looks, part: Part, shape: office.opc.Node, mut warnings: office.base.Warnings) -> office.dml.Look {
+    let t = l.source.tree
+    let own = if t.is(shape, "c:spPr") || t.is(shape, "cx:spPr") { shape } else { t.child(shape, "c:spPr") }
+    let palette = match part {
+        .SeriesLine { index } | .SeriesFill { index } | .SeriesSolid { index } => l.source.palette.with_placeholder(.Some(l.series_color(index))),
+        _ => l.source.palette.to_owned(),
+    }
+    let out = l.automatic(part, mut warnings)
+    if own.exists() { out.apply(t, own, palette, mut warnings) }
+    out
+}
+/// The style of text in a part, before its own `c:txPr` or `c:rich`.
+fn Looks.text_style(l: Looks, part: TextPart, mut warnings: office.base.Warnings) -> TextStyle {
+    let out = TextStyle {
+        color: l.source.palette.scheme(if l.row() == 5 { "lt1" } else { "tx1" }) ?? office.base.BLACK,
+        size: if part == .Title { 18.0 } else { 10.0 },
+        bold: part != .Other,
+    }
+    if l.text.exists() {
+        let given = TextStyle { size: 0.0, ..out.clone() }
+        given.apply_body(l.source, l.text, mut warnings)
+        // Titles are a fifth larger than the size given for the whole chart.
+        if given.size > 0.0 { given.size *= if part == .Title { 1.2 } else { 1.0 } } else { given.size = out.size }
+        out = move given
+    }
+    out
+}
+/// The text style of a part with the `c:txPr` in `holder`, or `holder` itself, on top.
+fn Looks.text_of(l: Looks, part: TextPart, holder: office.opc.Node, mut warnings: office.base.Warnings) -> TextStyle {
+    let t = l.source.tree
+    let out = l.text_style(part, mut warnings)
+    let body = if t.is(holder, "c:txPr") || t.is(holder, "cx:txPr") { holder } else { t.child(holder, "c:txPr") }
+    if body.exists() { out.apply_body(l.source, body, mut warnings) }
+    out
+}

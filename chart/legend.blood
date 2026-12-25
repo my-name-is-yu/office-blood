@@ -1,0 +1,200 @@
+namespace office.chart
+
+/// A line of a legend: its key and its text.
+struct LegendEntry { key: LegendKey, text: str, style: TextStyle }
+enum LegendKey {
+    Box { look: office.dml.Look }
+    Line { line: office.dml.LineStyle, marker: Option<Marker> }
+}
+/// The series, points and trend lines a legend lists, in its order.
+fn legend_entries(chart: Chart, looks: Looks, legend: Legend, mut warnings: office.base.Warnings) -> Vec<LegendEntry> {
+    let out: Vec<LegendEntry> = []
+    let base = looks.text_of(.Other, legend.node, mut warnings)
+    // `c:legendEntry` counts series first and trend lines after them; in charts with one colour a point it counts points.
+    let number: u64 = 0
+    for g in chart.groups {
+        let own = looks.for_group(g)
+        if g.is_varied() && !g.series.is_empty() {
+            let s = g.series[0]
+            let view = SeriesView.new(own, g, s, mut warnings)
+            let n = std.num.min(std.num.max(s.values.items.len(), s.categories.count), MAX_LEGEND_ENTRIES)
+            for i in 0..n {
+                if legend.deleted.contains(i) { continue }
+                let text = s.categories.label(i, NumberLook.parse("General"), false, chart.date_1904)
+                let look = view.of_point(own, g, s, i, mut warnings)
+                let key = if g.kind is .Line | .Scatter { LegendKey.Line { line: look.line.clone(), marker: view.marker_of(i) } } else { LegendKey.Box(look) }
+                out.push(.{ key: move key, text, style: legend.entry_style(looks, i, base, mut warnings) })
+            }
+            number += n
+            continue
+        }
+        let start = out.len()
+        for s in g.series {
+            let i = number
+            number += 1
+            if out.len() >= MAX_LEGEND_ENTRIES { break }
+            if legend.deleted.contains(i) { continue }
+            let view = SeriesView.new(own, g, s, mut warnings)
+            let lines = match g.kind { .Line | .Scatter | .Stock => true, .Radar => g.look != "filled", _ => false }
+            let key = if lines { LegendKey.Line { line: view.look.line.clone(), marker: view.marker.clone() } } else { LegendKey.Box(view.look.clone()) }
+            out.push(.{ key: move key, text: s.name.clone(), style: legend.entry_style(looks, i, base, mut warnings) })
+        }
+        // Beside the plot the entries stand in the order that the reader sees: the top of a stack comes first.
+        let beside = legend.side.is_upright()
+        if beside && (g.kind == .Bar && !g.horizontal && g.is_stacked() || g.kind == .Area && g.is_stacked() || g.horizontal && !g.is_stacked()) {
+            let kept: Vec<LegendEntry> = []
+            while out.len() > start { kept.push(out.pop() ?? break) }
+            for e in move kept { out.push(move e) }
+        }
+    }
+    out
+}
+priv const MAX_LEGEND_ENTRIES: u64 = 500
+priv fn Legend.entry_style(l: Legend, looks: Looks, i: u64, base: TextStyle, mut warnings: office.base.Warnings) -> TextStyle {
+    let out = base.clone()
+    if l.texts.lookup(i) is .Some(node) { out.apply_body(looks.source, node, mut warnings) }
+    out
+}
+
+/// A legend that has been laid out: entries in rows and columns inside a box.
+struct LegendBox {
+    width: f64
+    height: f64
+    priv cells: Vec<LegendCell>
+    priv key_width: f64
+    priv key_height: f64
+}
+priv struct LegendCell { entry: u64, x: f64, y: f64, block: TextBlock }
+
+/// Lays the entries out within `room`. `size` is the box that the file gives. The numbers are those of LibreOffice.
+fn LegendBox.lay(
+    mut pen: Pen, source: Source, entries: [LegendEntry], side: Side, room: office.base.Rect, size: Option<(f64, f64)>,
+) -> Option<LegendBox> {
+    if entries.is_empty() { return .None }
+    let font: f64 = 0.0
+    for e in entries { font = font.max(e.style.size) }
+    let (pad_x, gap_x) = (2.83f64.max(font * 0.33), 2.83f64.max(font * 0.66))
+    let (pad_y, gap_y) = (2.83f64.max(font * 0.2), 2.83f64.max(font * 0.2))
+    let key_height = font * 0.6
+    let key_width = key_height
+    for e in entries { if e.key is .Line { line, .. } { if line.is_visible() { key_width = key_width.max(if is_dashed(line) { 45.35 } else { 22.7 }) } } }
+    key_width = key_width.min(room.w / 3.0)
+    let key = key_width + 2.83f64.max(font * 0.22)
+    let (width, height) = if size is .Some(s) { s } else { (room.w, room.h) }
+    let limit = (if size.is_none() && side.is_upright() { width * 0.3 } else { width - key }).max(font)
+    let blocks: Vec<TextBlock> = []
+    let (widest, tallest): (f64, f64) = (0.0, 0.0)
+    for e in entries {
+        let b = TextBlock.lay(mut pen, source, plain_text(e.text, e.style, 0.0), limit)
+        widest = widest.max(b.width)
+        tallest = tallest.max(b.height)
+        blocks.push(move b)
+    }
+    let n = blocks.len()
+    let columns: u64 = 1
+    if size.is_some() {
+        // As many columns as fit, each as wide as its widest entry.
+        columns = n
+        while columns > 1 && total(column_widths(blocks, columns, key)) > width { columns -= 1 }
+    } else if side.is_upright() {
+        let rows = ((height - 2.0 * pad_y) / (tallest + gap_y)).floor().max(1.0).to_u64()
+        columns = (n + rows - 1) / rows
+    } else {
+        let most = ((width - 2.0 * pad_x) / (gap_x + key + widest)).floor().max(1.0).to_u64()
+        let rows = (n + most - 1) / most
+        columns = (n + rows - 1) / rows
+    }
+    let rows = (n + columns - 1) / columns
+    let widths = column_widths(blocks, columns, key)
+    let heights: Vec<f64> = []
+    for r in 0..rows {
+        let h: f64 = 0.0
+        for c in 0..columns { if r * columns + c < n { h = h.max(blocks[r * columns + c].height) } }
+        heights.push(h)
+    }
+    if size.is_some() {
+        // The space that is left goes evenly between the entries; when there is none they move together.
+        let free_y = height - total(heights)
+        while free_y < -2.83 && rows > 1 {
+            rows -= 1
+            free_y += heights[rows]
+            heights.truncate(rows)
+        }
+        pad_y = spread(free_y, pad_y, gap_y, rows)
+        gap_y = pad_y
+        pad_x = spread(width - total(widths), pad_x, gap_x, columns)
+        gap_x = pad_x
+    }
+    let out = LegendBox { width: 0.0, height: 0.0, cells: [], key_width, key_height }
+    let taken = std.mem.take(mut blocks)
+    let i: u64 = 0
+
+    for b in move taken {
+        let (r, c) = (i / columns, i % columns)
+        if r >= rows { break }
+        let x = pad_x
+        for k in 0..c { x += widths[k] + gap_x }
+        let y = pad_y
+        for k in 0..r { y += heights[k] + gap_y }
+        out.cells.push(.{ entry: i, x, y, block: move b })
+        i += 1
+    }
+    out.width = if size.is_some() { width } else { pad_x * 2.0 + total(widths) + gap_x * (columns - 1).to_f64() }
+    out.height = if size.is_some() { height } else { pad_y * 2.0 + total(heights) + gap_y * (rows - 1).to_f64() }
+    .Some(out)
+}
+/// The space around and between `n` things when `free` points are left for all of it.
+priv fn spread(free: f64, pad: f64, gap: f64, n: u64) -> f64 {
+    let parts = (n + 1).to_f64()
+    let usual = 2.0 * pad + gap * (n - 1).to_f64()
+    if free < usual { free / parts } else { pad + (free - usual) / parts }
+}
+priv fn total(v: [f64]) -> f64 {
+    let sum = 0.0
+    for x in v { sum += x }
+    sum
+}
+priv fn column_widths(blocks: [TextBlock], columns: u64, key: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for c in 0..columns {
+        let w: f64 = 0.0
+        let i = c
+        while i < blocks.len() { w = w.max(blocks[i].width + key); i += columns }
+        out.push(w)
+    }
+    out
+}
+priv fn is_dashed(line: office.dml.LineStyle) -> bool {
+    match line.dash { .None => false, .Some(.Preset(name)) => name != "solid", .Some(_) => true }
+}
+fn LegendBox.draw(l: LegendBox, mut pen: Pen, source: Source, entries: [LegendEntry], at: office.base.Point) {
+    for c in l.cells {
+        let e = entries[c.entry]
+        let line = c.block.first_line()
+        let box = office.base.Rect { x: at.x + c.x, y: at.y + c.y + (line - l.key_height) / 2.0, w: l.key_width, h: l.key_height }
+        draw_key(mut pen, source, e.key, box)
+        c.block.draw(mut pen, .{ x: box.right() + 2.83f64.max(e.style.size * 0.22), y: at.y + c.y })
+    }
+}
+/// Draws the key of a series into a box.
+fn draw_key(mut pen: Pen, source: Source, key: LegendKey, box: office.base.Rect) {
+    match key {
+        .Box(look) => {
+            let side = box.h.min(box.w)
+            let square = office.base.Rect { x: box.x + (box.w - side) / 2.0, y: box.y, w: side, h: side }
+            let thin = look.clone()
+            thin.line.width = .Some((thin.line.width ?? office.dml.DEFAULT_LINE_WIDTH).min(side / 4.0))
+            thin.effects = .{}
+            pen.shape_rect(source, square, thin)
+        },
+        .Line { line, marker } => {
+            let c = box.center()
+            let path = office.base.Path.new()
+            path.move_to(.{ x: box.x, y: c.y })
+            path.line_to(.{ x: box.right(), y: c.y })
+            let thin = office.dml.LineStyle { width: .Some((line.width ?? office.dml.DEFAULT_LINE_WIDTH).min(box.h)), ..line.clone() }
+            pen.stroke(path, thin)
+            if marker is .Some(m) { m.draw(mut pen, source, c, (box.h * 1.2 / m.size).min(1.0)) }
+        },
+    }
+}

@@ -1,0 +1,186 @@
+namespace office.chart
+
+/// A set of axes laid out for the page.
+struct PlacedSet { set: AxisSet, field: Field, categories: Categories, x_view: AxisView, y_view: AxisView }
+
+/// A title that has been measured.
+struct TitleBlock { block: TextBlock, look: office.dml.Look, turn: f64 }
+/// Measures a title; `turn` holds when the file gives none. `.None` when it has no text.
+fn TitleBlock.lay(mut pen: Pen, source: Source, looks: Looks, title: Title, part: TextPart, turn: f64, wrap: f64) -> Option<TitleBlock> {
+    let t = source.tree
+    let style = looks.text_of(part, title.node, mut pen.warnings)
+    let rich = t.child(t.child(title.node, "c:tx"), "c:rich")
+    let body = if rich.exists() { rich } else { t.child(title.node, "c:txPr") }
+    let paragraphs = if rich.exists() { rich_text(source, rich, style, { kind: view str => .None }, mut pen.warnings) } else { plain_text(title.text, style, 0.5) }
+    if text_of(paragraphs).trim().is_empty() { return .None }
+    .Some(.{
+        block: TextBlock.lay(mut pen, source, paragraphs, wrap), look: looks.of(.Plain, title.node, mut pen.warnings),
+        turn: body_turn(source, body) ?? turn,
+    })
+}
+fn TitleBlock.size(t: TitleBlock) -> (f64, f64) { t.block.turned_size(t.turn) }
+/// Draws the title with its centre at `center`, unless the file puts it somewhere else.
+fn TitleBlock.draw(t: TitleBlock, mut pen: Pen, source: Source, layout: Layout, center: office.base.Point) {
+    let (w, h) = t.size()
+    let at = center
+    if layout.x is .Some(x) { at.x = if layout.x_edge { x * source.width + w / 2.0 } else { at.x + x * source.width } }
+    if layout.y is .Some(y) { at.y = if layout.y_edge { y * source.height + h / 2.0 } else { at.y + y * source.height } }
+    at.x = at.x.min(source.width - w / 2.0).max(w / 2.0)
+    at.y = at.y.min(source.height - h / 2.0).max(h / 2.0)
+    if t.look.fill.is_some() || t.look.line.is_visible() {
+        let (bw, bh) = (t.block.width + 6.0, t.block.height + 3.0)
+        pen.page.save()
+        pen.page.concat(office.base.Matrix.rotation_about(t.turn, at))
+        pen.shape_rect(source, .{ x: at.x - bw / 2.0, y: at.y - bh / 2.0, w: bw, h: bh }, t.look)
+        pen.page.restore()
+    }
+    t.block.draw_turned(mut pen, at, t.turn)
+}
+
+/// The number format of a value axis: its own, or that of the first series on it.
+fn AxisSet.format_of(set: AxisSet, chart: Chart, axis: Axis, run: Run) -> str {
+    if axis.format is .Some(f) { return f.clone() }
+    if run == .Up && set.percent { return "0%" }
+    for i in set.groups {
+        for s in chart.groups[i].series {
+            let values = if run == .Across { s.across } else { s.values }
+            if run == .Across && !chart.groups[i].has_values_across() { return s.categories.format.clone() }
+            if !values.items.is_empty() { return values.format.clone() }
+        }
+    }
+    "General"
+}
+/// Whether the category axis of a set runs over dates.
+priv fn AxisSet.is_dated(set: AxisSet, categories: Categories) -> bool {
+    if categories.numbers.is_empty() || !categories.outer.is_empty() { return false }
+    match set.x_axis.kind {
+        .Date => true,
+        .Category => set.x_axis.auto && !set.x_axis.deleted && NumberLook.parse(categories.format).is_date(),
+        _ => false,
+    }
+}
+/// Whether categories lie between the ticks.
+priv fn AxisSet.is_between(set: AxisSet, chart: Chart) -> bool {
+    for i in set.groups { if chart.groups[i].kind == .Bar || chart.groups[i].kind == .Stock { return true } }
+    if set.y_axis.between is .Some(b) { return b }
+    chart.groups[set.groups[0]].kind != .Area
+}
+
+/// Lays the axes of a chart out in `room` and draws everything between them. `fixed` is the plot area without the
+/// labels when the file gives it. Returns the plot area and the box around it with its labels.
+fn draw_cartesian(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: office.base.Rect, fixed: Option<office.base.Rect>,
+) -> Vec<PlacedSet> fails { office.base.Error } {
+    let sets = axis_sets(chart)
+    let placed: Vec<PlacedSet> = []
+    for set in move sets {
+        let categories = set.categories(chart)
+        let blank = Scale { kind: .Linear, min: 0.0, max: 1.0, major: 1.0, minor: 1.0 }
+        let field = Field { box: fixed ?? room, x: blank.clone(), y: blank, swap: set.swap }
+        let x_view = AxisView.new(looks, set.x_axis, .Across, set.format_of(chart, set.x_axis, .Across), mut pen.warnings)
+        let y_view = AxisView.new(looks, set.y_axis, .Up, set.format_of(chart, set.y_axis, .Up), mut pen.warnings)
+        placed.push(.{ set, field, categories, x_view, y_view })
+    }
+    // Labels need room, room decides about steps, and steps about labels: a few rounds settle it.
+    for round in 0u64..4 {
+        pen.limits.check_time()?
+        let outer = room
+        let first = true
+        for p in mut placed {
+            p.arrange(mut pen, source, chart, room)
+            let b = p.x_view.bounds(p.set.x_axis, p.field).union(p.y_view.bounds(p.set.y_axis, p.field))
+            outer = if first { b } else { outer.union(b) }
+            first = false
+        }
+        if fixed.is_some() { if round >= 1 { break }; continue }
+        if placed.is_empty() { break }
+        let inner = placed[0].field.box
+        let next = office.base.Rect.from_edges(
+            inner.x + (room.x - outer.x), inner.y + (room.y - outer.y), inner.right() - (outer.right() - room.right()),
+            inner.bottom() - (outer.bottom() - room.bottom()),
+        )
+        // However long the labels, a third of the room stays with the plot.
+        if inner.right() - (outer.right() - room.right()) - (inner.x + (room.x - outer.x)) < room.w / 3.0 {
+            next = .{ x: (room.right() - room.w / 3.0 - (outer.right() - inner.right()).max(0.0)).max(room.x), w: room.w / 3.0, ..next }
+        }
+        if inner.bottom() - (outer.bottom() - room.bottom()) - (inner.y + (room.y - outer.y)) < room.h / 3.0 { next = .{ y: next.y.max(room.y), h: room.h / 3.0, ..next } }
+        let change = (next.x - inner.x).abs().max((next.y - inner.y).abs()).max((next.w - inner.w).abs()).max((next.h - inner.h).abs())
+        for p in mut placed { p.field.box = next }
+        if change < 0.05 { break }
+    }
+    if placed.is_empty() { return placed }
+    for p in mut placed { p.arrange(mut pen, source, chart, room) }
+
+    pen.shape_rect(source, placed[0].field.box, looks.of(.PlotArea, chart.plot_shape, mut pen.warnings))
+    for minor in [true, false] {
+        for p in placed {
+            draw_grid(mut pen, looks, p.set.x_axis, .Across, p.field, minor)
+            draw_grid(mut pen, looks, p.set.y_axis, .Up, p.field, minor)
+        }
+    }
+    for p in placed { p.draw_groups(mut pen, source, looks, chart, { k => k == .Area || k == .Surface })? }
+    for p in placed {
+        p.x_view.draw_line(mut pen, p.set.x_axis, p.field)
+        p.y_view.draw_line(mut pen, p.set.y_axis, p.field)
+    }
+    for p in placed {
+        p.draw_groups(mut pen, source, looks, chart, { k => k == .Bar })?
+        p.draw_groups(mut pen, source, looks, chart, { k => k != .Bar && k != .Area && k != .Surface })?
+    }
+    for p in placed {
+        p.x_view.draw_labels(mut pen, p.set.x_axis, p.field)
+        p.y_view.draw_labels(mut pen, p.set.y_axis, p.field)
+    }
+    for p in placed { p.draw_point_labels(mut pen, source, looks, chart)? }
+    placed
+}
+/// Picks the scales for the plot area as it is now and makes the labels for them.
+priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart: Chart, room: office.base.Rect) {
+    let line = p.y_view.style.size * 1.2
+    let across = chart.groups[p.set.groups[0]].has_values_across()
+    let between = p.set.is_between(chart)
+    if across {
+        let range = p.set.across_range(chart)
+        range.steps = steps_for(p.field.is_flat(.Across), p.field.length(.Across), p.x_view, line)
+        p.field.x = value_scale(p.set.x_axis, range)
+    } else if p.set.is_dated(p.categories) {
+        let label = if p.field.is_flat(.Across) && p.x_view.asked_turn != .Some(0.0) { p.x_view.style.size * 1.3 } else { p.x_view.widest_label().max(line) * 1.2 }
+        p.field.x = date_scale(p.set.x_axis, p.categories.numbers, between, p.field.length(.Across), label)
+    } else { p.field.x = category_scale(p.set.x_axis, p.set.count, between) }
+    let range = p.set.value_range(chart)
+    range.steps = steps_for(p.field.is_flat(.Up), p.field.length(.Up), p.y_view, line)
+    p.field.y = value_scale(p.set.y_axis, range)
+    p.x_view.arrange(mut pen, source, p.set.x_axis, p.field, p.categories, chart.date_1904, room.w * 0.5)
+    p.y_view.arrange(mut pen, source, p.set.y_axis, p.field, p.categories, chart.date_1904, room.w * 0.5)
+}
+/// How many labels go side by side on a value axis.
+priv fn steps_for(flat: bool, length: f64, view: AxisView, line: f64) -> f64 {
+    let size = if flat { view.widest_label().max(line) } else { line }
+    if size > 0.0 { (length / size).floor() } else { 10.0 }
+}
+priv fn PlacedSet.draw_groups(p: PlacedSet, mut pen: Pen, source: Source, looks: Looks, chart: Chart, wanted: GroupKind -> bool) fails { office.base.Error } {
+    for i in p.set.groups {
+        let g = chart.groups[i]
+        if !wanted(g.kind) { continue }
+        match g.kind {
+            .Bar => {
+                pen.page.push_clip_rect(p.field.box.outset(1.0))
+                draw_bars(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?
+                pen.page.pop_clip()
+            },
+            .Area => draw_areas(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
+            .Line | .Stock | .Scatter => draw_lines(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
+            _ => pen.warnings.add(.ChartType, source.tree.name(g.node).to_owned()),
+        }
+    }
+}
+priv fn PlacedSet.draw_point_labels(p: PlacedSet, mut pen: Pen, source: Source, looks: Looks, chart: Chart) fails { office.base.Error } {
+    for i in p.set.groups {
+        let g = chart.groups[i]
+        match g.kind {
+            .Bar => draw_bar_labels(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
+            .Area | .Line | .Stock | .Scatter => draw_line_labels(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
+            _ => {},
+        }
+    }
+}

@@ -1,0 +1,346 @@
+namespace office.chart
+
+/// Millimetres that LibreOffice uses, in points: the length of a tick, and from there to the label.
+const TICK_LENGTH: f64 = 4.25
+const MINOR_TICK_LENGTH: f64 = 2.55
+const LABEL_GAP: f64 = 2.83
+
+/// An axis on its way to the page: its look, and labels that have been measured.
+struct AxisView {
+    run: Run
+    line: office.dml.LineStyle
+    style: TextStyle
+    /// The turn that the file asks for.
+    asked_turn: Option<f64>
+    turn: f64 = 0.0
+    format: NumberLook
+    labels: Vec<AxisLabel> = []
+    outer: Vec<Vec<GroupLabel>> = []
+    /// What the labels were made for, so as not to make them again.
+    priv made: Option<LabelKey> = .None
+}
+/// The scale that labels belong to: its ends, and the distance between them.
+@derive(Copy, Eq)
+priv struct LabelKey { min: f64, max: f64, step: f64 }
+struct AxisLabel { at: f64, block: TextBlock }
+/// A label of an outer category level, with the categories it stands over.
+struct GroupLabel { from: f64, to: f64, block: TextBlock }
+
+/// A label where it is drawn.
+@derive(Copy)
+struct PlacedLabel { index: u64, center: office.base.Point, turn: f64, box: office.base.Rect }
+
+fn AxisView.new(looks: Looks, axis: Axis, run: Run, format: str, mut warnings: office.base.Warnings) -> AxisView {
+    AxisView {
+        run, line: looks.of(.Axis, axis.shape, mut warnings).line, style: looks.text_of(.Other, axis.text, mut warnings),
+        asked_turn: if axis.text.exists() { body_turn(looks.source, axis.text) } else { .None },
+        format: NumberLook.parse(format),
+    }
+}
+
+/// Makes the labels of the axis for the scale of `field` and picks how they stand: broken into lines, turned, or some
+/// left out. `room` is how far they may reach away from the axis.
+fn AxisView.arrange(mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, field: Field, categories: Categories, date_1904: bool, room: f64) {
+    if axis.deleted || axis.label_place == .None { v.labels.clear(); v.outer.clear(); return }
+    let scale = field.scale(v.run)
+    let length = field.length(v.run)
+    let flat = field.is_flat(v.run)
+    let text = scale.kind == .Category
+    // No more labels than stand side by side when they are turned upright.
+    let steps = if text { scale.max } else { 1.0 }
+    let fit = (length / (v.style.size * 0.9)).max(1.0)
+    let coarse = if text { (steps / fit).floor().max(1.0) } else { 1.0 }
+    let skip = if text { if axis.label_skip is .Some(n) { n.to_f64() } else { coarse } } else { 1.0 }
+    if text && steps / skip > 2000.0 { skip = (steps / 2000.0).ceil() }
+    v.make_labels(mut pen, source, axis, scale, categories, date_1904, skip)
+    if v.labels.is_empty() { return }
+    let step = v.label_step(scale, length)
+    for l in mut v.labels { l.block.wrap(0.0) }
+    let (widest, word, line) = v.extents()
+    let free = axis.label_skip.is_none()
+    if !flat {
+        v.turn = v.asked_turn ?? 0.0
+        if text && v.turn == 0.0 { for l in mut v.labels { l.block.wrap(room) } }
+        let need = v.greatest_height()
+        if free && need > step * 1.02 && step > 0.0 { v.thin((need / step).ceil()) }
+        return
+    }
+    if v.asked_turn is .Some(turn) {
+        if turn != 0.0 {
+            v.turn = turn
+            if free { v.thin(needed_skip(widest, line, turn, step)) }
+            return
+        }
+    }
+    v.turn = 0.0
+    let slot = step * 0.95
+    if text && word <= slot && v.labels.len() <= 100 {
+        if widest > slot { for l in mut v.labels { l.block.wrap(slot) } }
+        return
+    }
+    let gap = line * 0.25
+    let level = ((widest + gap) / step).ceil()
+    if level <= 1.0 { return }
+    let upright = needed_skip(widest, line, -90.0, step)
+    if v.asked_turn.is_some() {
+        // The file wants level labels.
+        if free { v.thin(level) } else if text { for l in mut v.labels { l.block.wrap(slot) } }
+        return
+    }
+    if level <= upright && free { v.thin(level); return }
+    v.turn = if needed_skip(widest, line, -45.0, step) <= 1.0 { -45.0 } else { -90.0 }
+    if free { v.thin(needed_skip(widest, line, v.turn, step)) }
+}
+/// How many steps lie between labels of this size so that they stay clear of each other.
+priv fn needed_skip(width: f64, line: f64, turn: f64, step: f64) -> f64 {
+    let s = (turn * office.base.RADIANS).sin().abs()
+    let c = (turn * office.base.RADIANS).cos().abs()
+    let side = if s > 0.001 { line / s } else { 1.0e9 }
+    let ahead = if c > 0.001 { width / c } else { 1.0e9 }
+    let need = side.min(ahead)
+    if step > 0.0 { (need / step - 0.02).ceil().max(1.0) } else { 1.0 }
+}
+/// The distance of neighbouring labels in points.
+priv fn AxisView.label_step(v: AxisView, scale: Scale, length: f64) -> f64 {
+    if v.labels.len() < 2 { return length }
+    let least = length
+    for i in 1..v.labels.len() { least = least.min((scale.at(v.labels[i].at) - scale.at(v.labels[i - 1].at)).abs() * length) }
+    least
+}
+/// The widest label, the widest word and the tallest line.
+priv fn AxisView.extents(v: AxisView) -> (f64, f64, f64) {
+    let (a, b, c): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for l in v.labels {
+        a = a.max(l.block.width)
+        b = b.max(l.block.widest_word())
+        c = c.max(l.block.height)
+    }
+    (a, b, c)
+}
+priv fn AxisView.greatest_height(v: AxisView) -> f64 {
+    let h = 0.0
+    for l in v.labels { h = h.max(l.block.turned_size(v.turn).1) }
+    h
+}
+/// Keeps every `n`th label.
+priv fn AxisView.thin(mut v: AxisView, n: f64) {
+    let n = if n.is_finite() { n.max(1.0).to_u64() } else { 1 }
+    if n <= 1 { return }
+    let all = std.mem.take(mut v.labels)
+    let i: u64 = 0
+    for l in move all {
+        if i % n == 0 { v.labels.push(move l) }
+        i += 1
+    }
+    v.made = .None
+}
+priv fn AxisView.make_labels(
+    mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, scale: Scale, categories: Categories, date_1904: bool, skip: f64,
+) {
+    let key = LabelKey { min: scale.min, max: scale.max, step: if scale.kind == .Category { skip } else { scale.major } }
+    if v.made == .Some(key) { return }
+    v.made = .Some(key)
+    v.labels.clear()
+    v.outer.clear()
+    if scale.kind == .Category {
+        let i = 0.0
+        while scale.min + i <= scale.max {
+            let at = scale.min + i
+            let text = categories.label(at.to_u64() - 1, v.format, axis.format.is_some(), date_1904)
+            v.labels.push(.{ at, block: TextBlock.lay(mut pen, source, plain_text(text, v.style, 0.5), 0.0) })
+            i += skip
+        }
+        if !axis.flat { v.make_groups(mut pen, source, categories) }
+        return
+    }
+    let ticks = if scale.kind == .Date { scale.date_ticks(false) } else { scale.ticks(false) }
+    for at in ticks {
+        let value = if scale.kind == .Date { scale.unit.to_days(at) } else { at / axis.unit }
+        let shown = v.format.show(value, date_1904)
+        v.labels.push(.{ at, block: TextBlock.lay(mut pen, source, plain_text(shown, v.style, 0.5), 0.0) })
+    }
+}
+priv fn AxisView.make_groups(mut v: AxisView, mut pen: Pen, source: Source, categories: Categories) {
+    for level in categories.outer {
+        let groups: Vec<GroupLabel> = []
+        for i in 0..level.len() {
+            if i >= 2000 { break }
+            let end = if i + 1 < level.len() { level[i + 1].at } else { categories.count }
+            let block = TextBlock.lay(mut pen, source, plain_text(level[i].text, v.style, 0.5), 0.0)
+            groups.push(.{ from: level[i].at.to_f64() + 1.0, to: end.to_f64(), block })
+        }
+        v.outer.push(move groups)
+    }
+}
+/// The label of category `i`, counted from 0.
+fn Categories.label(c: Categories, i: u64, format: NumberLook, own_format: bool, date_1904: bool) -> str {
+    if c.count == 0 { return "${i + 1}" }
+    if own_format && i < c.numbers.len() && !c.numbers[i].is_nan() { return format.show(c.numbers[i], date_1904) }
+    if i < c.texts.len() { c.texts[i].clone() } else { "" }
+}
+
+/// How far labels stand from the axis line.
+priv fn label_distance(axis: Axis, same_edge: bool) -> f64 {
+    let ticks = same_edge && (axis.major_mark == .Out || axis.major_mark == .Cross)
+    (if ticks { TICK_LENGTH } else { 0.0 }) + LABEL_GAP * (if axis.kind == .Category || axis.kind == .Date { axis.offset.min(5.0) } else { 1.0 })
+}
+/// The labels of the axis with their places. Outer category levels are not among them.
+fn AxisView.place(v: AxisView, axis: Axis, field: Field) -> Vec<PlacedLabel> {
+    let out: Vec<PlacedLabel> = []
+    let scale = field.scale(v.run)
+    let edge = field.label_edge(v.run, axis)
+    let near = label_distance(axis, axis.label_place == .NextTo)
+    let sine = (v.turn * office.base.RADIANS).sin()
+    for i in 0..v.labels.len() {
+        let l = v.labels[i]
+        if !scale.holds(l.at) { continue }
+        let at = field.on(v.run, scale.at(l.at), edge.at)
+        let (w, h) = l.block.turned_size(v.turn)
+        let center = at.add(edge.out.scale(near)).add(.{ x: edge.out.x * w / 2.0, y: edge.out.y * h / 2.0 })
+        if edge.out.x == 0.0 && sine.abs() > 0.001 && sine.abs() < 0.999 {
+            // Slanted text ends at its tick, or begins there.
+            let reach = (w - l.block.height * sine.abs()) / 2.0
+            let way = if (sine < 0.0) == (edge.out.y > 0.0) { -1.0 } else { 1.0 }
+            center.x += way * reach
+        }
+        out.push(.{ index: i, center, turn: v.turn, box: .{ x: center.x - w / 2.0, y: center.y - h / 2.0, w, h } })
+    }
+    out
+}
+/// How far the labels reach from their edge.
+priv fn AxisView.reach(v: AxisView) -> f64 {
+    let out = 0.0
+    for l in v.labels { out = out.max(l.block.turned_size(v.turn).1) }
+    out
+}
+/// The box of everything the axis draws beside its line, `field.box` included.
+fn AxisView.bounds(v: AxisView, axis: Axis, field: Field) -> office.base.Rect {
+    let out = field.box
+    for p in v.place(axis, field) { out = out.union(p.box) }
+    let edge = field.label_edge(v.run, axis)
+    for level in v.outer {
+        let size = level_size(level, field.is_flat(v.run)) + LABEL_GAP
+        out = if edge.out.y > 0.0 { office.base.Rect { h: out.h + size, ..out } } else if edge.out.y < 0.0 { .{ y: out.y - size, h: out.h + size, ..out } }
+            else if edge.out.x < 0.0 { .{ x: out.x - size, w: out.w + size, ..out } } else { .{ w: out.w + size, ..out } }
+    }
+    out
+}
+priv fn level_size(level: [GroupLabel], flat: bool) -> f64 {
+    let size = 0.0
+    // Beside an upright axis the outer levels are turned.
+    for g in level { size = size.max(g.block.height) }
+    size
+}
+
+/// Draws the axis line and its ticks.
+fn AxisView.draw_line(v: AxisView, mut pen: Pen, axis: Axis, field: Field) {
+    if axis.deleted || !v.line.is_visible() { return }
+    let edge = field.axis_edge(v.run, axis.crossing)
+    let path = office.base.Path.new()
+    path.move_to(field.on(v.run, 0.0, edge.at))
+    path.line_to(field.on(v.run, 1.0, edge.at))
+    pen.stroke(path, v.line)
+    let scale = field.scale(v.run)
+    let ticks = office.base.Path.new()
+    for (mark, length, minor) in [(axis.minor_mark, MINOR_TICK_LENGTH, true), (axis.major_mark, TICK_LENGTH, false)] {
+        let (out, inside): (f64, f64) = match mark { .None => continue, .Out => (length, 0.0), .In => (0.0, length), .Cross => (length, length) }
+        for a in tick_parts(scale, minor) {
+            let at = field.on(v.run, a, edge.at)
+            ticks.move_to(at.add(edge.out.scale(out)))
+            ticks.line_to(at.add(edge.out.scale(-inside)))
+        }
+    }
+    let solid = office.dml.LineStyle { dash: .None, head: .None, tail: .None, ..v.line.clone() }
+    if !ticks.is_empty() { pen.stroke(ticks, solid) }
+    v.draw_dividers(mut pen, axis, field, solid)
+}
+/// Where ticks and grid lines stand, as parts of the axis.
+fn tick_parts(scale: Scale, minor: bool) -> Vec<f64> {
+    let out: Vec<f64> = []
+    match scale.kind {
+        .Category => {
+            let n = scale.max - scale.min + 1.0
+            // One tick for every category; halves of them have no meaning unless categories lie on the ticks.
+            let step = if minor { if scale.major > 1.0 { return out }; 0.5 } else { scale.major }
+            if n / step > 5000.0 { return out }
+            let i = 0.0
+            let end = if scale.between { n } else { n - 1.0 }
+            while i <= end + 1.0e-9 {
+                let a = if end > 0.0 { i / end } else { 0.5 }
+                if !minor || i != i.floor() { out.push(if scale.reversed { 1.0 - a } else { a }) }
+                i += step
+            }
+        },
+        .Date => {
+            let half = if scale.between { scale.step() / 2.0 } else { 0.0 }
+            for t in scale.date_ticks(minor) {
+                let a = scale.fraction(t) - half
+                out.push(if scale.reversed { 1.0 - a } else { a })
+            }
+            if scale.between && !minor { out.push(if scale.reversed { 0.0 } else { 1.0 }) }
+        },
+        _ => for t in scale.ticks(minor) { out.push(scale.at(t)) },
+    }
+    out
+}
+/// Lines between the groups of outer category levels.
+priv fn AxisView.draw_dividers(v: AxisView, mut pen: Pen, axis: Axis, field: Field, line: office.dml.LineStyle) {
+    if v.outer.is_empty() || axis.major_mark == .None && v.outer.is_empty() { return }
+    let scale = field.scale(v.run)
+    let edge = field.label_edge(v.run, axis)
+    let flat = field.is_flat(v.run)
+    let path = office.base.Path.new()
+    let far = label_distance(axis, true) + v.inner_reach(flat)
+    for level in v.outer {
+        far += level_size(level, flat) + LABEL_GAP
+        for k in 0..=level.len() {
+            let place = if k < level.len() { level[k].from } else { scale.max + 1.0 }
+            let part = scale.fraction(place) - scale.step() / 2.0
+            let a = if scale.reversed { 1.0 - part } else { part }
+            let at = field.on(v.run, a, edge.at)
+            path.move_to(at)
+            path.line_to(at.add(edge.out.scale(far)))
+        }
+    }
+    pen.stroke(path, line)
+}
+/// How far the innermost labels reach.
+priv fn AxisView.inner_reach(v: AxisView, flat: bool) -> f64 {
+    let out = 0.0
+    for l in v.labels {
+        let (w, h) = l.block.turned_size(v.turn)
+        out = out.max(if flat { h } else { w })
+    }
+    out
+}
+fn AxisView.draw_labels(v: AxisView, mut pen: Pen, axis: Axis, field: Field) {
+    for p in v.place(axis, field) { v.labels[p.index].block.draw_turned(mut pen, p.center, p.turn) }
+    if v.outer.is_empty() { return }
+    let scale = field.scale(v.run)
+    let edge = field.label_edge(v.run, axis)
+    let flat = field.is_flat(v.run)
+    let near = label_distance(axis, true) + v.inner_reach(flat)
+    for level in v.outer {
+        let size = level_size(level, flat)
+        for g in level {
+            let middle = (scale.at(g.from) + scale.at(g.to)) / 2.0
+            let at = field.on(v.run, middle, edge.at).add(edge.out.scale(near + LABEL_GAP + size / 2.0))
+            g.block.draw_turned(mut pen, at, if flat { 0.0 } else { -90.0 })
+        }
+        near += size + LABEL_GAP
+    }
+}
+/// Draws the lines of a grid: major ones, or the minor ones between them.
+fn draw_grid(mut pen: Pen, looks: Looks, axis: Axis, run: Run, field: Field, minor: bool) {
+    let node = if minor { axis.minor_grid } else { axis.major_grid }
+    if !node.exists() { return }
+    let line = looks.of(if minor { .MinorGrid } else { .MajorGrid }, node, mut pen.warnings).line
+    let path = office.base.Path.new()
+    for a in tick_parts(field.scale(run), minor) {
+        if !(a >= -1.0e-6 && a <= 1.000001) { continue }
+        path.move_to(field.on(run, a, 0.0))
+        path.line_to(field.on(run, a, 1.0))
+    }
+    if !path.is_empty() { pen.stroke(path, line) }
+}
+fn AxisView.widest_label(v: AxisView) -> f64 { v.extents().0 }

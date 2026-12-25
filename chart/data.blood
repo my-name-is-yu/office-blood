@@ -15,10 +15,10 @@ fn DataReader.new(source: Source, cells: [CellRange], date_1904: bool, limits: o
     DataReader { source, cells, left: MAX_POINTS, date_1904, limits }
 }
 /// How many of `wanted` points may be read.
-priv fn DataReader.take(mut r: DataReader, wanted: u64, mut warnings: office.base.Warnings) -> u64 {
-    let n = std.num.min(wanted, r.left)
+priv fn take_points(mut left: u64, wanted: u64, mut warnings: office.base.Warnings) -> u64 {
+    let n = std.num.min(wanted, left)
     if n < wanted { warnings.add(.LimitReached, "chart points") }
-    r.left -= n
+    left -= n
     n
 }
 /// The cache of a `c:numRef`, `c:strRef` or `c:multiLvlStrRef`, or a literal: the node with `c:ptCount` and `c:pt`.
@@ -61,7 +61,7 @@ fn DataReader.values(mut r: DataReader, holder: office.opc.Node, mut warnings: o
     let t = r.source.tree
     let cache = cache_of(t, holder)
     if cache.exists() {
-        let n = r.take(point_count(t, cache), mut warnings)
+        let n = take_points(mut r.left, point_count(t, cache), mut warnings)
         r.limits.check_memory()?
         for i in 0..n { out.items.push(std.f64.NAN) }
         if t.has(cache, "c:formatCode") { out.format = t.text(t.child(cache, "c:formatCode")).to_owned() }
@@ -91,7 +91,7 @@ fn DataReader.categories(mut r: DataReader, holder: office.opc.Node, mut warning
         else if !formula.is_empty() { warnings.add(.ChartDataMissing, formula) }
         return out
     }
-    let n = r.take(point_count(t, cache), mut warnings)
+    let n = take_points(mut r.left, point_count(t, cache), mut warnings)
     r.limits.check_memory()?
     out.count = n
     let levels: Vec<office.opc.Node> = []

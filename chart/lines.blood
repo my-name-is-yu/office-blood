@@ -1,0 +1,217 @@
+namespace office.chart
+
+/// The points of a line or an area on the page, in pieces where values are missing.
+priv struct Track {
+    /// The index of the point in the series, and its place.
+    pieces: Vec<Vec<(u64, office.base.Point)>>
+}
+priv fn track_of(field: Field, count: u64, blanks: Blanks, x_at: u64 -> f64, y_at: u64 -> f64) -> Track {
+    let out = Track { pieces: [] }
+    let piece: Vec<(u64, office.base.Point)> = []
+    for i in 0..count {
+        let (x, y) = (x_at(i), y_at(i))
+        if x.is_nan() || y.is_nan() || field.y.kind == .Log && y <= 0.0 || field.x.kind == .Log && x <= 0.0 {
+            // A line spans missing values only when the file says so.
+            if blanks != .Span && !piece.is_empty() { out.pieces.push(std.mem.take(mut piece)) }
+            continue
+        }
+        // Points far outside keep the direction of the line but stay within numbers that a page can hold.
+        let place = field.place(field.x.at(x).max(-50.0).min(50.0), field.y.at(y).max(-50.0).min(50.0))
+        piece.push((i, place))
+    }
+    if !piece.is_empty() { out.pieces.push(move piece) }
+    out
+}
+/// Adds a line through the points, smoothed as Office does it, with curves that pass through every point.
+priv fn add_line(mut path: office.base.Path, points: [(u64, office.base.Point)], smooth: bool, start: bool) {
+    for i in 0..points.len() {
+        let p = points[i].1
+        if i == 0 { if start { path.move_to(p) } else { path.line_to(p) }; continue }
+        if !smooth || points.len() < 3 { path.line_to(p); continue }
+        let before = points[i - 1].1
+        let first = if i >= 2 { points[i - 2].1 } else { before }
+        let last = if i + 1 < points.len() { points[i + 1].1 } else { p }
+        // The tangent at a point runs along its neighbours; it gets shorter where the points move close together.
+        let length = before.distance(p)
+        let (a, b) = (tangent(first, before, p, length), tangent(before, p, last, length))
+        path.cubic_to(before.add(a), p.sub(b), p)
+    }
+}
+priv fn tangent(before: office.base.Point, at: office.base.Point, after: office.base.Point, length: f64) -> office.base.Point {
+    let whole = after.sub(before)
+    let size = whole.length()
+    if !(size > 0.0) { return .{} }
+    whole.scale(std.f64.min(1.0 / 6.0, length / 2.0 / size))
+}
+
+/// The place of category `i` on the horizontal axis.
+fn category_place(scale: Scale, categories: Categories, i: u64) -> f64 {
+    if scale.kind == .Date && i < categories.numbers.len() { return scale.unit.of_days(categories.numbers[i]) }
+    (i + 1).to_f64()
+}
+
+fn draw_areas(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: Group, field: Field, categories: Categories, count: u64) fails { office.base.Error } {
+    let own = looks.for_group(group)
+    let stacks = group.stacks(count, chart.blanks)
+    let base = field.y.base()
+    let order: Vec<u64> = []
+    for i in 0..count { order.push(i) }
+    if field.x.kind == .Date { sort_by_place(mut order, field.x, categories) }
+    // The first series is in front in stacks, and behind the others otherwise.
+    for k in 0..group.series.len() {
+        pen.limits.check_time()?
+        let s = group.series[k]
+        let view = SeriesView.new(own, group, s, mut pen.warnings)
+        if count == 0 { continue }
+        let top = track_of(field, count, .Zero, { i => category_place(field.x, categories, order[i]) }, { i => stacks[k].high[order[i]] })
+        let below = track_of(field, count, .Zero, { i => category_place(field.x, categories, order[i]) }, { i => if group.is_stacked() && k > 0 { stacks[k].low[order[i]] } else { base } })
+        if top.pieces.is_empty() || below.pieces.is_empty() { continue }
+        let path = office.base.Path.new()
+        add_line(mut path, top.pieces[0], false, true)
+        let back = below.pieces[0].clone()
+        back.reverse()
+        add_line(mut path, back, false, false)
+        path.close()
+        pen.page.push_clip_rect(field.box)
+        pen.shape(source, path, view.look, field.box)
+        pen.page.pop_clip()
+    }
+    draw_drops(mut pen, looks, group, field, categories, stacks, count)
+}
+priv fn sort_by_place(mut order: Vec<u64>, scale: Scale, categories: Categories) {
+    order.sort_by { a, b =>
+        let (x, y) = (category_place(scale, categories, a), category_place(scale, categories, b))
+        if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
+    }
+}
+/// `c:dropLines` and `c:hiLowLines`.
+priv fn draw_drops(mut pen: Pen, looks: Looks, group: Group, field: Field, categories: Categories, stacks: [Stack], count: u64) {
+    if !group.drop_lines.exists() && !group.high_low_lines.exists() { return }
+    let (drops, ranges) = (office.base.Path.new(), office.base.Path.new())
+    let base = field.y.at_inside(field.y.base())
+    for i in 0..count {
+        let r = Range { min: std.f64.NAN, max: std.f64.NAN }
+        for s in stacks { r.add(s.high[i]) }
+        if r.max.is_nan() { continue }
+        let x = field.x.at(category_place(field.x, categories, i))
+        drops.move_to(field.place(x, field.y.at_inside(r.max)))
+        drops.line_to(field.place(x, base))
+        ranges.move_to(field.place(x, field.y.at_inside(r.max)))
+        ranges.line_to(field.place(x, field.y.at_inside(r.min)))
+    }
+    if group.drop_lines.exists() { let line = looks.of(.OtherLine, group.drop_lines, mut pen.warnings).line; pen.stroke(drops, line) }
+    if group.high_low_lines.exists() { let line = looks.of(.OtherLine, group.high_low_lines, mut pen.warnings).line; pen.stroke(ranges, line) }
+}
+/// `c:upDownBars`: boxes from the first series to the last.
+priv fn draw_up_down(mut pen: Pen, source: Source, looks: Looks, group: Group, field: Field, categories: Categories, stacks: [Stack], count: u64) {
+    if !group.up_down_bars.exists() || stacks.len() < 2 { return }
+    let t = source.tree
+    let gap = t.attr_f64(t.child(group.up_down_bars, "c:gapWidth"), "val") ?? 150.0
+    let up = looks.of(.UpBar, t.child(group.up_down_bars, "c:upBars"), mut pen.warnings)
+    let down = looks.of(.DownBar, t.child(group.up_down_bars, "c:downBars"), mut pen.warnings)
+    let half = field.x.step() / (1.0 + gap.max(0.0).min(500.0) / 100.0) / 2.0
+    let last = stacks.len() - 1
+    for i in 0..count {
+        let (open, close) = (stacks[0].high[i], stacks[last].high[i])
+        if open.is_nan() || close.is_nan() { continue }
+        let x = field.x.at(category_place(field.x, categories, i))
+        let box = office.base.Rect.from_corners(field.place(x - half, field.y.at_inside(open)), field.place(x + half, field.y.at_inside(close)))
+        pen.shape_rect(source, box, if close >= open { up } else { down })
+    }
+}
+
+/// Line charts, stock charts, and scatter charts with lines.
+fn draw_lines(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: Group, field: Field, categories: Categories, count: u64) fails { office.base.Error } {
+    let own = looks.for_group(group)
+    let across = group.has_values_across()
+    let stacks: Vec<Stack> = if across { [] } else { group.stacks(count, chart.blanks) }
+    draw_drops(mut pen, looks, group, field, categories, stacks, count)
+    draw_up_down(mut pen, source, looks, group, field, categories, stacks, count)
+    for k in 0..group.series.len() {
+        pen.limits.check_time()?
+        let s = group.series[k]
+        let view = SeriesView.new(own, group, s, mut pen.warnings)
+        let n = if across { s.values.items.len() } else { count }
+        let track = if across {
+            track_of(field, n, chart.blanks, { i => s.across_at(i) }, { i => if s.values.at(i).is_nan() && chart.blanks == .Zero { 0.0 } else { s.values.at(i) } })
+        } else { track_of(field, n, chart.blanks, { i => category_place(field.x, categories, i) }, { i => stacks[k].high[i] }) }
+        pen.page.push_clip_rect(field.box.outset(0.01))
+        let smooth = s.smooth && group.kind != .Stock
+        for piece in track.pieces {
+            if piece.len() < 2 { continue }
+            if view.points.len() == 0 && !view.varied {
+                let path = office.base.Path.with_capacity(piece.len(), piece.len() * if smooth { 3 } else { 1 })
+                add_line(mut path, piece, smooth, true)
+                pen.stroke(path, view.look.line)
+                continue
+            }
+            // The line up to a point has the look of that point.
+            let i: u64 = 1
+            while i < piece.len() {
+                let from = i
+                while i < piece.len() && (i == from || view.is_plain(piece[from].0) && view.is_plain(piece[i].0)) { i += 1 }
+                let path = office.base.Path.new()
+                add_piece(mut path, piece, from, i, smooth)
+                let look = view.of_point(own, group, s, piece[from].0, mut pen.warnings)
+                pen.stroke(path, look.line)
+            }
+        }
+        pen.page.pop_clip()
+        for piece in track.pieces {
+            for p in piece { if field.box.outset(0.5).contains(p.1) { view.draw_marker(mut pen, source, p.0, p.1) } }
+        }
+    }
+}
+/// The part of a line that ends with the points `from..to`.
+priv fn add_piece(mut path: office.base.Path, points: [(u64, office.base.Point)], from: u64, to: u64, smooth: bool) {
+    if !smooth {
+        for i in from - 1..to { if i + 1 == from { path.move_to(points[i].1) } else { path.line_to(points[i].1) } }
+        return
+    }
+    let whole = office.base.Path.new()
+    add_line(mut whole, points, true, true)
+    // The first verb starts the line; every later one is a curve or, in a short line, straight.
+    let i: u64 = 0
+    for seg in whole.segs() {
+        match seg {
+            .Move(p) => if from == 1 { path.move_to(p) },
+            .Line(p) => { if i >= from && i < to { path.line_to(p) } else if i + 1 == from { path.move_to(p) } },
+            .Cubic { c1, c2, p } => { if i >= from && i < to { path.cubic_to(c1, c2, p) } else if i + 1 == from { path.move_to(p) } },
+            _ => {},
+        }
+        i += 1
+    }
+}
+
+/// The labels of lines, areas and scatter points.
+fn draw_line_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: Group, field: Field, categories: Categories, count: u64) fails { office.base.Error } {
+    let own = looks.for_group(group)
+    let across = group.has_values_across()
+    let stacks: Vec<Stack> = if across { [] } else { group.stacks(count, chart.blanks) }
+    for k in 0..group.series.len() {
+        pen.limits.check_time()?
+        let s = group.series[k]
+        let book = LabelBook.read(looks, group, s, mut pen.warnings)
+        if book.is_empty() { continue }
+        let view = SeriesView.new(own, group, s, mut pen.warnings)
+        for i in 0..if across { s.values.items.len() } else { count } {
+            let spec = book.of(i) ?? { continue }
+            if s.values.at(i).is_nan() { continue }
+            let x = if across { s.across_at(i) } else { category_place(field.x, categories, i) }
+            let y = if across { s.values.at(i) } else if group.kind == .Area { (stacks[k].low[i] + stacks[k].high[i]) / 2.0 } else { stacks[k].high[i] }
+            if x.is_nan() || y.is_nan() || !field.x.holds(x) || !field.y.holds(y) { continue }
+            let at = field.point(x, y)
+            let usual: LabelSpot = if group.kind == .Area { .Center } else { .Right }
+            let way: office.base.Point = match if spec.place == .Usual { usual } else { spec.place } {
+                .Above => .{ x: 0.0, y: -1.0 }, .Below => .{ x: 0.0, y: 1.0 }, .Left => .{ x: -1.0, y: 0.0 }, .Center => .{}, _ => .{ x: 1.0, y: 0.0 },
+            }
+            let facts = facts_of(s, categories, i, chart.date_1904)
+            if across { facts.category = NumberLook.parse(s.across.format).show(x, chart.date_1904) }
+            let block = book.block(mut pen, source, spec, facts, chart.date_1904, 0.0)
+            let radius = if view.marker is .Some(m) { m.size / 2.0 } else { 0.0 }
+            let center = beside(block, spec.turn, at, way, 2.83 + radius)
+            let key: Option<LegendKey> = if spec.key { .Some(.Line { line: view.look.line.clone(), marker: view.marker_of(i) }) } else { .None }
+            book.draw(mut pen, source, spec, block, center, at, key)
+        }
+    }
+}
