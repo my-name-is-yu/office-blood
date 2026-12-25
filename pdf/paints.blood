@@ -295,6 +295,8 @@ fn Canvas.tile_shade(mut c: Canvas, shared: Shared, t: office.scene.Tile) -> Sha
     if number == 0 || !(w > 1.0e-4) || !(h > 1.0e-4) { return .Color(office.base.TRANSPARENT) }
     let (columns, rows): (u64, u64) = (if t.mirror_x { 2 } else { 1 }, if t.mirror_y { 2 } else { 1 })
     let unit = office.base.Matrix { a: m.a / w, b: m.b / w, c: m.c / h, d: m.d / h, e: m.e, f: m.f }
+    // Sides that almost fall together, and tiles larger than any page, leave readers nothing to work with.
+    if !(unit.determinant().abs() > 1.0e-4) || !(w + h < 1.0e6) { return .Color(office.base.TRANSPARENT) }
     let o = tiling_body(c.flip.concat(unit), w * columns.to_f64(), h * rows.to_f64())
     let content: Vec<u8> = []
     for y in 0..rows {

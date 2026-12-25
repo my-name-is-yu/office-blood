@@ -332,3 +332,206 @@ test "meanings skip what cannot be seen" {
     let at = text.len() - 3
     assert next_meant(text, mut at, text.len() - 1).is_none()
 }
+
+/// Lines of text with one glyph per character, in the given family.
+priv fn set_text(mut b: office.scene.PageBuilder, fonts: office.font.Db, family: str, y: f64, text: str, extra: f64, paint: office.scene.Paint) {
+    let id = fonts.find(family, .{}).id
+    let face = fonts.face(id)
+    let glyphs: Vec<office.scene.Glyph> = []
+    let (x, byte) = (0.0f64, 0u32)
+    for c in text.chars() {
+        let g = face.glyph(c)
+        glyphs.push(.{ x: x.to_f32(), y: 0.0, cluster: byte, id: g })
+        x += face.advance(g) * 10.0 + extra
+        byte += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    b.glyphs(office.scene.GlyphRun.at(id, 10.0, .{ x: 10.0, y }, paint), glyphs, text)
+}
+
+// These read the fonts of the machine and say nothing where they are missing.
+test "text is embedded, spaced and searchable" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts/truetype/liberation"])
+        if fonts.face_count() > 1 {
+            let b = page()
+            set_text(mut b, fonts, "Liberation Serif", 20.0, "Plain (text)", 0.0, red())
+            set_text(mut b, fonts, "Liberation Serif", 40.0, "wide", 2.0, red())
+            set_text(mut b, fonts, "Liberation Serif", 60.0, "hidden", 0.0, .None)
+            let id = fonts.find("Liberation Serif", .{}).id
+            let fi = fonts.face(id).glyph(0xFB01)
+            let run = office.scene.GlyphRun.at(id, 10.0, .{ x: 10.0, y: 80.0 }, red())
+            b.glyphs(run, [.{ x: 0.0, y: 0.0, cluster: 0, id: fi }], "fi")
+            b.glyphs(.{ matrix: office.base.Matrix.translation(50.0, 80.0), ..run }, [.{ x: 0.0, y: 0.0, cluster: 0, id: fi }], "\u{FB01}")
+            // A glyph the font does not have keeps its text.
+            b.glyphs(.{ matrix: office.base.Matrix.translation(90.0, 80.0), ..run }, [.{ x: 0.0, y: 0.0, cluster: 0, id: 0 }], "\u{6F22}")
+            let d = office.scene.Document.new()
+            d.pages.push(b.finish())
+            let w = office.base.Warnings.new()
+            let file = write(d, fonts, .{}, mut w) catch { _ => [] }
+            assert faults(file) == "" && w.is_clean()
+            let text = unpacked(file)
+            assert text.contains("/Subtype/CIDFontType2") && text.contains("+LiberationSerif")
+            assert text.contains(" 10 Tf\nBT\n10 80 Td\n") && text.contains("Tj\n2 Tc\n0 -20 Td\n") && text.contains("3 Tr\n")
+            assert text.contains("<00660069>")
+            assert count(text, "/ActualText") == 2 && text.contains("<FEFFFB01>") && text.contains("<FEFF6F22>")
+        }
+        fonts.close()
+    }
+}
+
+test "colour glyphs become a font of pictures" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts/truetype/noto"])
+        if fonts.face_count() > 1 && fonts.face(.{ index: 1 }).names().family == "Noto Color Emoji" {
+            let b = page()
+            set_text(mut b, fonts, "Noto Color Emoji", 50.0, "\u{1F600}\u{1F601}", 0.0, red())
+            set_text(mut b, fonts, "Noto Color Emoji", 80.0, "\u{1F600}", 0.0, .None)
+            let d = office.scene.Document.new()
+            d.pages.push(b.finish())
+            let w = office.base.Warnings.new()
+            let file = write(d, fonts, .{}, mut w) catch { _ => [] }
+            assert faults(file) == ""
+            let text = unpacked(file)
+            assert count(text, "/Subtype/Type3") == 1 && count(text, "/Subtype/Image") == 4
+            assert text.contains("<01><02><D83DDE00>") || text.contains("<01><D83DDE00>")
+            assert text.contains("0 0 0 0 re W n\n")
+        }
+        fonts.close()
+    }
+}
+
+test "a column of glyphs is written down" {
+    let glyphs: Vec<office.scene.Glyph> = [
+        .{ x: 0.0, y: 0.0, cluster: 0, id: 1 }, .{ x: 0.0, y: 10.0, cluster: 3, id: 1 }, .{ x: 0.0, y: 20.0, cluster: 6, id: 1 },
+    ]
+    let known: Vec<GlyphPlan> = Vec.filled(2, GlyphPlan { used: true, width: 1000, text: NO_TEXT, code: .None })
+    assert runs_down(glyphs, known, 10.0)
+    glyphs[2].x = 5.0
+    assert !runs_down(glyphs, known, 10.0)
+    assert !runs_down(glyphs.view_of()[..1], known, 10.0)
+}
+
+test "effects are pictures and sharp shadows are shapes" {
+    provide { std.tasks.PoolTasks } {
+        let shadow = office.scene.Shadow { matrix: office.base.Matrix.translation(5.0, 5.0), blur: 0.0, color: office.base.BLACK }
+        for (layer, images, forms) in [
+            (office.scene.Layer { shadow: .Some(shadow) }, 0u64, 1u64),
+            (.{ shadow: .Some(.{ blur: 4.0, ..shadow }) }, 2, 0),
+            (.{ glow: .Some(.{ radius: 4.0, color: office.base.BLACK }), opacity: 0.5 }, 2, 1),
+            (.{ soft_edge: 3.0 }, 1, 2),
+        ] {
+            let b = page()
+            b.push_layer(layer)
+            b.fill_rect(.{ x: 20.0, y: 20.0, w: 40.0, h: 40.0 }, red())
+            b.pop_layer()
+            let file = pdf_of(move b, office.scene.ImageStore.new())?
+            assert faults(file) == ""
+            let text = unpacked(file)
+            assert count(text, "/Subtype/Image") == images && count(text, "/Subtype/Form") == forms
+        }
+    }
+}
+
+test "the deadline ends the work" {
+    provide { std.tasks.PoolTasks } {
+        let d = office.scene.Document.new()
+        d.pages.push(page().finish())
+        let fonts = office.font.Db.empty()
+        let w = office.base.Warnings.new()
+        let out = try write(d, fonts, .{ limits: .{ deadline_ns: 0 } }, mut w)
+        fonts.close()
+        assert out == .Err(office.base.Error.LimitExceeded(.Time))
+    }
+}
+
+priv struct Dice { state: u64 }
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state >> 33) % n
+}
+/// Mostly plain lengths, sometimes one at the edge of what numbers can say.
+priv fn Dice.length(mut d: Dice) -> f64 {
+    match d.below(12) {
+        0 => 0.0,
+        1 => 1.0e-30,
+        2 => 1.0e12,
+        3 => -1.0e12,
+        4 => 1.0e30,
+        5 => -40.0,
+        _ => d.below(20_000).to_f64() / 100.0,
+    }
+}
+priv fn Dice.point(mut d: Dice) -> office.base.Point { .{ x: d.length(), y: d.length() } }
+priv fn Dice.rect(mut d: Dice) -> office.base.Rect { .{ x: d.length(), y: d.length(), w: d.length(), h: d.length() } }
+priv fn Dice.color(mut d: Dice) -> office.base.Color {
+    office.base.Color.rgba(d.below(256).to_u8(), 0, d.below(256).to_u8(), if d.below(2) == 0 { 255 } else { d.below(256).to_u8() })
+}
+priv fn Dice.paint(mut d: Dice, mut b: office.scene.PageBuilder, image: office.base.ImageId) -> office.scene.Paint {
+    match d.below(6) {
+        0 => {
+            let shape: office.scene.GradientShape = match d.below(3) {
+                0 => .Linear { from: d.point(), to: d.point() },
+                1 => .Radial { from: d.point(), from_radius: d.length(), to: d.point(), to_radius: d.length() },
+                _ => .Rect { inner: d.rect(), outer: d.rect() },
+            }
+            let stops: Vec<office.scene.Stop> = [.{ offset: d.below(13).to_f64() / 10.0 - 0.1, color: d.color() } for _ in 0..d.below(5)]
+            let spread: office.scene.Spread = match d.below(3) { 0 => .Pad, 1 => .Repeat, _ => .Reflect }
+            b.add_gradient(.{ shape, spread, stops: move stops })
+        },
+        1 => b.add_tile(.{ image, matrix: .{ a: d.length(), b: d.length(), c: d.length(), d: d.length() }, mirror_x: d.below(2) == 0, opacity: d.length() }),
+        2 => b.add_pattern(.{ bits: d.state, foreground: d.color(), background: d.color(), cell: d.length(), origin: d.point() }),
+        _ => .Solid(d.color()),
+    }
+}
+
+test "any scene gives a sound file" {
+    provide { std.tasks.PoolTasks } {
+        let store = office.scene.ImageStore.new()
+        let .Some(image) = store.add_rgba(2, 1, [255, 0, 0, 255, 0, 0, 255, 128]) else { assert false; return }
+        let doc = office.scene.Document.new()
+        doc.images = move store
+        let d = Dice { state: 7 }
+        for _ in 0..60 {
+            let b = office.scene.PageBuilder.new(d.length().abs().min(20_000.0), 100.0)
+            for _ in 0..40 {
+                let paint = d.paint(mut b, image)
+                match d.below(12) {
+                    0 | 1 => b.fill_rect(d.rect(), paint),
+                    2 | 3 => {
+                        let p = office.base.Path.new()
+                        p.move_to(d.point())
+                        p.cubic_to(d.point(), d.point(), d.point())
+                        if d.below(2) == 0 { p.close(); p.line_to(d.point()) }
+                        if d.below(2) == 0 { b.fill(p, .EvenOdd, paint) }
+                        else { b.stroke(p, .{ width: d.length().min(50.0), dash: [d.length(), d.length()], dash_phase: d.length(), miter_limit: d.length() }, paint) }
+                    },
+                    4 => b.image(.{ image, matrix: .{ a: d.length(), b: d.length(), c: d.length(), d: d.length() }, crop: d.rect(), opacity: d.length() }),
+                    5 => b.push_clip_rect(d.rect()),
+                    6 => b.pop_clip(),
+                    7 => {
+                        let shadow = office.scene.Shadow { matrix: office.base.Matrix.translation(d.below(9).to_f64(), 3.0), blur: d.below(3).to_f64(), color: d.color() }
+                        b.push_layer(.{
+                            opacity: d.length() / 100.0,
+                            shadow: if d.below(2) == 0 { .Some(shadow) } else { .None },
+                            soft_edge: d.below(3).to_f64(),
+                        })
+                    },
+                    8 => b.pop_layer(),
+                    9 => {
+                        let run = office.scene.GlyphRun.at(.{ index: d.below(3).to_u32() }, d.length(), d.point(), paint)
+                        run.synthetic_bold = d.below(2) == 0
+                        let glyphs: Vec<office.scene.Glyph> = [
+                            .{ x: d.length().to_f32(), y: d.length().to_f32(), cluster: d.below(9).to_u32(), id: d.below(65_536).to_u16() }
+                            for _ in 0..d.below(5)
+                        ]
+                        b.glyphs(run, glyphs, "aé漢\n")
+                    },
+                    10 => b.concat(.{ a: d.length(), b: d.length() / 100.0, d: 1.0 }),
+                    _ => b.link(d.rect(), .Place(.{ page: d.below(70).to_u32(), at: d.point() }), "é"),
+                }
+            }
+            doc.pages.push(b.finish())
+        }
+        assert faults(write_plain(doc)?) == ""
+    }
+}

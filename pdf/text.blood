@@ -134,9 +134,14 @@ priv fn common_spacing(glyphs: [office.scene.Glyph], known: [GlyphPlan], set: Se
         else if (extra - candidate).abs() <= SAME_SPACING { votes += 1 } else { votes -= 1 }
     }
     if votes == 0 || candidate.abs() < set.slack || candidate.abs() > 2000.0 { return 0 }
-    let count: u64 = 0
-    for i in 1..n { if (glyph_extra(glyphs, known, set, i) - candidate).abs() <= SAME_SPACING { count += 1 } }
-    if count * 2 > n - 1 { (candidate * set.size.to_f64() / 1000.0).round().to_i64() } else { 0 }
+    let (count, sum) = (0u64, 0.0f64)
+    for i in 1..n {
+        let extra = glyph_extra(glyphs, known, set, i)
+        if (extra - candidate).abs() <= SAME_SPACING { count += 1; sum += extra }
+    }
+    if count * 2 <= n - 1 { return 0 }
+    // Two decimals: the pen makes up for the rest where it adds up.
+    (sum / count.to_f64() * set.size.to_f64() / 10_000.0).round().to_i64() * 10
 }
 /// In thousandths of the font size.
 priv const SAME_SPACING: f64 = 1.5

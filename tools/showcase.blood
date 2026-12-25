@@ -259,6 +259,7 @@ priv fn show_text(fonts: office.font.Db) -> office.scene.Page {
     put_line(mut b, fonts, latin, 12.0, .{ x: 20.0, y: 50.0 }, "Spaced and\u{00A0}fixed", 1.5)
     put_line(mut b, fonts, kana, 16.0, .{ x: 20.0, y: 75.0 }, "日本語の文章、カタカナ。", 0.0)
     put_line(mut b, fonts, "Inter", 14.0, .{ x: 20.0, y: 95.0 }, "Compact outlines: Inter", 0.0)
+    put_line(mut b, fonts, "Noto Color Emoji", 16.0, .{ x: 220.0, y: 95.0 }, "\u{1F600}\u{1F338}", 0.0)
     // A ligature, one glyph for two characters, and a character of two glyphs.
     let m = fonts.find(latin, .{})
     let face = fonts.face(m.id)
