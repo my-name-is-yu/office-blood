@@ -24,3 +24,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Tables: rows with turned text (`vert`, `vert270`) are only as high as the text needs, and its first line is at the top of the turned cell.
 - Tables: borders that are fully transparent are not drawn; LibreOffice draws them opaque.
 - Equations: characters are drawn from a stand-in for Cambria Math of the same widths, with larger brackets and signs from any font with a `MATH` table.
+- XLSX tables: the table style is drawn (header, stripes, totals); the LibreOffice of the references shows only the cell formats.
