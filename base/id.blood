@@ -1,0 +1,9 @@
+namespace office.base
+
+/// A face in the `office.font.Db` of this run. It means nothing in another database.
+@derive(Copy, Eq, Hash, Show)
+pub struct FontId { pub index: u32 }
+
+/// An image in the `office.scene.ImageStore` of this document.
+@derive(Copy, Eq, Hash, Show)
+pub struct ImageId { pub index: u32 }

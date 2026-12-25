@@ -1,0 +1,54 @@
+namespace office.base
+
+/// Straight (not premultiplied) sRGB with alpha.
+@derive(Copy, Eq, Hash, Show)
+pub struct Color { pub r: u8 = 0, pub g: u8 = 0, pub b: u8 = 0, pub a: u8 = 255 }
+
+pub const BLACK: Color = Color { r: 0, g: 0, b: 0, a: 255 }
+pub const WHITE: Color = Color { r: 255, g: 255, b: 255, a: 255 }
+pub const TRANSPARENT: Color = Color { r: 0, g: 0, b: 0, a: 0 }
+
+pub fn Color.rgb(r: u8, g: u8, b: u8) -> Color { Color { r, g, b, a: 255 } }
+pub fn Color.rgba(r: u8, g: u8, b: u8, a: u8) -> Color { Color { r, g, b, a } }
+/// From `0xRRGGBB`, opaque.
+pub fn Color.from_rgb24(v: u32) -> Color {
+    Color { r: (v >> 16 & 255).to_u8(), g: (v >> 8 & 255).to_u8(), b: (v & 255).to_u8(), a: 255 }
+}
+pub fn Color.to_rgb24(c: Color) -> u32 { c.r.to_u32() << 16 | c.g.to_u32() << 8 | c.b.to_u32() }
+/// Reads `RRGGBB` or `AARRGGBB` in either case. Any other text is `.None`.
+pub fn Color.from_hex(s: view str) -> Option<Color> {
+    let n = s.len()
+    if n != 6 && n != 8 { return .None }
+    let v: u32 = 0
+    for i in 0..n {
+        let c = s.byte(i)
+        let d = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+            else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        v = v << 4 | d.to_u32()
+    }
+    let c = Color.from_rgb24(v & 0xFFFFFF)
+    .Some(if n == 8 { Color { a: (v >> 24).to_u8(), ..c } } else { c })
+}
+/// The same colour with its opacity multiplied by `k`, limited to 0 to 1.
+pub fn Color.with_opacity(c: Color, k: f64) -> Color {
+    if k >= 1.0 { return c }
+    Color { a: unit_to_byte(c.a.to_f64() / 255.0 * k), ..c }
+}
+pub fn Color.is_opaque(c: Color) -> bool { c.a == 255 }
+/// Straight interpolation of all four channels, `t` limited to 0 to 1.
+pub fn Color.lerp(a: Color, b: Color, t: f64) -> Color {
+    let k = if t > 0.0 { t.min(1.0) } else { 0.0 }
+    Color {
+        r: lerp_byte(a.r, b.r, k),
+        g: lerp_byte(a.g, b.g, k),
+        b: lerp_byte(a.b, b.b, k),
+        a: lerp_byte(a.a, b.a, k),
+    }
+}
+/// Rec. 601 luma, 0 to 255.
+pub fn Color.luma(c: Color) -> f64 { 0.299 * c.r.to_f64() + 0.587 * c.g.to_f64() + 0.114 * c.b.to_f64() }
+
+/// 0 to 1 onto 0 to 255, rounded; values outside are limited and NaN gives 0.
+pub fn unit_to_byte(v: f64) -> u8 { (v.max(0.0).min(1.0) * 255.0 + 0.5).to_u8() }
+
+priv fn lerp_byte(a: u8, b: u8, t: f64) -> u8 { (a.to_f64() + (b.to_f64() - a.to_f64()) * t + 0.5).to_u8() }

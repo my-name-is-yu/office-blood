@@ -1,0 +1,74 @@
+namespace office.base
+
+/// Why a conversion gave no output. Everything less than fatal is a `Warnings` entry instead.
+@derive(Eq, Show)
+pub enum Error {
+    /// `part` (a package part or file name, possibly empty) breaks its format.
+    Malformed { part: str, reason: str }
+    /// The input is not one of the formats in `SCOPE.md`.
+    Unsupported { reason: str }
+    /// A limit in `Limits` was passed.
+    LimitExceeded { limit: Limit }
+    /// The file is encrypted or password protected.
+    Encrypted
+    Io { path: str, reason: str }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Limit { InputBytes, InflatedBytes, Pages, Time, Memory, Depth, Items }
+
+pub fn Error.malformed(part: str, reason: str) -> Error { .Malformed { part: part.clone(), reason: reason.clone() } }
+/// One line for people, without a trailing newline.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Malformed { part, reason } => if part.is_empty() { "malformed file: $reason" } else { "malformed file: $part: $reason" },
+        .Unsupported { reason } => "unsupported: $reason",
+        .LimitExceeded { limit } => "limit exceeded: ${variant_name("$limit")}",
+        .Encrypted => "the file is encrypted",
+        .Io { path, reason } => "$path: $reason",
+    }
+}
+
+/// The bounds from `SCOPE.md`. Passing one fails with `Error.LimitExceeded`; nothing traps.
+@derive(Copy)
+pub struct Limits {
+    pub input_bytes: u64 = 100_000_000
+    pub inflated_bytes: u64 = 1_000_000_000
+    pub pages: u64 = 2000
+    /// Nesting of XML elements, groups, tables and metafiles.
+    pub depth: u64 = 256
+    /// `std.perf.now_ns()` time after which `check_time` fails.
+    pub deadline_ns: u64 = std.u64.MAX
+}
+
+/// The default limits with the deadline `seconds` from now.
+pub fn Limits.starting_now(seconds: u64) -> Limits {
+    Limits { deadline_ns: std.perf.now_ns() + std.num.min(seconds, 1_000_000) * 1_000_000_000 }
+}
+/// Fails once the deadline has passed. Call it from every loop whose length the input decides, about once per
+/// page, table row or thousand steps: it reads the clock and needs no service.
+pub fn Limits.check_time(l: Limits) fails { Error } {
+    if std.perf.now_ns() > l.deadline_ns { fail Error.LimitExceeded { limit: .Time } }
+}
+/// Fails when `count` pages are over the limit.
+pub fn Limits.check_pages(l: Limits, count: u64) fails { Error } {
+    if count > l.pages { fail Error.LimitExceeded { limit: .Pages } }
+}
+/// Fails when nesting level `depth` is over the limit.
+pub fn Limits.check_depth(l: Limits, depth: u64) fails { Error } {
+    if depth > l.depth { fail Error.LimitExceeded { limit: .Depth } }
+}
+
+/// What a format converter needs to know besides the file.
+pub struct Options {
+    pub limits: Limits = Limits {}
+    /// The only page the caller will use, counted from 0. A converter may leave other pages empty, but must
+    /// return all of them.
+    pub only_page: Option<u64> = .None
+    /// File name without directory, for header, footer and FILENAME fields.
+    pub file_name: str = ""
+    /// Directory of the file with a trailing separator, for path fields.
+    pub directory: str = ""
+    /// The moment DATE, TIME and NOW fields show, in seconds since 1970 in local time.
+    pub now: i64 = 0
+}

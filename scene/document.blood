@@ -1,0 +1,46 @@
+namespace office.scene
+
+/// A converted file: what every writer reads.
+pub struct Document {
+    pub pages: Vec<Page>
+    pub images: ImageStore
+    pub meta: Metadata
+    /// In reading order; the nesting follows from `Bookmark.level`.
+    pub bookmarks: Vec<Bookmark>
+    /// Named places for `LinkTarget.Named`.
+    pub dests: Map<str, Dest>
+}
+
+pub fn Document.new() -> Document {
+    Document { pages: [], images: ImageStore.new(), meta: Metadata {}, bookmarks: [], dests: Map.new() }
+}
+/// Where a link inside the document leads, or `.None` for a URI, an unknown name or a page that does not exist.
+pub fn Document.resolve(d: Document, target: LinkTarget) -> Option<Dest> {
+    let dest = match target {
+        .Uri(_) => return .None,
+        .Place(dest) => dest,
+        .Named(name) => {
+            let .Some(found) = d.dests.lookup_str(name) else { return .None }
+            found
+        },
+    }
+    if dest.page.to_u64() < d.pages.len() { .Some(dest) } else { .None }
+}
+
+/// From `docProps`. Empty fields are left out of the output.
+pub struct Metadata {
+    pub title: str = ""
+    pub author: str = ""
+    pub subject: str = ""
+    pub keywords: str = ""
+    /// The program that wrote the file.
+    pub creator: str = ""
+    /// W3C date-times such as `2024-05-01T09:30:00Z`, as the package stores them.
+    pub created: str = ""
+    pub modified: str = ""
+    /// A BCP 47 tag such as `ja-JP`.
+    pub language: str = ""
+}
+
+/// `level` counts from 0. A level more than one deeper than the entry before counts as one deeper.
+pub struct Bookmark { pub title: str, pub level: u32, pub dest: Dest }

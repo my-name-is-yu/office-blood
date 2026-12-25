@@ -1,0 +1,179 @@
+namespace office.scene
+
+/// The images of a document, each stored once with its original bytes. Building pages only needs `add`; writers
+/// pass JPEG and PNG bytes through or call `decode`.
+pub struct ImageStore {
+    pub items: Vec<StoredImage>
+    /// Hash of the bytes to the images that have it.
+    priv by_hash: Map<u64, Vec<u32>>
+}
+
+pub struct StoredImage {
+    pub format: ImageFormat
+    pub width: u32
+    pub height: u32
+    /// Samples per pixel in the file: 1 for grey and indexed, 4 for CMYK or with alpha.
+    pub channels: u8
+    pub has_alpha: bool
+    /// Pixels per inch as the file says, or 96.
+    pub dpi_x: f64
+    pub dpi_y: f64
+    /// The file, or tight straight RGBA rows for `.Rgba`.
+    pub bytes: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+pub enum ImageFormat {
+    Jpeg
+    Png
+    /// GIF, BMP, WebP, QOI or PPM: readable with `decode`, but no output format takes it as it is.
+    Encoded
+    Rgba
+}
+
+/// The most pixels an image may have.
+pub const MAX_IMAGE_PIXELS: u64 = 64_000_000
+
+pub fn ImageStore.new() -> ImageStore { ImageStore { items: [], by_hash: Map.new() } }
+
+/// Stores an encoded image, or finds the one with the same bytes. `.None` when the header is not that of a
+/// readable format or the image is too large: the caller then warns with `ImageFormat` or `ImageMalformed`.
+/// Only the header is read, so `decode` can still fail later.
+pub fn ImageStore.add(mut s: ImageStore, move bytes: Vec<u8>) -> Option<office.base.ImageId> {
+    let hash = std.hash.xxh64(bytes, 0)
+    if s.find(hash, bytes, .None) is .Some(id) { return .Some(id) }
+    let .Some(h) = image.probe(bytes, scene_image_caps()) else { return .None }
+    let (dpi_x, dpi_y) = image_density(bytes)
+    .Some(s.insert(hash, .{
+        format: match h.format { .Jpeg => .Jpeg, .Png => .Png, _ => .Encoded },
+        width: h.w,
+        height: h.h,
+        channels: h.channels,
+        has_alpha: h.has_alpha,
+        dpi_x,
+        dpi_y,
+        bytes: move bytes,
+    }))
+}
+/// Stores straight RGBA pixels, such as a metafile bitmap. `.None` unless there are `width * height * 4` bytes.
+pub fn ImageStore.add_rgba(mut s: ImageStore, width: u32, height: u32, move pixels: Vec<u8>) -> Option<office.base.ImageId> {
+    let count = width.to_u64() * height.to_u64()
+    if count == 0 || count > MAX_IMAGE_PIXELS || pixels.len() != count * 4 { return .None }
+    let hash = std.hash.xxh64(pixels, 1)
+    if s.find(hash, pixels, .Some(width)) is .Some(id) { return .Some(id) }
+    let has_alpha = false
+    for i in 0..count { if pixels[i * 4 + 3] != 255 { has_alpha = true; break } }
+    .Some(s.insert(hash, .{
+        format: .Rgba, width, height, channels: 4, has_alpha, dpi_x: 96.0, dpi_y: 96.0, bytes: move pixels,
+    }))
+}
+priv fn ImageStore.find(s: ImageStore, hash: u64, bytes: [u8], raw_width: Option<u32>) -> Option<office.base.ImageId> {
+    let .Some(ids) = s.by_hash.get_view(hash) else { return .None }
+    for i in ids.view_of() {
+        let have = s.items[i.to_u64()]
+        let same_kind = match raw_width { .Some(w) => have.format == .Rgba && have.width == w, .None => have.format != .Rgba }
+        if same_kind && std.slice.eq(have.bytes.view_of(), bytes) { return .Some(.{ index: i }) }
+    }
+    .None
+}
+priv fn ImageStore.insert(mut s: ImageStore, hash: u64, move item: StoredImage) -> office.base.ImageId {
+    let index = s.items.len().to_u32()
+    s.items.push(move item)
+    s.by_hash.push_entry(hash, index)
+    .{ index }
+}
+
+pub fn ImageStore.get(s: ImageStore, id: office.base.ImageId) -> view StoredImage { s.items[id.index.to_u64()] }
+/// The pixels as straight RGBA, or `.None` when the data is damaged. This decodes on every call: a writer that
+/// draws an image more than once should keep the result.
+pub fn ImageStore.decode(s: ImageStore, id: office.base.ImageId) -> Option<image.Image> {
+    let item = s.items[id.index.to_u64()]
+    if item.format == .Rgba { return .Some(.{ w: item.width, h: item.height, pixels: item.bytes.clone() }) }
+    (try image.decode(item.bytes, scene_image_caps())).ok()
+}
+priv fn scene_image_caps() -> image.Caps { .{ max_pixels: MAX_IMAGE_PIXELS, max_chunks: 1_000_000 } }
+
+/// Colour changes made before an image is drawn, applied in the order of the fields.
+@derive(Copy, Eq, Show)
+pub struct Recolor {
+    /// Pixels of the first colour become the second; its alpha 0 makes them transparent.
+    pub replace: Option<(office.base.Color, office.base.Color)> = .None
+    pub grayscale: bool = false
+    /// Black below this luma, 0 to 1, and white from it on.
+    pub threshold: Option<f64> = .None
+    /// -1 to 1. Brightness is added; contrast turns the slope about mid grey, to flat at -1 and to a step at 1.
+    pub brightness: f64 = 0.0
+    pub contrast: f64 = 0.0
+    /// Black to the first colour, white to the second, by luma.
+    pub duotone: Option<(office.base.Color, office.base.Color)> = .None
+}
+/// Whether the pixels stay as they are.
+pub fn Recolor.is_identity(r: Recolor) -> bool { r == Recolor {} }
+/// Recolours straight RGBA pixels in place.
+pub fn Recolor.apply(r: Recolor, mut pixels: [u8]) {
+    if r.is_identity() { return }
+    let c = r.contrast.max(-1.0).min(1.0)
+    let slope = if c <= 0.0 { 1.0 + c } else { 1.0 / (1.0 - c).max(0.001) }
+    let tone: Vec<u8> = Vec.from_fn(256) { i =>
+        office.base.unit_to_byte((i.to_f64() / 255.0 - 0.5) * slope + 0.5 + r.brightness.max(-1.0).min(1.0))
+    }
+    for k in 0..pixels.len() / 4 {
+        let i = k * 4
+        let p = office.base.Color.rgba(pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3])
+        if r.replace is .Some(pair) {
+            let (from, to) = pair
+            if p.r == from.r && p.g == from.g && p.b == from.b { p = to.with_opacity(p.a.to_f64() / 255.0) }
+        }
+        if r.grayscale { let v = scene_luma(p); p = .{ r: v, g: v, b: v, a: p.a } }
+        if r.threshold is .Some(t) {
+            let v: u8 = if p.luma() < t * 255.0 { 0 } else { 255 }
+            p = .{ r: v, g: v, b: v, a: p.a }
+        }
+        p = .{ r: tone[p.r.to_u64()], g: tone[p.g.to_u64()], b: tone[p.b.to_u64()], a: p.a }
+        if r.duotone is .Some(pair) {
+            let (dark, light) = pair
+            p = .{ a: p.a, ..dark.lerp(light, p.luma() / 255.0) }
+        }
+        pixels[i] = p.r
+        pixels[i + 1] = p.g
+        pixels[i + 2] = p.b
+        pixels[i + 3] = p.a
+    }
+}
+priv fn scene_luma(c: office.base.Color) -> u8 { (c.luma() + 0.5).to_u8() }
+
+/// Pixels per inch from a PNG `pHYs`, JFIF or BMP header, or 96 when the file does not say.
+pub fn image_density(b: [u8]) -> (f64, f64) {
+    let none = (96.0, 96.0)
+    if b.len() > 45 && b[0] == 0x89 && b[1] == 'P' {
+        let at: u64 = 8
+        while at + 21 <= b.len() {
+            let size = be32(b, at)
+            let tag = be32(b, at + 4)
+            if tag == 0x49444154 { return none }
+            if tag == 0x70485973 && size == 9 {
+                return if b[at + 16] == 1 { scene_density(be32(b, at + 8).to_f64() * 0.0254, be32(b, at + 12).to_f64() * 0.0254) } else { none }
+            }
+            at += size + 12
+        }
+        return none
+    }
+    if b.len() > 18 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF && b[3] == 0xE0 && be32(b, 6) == 0x4A464946 {
+        let x = (b[14].to_u64() << 8 | b[15].to_u64()).to_f64()
+        let y = (b[16].to_u64() << 8 | b[17].to_u64()).to_f64()
+        return if b[13] == 1 { scene_density(x, y) } else if b[13] == 2 { scene_density(x * 2.54, y * 2.54) } else { none }
+    }
+    if b.len() > 46 && b[0] == 'B' && b[1] == 'M' {
+        return scene_density(le32(b, 38).to_f64() * 0.0254, le32(b, 42).to_f64() * 0.0254)
+    }
+    none
+}
+priv fn be32(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() << 24 | b[at + 1].to_u64() << 16 | b[at + 2].to_u64() << 8 | b[at + 3].to_u64()
+}
+priv fn le32(b: [u8], at: u64) -> u64 {
+    b[at + 3].to_u64() << 24 | b[at + 2].to_u64() << 16 | b[at + 1].to_u64() << 8 | b[at].to_u64()
+}
+priv fn scene_density(x: f64, y: f64) -> (f64, f64) {
+    if x >= 1.0 && y >= 1.0 && x < 100000.0 && y < 100000.0 { (x, y) } else { (96.0, 96.0) }
+}

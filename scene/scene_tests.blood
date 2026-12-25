@@ -1,0 +1,176 @@
+namespace office.scene
+
+priv fn red() -> Paint { .Solid(office.base.Color.rgb(255, 0, 0)) }
+priv fn square() -> office.base.Path {
+    let p = office.base.Path.new()
+    p.rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 })
+    p
+}
+
+test "builder applies the current transform" {
+    let b = PageBuilder.new(100.0, 100.0)
+    b.save()
+    b.translate(5.0, 5.0)
+    b.concat(office.base.Matrix.scaling(2.0, 2.0))
+    b.fill_rect(.{ x: 1.0, y: 1.0, w: 3.0, h: 3.0 }, red())
+    b.stroke(square(), .{ width: 1.5, dash: [1.0, 2.0] }, red())
+    b.restore()
+    b.restore()
+    b.stroke(square(), .{ width: 3.0, dash: [2.0, 4.0] }, red())
+    let page = b.finish()
+    assert page.ops.len() == 3
+    assert page.ops[0] == .FillRect { rect: .{ x: 7.0, y: 7.0, w: 6.0, h: 6.0 }, paint: red() }
+    assert page.strokes.len() == 1 && page.strokes[0].width == 3.0 && page.strokes[0].dash[1] == 4.0
+    let .Stroke { path, .. } = page.ops[1] else { assert false; return }
+    assert page.geometry.range_bounds(page.range(path)) == .Some(.{ x: 5.0, y: 5.0, w: 20.0, h: 20.0 })
+    let n: u64 = 0
+    for _ in page.segs(path) { n += 1 }
+    assert n == 5
+}
+
+test "builder skips what cannot be seen or is not finite" {
+    let b = PageBuilder.new(100.0, 100.0)
+    let p = office.base.Path.new()
+    p.move_to(.{ x: std.f64.NAN, y: 0.0 })
+    p.line_to(.{ x: 1.0, y: 0.0 })
+    b.fill(p, .NonZero, red())
+    b.fill(square(), .NonZero, .None)
+    b.fill_rect(.{ x: 0.0, y: 0.0, w: std.f64.INFINITY, h: 1.0 }, red())
+    b.image_in(.{ index: 0 }, .{ x: 0.0, y: 0.0, w: 0.0, h: 5.0 })
+    b.glyphs(GlyphRun.at(.{ index: 0 }, 0.0, .{}, red()), [.{ x: 0.0, y: 0.0, cluster: 0, id: 1 }], "a")
+    b.pop_clip()
+    b.pop_layer()
+    let page = b.finish()
+    assert page.ops.is_empty() && page.paths.is_empty() && page.geometry.is_empty()
+}
+
+test "scopes always balance" {
+    let b = PageBuilder.new(100.0, 100.0)
+    b.push_clip_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 })
+    b.push_layer(.{ opacity: 0.5 })
+    b.pop_clip()
+    b.pop_clip()
+    b.push_layer(.{})
+    b.push_clip(office.base.Path.new(), .NonZero)
+    let page = b.finish()
+    assert page.ops[2] == .PopLayer && page.ops[3] == .PopClip
+    assert page.ops[5] == .PushClipRect(.{ x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    assert page.ops[6] == .PopClip && page.ops[7] == .PopLayer
+}
+
+test "layers know their bounds" {
+    let b = PageBuilder.new(100.0, 100.0)
+    b.push_layer(.{ opacity: 0.5 })
+    let shadow = Shadow { matrix: office.base.Matrix.translation(5.0, 5.0), blur: 2.0, color: office.base.BLACK }
+    b.push_layer(.{ shadow: .Some(shadow) })
+    b.fill_rect(.{ x: 10.0, y: 10.0, w: 10.0, h: 10.0 }, red())
+    b.pop_layer()
+    b.pop_layer()
+    let page = b.finish()
+    assert page.layers[1].bounds == .{ x: 10.0, y: 10.0, w: 10.0, h: 10.0 }
+    assert page.layers[0].bounds == .{ x: 10.0, y: 10.0, w: 17.0, h: 17.0 }
+}
+
+test "glyph runs keep their text and clusters" {
+    let b = PageBuilder.new(100.0, 100.0)
+    let run = GlyphRun.at(.{ index: 3 }, 12.0, .{ x: 10.0, y: 50.0 }, red())
+    b.glyphs(run, [.{ x: 0.0, y: 0.0, cluster: 0, id: 7 }], "x")
+    b.glyphs(run, [.{ x: 0.0, y: 0.0, cluster: 0, id: 8 }, .{ x: 12.0, y: 0.0, cluster: 3, id: 9 }], "日本")
+    let page = b.finish()
+    let second = page.runs[1]
+    assert page.text_of(second) == "日本"
+    assert page.glyphs_of(second)[1].id == 9
+    assert second.matrix.e == 10.0 && second.font.index == 3
+}
+
+test "appended pages keep their paints and scopes apart" {
+    let small = PageBuilder.new(10.0, 10.0)
+    let stops: Vec<Stop> = [.{ offset: 1.0, color: office.base.WHITE }, .{ offset: 0.0, color: office.base.BLACK }]
+    let shade = small.add_gradient(.{ shape: .Linear { from: .{}, to: .{ x: 10.0, y: 0.0 } }, stops: move stops })
+    small.push_clip(square(), .EvenOdd)
+    small.fill(square(), .NonZero, shade)
+    small.link(.{ x: 0.0, y: 0.0, w: 5.0, h: 5.0 }, .Uri("https://example.com"), "")
+    small.glyphs(GlyphRun.at(.{ index: 0 }, 5.0, .{}, shade), [.{ x: 0.0, y: 0.0, cluster: 0, id: 1 }], "a")
+    let part = small.finish()
+    assert part.gradients[0].stops[0].color == office.base.BLACK
+    let b = PageBuilder.new(100.0, 100.0)
+    b.translate(50.0, 0.0)
+    b.append(part)
+    b.append(part)
+    let page = b.finish()
+    assert page.ops.len() == 8 && page.gradients.len() == 2 && page.links.len() == 2
+    let .Fill { path, paint, .. } = page.ops[5] else { assert false; return }
+    assert paint == .Gradient(1)
+    assert page.gradients[1].matrix.e == 50.0
+    assert page.geometry.range_bounds(page.range(path)) == .Some(.{ x: 50.0, y: 0.0, w: 10.0, h: 10.0 })
+    assert page.runs[1].paint == .Gradient(1) && page.text_of(page.runs[1]) == "a"
+}
+
+test "patterns and gradients fall back to plain colours" {
+    let b = PageBuilder.new(10.0, 10.0)
+    let one: Vec<Stop> = [.{ offset: 0.5, color: office.base.WHITE }]
+    assert b.add_gradient(.{ shape: .Linear { from: .{}, to: .{} }, stops: move one }) == .Solid(office.base.WHITE)
+    assert b.add_gradient(.{ shape: .Linear { from: .{}, to: .{} }, stops: [] }) == .None
+    let p = Pattern { bits: 1 << 63, foreground: office.base.BLACK, background: office.base.WHITE }
+    assert p.is_set(8, 0) && !p.is_set(1, 0) && !p.is_set(0, 1)
+    assert b.add_pattern(p) == .Pattern(0)
+    assert b.add_pattern(.{ bits: 0, ..p }) == .Solid(office.base.WHITE)
+}
+
+test "images are stored once" {
+    let s = ImageStore.new()
+    let px: Vec<u8> = [255, 0, 0, 255, 0, 0, 255, 128]
+    let png = image.png_encode(.{ w: 2, h: 1, pixels: px.clone() })?
+    let .Some(a) = s.add(png.clone()) else { assert false; return }
+    assert s.add(move png) == .Some(a)
+    let .Some(raw) = s.add_rgba(2, 1, px.clone()) else { assert false; return }
+    assert raw != a && s.items.len() == 2
+    assert s.add_rgba(1, 1, px.clone()).is_none()
+    assert s.add([1u8, 2u8, 3u8]).is_none()
+    assert s.get(a).format == .Png && s.get(a).has_alpha && s.get(a).dpi_x == 96.0
+    let .Some(back) = s.decode(a) else { assert false; return }
+    assert back.pixels == px
+    s.items[0].bytes.truncate(40)
+    assert s.decode(a).is_none()
+}
+
+test "image density comes from the header" {
+    let jfif = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x02\x01\x00\xC8\x00\x64\x00\x00"
+    assert image_density(jfif) == (200.0, 100.0)
+    assert image_density(b"") == (96.0, 96.0)
+    let png = Vec<u8>.new()
+    png.push_bytes(b"\x89PNG\r\n\x1A\n\x00\x00\x00\x0DIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x00\x00\x00\x00")
+    png.push_bytes(b"\x00\x00\x00\x09pHYs\x00\x00\x2E\x23\x00\x00\x2E\x23\x01\x00\x00\x00\x00")
+    let (x, _) = image_density(png)
+    assert (x - 300.0).abs() < 0.1
+}
+
+test "recolouring edits pixels in place" {
+    let px: [u8; 8] = [255, 0, 0, 255, 200, 200, 200, 100]
+    Recolor { grayscale: true }.apply(mut px)
+    assert px[0] == 76 && px[1] == 76 && px[4] == 200 && px[7] == 100
+    Recolor { threshold: .Some(0.5) }.apply(mut px)
+    assert px[0] == 0 && px[4] == 255
+    Recolor { replace: .Some((office.base.WHITE, office.base.TRANSPARENT)) }.apply(mut px)
+    assert px[7] == 0 && px[3] == 255
+    let q: [u8; 4] = [0, 0, 0, 255]
+    Recolor { duotone: .Some((office.base.Color.rgb(1, 2, 3), office.base.WHITE)) }.apply(mut q)
+    assert q[0] == 1 && q[1] == 2 && q[2] == 3
+    Recolor { brightness: 2.0 }.apply(mut q)
+    assert q[0] == 255
+}
+
+test "links resolve inside the document" {
+    let d = Document.new()
+    d.pages.push(PageBuilder.new(1.0, 1.0).finish())
+    d.dests.insert("a", .{ page: 0 })
+    d.dests.insert("b", .{ page: 1 })
+    assert d.resolve(.Named("a")) == .Some(.{ page: 0 })
+    assert d.resolve(.Named("b")).is_none() && d.resolve(.Named("c")).is_none()
+    assert d.resolve(.Uri("x")).is_none()
+}
+
+test "operations stay small" {
+    assert std.mem.size_of<Op>() <= 32
+    assert std.mem.size_of<Glyph>() == 16
+}

@@ -1,0 +1,274 @@
+/// The display list between layout and the PDF and PNG writers. It knows nothing of file formats.
+///
+/// A page stores its paths, glyphs and text in shared pools and its operations as small values that index them,
+/// so a page of 100000 operations is a handful of allocations. Everything is in points on the page, x to the
+/// right and y down, with every transform already applied. Pages do not refer to each other: writers may draw
+/// them in any order and on any number of threads, needing only the page, the document's images and the fonts.
+namespace office.scene
+
+/// One page. `PageBuilder` makes it; nothing changes it afterwards.
+pub struct Page {
+    pub width: f64
+    pub height: f64
+    /// Drawn in order, later ones on top. Clips and layers are always balanced.
+    pub ops: Vec<Op>
+    pub links: Vec<Link>
+    /// The pool behind `PathId`. Read it with `segs` or with `range` and the `office.base.Path` functions.
+    pub geometry: office.base.Path
+    pub paths: Vec<PathSlot>
+    pub strokes: Vec<StrokeStyle>
+    pub gradients: Vec<Gradient>
+    pub tiles: Vec<Tile>
+    pub patterns: Vec<Pattern>
+    pub runs: Vec<GlyphRun>
+    pub glyphs: Vec<Glyph>
+    /// The source text of all runs.
+    pub text: str
+    pub images: Vec<ImageDraw>
+    pub layers: Vec<Layer>
+}
+
+/// One drawing operation. The `u32` fields index the page's vector of the same name.
+@derive(Copy, Eq, Show)
+pub enum Op {
+    Fill { path: PathId, rule: FillRule, paint: Paint }
+    /// An axis-aligned rectangle, which writers can draw faster than a path.
+    FillRect { rect: RectF, paint: Paint }
+    Stroke { path: PathId, style: StrokeId, paint: Paint }
+    /// `Page.runs[run]`.
+    Glyphs { run: u32 }
+    /// `Page.images[draw]`.
+    Image { draw: u32 }
+    /// Limits what follows to the path as well as to every clip already set, up to the matching `PopClip`.
+    PushClip { path: PathId, rule: FillRule }
+    PushClipRect { rect: RectF }
+    PopClip
+    /// Draws what follows, up to the matching `PopLayer`, as one picture and then composes it as
+    /// `Page.layers[layer]` says.
+    PushLayer { layer: u32 }
+    PopLayer
+}
+
+@derive(Copy, Eq, Show)
+pub enum FillRule { NonZero, EvenOdd }
+
+@derive(Copy, Eq, Show)
+pub struct PathId { pub index: u32 }
+@derive(Copy, Eq, Show)
+pub struct StrokeId { pub index: u32 }
+
+/// A rectangle in single precision, as operations store it.
+@derive(Copy, Eq, Show)
+pub struct RectF { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// The end of one path in the pool; it starts where the one before ends.
+@derive(Copy, Eq, Show)
+pub struct PathSlot { pub verb: u32, pub verb_end: u32, pub point: u32, pub point_end: u32 }
+
+/// What fills an area. Gradients, tiles and patterns index the vectors of the page they were added to, so such
+/// a paint must not be used on another page. All of them are placed in page space, not relative to the area.
+@derive(Copy, Eq, Show)
+pub enum Paint {
+    /// Draws nothing. A glyph run with it is invisible text that can still be searched and copied.
+    None
+    Solid { color: office.base.Color }
+    Gradient { index: u32 }
+    Tile { index: u32 }
+    Pattern { index: u32 }
+}
+
+pub fn Paint.solid(color: office.base.Color) -> Paint { .Solid(color) }
+/// Whether painting leaves the page as it was.
+pub fn Paint.is_invisible(p: Paint) -> bool {
+    match p { .None => true, .Solid(color) => color.a == 0, _ => false }
+}
+
+/// Colours along a shape. `matrix` maps the space of `shape` to the page.
+@derive(Eq)
+pub struct Gradient {
+    pub shape: GradientShape
+    pub spread: Spread = .Pad
+    pub matrix: office.base.Matrix = office.base.Matrix {}
+    /// By rising offset, at least one. Colours between two stops are interpolated in sRGB, alpha included.
+    pub stops: Vec<Stop>
+}
+
+@derive(Copy, Eq, Show)
+pub struct Stop { pub offset: f64, pub color: office.base.Color }
+
+/// Where the offsets 0 and 1 lie.
+@derive(Copy, Eq, Show)
+pub enum GradientShape {
+    /// 0 on the line through `from`, 1 on the line through `to`, both at right angles to `from..to`.
+    Linear { from: office.base.Point, to: office.base.Point }
+    /// 0 on the first circle, 1 on the second, as in PDF. The first may be a point.
+    Radial { from: office.base.Point, from_radius: f64, to: office.base.Point, to_radius: f64 }
+    /// 0 on and inside `inner`, 1 on `outer`, and linear on the rectangles between: DrawingML `path="rect"`.
+    /// `inner` lies inside `outer` and may have no size.
+    Rect { inner: office.base.Rect, outer: office.base.Rect }
+}
+
+/// What lies beyond the offsets 0 and 1.
+@derive(Copy, Eq, Show)
+pub enum Spread { Pad, Repeat, Reflect }
+
+/// An image repeated without end in both directions.
+@derive(Copy, Eq, Show)
+pub struct Tile {
+    pub image: office.base.ImageId
+    /// Maps the unit square, the top left corner of the image at (0, 0), onto the first tile on the page.
+    /// Its two sides are also the steps from tile to tile.
+    pub matrix: office.base.Matrix
+    /// Every second tile mirrored left to right, or top to bottom.
+    pub mirror_x: bool = false
+    pub mirror_y: bool = false
+    pub opacity: f64 = 1.0
+}
+
+/// A two-colour 8 by 8 pattern, as DrawingML `pattFill`, spreadsheet fills and metafile hatches use.
+@derive(Copy, Eq, Show)
+pub struct Pattern {
+    /// Row by row from the top, the leftmost cell in the highest bit of each byte, the top row in the highest
+    /// byte. A set bit is `foreground`.
+    pub bits: u64
+    pub foreground: office.base.Color
+    pub background: office.base.Color
+    /// The side of one cell in points. Office uses one device pixel; 0.75 is a pixel at 96 per inch.
+    pub cell: f64 = 0.75
+    /// The page position of a pattern corner.
+    pub origin: office.base.Point = office.base.Point {}
+}
+/// Whether the cell in column `x` and row `y` is `foreground`. The pattern repeats every 8 cells.
+pub fn Pattern.is_set(p: Pattern, x: u64, y: u64) -> bool { p.bits >> (63 - (y % 8 * 8 + x % 8)) & 1 == 1 }
+
+@derive(Copy, Eq, Show)
+pub enum LineCap { Butt, Round, Square }
+@derive(Copy, Eq, Show)
+pub enum LineJoin { Miter, Round, Bevel }
+
+/// How a line is drawn. Arrow heads, compound lines and line alignment are not here: they are separate paths.
+@derive(Eq)
+pub struct StrokeStyle {
+    /// In points. 0 is the thinnest line the device can draw.
+    pub width: f64 = 1.0
+    pub cap: LineCap = .Butt
+    pub join: LineJoin = .Miter
+    pub miter_limit: f64 = 10.0
+    /// Lengths in points, drawn and skipped in turn; empty for a solid line. An odd count repeats itself.
+    /// Never all zero.
+    pub dash: Vec<f64> = []
+    pub dash_phase: f64 = 0.0
+}
+
+/// Glyphs of one face, size and colour on one baseline or column.
+///
+/// `matrix` maps run space to the page. In run space a glyph stands upright at its position with y down and
+/// sizes in points, so for plain horizontal text `matrix` is a translation to the start of the baseline.
+/// Turned text (vertical text with sideways Latin, rotated cells) turns `matrix`.
+@derive(Copy, Eq, Show)
+pub struct GlyphRun {
+    pub font: office.base.FontId
+    pub size: f64
+    pub matrix: office.base.Matrix
+    pub paint: Paint
+    /// Draws the outlines too, for outlined text.
+    pub outline: Option<TextOutline>
+    /// The face has no bold cut: thicken every outline by a stroke of `size * SYNTHETIC_BOLD` in the same paint.
+    pub synthetic_bold: bool
+    /// The face has no italic cut: lean every glyph by `SYNTHETIC_SLANT` about its origin.
+    pub synthetic_italic: bool
+    /// The run's part of `Page.glyphs`; read it with `Page.glyphs_of`.
+    pub glyph: u32
+    pub glyph_end: u32
+    /// The run's part of `Page.text`; read it with `Page.text_of`.
+    pub text: u32
+    pub text_end: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct TextOutline { pub style: StrokeId, pub paint: Paint }
+
+/// The stroke width, as a part of the font size, that makes a face bold.
+pub const SYNTHETIC_BOLD: f64 = 0.03
+/// The shift to the right per unit of height that makes a face italic.
+pub const SYNTHETIC_SLANT: f64 = 0.33
+
+/// One glyph with its origin in run space. `cluster` is the byte offset in the run's text where the characters
+/// it stands for begin; they end where the next larger cluster begins. Several glyphs can share a cluster.
+/// Offsets rise along the run, or fall in right-to-left runs.
+@derive(Copy, Eq, Show)
+pub struct Glyph { pub x: f32, pub y: f32, pub cluster: u32, pub id: u16 }
+
+/// One picture on the page.
+@derive(Copy, Eq, Show)
+pub struct ImageDraw {
+    pub image: office.base.ImageId
+    /// Maps the unit square, the top left corner of the visible part at (0, 0), onto the page.
+    pub matrix: office.base.Matrix
+    /// The visible part in fractions of the image. It may reach beyond 0 to 1; nothing is drawn there.
+    pub crop: office.base.Rect = office.base.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+    pub opacity: f64 = 1.0
+    pub recolor: Recolor = Recolor {}
+}
+
+/// A group drawn as one picture. The order is shadow, glow, content.
+@derive(Copy, Eq, Show)
+pub struct Layer {
+    /// Of the content and of its effects.
+    pub opacity: f64 = 1.0
+    pub shadow: Option<Shadow> = .None
+    pub glow: Option<Glow> = .None
+    /// Fades the content out over this many points inside its edge. 0 is none.
+    pub soft_edge: f64 = 0.0
+    /// A box on the page around everything the content draws, without shadow and glow. `PageBuilder` fills it
+    /// in; it may be larger than needed but never smaller, except for glyphs that reach far out of their em box.
+    pub bounds: office.base.Rect = office.base.Rect {}
+}
+
+/// The silhouette of the content, moved, blurred and filled with one colour.
+@derive(Copy, Eq, Show)
+pub struct Shadow {
+    /// Applied to the content on the page: an offset, and for perspective shadows a scale and skew.
+    pub matrix: office.base.Matrix
+    /// How far the edge fades, in points: DrawingML `blurRad`. A Gaussian of half this deviation is close.
+    pub blur: f64
+    /// Alpha included.
+    pub color: office.base.Color
+}
+
+@derive(Copy, Eq, Show)
+pub struct Glow { pub radius: f64, pub color: office.base.Color }
+
+pub struct Link { pub rect: office.base.Rect, pub target: LinkTarget, pub tooltip: str }
+
+pub enum LinkTarget {
+    Uri { uri: str }
+    Place { dest: Dest }
+    /// A name in `Document.dests`, for targets whose page is not known yet. Unknown names are ignored.
+    Named { name: str }
+}
+
+/// A place to scroll to: a page counted from 0 and a point on it.
+@derive(Copy, Eq, Show)
+pub struct Dest { pub page: u32, pub at: office.base.Point = office.base.Point {} }
+
+pub fn Page.segs(p: Page, id: PathId) -> office.base.Segs { p.geometry.segs_in(p.range(id)) }
+/// Where a path lies in `Page.geometry`.
+pub fn Page.range(p: Page, id: PathId) -> office.base.PathRange {
+    let s = p.paths[id.index.to_u64()]
+    .{ verb: s.verb.to_u64(), verb_end: s.verb_end.to_u64(), point: s.point.to_u64(), point_end: s.point_end.to_u64() }
+}
+pub fn Page.glyphs_of(p: Page, run: GlyphRun) -> [Glyph] {
+    let all = p.glyphs.view_of()
+    all[run.glyph.to_u64()..run.glyph_end.to_u64()]
+}
+pub fn Page.text_of(p: Page, run: GlyphRun) -> view str { p.text[run.text.to_u64()..run.text_end.to_u64()] }
+
+pub fn RectF.to_rect(r: RectF) -> office.base.Rect {
+    .{ x: r.x.to_f64(), y: r.y.to_f64(), w: r.w.to_f64(), h: r.h.to_f64() }
+}
+/// Keeps the far edges, not the size, so rectangles that touch still touch.
+pub fn RectF.from_rect(r: office.base.Rect) -> RectF {
+    let (x, y) = (r.x.to_f32(), r.y.to_f32())
+    RectF { x, y, w: r.right().to_f32() - x, h: r.bottom().to_f32() - y }
+}

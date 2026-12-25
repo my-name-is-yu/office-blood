@@ -1,0 +1,422 @@
+namespace office.scene
+
+/// Draws one page. It has a current transform, which every call applies to its geometry, line widths, gradients
+/// and text, so layout code works in the coordinates of the shape at hand.
+///
+/// ```
+/// let page = office.scene.PageBuilder.new(720.0, 540.0)
+/// page.save()
+/// page.concat(office.base.Matrix.rotation_about(30.0, center))
+/// page.fill_rect(box, .Solid(office.base.WHITE))
+/// page.restore()
+/// document.pages.push(page.finish())
+/// ```
+///
+/// No call fails: geometry that is not finite is skipped, and unmatched `pop` and `restore` calls do nothing.
+pub struct PageBuilder {
+    priv page: Page
+    priv ctm: office.base.Matrix
+    priv saved: Vec<office.base.Matrix>
+    /// Open clips and layers, innermost last.
+    priv open: Vec<OpenScope>
+}
+
+@derive(Copy)
+priv enum OpenScope { Clip, Layer { layer: u32, bounds: Option<office.base.Rect> } }
+
+pub fn PageBuilder.new(width: f64, height: f64) -> PageBuilder {
+    PageBuilder {
+        page: Page {
+            width,
+            height,
+            ops: [],
+            links: [],
+            geometry: office.base.Path {},
+            paths: [],
+            strokes: [],
+            gradients: [],
+            tiles: [],
+            patterns: [],
+            runs: [],
+            glyphs: [],
+            text: "",
+            images: [],
+            layers: [],
+        },
+        ctm: office.base.Matrix {},
+        saved: [],
+        open: [],
+    }
+}
+/// Closes every open clip and layer and gives the page.
+pub fn PageBuilder.finish(move b: PageBuilder) -> Page {
+    while b.open.len() > 0 { b.pop_scope() }
+    let PageBuilder { page, .. } = move b
+    page
+}
+pub fn PageBuilder.width(b: PageBuilder) -> f64 { b.page.width }
+pub fn PageBuilder.height(b: PageBuilder) -> f64 { b.page.height }
+/// How many operations there are so far.
+pub fn PageBuilder.op_count(b: PageBuilder) -> u64 { b.page.ops.len() }
+
+/// Remembers the transform for `restore`. Clips and layers have their own `pop`.
+pub fn PageBuilder.save(mut b: PageBuilder) { b.saved.push(b.ctm) }
+pub fn PageBuilder.restore(mut b: PageBuilder) { if b.saved.try_pop() is .Some(m) { b.ctm = m } }
+/// Puts `m` before the current transform: what is drawn next passes through `m` first.
+pub fn PageBuilder.concat(mut b: PageBuilder, m: office.base.Matrix) { b.ctm = b.ctm.concat(m) }
+pub fn PageBuilder.translate(mut b: PageBuilder, dx: f64, dy: f64) {
+    b.ctm = b.ctm.concat(office.base.Matrix.translation(dx, dy))
+}
+/// The map from the current coordinates to the page.
+pub fn PageBuilder.transform(b: PageBuilder) -> office.base.Matrix { b.ctm }
+
+pub fn PageBuilder.fill(mut b: PageBuilder, path: office.base.Path, rule: FillRule, paint: Paint) {
+    if paint.is_invisible() { return }
+    if b.add_path(path) is .Some(id) { b.fill_path(id, rule, paint) }
+}
+pub fn PageBuilder.fill_rect(mut b: PageBuilder, r: office.base.Rect, paint: Paint) {
+    if paint.is_invisible() || r.is_empty() { return }
+    if b.ctm.keeps_rects() {
+        let box = b.ctm.apply_rect(r)
+        if !scene_rect_is_finite(box) { return }
+        b.page.ops.push(.FillRect { rect: RectF.from_rect(box), paint })
+        b.cover(box)
+    } else {
+        let path = office.base.Path.with_capacity(5, 4)
+        path.rect(r)
+        b.fill(path, .NonZero, paint)
+    }
+}
+pub fn PageBuilder.stroke(mut b: PageBuilder, path: office.base.Path, style: StrokeStyle, paint: Paint) {
+    if paint.is_invisible() { return }
+    if b.add_path(path) is .Some(id) {
+        let style = b.add_stroke(style)
+        b.stroke_path(id, style, paint)
+    }
+}
+/// A straight line from `from` to `to`.
+pub fn PageBuilder.line(mut b: PageBuilder, from: office.base.Point, to: office.base.Point, style: StrokeStyle, paint: Paint) {
+    if paint.is_invisible() { return }
+    let path = office.base.Path.with_capacity(2, 2)
+    path.move_to(from)
+    path.line_to(to)
+    b.stroke(path, style, paint)
+}
+
+/// Stores a path under the current transform, to be drawn more than once with `fill_path`, `stroke_path` and
+/// `push_clip_path`. `.None` when the path is empty or not finite.
+pub fn PageBuilder.add_path(mut b: PageBuilder, path: office.base.Path) -> Option<PathId> {
+    b.add_path_part(path, office.base.PathRange.all(path), b.ctm)
+}
+pub fn PageBuilder.fill_path(mut b: PageBuilder, id: PathId, rule: FillRule, paint: Paint) {
+    if paint.is_invisible() { return }
+    b.page.ops.push(.Fill { path: id, rule, paint })
+    b.cover_path(id, 0.0)
+}
+pub fn PageBuilder.stroke_path(mut b: PageBuilder, id: PathId, style: StrokeId, paint: Paint) {
+    if paint.is_invisible() { return }
+    b.page.ops.push(.Stroke { path: id, style, paint })
+    if b.open.len() == 0 { return }
+    let s = b.page.strokes[style.index.to_u64()]
+    let reach = if s.join == .Miter { s.miter_limit.max(1.5) } else { 1.5 }
+    let grow = s.width / 2.0 * reach
+    b.cover_path(id, grow)
+}
+/// Stores a line style with its widths and dashes scaled by the current transform.
+pub fn PageBuilder.add_stroke(mut b: PageBuilder, style: StrokeStyle) -> StrokeId {
+    let k = b.ctm.mean_scale()
+    let k = if k.is_finite() { k } else { 1.0 }
+    let n = b.page.strokes.len()
+    // Pages use few styles, and mostly the last ones again.
+    let oldest = if n > 8 { n - 8 } else { 0 }
+    for back in 0..n - oldest {
+        let i = n - 1 - back
+        if scene_same_stroke(b.page.strokes[i], style, k) { return .{ index: i.to_u32() } }
+    }
+    let total = 0.0
+    for d in style.dash { total += if d > 0.0 { d } else { 0.0 } }
+    let dash: Vec<f64> = if total * k > 0.0 && total.is_finite() { [d.max(0.0) * k for d in style.dash] } else { [] }
+    b.page.strokes.push(.{
+        width: scene_finite(style.width).max(0.0) * k,
+        cap: style.cap,
+        join: style.join,
+        miter_limit: scene_finite(style.miter_limit).max(1.0),
+        dash: move dash,
+        dash_phase: scene_finite(style.dash_phase) * k,
+    })
+    .{ index: n.to_u32() }
+}
+priv fn scene_same_stroke(have: StrokeStyle, want: StrokeStyle, k: f64) -> bool {
+    if have.width != want.width * k || have.cap != want.cap || have.join != want.join { return false }
+    if have.miter_limit != want.miter_limit || have.dash_phase != want.dash_phase * k { return false }
+    if have.dash.len() != want.dash.len() { return false }
+    for i in 0..have.dash.len() { if have.dash[i] != want.dash[i] * k { return false } }
+    true
+}
+
+/// Stores a gradient placed in the current coordinates. Without stops it paints nothing.
+pub fn PageBuilder.add_gradient(mut b: PageBuilder, move g: Gradient) -> Paint {
+    g.stops.retain { s => s.offset.is_finite() }
+    let n = g.stops.len()
+    if n == 0 { return .None }
+    g.stops.sort_by { x, y => if x.offset < y.offset { .Less } else if x.offset > y.offset { .Greater } else { .Equal } }
+    g.matrix = b.ctm.concat(g.matrix)
+    if n == 1 || !g.matrix.is_finite() { return .Solid(g.stops[n - 1].color) }
+    b.page.gradients.push(move g)
+    .Gradient((b.page.gradients.len() - 1).to_u32())
+}
+/// Stores a tiled image placed in the current coordinates. A tile without area paints nothing.
+pub fn PageBuilder.add_tile(mut b: PageBuilder, t: Tile) -> Paint {
+    let m = b.ctm.concat(t.matrix)
+    if m.invert().is_none() { return .None }
+    b.page.tiles.push(.{ matrix: m, ..t })
+    .Tile((b.page.tiles.len() - 1).to_u32())
+}
+/// Stores a pattern. Its origin follows the current transform; its cells keep their size and stay upright.
+pub fn PageBuilder.add_pattern(mut b: PageBuilder, p: Pattern) -> Paint {
+    if p.bits == 0 { return .Solid(p.background) }
+    if p.bits == std.u64.MAX { return .Solid(p.foreground) }
+    let origin = b.ctm.apply(p.origin)
+    if !(p.cell > 0.0) || !(origin.x + origin.y + p.cell).is_finite() { return .Solid(p.foreground) }
+    b.page.patterns.push(.{ origin, ..p })
+    .Pattern((b.page.patterns.len() - 1).to_u32())
+}
+
+/// Draws text. The caller sets the font, size, paint and look of `run`; `matrix` maps run space to the current
+/// coordinates and the index fields are ignored. `glyphs` have clusters counted from the start of `text`.
+/// A run with `Paint.None` is kept, as text that can be searched but not seen.
+pub fn PageBuilder.glyphs(mut b: PageBuilder, run: GlyphRun, glyphs: [Glyph], text: str) {
+    let m = b.ctm.concat(run.matrix)
+    if glyphs.len() == 0 || !m.is_finite() || !(run.size > 0.0) || !run.size.is_finite() { return }
+    let glyph = b.page.glyphs.len()
+    let at = b.page.text.len()
+    let last = std.num.max(text.len(), 1) - 1
+    let (x0, y0, x1, y1) = (glyphs[0].x, glyphs[0].y, glyphs[0].x, glyphs[0].y)
+    b.page.glyphs.reserve(glyphs.len())
+    for g in glyphs {
+        if !(g.x + g.y).is_finite() { continue }
+        b.page.glyphs.push(.{ cluster: std.num.min(g.cluster.to_u64(), last).to_u32(), ..g })
+        x0 = x0.min(g.x); x1 = x1.max(g.x)
+        y0 = y0.min(g.y); y1 = y1.max(g.y)
+    }
+    let glyph_end = b.page.glyphs.len()
+    if glyph_end == glyph { return }
+    b.page.text.push(text)
+    b.page.ops.push(.Glyphs(b.page.runs.len().to_u32()))
+    b.page.runs.push(.{
+        matrix: m,
+        glyph: glyph.to_u32(),
+        glyph_end: glyph_end.to_u32(),
+        text: at.to_u32(),
+        text_end: b.page.text.len().to_u32(),
+        ..run
+    })
+    if b.open.len() > 0 && !(run.paint.is_invisible() && run.outline.is_none()) {
+        let box = office.base.Rect.from_edges(x0.to_f64(), y0.to_f64(), x1.to_f64(), y1.to_f64())
+        b.cover(m.apply_rect(box.outset(run.size * 1.5)))
+    }
+}
+/// A run of `font` at `size` in `paint` with its baseline starting at `origin`; set the other fields as needed.
+pub fn GlyphRun.at(font: office.base.FontId, size: f64, origin: office.base.Point, paint: Paint) -> GlyphRun {
+    GlyphRun {
+        font,
+        size,
+        matrix: office.base.Matrix.translation(origin.x, origin.y),
+        paint,
+        outline: .None,
+        synthetic_bold: false,
+        synthetic_italic: false,
+        glyph: 0,
+        glyph_end: 0,
+        text: 0,
+        text_end: 0,
+    }
+}
+
+/// Draws a picture; `draw.matrix` maps the unit square to the current coordinates.
+pub fn PageBuilder.image(mut b: PageBuilder, draw: ImageDraw) {
+    let m = b.ctm.concat(draw.matrix)
+    if m.invert().is_none() || !(draw.opacity > 0.0) || draw.crop.is_empty() || !scene_rect_is_finite(draw.crop) { return }
+    b.page.ops.push(.Image(b.page.images.len().to_u32()))
+    b.page.images.push(.{ matrix: m, ..draw })
+    b.cover(m.apply_rect(.{ x: 0.0, y: 0.0, w: 1.0, h: 1.0 }))
+}
+/// Draws the whole image stretched over `r`.
+pub fn PageBuilder.image_in(mut b: PageBuilder, image: office.base.ImageId, r: office.base.Rect) {
+    b.image(.{ image, matrix: .{ a: r.w, d: r.h, e: r.x, f: r.y } })
+}
+
+/// Limits what follows to the inside of `path`, until `pop_clip`. An empty path hides everything.
+pub fn PageBuilder.push_clip(mut b: PageBuilder, path: office.base.Path, rule: FillRule) {
+    if b.add_path(path) is .Some(id) { b.push_clip_path(id, rule) } else { b.push_clip_box(office.base.Rect {}) }
+}
+pub fn PageBuilder.push_clip_path(mut b: PageBuilder, id: PathId, rule: FillRule) {
+    b.page.ops.push(.PushClip { path: id, rule })
+    b.open.push(.Clip)
+}
+pub fn PageBuilder.push_clip_rect(mut b: PageBuilder, r: office.base.Rect) {
+    if b.ctm.keeps_rects() || r.is_empty() {
+        let box = b.ctm.apply_rect(r)
+        b.push_clip_box(if r.is_empty() || !scene_rect_is_finite(box) { office.base.Rect {} } else { box })
+    } else {
+        let path = office.base.Path.with_capacity(5, 4)
+        path.rect(r)
+        b.push_clip(path, .NonZero)
+    }
+}
+priv fn PageBuilder.push_clip_box(mut b: PageBuilder, box: office.base.Rect) {
+    b.page.ops.push(.PushClipRect(RectF.from_rect(box)))
+    b.open.push(.Clip)
+}
+/// Ends the innermost clip, and any layer left open inside it.
+pub fn PageBuilder.pop_clip(mut b: PageBuilder) { b.pop_to(true) }
+
+/// Draws what follows, until `pop_layer`, as one picture with the effects of `layer`. Shadow offsets, blur and
+/// glow sizes are page points and do not follow the current transform. `layer.bounds` is ignored.
+pub fn PageBuilder.push_layer(mut b: PageBuilder, layer: Layer) {
+    let index = b.page.layers.len().to_u32()
+    b.page.layers.push(.{ opacity: scene_finite(layer.opacity).max(0.0).min(1.0), bounds: office.base.Rect {}, ..layer })
+    b.page.ops.push(.PushLayer(index))
+    b.open.push(.Layer { layer: index, bounds: .None })
+}
+/// Ends the innermost layer, and any clip left open inside it.
+pub fn PageBuilder.pop_layer(mut b: PageBuilder) { b.pop_to(false) }
+
+priv fn PageBuilder.pop_to(mut b: PageBuilder, clip: bool) {
+    let found = false
+    for s in b.open { if (s is .Clip) == clip { found = true } }
+    if !found { return }
+    loop {
+        let was_clip = b.open[b.open.len() - 1] is .Clip
+        b.pop_scope()
+        if was_clip == clip { return }
+    }
+}
+priv fn PageBuilder.pop_scope(mut b: PageBuilder) {
+    match b.open.try_pop() {
+        .None => {},
+        .Some(.Clip) => b.page.ops.push(.PopClip),
+        .Some(.Layer { layer, bounds }) => {
+            b.page.ops.push(.PopLayer)
+            if bounds is .Some(box) {
+                let i = layer.to_u64()
+                b.page.layers[i].bounds = box
+                b.cover(b.page.layers[i].reach())
+            }
+        },
+    }
+}
+/// The page area a layer can change: its bounds with shadow and glow.
+pub fn Layer.reach(l: Layer) -> office.base.Rect {
+    let box = l.bounds
+    if l.glow is .Some(g) { box = box.union(l.bounds.outset(g.radius)) }
+    if l.shadow is .Some(s) { box = box.union(s.matrix.apply_rect(l.bounds).outset(s.blur)) }
+    box
+}
+
+/// Makes `r` a link. The rectangle is that of the mapped area.
+pub fn PageBuilder.link(mut b: PageBuilder, r: office.base.Rect, move target: LinkTarget, tooltip: str) {
+    let rect = b.ctm.apply_rect(r)
+    if rect.is_empty() || !scene_rect_is_finite(rect) { return }
+    b.page.links.push(.{ rect, target: move target, tooltip: tooltip.clone() })
+}
+
+/// Draws a finished page into this one under the current transform, links included. Use it for content that
+/// comes back on many pages (masters, headers, logos), and to put parts laid out in another order on top of
+/// each other. Both pages must belong to the same document.
+pub fn PageBuilder.append(mut b: PageBuilder, other: Page) {
+    let m = b.ctm
+    if !m.is_finite() { return }
+    let strokes: Vec<StrokeId> = [b.add_stroke(s) for s in other.strokes]
+    let paints = SceneShift {
+        gradients: b.page.gradients.len().to_u32(),
+        tiles: b.page.tiles.len().to_u32(),
+        patterns: b.page.patterns.len().to_u32(),
+    }
+    for g in other.gradients { b.page.gradients.push(.{ matrix: m.concat(g.matrix), ..g.clone() }) }
+    for t in other.tiles { b.page.tiles.push(.{ matrix: m.concat(t.matrix), ..t }) }
+    for p in other.patterns { b.page.patterns.push(.{ origin: m.apply(p.origin), ..p }) }
+    let paths: Vec<Option<PathId>> = Vec.with_capacity(other.paths.len())
+    for i in 0..other.paths.len() {
+        paths.push(b.add_path_part(other.geometry, other.range(.{ index: i.to_u32() }), m))
+    }
+    // Scopes this page opened must end here, whatever is open around it.
+    for op in other.ops {
+        match op {
+            .Fill { path, rule, paint } => {
+                if paths[path.index.to_u64()] is .Some(id) { b.fill_path(id, rule, paints.paint(paint)) }
+            },
+            .FillRect { rect, paint } => b.fill_rect(rect.to_rect(), paints.paint(paint)),
+            .Stroke { path, style, paint } => {
+                if paths[path.index.to_u64()] is .Some(id) {
+                    b.stroke_path(id, strokes[style.index.to_u64()], paints.paint(paint))
+                }
+            },
+            .Glyphs(run) => {
+                let run = other.runs[run.to_u64()]
+                let outline: Option<TextOutline> = if run.outline is .Some(o) {
+                    .Some(.{ style: strokes[o.style.index.to_u64()], paint: paints.paint(o.paint) })
+                } else { .None }
+                b.glyphs(.{ paint: paints.paint(run.paint), outline, ..run }, other.glyphs_of(run), other.text_of(run))
+            },
+            .Image(draw) => b.image(other.images[draw.to_u64()]),
+            .PushClip { path, rule } => {
+                if paths[path.index.to_u64()] is .Some(id) { b.push_clip_path(id, rule) }
+                else { b.push_clip_box(office.base.Rect {}) }
+            },
+            .PushClipRect(rect) => b.push_clip_rect(rect.to_rect()),
+            .PushLayer(layer) => b.push_layer(other.layers[layer.to_u64()]),
+            .PopClip | .PopLayer => b.pop_scope(),
+        }
+    }
+    for l in other.links { b.link(l.rect, l.target.clone(), l.tooltip) }
+}
+@derive(Copy)
+priv struct SceneShift { gradients: u32, tiles: u32, patterns: u32 }
+priv fn SceneShift.paint(s: SceneShift, p: Paint) -> Paint {
+    match p {
+        .Gradient(index) => .Gradient(index + s.gradients),
+        .Tile(index) => .Tile(index + s.tiles),
+        .Pattern(index) => .Pattern(index + s.patterns),
+        _ => p,
+    }
+}
+
+priv fn PageBuilder.add_path_part(mut b: PageBuilder, path: office.base.Path, part: office.base.PathRange, m: office.base.Matrix) -> Option<PathId> {
+    if part.verb_end <= part.verb { return .None }
+    let (verb, point) = (b.page.geometry.verbs.len(), b.page.geometry.points.len())
+    b.page.geometry.append_range(path, part, m)
+    // A sum is finite only when every term is, short of overflow, which page coordinates cannot reach.
+    let sum: f64 = 0.0
+    for q in b.page.geometry.points[point..] { sum += (q.x.abs() + q.y.abs()).to_f64() }
+    if !sum.is_finite() {
+        b.page.geometry.verbs.truncate(verb)
+        b.page.geometry.points.truncate(point)
+        return .None
+    }
+    b.page.paths.push(.{
+        verb: verb.to_u32(),
+        verb_end: b.page.geometry.verbs.len().to_u32(),
+        point: point.to_u32(),
+        point_end: b.page.geometry.points.len().to_u32(),
+    })
+    .Some(.{ index: (b.page.paths.len() - 1).to_u32() })
+}
+priv fn PageBuilder.cover_path(mut b: PageBuilder, id: PathId, grow: f64) {
+    if b.open.len() == 0 { return }
+    if b.page.geometry.range_bounds(b.page.range(id)) is .Some(box) { b.cover(box.outset(grow)) }
+}
+/// Widens the bounds of the innermost layer; the outer ones follow when it closes.
+priv fn PageBuilder.cover(mut b: PageBuilder, box: office.base.Rect) {
+    let i = b.open.len()
+    while i > 0 {
+        i -= 1
+        if b.open[i] is .Layer { layer, bounds } {
+            let all = if bounds is .Some(have) { have.union(box) } else { box }
+            b.open[i] = .Layer { layer, bounds: .Some(all) }
+            return
+        }
+    }
+}
+priv fn scene_rect_is_finite(r: office.base.Rect) -> bool { (r.x.abs() + r.y.abs() + r.w.abs() + r.h.abs()).is_finite() }
+priv fn scene_finite(v: f64) -> f64 { if v.is_finite() { v } else { 0.0 } }

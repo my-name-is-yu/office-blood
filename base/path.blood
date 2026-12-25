@@ -1,0 +1,282 @@
+namespace office.base
+
+/// What a path does next. It takes 1, 1, 2, 3 and 0 points in declaration order.
+@derive(Copy, Eq, Show)
+pub enum PathVerb { Move, Line, Quad, Cubic, Close }
+
+/// One drawing step, as `Path.segs` yields it.
+@derive(Copy, Eq, Show)
+pub enum Seg {
+    Move { p: Point }
+    Line { p: Point }
+    Quad { c: Point, p: Point }
+    Cubic { c1: Point, c2: Point, p: Point }
+    Close
+}
+
+/// A stored coordinate pair. Single precision keeps large pages small; at 14400 pt the step is 0.001 pt.
+@derive(Copy, Eq, Show)
+pub struct PathPoint { pub x: f32, pub y: f32 }
+
+@inline
+pub fn PathPoint.to_point(p: PathPoint) -> Point { Point { x: p.x.to_f64(), y: p.y.to_f64() } }
+@inline
+priv fn path_point(p: Point) -> PathPoint { PathPoint { x: p.x.to_f32(), y: p.y.to_f32() } }
+
+/// Zero or more subpaths. The builders keep it well formed: a segment without a current point starts one there.
+@derive(Eq)
+pub struct Path {
+    pub verbs: Vec<PathVerb> = []
+    pub points: Vec<PathPoint> = []
+}
+
+pub fn Path.new() -> Path { Path {} }
+pub fn Path.with_capacity(verbs: u64, points: u64) -> Path {
+    Path { verbs: Vec.with_capacity(verbs), points: Vec.with_capacity(points) }
+}
+/// Empties the path and keeps its memory for the next use.
+pub fn Path.clear(mut p: Path) { p.verbs.clear(); p.points.clear() }
+pub fn Path.is_empty(p: Path) -> bool { p.verbs.len() == 0 }
+
+@inline
+pub fn Path.move_to(mut p: Path, at: Point) {
+    p.verbs.push(.Move)
+    p.points.push(path_point(at))
+}
+@inline
+pub fn Path.line_to(mut p: Path, to: Point) {
+    if p.needs_move() { p.move_to(p.restart(to)) }
+    p.verbs.push(.Line)
+    p.points.push(path_point(to))
+}
+pub fn Path.quad_to(mut p: Path, c: Point, to: Point) {
+    if p.needs_move() { p.move_to(p.restart(c)) }
+    p.verbs.push(.Quad)
+    p.points.push(path_point(c))
+    p.points.push(path_point(to))
+}
+pub fn Path.cubic_to(mut p: Path, c1: Point, c2: Point, to: Point) {
+    if p.needs_move() { p.move_to(p.restart(c1)) }
+    p.verbs.push(.Cubic)
+    p.points.push(path_point(c1))
+    p.points.push(path_point(c2))
+    p.points.push(path_point(to))
+}
+/// Closes the current subpath. Nothing happens when there is none.
+pub fn Path.close(mut p: Path) { if !p.needs_move() { p.verbs.push(.Close) } }
+
+/// Whether the next segment has no current point: the path is empty or the last subpath is closed.
+@inline
+priv fn Path.needs_move(p: Path) -> bool {
+    let n = p.verbs.len()
+    n == 0 || p.verbs[n - 1] == .Close
+}
+/// Where a segment after a close starts: the start of the closed subpath, or `fallback` in an empty path.
+priv fn Path.restart(p: Path, fallback: Point) -> Point {
+    let (v, k) = (p.verbs.len(), p.points.len())
+    while v > 0 {
+        v -= 1
+        k -= p.verbs[v].point_count()
+        if p.verbs[v] == .Move { return p.points[k].to_point() }
+    }
+    fallback
+}
+@inline
+pub fn PathVerb.point_count(v: PathVerb) -> u64 {
+    match v { .Move | .Line => 1, .Quad => 2, .Cubic => 3, .Close => 0 }
+}
+
+/// The end of the last segment, or `.None` in an empty path.
+pub fn Path.current(p: Path) -> Option<Point> {
+    let n = p.verbs.len()
+    if n == 0 { return .None }
+    if p.verbs[n - 1] == .Close { return .Some(p.restart(Point {})) }
+    .Some(p.points[p.points.len() - 1].to_point())
+}
+
+/// Adds a closed rectangle, clockwise on the page from the top left corner.
+pub fn Path.rect(mut p: Path, r: Rect) {
+    p.move_to(.{ x: r.x, y: r.y })
+    p.line_to(.{ x: r.right(), y: r.y })
+    p.line_to(.{ x: r.right(), y: r.bottom() })
+    p.line_to(.{ x: r.x, y: r.bottom() })
+    p.close()
+}
+/// Adds a closed rectangle with elliptical corners. The radii are limited to half the sides.
+pub fn Path.round_rect(mut p: Path, r: Rect, rx: f64, ry: f64) {
+    let (rx, ry) = (rx.min(r.w / 2.0), ry.min(r.h / 2.0))
+    if !(rx > 0.0 && ry > 0.0) { p.rect(r); return }
+    let (kx, ky) = (rx * (1.0 - KAPPA), ry * (1.0 - KAPPA))
+    let (x0, y0, x1, y1) = (r.x, r.y, r.right(), r.bottom())
+    p.move_to(.{ x: x0 + rx, y: y0 })
+    p.line_to(.{ x: x1 - rx, y: y0 })
+    p.cubic_to(.{ x: x1 - kx, y: y0 }, .{ x: x1, y: y0 + ky }, .{ x: x1, y: y0 + ry })
+    p.line_to(.{ x: x1, y: y1 - ry })
+    p.cubic_to(.{ x: x1, y: y1 - ky }, .{ x: x1 - kx, y: y1 }, .{ x: x1 - rx, y: y1 })
+    p.line_to(.{ x: x0 + rx, y: y1 })
+    p.cubic_to(.{ x: x0 + kx, y: y1 }, .{ x: x0, y: y1 - ky }, .{ x: x0, y: y1 - ry })
+    p.line_to(.{ x: x0, y: y0 + ry })
+    p.cubic_to(.{ x: x0, y: y0 + ky }, .{ x: x0 + kx, y: y0 }, .{ x: x0 + rx, y: y0 })
+    p.close()
+}
+/// Adds the closed ellipse that touches the four sides of `r`.
+pub fn Path.ellipse(mut p: Path, r: Rect) {
+    let c = r.center()
+    p.move_to(.{ x: r.right(), y: c.y })
+    p.arc(c, r.w / 2.0, r.h / 2.0, 0.0, 360.0)
+    p.close()
+}
+/// Adds an elliptical arc as cubics, from `start` over `sweep`. Angles are degrees of the ellipse parameter,
+/// clockwise on the page from the positive x axis. It draws a line to its start when there is a current point,
+/// and starts a subpath otherwise. More than a full turn is cut to one; a value that is not finite draws nothing.
+pub fn Path.arc(mut p: Path, center: Point, rx: f64, ry: f64, start: f64, sweep: f64) {
+    if !(center.x + center.y + rx + ry + start + sweep).is_finite() { return }
+    let sweep = sweep.max(-360.0).min(360.0)
+    let steps = (sweep.abs() / 90.0 - 1e-9).ceil().max(1.0)
+    let step = sweep / steps * RADIANS
+    let k = 4.0 / 3.0 * (step / 4.0).tan()
+    let a = start * RADIANS
+    let (sin, cos) = a.sin_cos()
+    let from = Point { x: center.x + rx * cos, y: center.y + ry * sin }
+    if p.needs_move() { p.move_to(from) } else {
+        let at = p.current() ?? from
+        if at.distance(from) > 1e-3 { p.line_to(from) }
+    }
+    for i in 0..steps.to_u64() {
+        let (s0, c0) = (a + step * i.to_f64()).sin_cos()
+        let (s1, c1) = (a + step * (i + 1).to_f64()).sin_cos()
+        p.cubic_to(
+            .{ x: center.x + rx * (c0 - k * s0), y: center.y + ry * (s0 + k * c0) },
+            .{ x: center.x + rx * (c1 + k * s1), y: center.y + ry * (s1 - k * c1) },
+            .{ x: center.x + rx * c1, y: center.y + ry * s1 },
+        )
+    }
+}
+
+/// Adds every segment of `other`, mapped by `m`.
+pub fn Path.append(mut p: Path, other: Path, m: Matrix) {
+    p.append_range(other, PathRange.all(other), m)
+}
+/// Adds the part `r` of `other`, mapped by `m`.
+pub fn Path.append_range(mut p: Path, other: Path, r: PathRange, m: Matrix) {
+    if m == Matrix.identity() {
+        for v in other.verbs[r.verb..r.verb_end] { p.verbs.push(v) }
+        for q in other.points[r.point..r.point_end] { p.points.push(q) }
+        return
+    }
+    p.verbs.reserve(r.verb_end - r.verb)
+    p.points.reserve(r.point_end - r.point)
+    for v in other.verbs[r.verb..r.verb_end] { p.verbs.push(v) }
+    for q in other.points[r.point..r.point_end] { p.points.push(path_point(m.apply(q.to_point()))) }
+}
+/// Maps every point in place.
+pub fn Path.transform(mut p: Path, m: Matrix) {
+    for q in mut p.points { q = path_point(m.apply(q.to_point())) }
+}
+/// The box around all points, control points included, or `.None` in an empty path.
+/// Curves may stay inside it; `Path.tight_bounds` finds their extremes.
+pub fn Path.bounds(p: Path) -> Option<Rect> { p.range_bounds(PathRange.all(p)) }
+pub fn Path.range_bounds(p: Path, r: PathRange) -> Option<Rect> {
+    if r.point_end <= r.point { return .None }
+    let first = p.points[r.point]
+    let (x0, y0, x1, y1) = (first.x, first.y, first.x, first.y)
+    for q in p.points[r.point..r.point_end] {
+        x0 = x0.min(q.x); x1 = x1.max(q.x)
+        y0 = y0.min(q.y); y1 = y1.max(q.y)
+    }
+    .Some(.{ x: x0.to_f64(), y: y0.to_f64(), w: x1.to_f64() - x0.to_f64(), h: y1.to_f64() - y0.to_f64() })
+}
+/// The box around the drawn curves, or `.None` in an empty path.
+pub fn Path.tight_bounds(p: Path) -> Option<Rect> {
+    if p.points.len() == 0 { return .None }
+    let box = PathBox.at(p.points[0].to_point())
+    let from = Point {}
+    let start = Point {}
+    for s in p.segs() {
+        match s {
+            .Move { p: to } => { box.add(to); from = to; start = to },
+            .Line { p: to } => { box.add(to); from = to },
+            .Quad { c, p: to } => {
+                box.add(to)
+                for t in [quad_extreme(from.x, c.x, to.x), quad_extreme(from.y, c.y, to.y)] {
+                    if t > 0.0 && t < 1.0 { box.add(from.lerp(c, t).lerp(c.lerp(to, t), t)) }
+                }
+                from = to
+            },
+            .Cubic { c1, c2, p: to } => {
+                box.add(to)
+                let (tx0, tx1) = cubic_extremes(from.x, c1.x, c2.x, to.x)
+                let (ty0, ty1) = cubic_extremes(from.y, c1.y, c2.y, to.y)
+                for t in [tx0, tx1, ty0, ty1] {
+                    if t > 0.0 && t < 1.0 {
+                        let (a, b, c) = (from.lerp(c1, t), c1.lerp(c2, t), c2.lerp(to, t))
+                        box.add(a.lerp(b, t).lerp(b.lerp(c, t), t))
+                    }
+                }
+                from = to
+            },
+            .Close => { from = start },
+        }
+    }
+    .Some(Rect.from_edges(box.x0, box.y0, box.x1, box.y1))
+}
+
+@derive(Copy)
+priv struct PathBox { x0: f64, y0: f64, x1: f64, y1: f64 }
+priv fn PathBox.at(p: Point) -> PathBox { PathBox { x0: p.x, y0: p.y, x1: p.x, y1: p.y } }
+priv fn PathBox.add(mut b: PathBox, p: Point) {
+    b.x0 = b.x0.min(p.x); b.x1 = b.x1.max(p.x)
+    b.y0 = b.y0.min(p.y); b.y1 = b.y1.max(p.y)
+}
+/// Where a quadratic turns, or NaN or a value outside 0 to 1 when it does not.
+priv fn quad_extreme(a: f64, b: f64, c: f64) -> f64 { (a - b) / (a - 2.0 * b + c) }
+/// The two parameters where a cubic turns; NaN or outside 0 to 1 when it does not.
+priv fn cubic_extremes(p0: f64, p1: f64, p2: f64, p3: f64) -> (f64, f64) {
+    let a = p3 - 3.0 * p2 + 3.0 * p1 - p0
+    let b = 2.0 * (p2 - 2.0 * p1 + p0)
+    let c = p1 - p0
+    if a.abs() < 1e-9 { return (-c / b, -1.0) }
+    let root = (b * b - 4.0 * a * c).sqrt()
+    ((-b + root) / (2.0 * a), (-b - root) / (2.0 * a))
+}
+
+/// A run of whole subpaths inside a larger path. It is only valid for the path it was taken from.
+@derive(Copy, Eq, Show)
+pub struct PathRange { pub verb: u64, pub verb_end: u64, pub point: u64, pub point_end: u64 }
+
+pub fn PathRange.all(p: Path) -> PathRange {
+    PathRange { verb: 0, verb_end: p.verbs.len(), point: 0, point_end: p.points.len() }
+}
+
+/// Walks a path: `for s in path.segs() { match s { .. } }`.
+@derive(Copy)
+pub struct Segs { priv path: view Path, priv verb: u64, priv end: u64, priv point: u64 }
+
+pub fn Path.segs(p: Path) -> Segs { Segs { path: p, verb: 0, end: p.verbs.len(), point: 0 } }
+/// Walks the part `r` only.
+pub fn Path.segs_in(p: Path, r: PathRange) -> Segs { Segs { path: p, verb: r.verb, end: r.verb_end, point: r.point } }
+
+impl std.Iter<Seg> for Segs {
+    @inline
+    fn next(mut s: Self) -> Option<Seg> {
+        if s.verb >= s.end { return .None }
+        let v = s.path.verbs[s.verb]
+        let k = s.point
+        s.verb += 1
+        s.point = k + v.point_count()
+        .Some(match v {
+            .Move => .Move { p: s.path.points[k].to_point() },
+            .Line => .Line { p: s.path.points[k].to_point() },
+            .Quad => .Quad { c: s.path.points[k].to_point(), p: s.path.points[k + 1].to_point() },
+            .Cubic => .Cubic {
+                c1: s.path.points[k].to_point(),
+                c2: s.path.points[k + 1].to_point(),
+                p: s.path.points[k + 2].to_point(),
+            },
+            .Close => .Close,
+        })
+    }
+}
+
+/// The control distance, in radii, of a cubic quarter circle.
+priv const KAPPA: f64 = 0.5522847498307936

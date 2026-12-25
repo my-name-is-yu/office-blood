@@ -1,0 +1,241 @@
+namespace office.base
+
+/// What a warning says about the output.
+@derive(Copy, Eq, Ord, Show)
+pub enum WarningLevel {
+    /// Worth knowing, but the output is as good as the machine allows. It does not count as a warning.
+    Info
+    /// Drawn, but not the way Office draws it.
+    Approximate
+    /// Not drawn.
+    Missing
+}
+
+/// Every way the output can fall short. The name is the `kind` in the JSON report.
+/// Add a kind when no kind fits; do not reuse one that says something else.
+@derive(Copy, Eq, Hash, Show)
+pub enum WarningKind {
+    // Package and XML
+    MalformedPart
+    MissingPart
+    UnknownElement
+    ExternalContent
+    AlternateContent
+    LimitReached
+    CustomXml
+
+    // Fonts and text
+    FontSubstituted
+    EmbeddedFontUnusable
+    GlyphMissing
+    ComplexScript
+    RightToLeftText
+    VerticalText
+    TextEffect
+    TextWarp
+    Hyphenation
+    Kinsoku
+
+    // Images, metafiles, embedded objects
+    ImageMissing
+    ImageFormat
+    ImageMalformed
+    ImageEffect
+    SvgImage
+    MetafileMalformed
+    EmfRecord
+    EmfPlusRecord
+    WmfRecord
+    OlePreviewMissing
+    Media
+    Ink
+    ActiveXControl
+
+    // DrawingML
+    PresetGeometry
+    CustomGeometry
+    GradientFill
+    PatternFill
+    LineStyle
+    ShapeShadow
+    ShapeEffect
+    Shape3d
+    ThemeStyle
+    SmartArtNotStored
+    VmlShape
+    TextAutofit
+    TableStyle
+
+    // Charts
+    ChartType
+    ChartRadar
+    ChartStock
+    ChartBubble
+    ChartSurface
+    ChartOfPie
+    ChartExtended
+    Chart3d
+    ChartFeature
+    ChartDataMissing
+
+    // PPTX
+    PlaceholderUnresolved
+    SlideBackground
+
+    // XLSX
+    FormulaWithoutValue
+    NumberFormat
+    ConditionalFormat
+    Sparkline
+    PivotTable
+    Slicer
+    HeaderFooterCode
+    PrintSetting
+    CellTextLayout
+
+    // DOCX
+    Math
+    WrapContour
+    VerticalBody
+    Field
+    NumberingFormat
+    PageBorder
+    FramePosition
+    FloatPosition
+    FootnoteLayout
+    ColumnLayout
+    LinkedTextBox
+    DropCap
+    TextGrid
+    EmbeddedDocument
+    TrackedChange
+}
+
+/// The level a kind has unless the caller gives one.
+pub fn WarningKind.level(k: WarningKind) -> WarningLevel {
+    match k {
+        .FontSubstituted => .Info,
+        .MalformedPart | .MissingPart | .UnknownElement | .ExternalContent | .LimitReached | .CustomXml
+            | .GlyphMissing | .ImageMissing | .ImageFormat | .ImageMalformed | .MetafileMalformed
+            | .EmfRecord | .EmfPlusRecord | .WmfRecord | .OlePreviewMissing | .Media | .Ink | .ActiveXControl
+            | .SmartArtNotStored | .ChartType | .ChartExtended | .ChartDataMissing | .FormulaWithoutValue
+            | .Sparkline | .Slicer | .Math | .EmbeddedDocument => .Missing,
+        _ => .Approximate,
+    }
+}
+
+/// The variant name alone, such as `Shape3d`.
+pub fn WarningKind.name(k: WarningKind) -> str { variant_name("$k") }
+pub fn WarningLevel.name(l: WarningLevel) -> str { variant_name("$l") }
+/// `Show` prints `Type.Variant`; this keeps what follows the dot.
+pub fn variant_name(shown: str) -> str {
+    let dot = shown.find(".") ?? { return shown.clone() }
+    shown[dot + 1..].clone()
+}
+
+/// One finding. `at` says where: a part name, and inside it a page, cell or shape when known,
+/// such as `ppt/slides/slide3.xml: Rectangle 4`. `detail` names the feature, such as `cx:sunburst`.
+@derive(Eq, Show)
+pub struct Warning {
+    pub kind: WarningKind
+    pub level: WarningLevel
+    pub at: str
+    pub detail: str
+    /// How often the same finding came up.
+    pub count: u64
+}
+
+/// Collects what the output lacks. Findings alike in kind, level, place and detail are counted once each;
+/// after `MAX_WARNINGS` different ones, further new ones only add to `dropped`.
+pub struct Warnings {
+    pub items: Vec<Warning>
+    pub dropped: u64
+    priv index: Map<str, u64>
+    priv at: str
+    priv key: str
+}
+
+pub const MAX_WARNINGS: u64 = 1000
+
+pub fn Warnings.new() -> Warnings { Warnings { items: [], dropped: 0, index: Map.new(), at: "", key: "" } }
+
+/// Sets the place that later `add` calls report. Usually the part being read.
+pub fn Warnings.set_location(mut w: Warnings, at: str) { w.at.clear(); w.at.push(at) }
+pub fn Warnings.location(w: Warnings) -> view str { w.at }
+
+/// Records a finding at the current location with the level of its kind.
+pub fn Warnings.add(mut w: Warnings, kind: WarningKind, detail: str) {
+    w.record(kind, kind.level(), "", detail)
+}
+/// Records a finding inside the current location: `place` is a shape name, a cell or a paragraph number.
+pub fn Warnings.add_in(mut w: Warnings, kind: WarningKind, place: str, detail: str) {
+    w.record(kind, kind.level(), place, detail)
+}
+/// Records a finding with another level, for a feature that is drawn approximately here and not at all there.
+pub fn Warnings.add_level(mut w: Warnings, kind: WarningKind, level: WarningLevel, detail: str) {
+    w.record(kind, level, "", detail)
+}
+
+priv fn Warnings.record(mut w: Warnings, kind: WarningKind, level: WarningLevel, place: str, detail: str) {
+    let key = std.mem.take(mut w.key)
+    key.clear()
+    key.push("$kind\n$level\n")
+    key.push(w.at)
+    let head = key.len()
+    if !place.is_empty() {
+        if !w.at.is_empty() { key.push(": ") }
+        key.push(place)
+    }
+    let tail = key.len()
+    key.push("\n")
+    key.push(detail)
+    if w.index.lookup_str(key) is .Some(i) {
+        w.items[i].count += 1
+    } else if w.items.len() >= MAX_WARNINGS {
+        w.dropped += 1
+    } else {
+        let start = head - w.at.len()
+        w.index.insert(key.clone(), w.items.len())
+        w.items.push(.{ kind, level, at: key[start..tail].clone(), detail: detail.clone(), count: 1 })
+    }
+    w.key = move key
+}
+
+/// Whether everything was drawn as intended: nothing above `.Info`.
+pub fn Warnings.is_clean(w: Warnings) -> bool {
+    if w.dropped > 0 { return false }
+    for x in w.items { if x.level != .Info { return false } }
+    true
+}
+pub fn Warnings.has(w: Warnings, kind: WarningKind) -> bool {
+    for x in w.items { if x.kind == kind { return true } }
+    false
+}
+/// Adds the findings of `other`, such as those of a page drawn by another task.
+pub fn Warnings.merge(mut w: Warnings, other: Warnings) {
+    let saved = std.mem.take(mut w.at)
+    for x in other.items {
+        w.set_location(x.at)
+        w.record(x.kind, x.level, "", x.detail)
+        if w.index.lookup_str(w.key) is .Some(i) { w.items[i].count += x.count - 1 }
+    }
+    w.dropped += other.dropped
+    w.at = move saved
+}
+/// The report as JSON: `{"clean":bool,"dropped":n,"warnings":[{"kind","level","at","detail","count"}]}`.
+pub fn Warnings.to_json(w: Warnings) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"clean\":${w.is_clean()},\"dropped\":${w.dropped},\"warnings\":[")
+    let first = true
+    for x in w.items {
+        if !first { out.push_str(",") }
+        first = false
+        out.push_str("\n{\"kind\":\"${x.kind.name()}\",\"level\":\"${x.level.name()}\",\"at\":")
+        std.json.push_str(mut out, x.at)
+        out.push_str(",\"detail\":")
+        std.json.push_str(mut out, x.detail)
+        out.push_str(",\"count\":${x.count}}")
+    }
+    out.push_str("]}\n")
+    out.to_str() ?? "{}"
+}

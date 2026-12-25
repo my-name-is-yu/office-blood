@@ -1,0 +1,180 @@
+/// Geometry in points (1/72 inch), x to the right and y down, unless a function says otherwise.
+namespace office.base
+
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+pub fn Point.new(x: f64, y: f64) -> Point { Point { x, y } }
+pub fn Point.add(a: Point, b: Point) -> Point { Point { x: a.x + b.x, y: a.y + b.y } }
+pub fn Point.sub(a: Point, b: Point) -> Point { Point { x: a.x - b.x, y: a.y - b.y } }
+pub fn Point.scale(a: Point, k: f64) -> Point { Point { x: a.x * k, y: a.y * k } }
+/// The point `t` of the way from `a` to `b`.
+pub fn Point.lerp(a: Point, b: Point, t: f64) -> Point {
+    Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+}
+pub fn Point.length(a: Point) -> f64 { a.x.hypot(a.y) }
+pub fn Point.distance(a: Point, b: Point) -> f64 { (b.x - a.x).hypot(b.y - a.y) }
+
+/// `x`, `y` is the top left corner. `w` and `h` are not negative in a normalised rectangle.
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0 }
+
+pub fn Rect.new(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+/// The normalised rectangle with `a` and `b` as opposite corners.
+pub fn Rect.from_corners(a: Point, b: Point) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y))
+    Rect { x, y, w: a.x.max(b.x) - x, h: a.y.max(b.y) - y }
+}
+/// The rectangle between two edges in each direction. Edges in the wrong order are swapped.
+pub fn Rect.from_edges(left: f64, top: f64, right: f64, bottom: f64) -> Rect {
+    Rect.from_corners(Point { x: left, y: top }, Point { x: right, y: bottom })
+}
+pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }
+pub fn Rect.center(r: Rect) -> Point { Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 } }
+pub fn Rect.origin(r: Rect) -> Point { Point { x: r.x, y: r.y } }
+/// Whether the rectangle covers no area.
+pub fn Rect.is_empty(r: Rect) -> bool { !(r.w > 0.0 && r.h > 0.0) }
+pub fn Rect.contains(r: Rect, p: Point) -> bool {
+    p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h
+}
+/// The smallest rectangle holding both. An empty rectangle still contributes its position.
+pub fn Rect.union(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y))
+    Rect { x, y, w: a.right().max(b.right()) - x, h: a.bottom().max(b.bottom()) - y }
+}
+/// The common area, or `.None` when the rectangles do not overlap.
+pub fn Rect.intersect(a: Rect, b: Rect) -> Option<Rect> {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y))
+    let (r, t) = (a.right().min(b.right()), a.bottom().min(b.bottom()))
+    if r > x && t > y { .Some(.{ x, y, w: r - x, h: t - y }) } else { .None }
+}
+/// Moves every edge inwards by its amount. The size never goes below zero.
+pub fn Rect.inset(r: Rect, left: f64, top: f64, right: f64, bottom: f64) -> Rect {
+    Rect {
+        x: r.x + left,
+        y: r.y + top,
+        w: (r.w - left - right).max(0.0),
+        h: (r.h - top - bottom).max(0.0),
+    }
+}
+/// Moves every edge outwards by `d`.
+pub fn Rect.outset(r: Rect, d: f64) -> Rect { r.inset(-d, -d, -d, -d) }
+pub fn Rect.translate(r: Rect, dx: f64, dy: f64) -> Rect { Rect { x: r.x + dx, y: r.y + dy, ..r } }
+
+/// The affine map `x' = a x + c y + e`, `y' = b x + d y + f`, as in PDF and SVG.
+@derive(Copy, Eq, Show)
+pub struct Matrix {
+    pub a: f64 = 1.0
+    pub b: f64 = 0.0
+    pub c: f64 = 0.0
+    pub d: f64 = 1.0
+    pub e: f64 = 0.0
+    pub f: f64 = 0.0
+}
+
+pub fn Matrix.identity() -> Matrix { Matrix {} }
+pub fn Matrix.new(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64) -> Matrix { Matrix { a, b, c, d, e, f } }
+pub fn Matrix.translation(dx: f64, dy: f64) -> Matrix { Matrix { e: dx, f: dy } }
+pub fn Matrix.scaling(sx: f64, sy: f64) -> Matrix { Matrix { a: sx, d: sy } }
+/// A clockwise turn on the page (y is down), in degrees. Quarter turns are exact.
+pub fn Matrix.rotation(degrees: f64) -> Matrix {
+    if !degrees.is_finite() { return Matrix {} }
+    let turn = degrees - (degrees / 360.0).floor() * 360.0
+    let (s, c): (f64, f64) = if turn == 0.0 { (0.0, 1.0) } else if turn == 90.0 { (1.0, 0.0) }
+        else if turn == 180.0 { (0.0, -1.0) } else if turn == 270.0 { (-1.0, 0.0) }
+        else { (turn * RADIANS).sin_cos() }
+    Matrix { a: c, b: s, c: -s, d: c }
+}
+/// A clockwise turn about `p`, in degrees.
+pub fn Matrix.rotation_about(degrees: f64, p: Point) -> Matrix {
+    Matrix.translation(p.x, p.y).concat(Matrix.rotation(degrees)).concat(Matrix.translation(-p.x, -p.y))
+}
+/// The map that takes `from` onto `to`. A side of `from` without length maps to the edge of `to`.
+pub fn Matrix.rect_to_rect(from: Rect, to: Rect) -> Matrix {
+    let sx = if from.w != 0.0 { to.w / from.w } else { 0.0 }
+    let sy = if from.h != 0.0 { to.h / from.h } else { 0.0 }
+    Matrix { a: sx, d: sy, e: to.x - from.x * sx, f: to.y - from.y * sy }
+}
+/// The map that applies `inner` first and then `outer`.
+@inline
+pub fn Matrix.concat(outer: Matrix, inner: Matrix) -> Matrix {
+    Matrix {
+        a: outer.a * inner.a + outer.c * inner.b,
+        b: outer.b * inner.a + outer.d * inner.b,
+        c: outer.a * inner.c + outer.c * inner.d,
+        d: outer.b * inner.c + outer.d * inner.d,
+        e: outer.a * inner.e + outer.c * inner.f + outer.e,
+        f: outer.b * inner.e + outer.d * inner.f + outer.f,
+    }
+}
+@inline
+pub fn Matrix.apply(m: Matrix, p: Point) -> Point {
+    Point { x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f }
+}
+/// Maps a direction, leaving out the translation.
+pub fn Matrix.apply_vector(m: Matrix, p: Point) -> Point {
+    Point { x: m.a * p.x + m.c * p.y, y: m.b * p.x + m.d * p.y }
+}
+/// The bounding box of the mapped rectangle.
+pub fn Matrix.apply_rect(m: Matrix, r: Rect) -> Rect {
+    let p = m.apply(.{ x: r.x, y: r.y })
+    let (ux, uy) = (m.a * r.w, m.b * r.w)
+    let (vx, vy) = (m.c * r.h, m.d * r.h)
+    let x = p.x + ux.min(0.0) + vx.min(0.0)
+    let y = p.y + uy.min(0.0) + vy.min(0.0)
+    Rect { x, y, w: ux.abs() + vx.abs(), h: uy.abs() + vy.abs() }
+}
+pub fn Matrix.determinant(m: Matrix) -> f64 { m.a * m.d - m.b * m.c }
+/// The length scale of an area-preserving view of the map: line widths grow by this factor.
+pub fn Matrix.mean_scale(m: Matrix) -> f64 {
+    // The two shortcuts keep a plain translation or turn from changing a line width by rounding.
+    if m.b == 0.0 && m.c == 0.0 && m.a.abs() == m.d.abs() { return m.a.abs() }
+    if m.a == 0.0 && m.d == 0.0 && m.b.abs() == m.c.abs() { return m.b.abs() }
+    m.determinant().abs().sqrt()
+}
+/// Whether axis-aligned rectangles stay axis-aligned.
+pub fn Matrix.keeps_rects(m: Matrix) -> bool {
+    (m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0)
+}
+pub fn Matrix.is_finite(m: Matrix) -> bool {
+    m.a.is_finite() && m.b.is_finite() && m.c.is_finite() && m.d.is_finite() && m.e.is_finite() && m.f.is_finite()
+}
+/// The inverse map, or `.None` when the map flattens the plane or is not finite.
+pub fn Matrix.invert(m: Matrix) -> Option<Matrix> {
+    let det = m.determinant()
+    let k = 1.0 / det
+    if det == 0.0 || !k.is_finite() || !m.is_finite() { return .None }
+    let inv = Matrix {
+        a: m.d * k,
+        b: -m.b * k,
+        c: -m.c * k,
+        d: m.a * k,
+        e: (m.c * m.f - m.d * m.e) * k,
+        f: (m.b * m.e - m.a * m.f) * k,
+    }
+    if inv.is_finite() { .Some(inv) } else { .None }
+}
+
+pub const RADIANS: f64 = 0.017453292519943295
+
+/// EMU per point.
+pub const EMU_PER_PT: f64 = 12700.0
+/// DrawingML units (914400 per inch) to points.
+pub fn emu(n: i64) -> f64 { n.to_f64() / EMU_PER_PT }
+/// Twentieths of a point to points.
+pub fn twips(n: i64) -> f64 { n.to_f64() / 20.0 }
+/// Half-points (Word font sizes) to points.
+pub fn half_points(n: i64) -> f64 { n.to_f64() / 2.0 }
+/// Eighths of a point (Word border widths) to points.
+pub fn eighth_points(n: i64) -> f64 { n.to_f64() / 8.0 }
+/// Hundredths of a point (DrawingML font sizes and spacing) to points.
+pub fn centipoints(n: i64) -> f64 { n.to_f64() / 100.0 }
+/// Pixels at 96 per inch to points.
+pub fn px(n: f64) -> f64 { n * 0.75 }
+pub fn inches(n: f64) -> f64 { n * 72.0 }
+pub fn mm(n: f64) -> f64 { n * 72.0 / 25.4 }
+/// DrawingML angles (60000 per degree) to degrees.
+pub fn angle60k(n: i64) -> f64 { n.to_f64() / 60000.0 }
+/// DrawingML percentages (100000 is 100%) to a fraction.
+pub fn percent1000(n: i64) -> f64 { n.to_f64() / 100000.0 }
