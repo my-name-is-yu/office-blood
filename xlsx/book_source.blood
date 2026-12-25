@@ -29,6 +29,7 @@ impl office.formula.Source for BookSource {
         if sheet.to_u64() >= s.sheets.len() { return .Empty }
         let cells = s.sheets[sheet.to_u64()]
         let .Some(c) = cells.at(row, column) else { return .Empty }
+        if cells.is_open(c, row) { return .Empty }
         cell_value(s.workbook, cells, c)
     }
     fn next_cell(s: BookSource, area: office.formula.Area, mut at: office.formula.Cursor) -> Option<office.formula.Found> {
@@ -45,7 +46,7 @@ impl office.formula.Source for BookSource {
                 if c.column.to_u32() > area.right { break }
                 at.cell += 1
                 if c.kind == .Empty && !c.formula { continue }
-                return .Some(.{ row: row.index, column: c.column.to_u32(), value: cell_value(s.workbook, cells, c), unsaved: c.kind == .Empty })
+                return .Some(.{ row: row.index, column: c.column.to_u32(), value: cell_value(s.workbook, cells, c), unsaved: cells.is_open(c, row.index) })
             }
             at.row += 1
             at.cell = std.u64.MAX
@@ -113,6 +114,10 @@ pub fn Cells.extent(c: Cells) -> (u32, u32) {
     if c.rows.is_empty() { return (0, 0) }
     (c.rows[c.rows.len() - 1].index, c.last_column)
 }
+/// Whether the value of a cell is still to be computed.
+priv fn Cells.is_open(c: Cells, cell: Cell, row: u32) -> bool {
+    cell.formula && (cell.kind == .Empty || cell.kind == .Inline && c.missing.len() > 0 && c.find_missing(row, cell.column.to_u32()).is_some())
+}
 priv fn Cells.find_missing(c: Cells, row: u32, column: u32) -> Option<u64> {
     let (lo, hi) = (0u64, c.missing.len())
     while lo < hi {
@@ -133,15 +138,21 @@ pub fn compute_missing(workbook: Workbook, mut sheets: Vec<Cells>, options: offi
     let unknown: Vec<str> = []
     {
         let e = office.formula.Evaluator.new<BookSource>(BookSource { workbook, sheets }, options, workbook.date1904)
-        for i in 0..sheets.len() {
-            for m in sheets[i].missing {
-                options.limits.check_time()?
-                results.push((i, m.row, m.column, e.cell(i.to_u32(), m.row, m.column)?))
+        // Cells with a text that may stay come last, as what is missing for them needs no warning.
+        for with_text in [false, true] {
+            for i in 0..sheets.len() {
+                for m in sheets[i].missing {
+                    options.limits.check_time()?
+                    if (sheets[i].at(m.row, m.column) ?? continue).kind == .Inline != with_text { continue }
+                    let v = e.cell(i.to_u32(), m.row, m.column)?
+                    if !with_text || v is .Number(_) { results.push((i, m.row, m.column, move v)) }
+                }
             }
+            if !with_text { unknown = e.unknown.clone() }
         }
-        unknown = e.unknown.clone()
     }
     for (i, row, column, value) in results { sheets[i].set_computed(row, column, value) }
+    for s in mut sheets { s.missing.clear() }
     for name in unknown { warnings.add(.FormulaWithoutValue, name) }
 }
 priv fn Cells.set_computed(mut c: Cells, row: u32, column: u32, v: office.formula.Value) {

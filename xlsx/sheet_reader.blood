@@ -141,12 +141,15 @@ priv fn Cells.read_cell(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
             },
         }
     }
-    if cell.formula && !has_value {
+    // Some programs save the numbers that formulas give as text; Excel computes such files again when it opens them.
+    let doubtful = cell.formula && kind == .Text && s.scratch.text.len() < 25 && looks_numeric(s.scratch.text)
+    if cell.formula && (!has_value || doubtful) {
         let formula = if s.formula.len() > 0 { s.formula.clone().into_str_lossy() } else { "" }
         c.missing.push(.{ row: s.row, column, formula, shared })
     }
     c.cells.push(cell)
 }
+priv fn looks_numeric(text: [u8]) -> bool { (try std.num.parse_f64_bytes(text)).is_ok() }
 /// The column of a reference such as `AB12`, counted from 0.
 priv fn column_of(raw: [u8]) -> Option<u32> {
     let n: u32 = 0

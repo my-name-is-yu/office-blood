@@ -7,7 +7,7 @@ pub struct Cells {
     pub cells: Vec<Cell>
     /// The texts of `.Inline` cells.
     pub strings: Strings
-    /// The formulas of the cells that were saved without a value, by rising cell.
+    /// The formulas of the cells that were saved without a value, or with a number written as text, by rising cell.
     missing: Vec<MissingFormula>
     last_column: u32
     /// The first cell of each shared formula and the formula there.
