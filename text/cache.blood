@@ -49,6 +49,8 @@ struct WordSlot {
     glyph_end: u32 = 0
     /// Rules that the glyphs would have needed and the engine lacks.
     unshaped: bool = false
+    /// A combining mark was left out.
+    markless: bool = false
     used: bool = false
 }
 priv const MAX_WORDS: u64 = 1 << 16
@@ -202,12 +204,12 @@ fn Shaper.make_room(mut s: Shaper) {
     }
 }
 /// Remembers a word whose glyphs are in `word_glyphs` from `glyph` on.
-fn Shaper.add_word(mut s: Shaper, key: u64, b: [u8], taken: u64, glyph: u64, unshaped: bool) -> WordSlot {
+fn Shaper.add_word(mut s: Shaper, key: u64, b: [u8], taken: u64, glyph: u64, unshaped: bool, markless: bool) -> WordSlot {
     let hash = hash_word(key, b)
     let k = s.probe(key, hash, b)
     let w = WordSlot {
         key, hash, text: s.word_bytes.len().to_u32(), len: b.len.to_u16(), taken: taken.to_u16(), glyph: glyph.to_u32(),
-        glyph_end: s.word_glyphs.len().to_u32(), unshaped, used: true,
+        glyph_end: s.word_glyphs.len().to_u32(), unshaped, markless, used: true,
     }
     for c in b { s.word_bytes.push(c) }
     s.words[k] = w
@@ -234,4 +236,19 @@ fn Shaper.pick(
     if s.fallbacks.len() > MAX_WORDS { s.fallbacks = Map.new() }
     s.fallbacks.insert(key, found)
     found
+}
+
+/// The first combining mark of the cluster `from..to` that a face can draw neither by itself nor as part of its
+/// letter, or 0.
+fn lacking_mark(face: office.font.Face, text: str, from: u64, to: u64) -> u32 {
+    let base: u32 = std.text.decode_char(text, from).c
+    let i = from + std.num.max(std.text.decode_char(text, from).len, 1)
+    while i < to {
+        let d = std.text.decode_char(text, i)
+        i += std.num.max(d.len, 1)
+        if compose(base, d.c) is .Some(whole) { if face.glyph(whole) != 0 { base = whole; continue } }
+        let info = char_info(d.c)
+        if info.is_mark() && !info.is_ignorable() && face.glyph(d.c) == 0 { return d.c }
+    }
+    0
 }

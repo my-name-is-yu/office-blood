@@ -61,6 +61,7 @@ fn Shaper.form(
     let missing = key & WORD_MISSING != 0
     s.gather(word, key & WORD_UPPER != 0, reversed)
     let unshaped = s.join_arabic(face)
+    let markless = false
     s.refs.clear()
     let taken = word.len()
     let joiner = face.glyph(0x200D)
@@ -87,7 +88,8 @@ fn Shaper.form(
         }
         if gid == 0 { gid = face.glyph(if l.cp == 0x2011 && face.glyph(l.cp) == 0 { '-' } else { l.cp }) }
         if gid == 0 && l.info.is_ignorable() { k += 1; continue }
-        if gid == 0 && !missing && !l.info.is_mark() && l.at > 0 {
+        if gid == 0 && l.info.is_mark() && l.at > 0 { markless = true; k += 1; continue }
+        if gid == 0 && !missing && l.at > 0 {
             taken = l.at.to_u64()
             break
         }
@@ -99,8 +101,8 @@ fn Shaper.form(
     face.substitute(.{ vertical: false, proportional: false, han, ..features }, script_tag(first), mut s.refs)
     // Joiners have done their work.
     if joiner != 0 { s.refs.retain { r => r.gid != joiner } }
-    s.place(face, word, taken, key & WORD_KERNED != 0 && !reversed)
-    s.add_word(key, bytes_in(text, from, to), taken, start, unshaped)
+    s.place(face, word, taken, key & WORD_KERNED != 0 && !reversed, reversed)
+    s.add_word(key, bytes_in(text, from, to), taken, start, unshaped, markless)
 }
 @inline fn bytes_in(text: str, from: u64, to: u64) -> [u8] {
     let all: [u8] = text
@@ -172,7 +174,7 @@ priv fn Shaper.drop_letter(mut s: Shaper, at: u64) {
 @derive(Copy) priv struct Anchor { gid: u16 = 0, x: f64 = 0.0, y: f64 = 0.0, advance: f64 = 0.0 }
 
 /// Measures the glyphs in `refs` and adds them to `word_glyphs`.
-priv fn Shaper.place(mut s: Shaper, face: office.font.Face, word: view str, taken: u64, kerned: bool) {
+priv fn Shaper.place(mut s: Shaper, face: office.font.Face, word: view str, taken: u64, kerned: bool, reversed: bool) {
     let cluster: u64 = 0
     let cluster_end = std.num.min(std.text.next_grapheme(word, 0), taken)
     // The last glyph that is not a mark, and the last glyph of all, with where their origins are.
@@ -202,8 +204,11 @@ priv fn Shaper.place(mut s: Shaper, face: office.font.Face, word: view str, take
                 x = (on.x + p.x - pen).to_f32()
                 y = (on.y - p.y).to_f32()
             } else if advance > 0.0 {
-                // Centred over the letter. A mark without a width is drawn to the left of the pen by design.
+                // Centred over the letter.
                 x = (b.x + (b.advance - advance.to_f64()) / 2.0 - pen).to_f32()
+            } else if reversed {
+                // A mark without a width is drawn around the pen by design, and the pen comes from the left.
+                x = (b.x - pen).to_f32()
             }
             advance = 0.0
         } else if kerned {

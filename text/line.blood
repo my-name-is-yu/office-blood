@@ -241,6 +241,10 @@ pub fn Shaped.spans(s: Shaped, from: u64, to: u64, gaps: Gaps, mut out: Vec<Span
         let p = s.pieces[piece.to_u64()]
         let stop = std.num.min(end, p.cluster_end.to_u64())
         if i < trail && stop > trail { stop = trail }
+        // Soft hyphens stand alone: those that do not show stay out of the text of a PDF.
+        for k in i..stop {
+            if s.clusters[k].kind == .SoftHyphen { stop = std.num.max(k, i + 1); break }
+        }
         if stop <= i { break }
         let level = if i >= trail { s.level } else { p.level }
         out.push(.{ from: i, to: stop, piece, run: p.run, at: 0.0, width: 0.0, right_to_left: level % 2 == 1 })

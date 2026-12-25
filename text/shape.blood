@@ -208,7 +208,16 @@ priv fn Shaper.advance(
         s.single(fonts, style, options, job, how, i, cp, info, before, mut out)
         return end
     }
-    let word_end = if alone || found.is_none() { end } else { s.word_end(fonts, style, options, job, how, slot, asked.id, i, end, out.text) }
+    let marked = false
+    if !single && found.is_some() {
+        let mark = lacking_mark(fonts.face(how.font.id), out.text, i, end)
+        if mark != 0 {
+            // The letter goes with its mark to a font that has both, if there is one.
+            marked = true
+            if s.pick(fonts, style, asked, mark) is .Some(m) { if fonts.face(m.id).glyph(cp) != 0 { how.font = m } }
+        }
+    }
+    let word_end = if alone || marked || found.is_none() { end } else { s.word_end(fonts, style, options, job, how, slot, asked.id, i, end, out.text) }
     s.word(fonts, style, options, job, how, i, word_end, found.is_none(), mut out, mut warnings)
 }
 
@@ -364,6 +373,7 @@ priv fn Shaper.word_end(
         let want = style.font_for(cp, this)
         if want.id != asked { break }
         if s.pick(fonts, style, want, plain_hyphen(fonts, want.id, cp)) is .Some(m) { if m.id != how.font.id { break } } else { break }
+        if b >= 128 || next > k + 1 { if lacking_mark(fonts.face(how.font.id), text, k, next) != 0 { break } }
         k = next
     }
     k
@@ -398,6 +408,7 @@ priv fn Shaper.word(
         | (if style.kern { WORD_KERNED } else { 0 }) | (if missing { WORD_MISSING } else { 0 })
     let w = s.find_word(key, bytes_in(out.text, i, end)) ?? s.form(face, features, key, out.text, i, end)
     if w.unshaped { warnings.add(.ComplexScript, script_name(std.text.decode_char(out.text, i).c)) }
+    if w.markless { warnings.add(.GlyphMissing, "combining marks") }
     let column = options.vertical && how.upright
     let scale = how.size * style.width_scale
     let g = w.glyph.to_u64()

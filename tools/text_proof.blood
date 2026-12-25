@@ -1,0 +1,71 @@
+/// Development tool: sets text samples in a PDF, to look at.
+///
+///     blood build office.tools.text_proof.main -o text_proof
+///     ./text_proof OUT.pdf
+namespace office.tools.text_proof
+
+priv struct Case { latin: str, text: str, width: f64, options: office.text.ShapeOptions, how: Option<office.text.Justify> }
+
+priv fn cases() -> Vec<Case> {
+    let full = Option.Some(office.text.Justify.Full)
+    let mixed = "本プロジェクトの目的は、「PowerPoint」および『Excel』のファイルをPDFへ変換することです。処理時間は従来の1/10以下を目標とします（2025年度）。"
+    let japanese = office.text.ShapeOptions {
+        space_latin: true, space_digits: true, compress_punctuation: true, hanging_punctuation: true,
+    }
+    let column = office.text.ShapeOptions { vertical: true, ..japanese.clone() }
+    [
+        .{ latin: "Liberation Serif", text: mixed.clone(), width: 220.0, options: japanese.clone(), how: full },
+        .{ latin: "Liberation Serif", text: mixed.clone(), width: 220.0, options: japanese.clone(), how: .Some(.Distributed) },
+        .{ latin: "Carlito", text: "Office files: e\u{301}q\u{301}x\u{323}\u{302} AVATAR, a long\u{AD}ish para\u{AD}graph of text that is jus\u{AD}ti\u{AD}fied to both mar\u{AD}gins with soft hy\u{AD}phens.", width: 220.0, options: .{}, how: full },
+        .{ latin: "DejaVu Sans", text: "سلام عليكم (abc 123) ورحمة الله, שָׁלוֹם עולם 12-34!", width: 220.0, options: .{ right_to_left: true }, how: .None },
+        .{ latin: "DejaVu Sans", text: "Left بِسْمِ to right (שלום) ①■→ 👨‍👩‍👧 🇯🇵 か\u{3099}", width: 220.0, options: .{}, how: .None },
+        .{ latin: "Liberation Serif", text: "縦書きの「見出し」は、PC 2台とコーヒー（約100％）です。ちょっと…――長い。", width: 150.0, options: column, how: full },
+        .{ latin: "Liberation Sans", text: "Stacked 縦", width: 150.0, options: .{ vertical: true, stacked: true }, how: .None },
+    ]
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() != 1 { std.sys.Stdio.eprintln("usage: text_proof OUT.pdf"); return 2 }
+    let fonts = office.font.Db.scan(office.font.system_dirs(""))
+    let warnings = office.base.Warnings.new()
+    let page = office.scene.PageBuilder.new(520.0, 420.0)
+    let shaper = office.text.Shaper.new()
+    let shaped = office.text.Shaped.new()
+    let paint = office.text.RunPaint { paint: .Solid(office.base.BLACK) }
+    let (y, column): (f64, f64) = (20.0, 480.0)
+    for c in cases() {
+        let latin = fonts.find(c.latin, .{})
+        let style = office.text.RunStyle { latin, east_asian: fonts.find("IPAGothic", .{}), complex: latin, size: 12.0, kern: true, features: .{ ligatures: true } }
+        shaper.shape(fonts, c.text, [.{ end: c.text.len(), style }], c.options, mut shaped, mut warnings)
+        let from: u64 = 0
+        while from < shaped.len() {
+            let f = shaped.fit(from, c.width, true)
+            let gaps = office.text.Gaps { squeeze: f.squeeze }
+            if f.reason == .Full { if c.how is .Some(how) { gaps = shaped.justify(from, f, c.width, how) } }
+            if c.options.vertical {
+                shaped.draw(mut page, from, f.visible_end, .{ x: column, y: 20.0 }, gaps, [paint])
+                column -= 18.0
+            } else {
+                let x = if c.options.right_to_left { 240.0 - f.width } else { 20.0 }
+                shaped.draw(mut page, from, f.visible_end, .{ x, y: y + 12.0 }, gaps, [paint])
+                y += 18.0
+            }
+            from = f.end
+        }
+        if !c.options.vertical {
+            y += 8.0
+            page.fill_rect(.{ x: 20.0, y: y - 4.0, w: 220.0, h: 0.5 }, .Solid(office.base.BLACK))
+        }
+    }
+    let document = office.scene.Document.new()
+    document.pages.push(page.finish())
+    let bytes = try { provide { std.tasks.PoolTasks } { office.pdf.write(document, fonts, .{}, mut warnings)? } } catch { e => {
+        std.sys.Stdio.eprintln(e.message())
+        fonts.close()
+        return 1
+    } }
+    fonts.close()
+    std.sys.Stdio.eprintln(warnings.to_json())
+    try { std.sys.Fs.write(args[0], bytes)?; 0 } catch { std.sys.IoError { .. } => 1 }
+}

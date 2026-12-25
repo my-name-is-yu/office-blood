@@ -76,6 +76,14 @@ test "Japanese lines with real fonts" {
         assert b.shaped.len() == 3
         if b.real { assert b.shaped.clusters[1].glyph == 1 && b.shaped.clusters[3].glyph == 4 && b.warnings.is_clean() }
 
+        // Hidden soft hyphens are no text of the page.
+        b.shape(fonts, "auto\u{AD}matic", .{})
+        let page = office.scene.PageBuilder.new(100.0, 100.0)
+        b.shaped.draw(mut page, 0, b.shaped.len(), .{}, .{}, [.{ paint: .Solid(office.base.BLACK) }])
+        b.shaped.draw(mut page, 0, 5, .{}, .{}, [.{ paint: .Solid(office.base.BLACK) }])
+        let done = page.finish()
+        assert done.text == "automaticauto\u{AD}"
+
         // The wide space hangs.
         b.shape(fonts, "あい\u{3000}う", .{})
         if b.real { assert b.shaped.fit(0, 20.0, true) == .{ end: 3, visible_end: 2, width: 20.0, reason: .Full } }
