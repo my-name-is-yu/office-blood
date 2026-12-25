@@ -113,7 +113,6 @@ priv fn FaceFile.embed(
         let t = Object.plain([])
         t.body.push_str("<</Type/Font/Subtype/Type0/BaseFont")
         put_name(mut t.body, name)
-        if cff { t.body.push_byte('-'); t.body.push_str(encoding) }
         t.body.push_str("/Encoding/")
         t.body.push_str(encoding)
         t.body.push_str("/DescendantFonts[")

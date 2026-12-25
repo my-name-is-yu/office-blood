@@ -52,6 +52,8 @@ priv struct Setting {
     /// Thousandths of the font size per unit of run space.
     per_unit: f64
     vertical: bool
+    /// Added after every glyph along a line, in thousandths of a point.
+    spacing: i64
     /// The smallest pen error worth a correction, in thousandths of the font size.
     slack: f64
 }
@@ -76,9 +78,13 @@ fn Canvas.draw_run(mut c: Canvas, shared: Shared, run: office.scene.GlyphRun) {
         linear: tidy(.{ a, b, c: u + a * slant, d: v + b * slant }),
         size,
         per_unit: scale * 1.0e6 / size.to_f64(),
-        vertical: face.vertical != 0 && runs_down(glyphs, plan.glyphs, run.size),
+        vertical: false,
+        spacing: 0,
         slack: (20_000.0 / size.to_f64()).max(1.0),
     }
+
+    set.vertical = face.vertical != 0 && runs_down(glyphs, plan.glyphs, run.size)
+    if !set.vertical { set.spacing = common_spacing(glyphs, plan.glyphs, set) }
 
     let hidden = run.paint.is_invisible()
     let wraps: u64 = 0
@@ -115,6 +121,30 @@ fn Canvas.draw_run(mut c: Canvas, shared: Shared, run: office.scene.GlyphRun) {
     c.show_glyphs(shared.plan, plan, face, set, glyphs, text)
     for _ in 0..wraps { c.s.restore() }
 }
+/// The extra space that more than half of the glyphs have after them, as letter spacing and justified ideographs
+/// do. As a text state it is smaller than moves between glyphs, and readers do not take it for spaces.
+priv fn common_spacing(glyphs: [office.scene.Glyph], known: [GlyphPlan], set: Setting) -> i64 {
+    let n = glyphs.len()
+    // A majority vote in one pass, then a count.
+    let candidate: f64 = 0.0
+    let votes: u64 = 0
+    for i in 1..n {
+        let extra = glyph_extra(glyphs, known, set, i)
+        if votes == 0 { candidate = extra; votes = 1 }
+        else if (extra - candidate).abs() <= SAME_SPACING { votes += 1 } else { votes -= 1 }
+    }
+    if votes == 0 || candidate.abs() < set.slack || candidate.abs() > 2000.0 { return 0 }
+    let count: u64 = 0
+    for i in 1..n { if (glyph_extra(glyphs, known, set, i) - candidate).abs() <= SAME_SPACING { count += 1 } }
+    if count * 2 > n - 1 { (candidate * set.size.to_f64() / 1000.0).round().to_i64() } else { 0 }
+}
+/// In thousandths of the font size.
+priv const SAME_SPACING: f64 = 1.5
+/// The space between glyph `i` and the end of the one before it.
+@inline
+priv fn glyph_extra(glyphs: [office.scene.Glyph], known: [GlyphPlan], set: Setting, i: u64) -> f64 {
+    (glyphs[i].x - glyphs[i - 1].x).to_f64() * set.per_unit - known[glyphs[i - 1].id.to_u64()].width.to_f64()
+}
 /// Rounds what a unit matrix became by arithmetic back to it.
 priv fn tidy(m: office.base.Matrix) -> office.base.Matrix {
     .{ a: near_whole(m.a), b: near_whole(m.b), c: near_whole(m.c), d: near_whole(m.d) }
@@ -131,6 +161,12 @@ priv fn Canvas.show_glyphs(
     glyphs: [office.scene.Glyph],
     text: [u8],
 ) {
+    if set.spacing != c.s.state.spacing {
+        put_fixed(mut c.s.out, set.spacing, 3)
+        c.s.out.push_str(" Tc\n")
+        c.s.state.spacing = set.spacing
+    }
+    let spacing = set.spacing.to_f64() * 1000.0 / set.size.to_f64()
     let line = Line { parts: Vec.with_capacity(glyphs.len() * 3 + 16), in_string: false, has_moves: false }
     // Where the pen is and where the line started, in thousandths of the font size and in run space.
     let pen: f64 = 0.0
@@ -198,7 +234,7 @@ priv fn Canvas.show_glyphs(
                 }
             }
             line.put_code(code)
-            pen += if set.vertical { 1000.0 } else { glyph.width.to_f64() }
+            pen += if set.vertical { 1000.0 } else { glyph.width.to_f64() + spacing }
         }
         if !good {
             line.flush(mut c.s.out)

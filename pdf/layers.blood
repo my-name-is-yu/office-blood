@@ -46,18 +46,108 @@ fn Canvas.show_form(mut c: Canvas, form: u32, opacity: f64) {
     c.s.out.push_str(" Do\n")
 }
 
+/// Shadows less blurred than this many points are drawn as sharp shapes.
+priv const SHARP: f64 = 0.2
+/// Effect masks have at most this many pixels per point, which is 300 per inch.
+priv const FINEST: f64 = 300.0 / 72.0
+
 /// The effects and the content on top of each other, at full opacity.
 priv fn Canvas.draw_effects(mut c: Canvas, shared: Shared, layer: office.scene.Layer, from: u64, end: u64) {
-    if layer.shadow is .Some(shadow) { c.draw_shadow(shared, layer, shadow, from, end) }
+    // In a silhouette the inner effects are not asked for: such layers go through a mask.
+    if c.silhouette.is_some() { c.draw(shared, from, end); return }
+    if layer.shadow is .Some(shadow) {
+        if shadow.color.a != 0 {
+            if shadow.blur < SHARP && c.has_plain_outline(shared, from, end) { c.draw_sharp_shadow(shared, layer, shadow, from, end) }
+            else {
+                // A blur has no detail finer than about a fifth of its reach.
+                let scale = (5.0 / shadow.blur.max(0.01)).max(0.5).min(FINEST)
+                c.draw_effect(shared, layer, .Shadow(shadow), shadow.color, scale, from, end)
+            }
+        }
+    }
+    if layer.glow is .Some(glow) {
+        if glow.color.a != 0 && glow.radius > 0.0 {
+            c.draw_effect(shared, layer, .Glow(glow), glow.color, (12.0 / glow.radius).max(0.75).min(FINEST), from, end)
+        }
+    }
+    if !(layer.soft_edge > 0.0) { c.draw(shared, from, end); return }
+    let scale = (12.0 / layer.soft_edge).max(0.75).min(FINEST)
+    let .Some(mask) = c.effect(shared, layer, .SoftEdge(layer.soft_edge), scale, from, end) else { return }
+    let outer = std.mem.replace(mut c.s, Stream.for_form())
     c.draw(shared, from, end)
+    let content = c.finish_form(move outer, layer.bounds.outset(1.0).intersect(c.page_box) ?? c.page_box, false)
+    let rect = mask.rect
+    let picture = c.mask_object(move mask)
+    let u = Use.Form(picture)
+    let show: Vec<u8> = []
+    put_effect(mut show, c.flip, rect, u)
+    let form = c.add_form([u], move show, rect, true)
+    c.s.save()
+    c.use_mask(form)
+    c.show_form(content, 1.0)
+    c.s.restore()
+}
+
+/// Whether the silhouette of the operations follows from their shapes: no picture with holes, no paint that fades,
+/// and no layer with effects of its own.
+priv fn Canvas.has_plain_outline(c: Canvas, shared: Shared, from: u64, end: u64) -> bool {
+    let page = shared.page
+    for i in from..end {
+        let ok = match page.ops[i] {
+            .Fill { paint, .. } | .FillRect { paint, .. } | .Stroke { paint, .. } => is_even(shared, paint),
+            .Glyphs(run) => {
+                let r = page.runs[run.to_u64()]
+                let outlined = if r.outline is .Some(o) { is_even(shared, o.paint) } else { true }
+                let drawn = if shared.plan.face(r.font) is .Some(k) { shared.faces[k].drawn.len() > 0 } else { false }
+                outlined && !drawn && is_even(shared, r.paint)
+            },
+            .Image(draw) => {
+                let d = page.images[draw.to_u64()]
+                d.opacity >= 1.0 && d.recolor.is_identity() && is_opaque_image(shared, d.image)
+            },
+            .PushLayer(layer) => {
+                let l = page.layers[layer.to_u64()]
+                l.shadow.is_none() && l.glow.is_none() && !(l.soft_edge > 0.0)
+            },
+            _ => true,
+        }
+        if !ok { return false }
+    }
+    true
+}
+/// Whether the paint has the same opacity everywhere.
+priv fn is_even(shared: Shared, paint: office.scene.Paint) -> bool {
+    let page = shared.page
+    match paint {
+        .None | .Solid(_) => true,
+        .Gradient(index) => {
+            for s in page.gradients[index.to_u64()].stops { if s.color.a != 255 { return false } }
+            true
+        },
+        .Tile(index) => {
+            let t = page.tiles[index.to_u64()]
+            t.opacity >= 1.0 && is_opaque_image(shared, t.image)
+        },
+        .Pattern(index) => {
+            let p = page.patterns[index.to_u64()]
+            p.foreground.a == 255 && p.background.a == 255
+        },
+    }
+}
+priv fn is_opaque_image(shared: Shared, image: office.base.ImageId) -> bool {
+    let i = image.index.to_u64()
+    i < shared.document.images.items.len() && !shared.document.images.items[i].has_alpha
 }
 
 /// The silhouette of the content in the colour of the shadow.
-priv fn Canvas.draw_shadow(mut c: Canvas, shared: Shared, layer: office.scene.Layer, shadow: office.scene.Shadow, from: u64, end: u64) {
-    if shadow.color.a == 0 || c.silhouette.is_some() { return }
+priv fn Canvas.draw_sharp_shadow(mut c: Canvas, shared: Shared, layer: office.scene.Layer, shadow: office.scene.Shadow, from: u64, end: u64) {
     let outer = std.mem.replace(mut c.s, Stream.for_form())
     c.silhouette = .Some(.{ a: 255, ..shadow.color })
+    // What lies beyond the page can still throw a shadow onto it.
+    let sheet = c.page_box
+    c.page_box = layer.bounds.outset(1.0)
     c.draw(shared, from, end)
+    c.page_box = sheet
     c.silhouette = .None
     let form = c.finish_form(move outer, layer.bounds.outset(1.0), false)
     c.s.save()
@@ -65,4 +155,67 @@ priv fn Canvas.draw_shadow(mut c: Canvas, shared: Shared, layer: office.scene.La
     c.s.out.push_str(" cm\n")
     c.show_form(form, shadow.color.a.to_f64() / 255.0)
     c.s.restore()
+}
+
+/// The mask of an effect, or `.None` when nothing of it shows.
+priv fn Canvas.effect(
+    mut c: Canvas,
+    shared: Shared,
+    layer: office.scene.Layer,
+    effect: office.raster.Effect,
+    scale: f64,
+    from: u64,
+    end: u64,
+) -> Option<office.raster.EffectMask> {
+    if c.failure.is_some() { return .None }
+    let made = try office.raster.effect_mask(
+        shared.document, shared.page, from, end, layer.bounds, effect, shared.fonts, scale, shared.options, mut c.warnings,
+    )
+    match move made {
+        .Ok(mask) => mask,
+        .Err(e) => { c.failure = .Some(e); .None },
+    }
+}
+/// Paints `color` through the mask of an effect.
+priv fn Canvas.draw_effect(
+    mut c: Canvas,
+    shared: Shared,
+    layer: office.scene.Layer,
+    effect: office.raster.Effect,
+    color: office.base.Color,
+    scale: f64,
+    from: u64,
+    end: u64,
+) {
+    let .Some(mask) = c.effect(shared, layer, effect, scale, from, end) else { return }
+    let (w, h, rect) = (mask.width.to_u64(), mask.height.to_u64(), mask.rect)
+    let soft = c.mask_object(move mask)
+    // Every pixel has the only colour of the palette: rows of zero bits, which pack to nothing.
+    let o = Object.stream(image_body(w, h), [])
+    put_palette(mut o.body, [color.r, color.g, color.b])
+    o.body.push_str("/BitsPerComponent 1/Interpolate true/SMask ")
+    o.put_ref(soft)
+    o.data = c.packer.pack(mut o.body, Vec.filled((w + 7) / 8 * h, 0))
+    let u = Use.Form(c.add(move o))
+    c.s.settle()
+    c.use_alpha(color.a)
+    c.s.save()
+    put_effect(mut c.s.out, c.flip, rect, u)
+    let _ = c.s.uses.insert(u)
+    c.s.restore()
+}
+priv fn put_effect(mut out: Vec<u8>, flip: office.base.Matrix, rect: office.base.Rect, u: Use) {
+    let unit = office.base.Matrix { a: rect.w, d: rect.h, e: rect.x, f: rect.y }
+    put_matrix(mut out, flip.concat(unit).concat(IMAGE_FLIP), 3)
+    out.push_str(" cm")
+    put_use(mut out, u)
+    out.push_str(" Do\n")
+}
+/// The mask as a grey image.
+priv fn Canvas.mask_object(mut c: Canvas, move mask: office.raster.EffectMask) -> u32 {
+    let office.raster.EffectMask { width, height, alpha, .. } = move mask
+    let o = alpha_object(move alpha, width.to_u64(), height.to_u64(), mut c.packer)
+    o.body.push_str("/Interpolate true")
+    c.transparent = true
+    c.add(move o)
 }

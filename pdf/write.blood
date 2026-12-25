@@ -8,7 +8,7 @@ priv enum PartFile { Face { file: FaceFile }, Picture { objects: Option<Vec<Obje
 
 /// A drawn page: its objects, the last of them the content, and the entries of its dictionary that need no
 /// number, with references into `objects`.
-priv struct PageFile { objects: Vec<Object>, entries: Object, late: bool }
+priv struct PageFile { objects: Vec<Object>, entries: Object, warnings: office.base.Warnings, failure: Option<office.base.Error> }
 
 /// Pictures of more pixels than this are handled one after another, to limit the memory in use.
 priv const LARGE_PICTURE: u64 = 12_000_000
@@ -58,13 +58,14 @@ pub fn write(
 
     let page_numbers: Vec<u32> = [file.reserve() for _ in document.pages]
     let pages = std.tasks.par_map_dynamic(document.pages, 1) { page =>
-        draw_page(.{ plan, faces, pictures, page }, options.limits)
+        draw_page(.{ document, fonts, options, plan, faces, pictures, page })
     }
     let common = common_size(document.pages)
     let i: u64 = 0
     for p in move pages {
-        if p.late { options.limits.check_time()? }
-        let PageFile { objects, entries, .. } = move p
+        let PageFile { objects, entries, warnings: found, failure } = move p
+        if failure is .Some(e) { fail e.clone() }
+        warnings.merge(found)
         let numbers = file.put_objects(move objects)
         let page = document.pages[i]
         let body: Vec<u8> = []
@@ -124,19 +125,18 @@ priv fn File.put_part(mut file: File, part: Part, move done: PartFile, mut faces
     }
 }
 
-priv fn draw_page(shared: Shared, limits: office.base.Limits) -> PageFile {
+priv fn draw_page(shared: Shared) -> PageFile {
     let entries = Object.plain([])
-    if (try limits.check_time()) is .Err(_) { return .{ objects: [Object.stream([], [])], entries: move entries, late: true } }
     let c = Canvas.new(shared.page)
-    c.draw(shared, 0, shared.page.ops.len())
+    if (try shared.options.limits.check_time()) is .Err(e) { c.failure = .Some(e) } else { c.draw(shared, 0, shared.page.ops.len()) }
     c.s.settle()
     entries.put_resources(c.s.uses.items_view())
     // Without a group some readers blend in the colour space of a printer.
     if c.transparent { entries.body.push_str("/Group<</S/Transparency/CS/DeviceRGB>>") }
     let content = pack_stream(mut c.packer, [], std.mem.take(mut c.s.out))
     c.objects.push(move content)
-    let Canvas { objects, .. } = move c
-    .{ objects: move objects, entries: move entries, late: false }
+    let Canvas { objects, warnings, failure, .. } = move c
+    .{ objects: move objects, entries: move entries, warnings: move warnings, failure: move failure }
 }
 
 /// The size most of the pages have; the page tree states it once for all of them.

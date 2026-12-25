@@ -1,7 +1,11 @@
 namespace office.pdf
 
 /// What every page reads while it is written.
+@derive(Copy)
 struct Shared {
+    document: view office.scene.Document
+    fonts: view office.font.Db
+    options: view office.base.Options
     plan: view Plan
     faces: view Vec<FaceUse>
     /// Object numbers of `Plan.pictures`; 0 where the image was damaged.
@@ -17,7 +21,7 @@ enum Use {
     /// A numbered object.
     Font { number: u32 }
     Picture { number: u32 }
-    /// An object of the page.
+    /// A form or image among the objects of the page.
     Form { object: u32 }
     Pattern { object: u32 }
     /// Opacity for fills and for strokes.
@@ -45,11 +49,13 @@ struct State {
     font: u32
     size: i64
     text_mode: u8
+    /// Thousandths of a point after each glyph.
+    spacing: i64
 }
 const SOLID: u32 = 0xFFFF_FFFF
 priv const FIRST_STATE: State = State {
     fill: .Rgb(0), stroke: .Rgb(0), fill_alpha: 255, stroke_alpha: 255, width: 1000, cap: .Butt, join: .Miter,
-    miter: 1000, dash: SOLID, font: 0, size: 0, text_mode: 0,
+    miter: 1000, dash: SOLID, font: 0, size: 0, text_mode: 0, spacing: 0,
 }
 
 /// A path that more shapes of the same look can join before it is painted.
@@ -84,7 +90,7 @@ fn Stream.new() -> Stream {
 /// A transparency group resets the opacity by itself.
 fn Stream.for_form() -> Stream {
     let s = Stream.new()
-    s.out.push_str("0 g 0 G 1 w 0 J 0 j 10 M [] 0 d 0 Tr\n")
+    s.out.push_str("0 g 0 G 1 w 0 J 0 j 10 M [] 0 d 0 Tr 0 Tc\n")
     s
 }
 
@@ -108,6 +114,9 @@ struct Canvas {
     transparent: bool
     /// Where the current operation paints; what lies outside may be left out of a paint.
     target: office.base.Rect
+    warnings: office.base.Warnings
+    /// The first failure; the page is then incomplete.
+    failure: Option<office.base.Error>
 }
 /// A paint as PDF knows it.
 @derive(Copy)
@@ -126,6 +135,7 @@ fn Canvas.new(page: office.scene.Page) -> Canvas {
         tiles: Vec.filled(page.tiles.len(), .None),
         patterns: Vec.filled(page.patterns.len(), .None),
         opacity: 1.0, silhouette: .None, transparent: false, target: .{ w: page.width, h: page.height },
+        warnings: office.base.Warnings.new(), failure: .None,
     }
 }
 

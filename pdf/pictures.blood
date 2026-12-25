@@ -70,7 +70,7 @@ fn picture_objects(png: [u8], mut packer: Packer) -> Option<Vec<Object>> {
 }
 
 /// The dictionary entries every image has.
-priv fn image_body(w: u64, h: u64) -> Vec<u8> {
+fn image_body(w: u64, h: u64) -> Vec<u8> {
     let body: Vec<u8> = []
     body.push_str("/Type/XObject/Subtype/Image/Width ")
     body.push_u64(w)
@@ -199,7 +199,7 @@ priv fn put_predictor(mut body: Vec<u8>, colors: u64, depth: u64, columns: u64) 
     if depth != 8 { body.push_str("/BitsPerComponent "); body.push_u64(depth) }
     body.push_str(">>")
 }
-priv fn put_palette(mut body: Vec<u8>, rgb: [u8]) {
+fn put_palette(mut body: Vec<u8>, rgb: [u8]) {
     body.push_str("/ColorSpace[/Indexed/DeviceRGB ")
     body.push_u64(rgb.len() / 3 - 1)
     body.push_byte('<')
