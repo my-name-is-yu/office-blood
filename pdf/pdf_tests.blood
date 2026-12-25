@@ -195,11 +195,11 @@ test "a gradient keeps sharp changes and fades through a mask" {
     }
 }
 
-test "a dash phase is never negative" {
+test "a dash phase lies in the pattern" {
     let even = office.scene.StrokeStyle { dash: [3.0, 2.0], dash_phase: -1.0 }
     let odd = office.scene.StrokeStyle { dash: [3.0], dash_phase: -1.0 }
     let plain = office.scene.StrokeStyle { dash: [3.0, 2.0], dash_phase: 7.0 }
-    assert forward_phase(even) == 4.0 && forward_phase(odd) == 5.0 && forward_phase(plain) == 7.0
+    assert forward_phase(even) == 4.0 && forward_phase(odd) == 5.0 && forward_phase(plain) == 2.0
 }
 
 test "a repeated radial gradient is cut with the colour of the cut" {

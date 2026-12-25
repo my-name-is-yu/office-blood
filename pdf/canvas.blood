@@ -234,10 +234,13 @@ fn Stream.set_style(mut s: Stream, style: office.scene.StrokeStyle, index: u32) 
         s.paint_path()
         s.out.push_byte('[')
         let first = true
-        for d in style.dash {
-            if !first { separate(mut s.out) }
-            first = false
-            put_number(mut s.out, d, 3)
+        // An odd count is written twice: some readers lose their place in it.
+        for _ in 0..if style.dash.len() % 2 == 1 { 2u64 } else { 1 } {
+            for d in style.dash {
+                if !first { separate(mut s.out) }
+                first = false
+                put_number(mut s.out, d, 3)
+            }
         }
         s.out.push_str("] ")
         put_number(mut s.out, if dash == SOLID { 0.0 } else { forward_phase(style) }, 3)
@@ -245,14 +248,14 @@ fn Stream.set_style(mut s: Stream, style: office.scene.StrokeStyle, index: u32) 
         s.state.dash = dash
     }
 }
-/// The phase as a distance from 0 on, as PDF wants it: the same place in the pattern, which repeats after its length,
-/// or twice that for an odd count.
+/// The phase as PDF wants it, not negative: the same place in the pattern, which repeats after its length, or twice that
+/// for an odd count.
 fn forward_phase(style: office.scene.StrokeStyle) -> f64 {
     let whole: f64 = 0.0
     for d in style.dash { whole += d }
     if style.dash.len() % 2 == 1 { whole *= 2.0 }
     let phase = style.dash_phase
-    if phase >= 0.0 || !(whole > 0.0) { return phase.max(0.0) }
+    if !(whole > 0.0) { return phase.max(0.0) }
     let at = phase - (phase / whole).floor() * whole
     if at.is_finite() { at } else { 0.0 }
 }
