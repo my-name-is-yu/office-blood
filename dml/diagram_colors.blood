@@ -1,7 +1,8 @@
 namespace office.dml
 
 /// The text colours of the shapes of a diagram by their `modelId`. PowerPoint saves `lt1` in the drawing for every shape whose
-/// text has no colour of its own; the real one is that of the shape's style label in the colours of the diagram.
+/// text has no colour of its own; the real one is that of the shape's style label in the colours of the diagram. Where the
+/// layout has a node of its own for the text, which stands behind the shape and is not counted, it is that node's.
 fn diagram_text_colors(model: office.opc.Tree, colors: office.opc.Tree, palette: Palette) -> Map<str, office.base.Color> {
     let labels: Map<str, office.base.Color> = Map.new()
     for label in colors.each(colors.root(), "dgm:styleLbl") {
@@ -10,9 +11,18 @@ fn diagram_text_colors(model: office.opc.Tree, colors: office.opc.Tree, palette:
     }
     let out: Map<str, office.base.Color> = Map.new()
     if labels.len() == 0 { return out }
+    let (before, owner) = ("", "")
     for p in model.each(model.child(model.root(), "dgm:ptLst"), "dgm:pt") {
-        let label = model.attr(model.child(p, "dgm:prSet"), "presStyleLbl") ?? continue
-        if labels.get_view(label.to_owned()) is .Some(c) { out.insert((model.attr(p, "modelId") ?? "").to_owned(), c.to_owned()) }
+        let set = model.child(p, "dgm:prSet")
+        let id = (model.attr(p, "modelId") ?? "").to_owned()
+        let of = (model.attr(set, "presAssocID") ?? "").to_owned()
+        let label = model.attr(set, "presStyleLbl") ?? { before = ""; continue }
+        if labels.get_view(label.to_owned()) is .Some(c) {
+            out.insert(id.clone(), c.to_owned())
+            if label == "revTx" && !before.is_empty() && of == owner && model.attr(set, "presStyleCnt") == .Some("0") { out.insert(before.clone(), c.to_owned()) }
+        }
+        before = move id
+        owner = move of
     }
     out
 }

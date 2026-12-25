@@ -26,15 +26,18 @@ fn placeholder_node(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Nod
     office.opc.NIL
 }
 /// The placeholder of a layout or master that stands for `ph`, which `node` of the part below has: the one with the same
-/// index, or else the first of the same type. Any body will do in a master, which has only one.
+/// index, or else the first of the same type. Any body will do in a master, which has only one. One without index and type
+/// has index 0, which is that of the title.
 fn find_placeholder(above: office.dml.DrawingPart, t: office.opc.Tree, node: office.opc.Node, ph: Placeholder) -> office.opc.Node {
     let in_master = is_master(above)
     let same = t.attr(placeholder_node(t, node), "type") ?? "obj"
+    let bare = ph.index.is_none() && t.attr(placeholder_node(t, node), "type").is_none()
     let u = above.tree
     let (exact, alike) = (office.opc.NIL, office.opc.NIL)
     for c in u.children(u.child(u.child(u.root(), "p:cSld"), "p:spTree")) {
         let .Some(have) = Placeholder.of(u, c) else { continue }
         if !in_master && ph.index.is_some() && have.index == ph.index { return c }
+        if !in_master && bare && (have.index ?? 0) == 0 { return c }
         if !exact.exists() && (u.attr(placeholder_node(u, c), "type") ?? "obj") == same { exact = c }
         if !alike.exists() && have.kind == ph.kind && (in_master || ph.kind != .Body) { alike = c }
     }
