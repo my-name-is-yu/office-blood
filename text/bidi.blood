@@ -1,0 +1,382 @@
+namespace office.text
+
+/// Whether the first letter of the text that has a direction is right-to-left: how Office picks the direction of
+/// a paragraph set to follow its content.
+pub fn is_right_to_left(text: str) -> bool {
+    let depth: u64 = 0
+    for c in text.chars() {
+        if c < 0x590 && c >= 0x41 && (c <= 0x5A || c >= 0x61 && c <= 0x7A) && depth == 0 { return false }
+        match char_info(c).bidi_class() {
+            BIDI_L => if depth == 0 { return false },
+            BIDI_R | BIDI_AL => if depth == 0 { return true },
+            BIDI_LRI | BIDI_RLI | BIDI_FSI => { depth += 1 },
+            BIDI_PDI => if depth > 0 { depth -= 1 },
+            _ => (),
+        }
+    }
+    false
+}
+
+/// Embedding levels by UAX #9. Keep one and resolve into it again to reuse its memory.
+struct Bidi {
+    /// Per byte of the text; the bytes of one character have the same.
+    levels: Vec<u8>
+    /// Per character from here on.
+    priv cps: Vec<u32>
+    priv starts: Vec<u32>
+    /// Classes as they stand after the rules so far.
+    priv classes: Vec<u8>
+    /// The embedding level by the explicit rules, and in the end.
+    priv explicit: Vec<u8>
+    priv level: Vec<u8>
+    /// The isolate initiator's PDI, or the other way round; `NO_MATCH` without one.
+    priv matching: Vec<u32>
+    /// The isolating run sequence at hand.
+    priv sequence: Vec<u32>
+    priv pairs: Vec<BracketPair>
+    priv open: Vec<OpenBracket>
+}
+@derive(Copy) priv struct BracketPair { open: u32, close: u32 }
+@derive(Copy) priv struct OpenBracket { partner: u32, at: u32 }
+priv const NO_MATCH: u32 = 0xFFFF_FFFF
+priv const MAX_DEPTH: u8 = 125
+@derive(Copy) priv struct Embedding { level: u8, forced: u8, isolate: bool }
+
+fn Bidi.new() -> Bidi {
+    Bidi { levels: [], cps: [], starts: [], classes: [], explicit: [], level: [], matching: [], sequence: [], pairs: [], open: [] }
+}
+
+/// Whether the text needs levels at all: false when everything is left-to-right.
+fn needs_bidi(text: str) -> bool {
+    let bytes: [u8] = text
+    // Everything before U+0590 but U+0085 is encoded below 0xD6.
+    let i: u64 = 0
+    let n = bytes.len
+    while i < n {
+        if bytes[i] < 0xD6 { i += 1; continue }
+        let d = std.text.decode_char(text, i)
+        match char_info(d.c).bidi_class() {
+            BIDI_R | BIDI_AL | BIDI_AN | BIDI_RLE | BIDI_RLO | BIDI_LRO | BIDI_LRE | BIDI_RLI | BIDI_LRI | BIDI_FSI => return true,
+            _ => (),
+        }
+        i += std.num.max(d.len, 1)
+    }
+    false
+}
+
+@inline priv fn is_isolate(c: u8) -> bool { c == BIDI_LRI || c == BIDI_RLI || c == BIDI_FSI }
+/// Classes that rule X9 takes out of the text.
+@inline fn is_removed(c: u8) -> bool {
+    c == BIDI_BN || c == BIDI_LRE || c == BIDI_RLE || c == BIDI_LRO || c == BIDI_RLO || c == BIDI_PDF
+}
+@inline priv fn is_neutral(c: u8) -> bool {
+    c == BIDI_ON || c == BIDI_WS || c == BIDI_S || c == BIDI_B || is_isolate(c) || c == BIDI_PDI
+}
+@inline priv fn direction_of(level: u8) -> u8 { if level % 2 == 1 { BIDI_R } else { BIDI_L } }
+
+/// Fills `levels` for a paragraph of base level `base`. Line separators inside do not end the paragraph.
+/// Spaces at the end of a line keep the levels they have here; the line has to reset them.
+fn Bidi.resolve(mut b: Bidi, text: str, base: u8) {
+    b.cps.clear()
+    b.starts.clear()
+    b.classes.clear()
+    b.level.clear()
+    b.explicit.clear()
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        let cp: u32 = d.c
+        b.cps.push(cp)
+        b.starts.push(at.to_u32())
+        let class = char_info(d.c).bidi_class()
+        b.classes.push(if class == BIDI_B { BIDI_S } else { class })
+        b.level.push(base)
+        b.explicit.push(base)
+        at += std.num.max(d.len, 1)
+    }
+    b.match_isolates()
+    b.explicit_levels(base)
+    b.resolve_sequences(base)
+    b.levels.clear()
+    b.levels.reserve(text.len())
+    let n = b.cps.len()
+    for i in 0..n {
+        let end = if i + 1 < n { b.starts[i + 1].to_u64() } else { text.len() }
+        for _ in b.starts[i].to_u64()..end { b.levels.push(b.level[i]) }
+    }
+}
+
+/// BD9.
+priv fn Bidi.match_isolates(mut b: Bidi) {
+    b.matching.clear()
+    b.sequence.clear()
+    for i in 0..b.classes.len() {
+        b.matching.push(NO_MATCH)
+        let c = b.classes[i]
+        if is_isolate(c) { b.sequence.push(i.to_u32()) } else if c == BIDI_PDI {
+            if b.sequence.try_pop() is .Some(open) {
+                b.matching[open.to_u64()] = i.to_u32()
+                b.matching[i] = open
+            }
+        }
+    }
+}
+
+/// The direction of the first strong character of `from..to`, outside inner isolates (P2, P3).
+priv fn Bidi.first_strong(b: Bidi, from: u64, to: u64) -> bool {
+    let i = from
+    while i < to {
+        let c = b.classes[i]
+        if c == BIDI_L { return false }
+        if c == BIDI_R || c == BIDI_AL { return true }
+        if is_isolate(c) {
+            if b.matching[i] == NO_MATCH { return false }
+            i = b.matching[i].to_u64()
+        }
+        i += 1
+    }
+    false
+}
+
+/// X1 to X8.
+priv fn Bidi.explicit_levels(mut b: Bidi, base: u8) {
+    let stack: Vec<Embedding> = [Embedding { level: base, forced: BIDI_ON, isolate: false }]
+    let (lost_isolates, lost_embeddings, isolates): (u64, u64, u64) = (0, 0, 0)
+    let n = b.classes.len()
+    for i in 0..n {
+        let c = b.classes[i]
+        let top = stack[stack.len() - 1]
+        match c {
+            BIDI_LRE | BIDI_RLE | BIDI_LRO | BIDI_RLO => {
+                b.explicit[i] = top.level
+                let next = next_level(top.level, c == BIDI_RLE || c == BIDI_RLO)
+                if next <= MAX_DEPTH && lost_isolates == 0 && lost_embeddings == 0 {
+                    let forced = match c { BIDI_LRO => BIDI_L, BIDI_RLO => BIDI_R, _ => BIDI_ON }
+                    stack.push(.{ level: next, forced, isolate: false })
+                } else if lost_isolates == 0 { lost_embeddings += 1 }
+            },
+            BIDI_LRI | BIDI_RLI | BIDI_FSI => {
+                b.explicit[i] = top.level
+                let inner_end = if b.matching[i] == NO_MATCH { n } else { b.matching[i].to_u64() }
+                let rtl = c == BIDI_RLI || c == BIDI_FSI && b.first_strong(i + 1, inner_end)
+                if top.forced != BIDI_ON { b.classes[i] = top.forced }
+                let next = next_level(top.level, rtl)
+                if next <= MAX_DEPTH && lost_isolates == 0 && lost_embeddings == 0 {
+                    isolates += 1
+                    stack.push(.{ level: next, forced: BIDI_ON, isolate: true })
+                } else { lost_isolates += 1 }
+            },
+            BIDI_PDI => {
+                if lost_isolates > 0 { lost_isolates -= 1 } else if isolates > 0 {
+                    lost_embeddings = 0
+                    while stack.len() > 1 && !stack[stack.len() - 1].isolate { let _ = stack.try_pop() }
+                    let _ = stack.try_pop()
+                    isolates -= 1
+                }
+                let now = stack[stack.len() - 1]
+                b.explicit[i] = now.level
+                if now.forced != BIDI_ON { b.classes[i] = now.forced }
+            },
+            BIDI_PDF => {
+                b.explicit[i] = top.level
+                if lost_isolates > 0 { () } else if lost_embeddings > 0 { lost_embeddings -= 1 } else if !top.isolate && stack.len() > 1 {
+                    let _ = stack.try_pop()
+                }
+            },
+            BIDI_BN => { b.explicit[i] = top.level },
+            _ => {
+                b.explicit[i] = top.level
+                if top.forced != BIDI_ON { b.classes[i] = top.forced }
+            },
+        }
+    }
+}
+priv fn next_level(level: u8, rtl: bool) -> u8 {
+    if rtl { level + 1 + level % 2 } else { level + 2 - level % 2 }
+}
+
+/// X10: the rules for every isolating run sequence.
+priv fn Bidi.resolve_sequences(mut b: Bidi, base: u8) {
+    let n = b.classes.len()
+    let done: Vec<bool> = std.Vec.filled(n, false)
+    for first in 0..n {
+        if is_removed(b.classes[first]) || done[first] { continue }
+        let level = b.explicit[first]
+        b.sequence.clear()
+        let last = first
+        let i = first
+        // One level run after the other, each starting at the PDI for the end of the one before.
+        while i < n && !done[i] {
+            while i < n && (is_removed(b.classes[i]) || b.explicit[i] == level) {
+                if !is_removed(b.classes[i]) {
+                    b.sequence.push(i.to_u32())
+                    done[i] = true
+                    last = i
+                }
+                i += 1
+            }
+            if !b.initiates(last) || b.matching[last] == NO_MATCH { break }
+            i = b.matching[last].to_u64()
+        }
+        let after = if b.initiates(last) { base } else { b.level_after(last, base) }
+        let sos = direction_of(std.num.max(b.level_before(first, base), level))
+        let eos = direction_of(std.num.max(after, level))
+        b.weak(sos)
+        b.brackets(sos, level)
+        b.neutral(sos, eos, level)
+        for k in b.sequence {
+            let c = b.classes[k.to_u64()]
+            b.level[k.to_u64()] = if level % 2 == 0 {
+                match c { BIDI_R => level + 1, BIDI_AN | BIDI_EN => level + 2, _ => level }
+            } else {
+                match c { BIDI_L | BIDI_EN | BIDI_AN => level + 1, _ => level }
+            }
+        }
+    }
+    // Removed characters take the level of what is before them.
+    let previous = base
+    for i in 0..n {
+        if is_removed(b.classes[i]) { b.level[i] = previous } else { previous = b.level[i] }
+    }
+}
+/// Whether character `i` was an isolate initiator, whatever an override made of it.
+priv fn Bidi.initiates(b: Bidi, i: u64) -> bool { is_isolate(char_info(b.cps[i]).bidi_class()) }
+priv fn Bidi.level_before(b: Bidi, i: u64, base: u8) -> u8 {
+    let k = i
+    while k > 0 {
+        k -= 1
+        if !is_removed(b.classes[k]) { return b.explicit[k] }
+    }
+    base
+}
+priv fn Bidi.level_after(b: Bidi, i: u64, base: u8) -> u8 {
+    for k in i + 1..b.classes.len() { if !is_removed(b.classes[k]) { return b.explicit[k] } }
+    base
+}
+
+@inline priv fn Bidi.at(b: Bidi, k: u64) -> u8 { b.classes[b.sequence[k].to_u64()] }
+@inline priv fn Bidi.put(mut b: Bidi, k: u64, class: u8) { b.classes[b.sequence[k].to_u64()] = class }
+
+/// W1 to W7.
+priv fn Bidi.weak(mut b: Bidi, sos: u8) {
+    let n = b.sequence.len()
+    let (previous, strong) = (sos, sos)
+    for k in 0..n {
+        let c = b.at(k)
+        if c == BIDI_NSM {
+            c = if is_isolate(previous) || previous == BIDI_PDI { BIDI_ON } else { previous }
+        }
+        previous = c
+        if c == BIDI_EN && strong == BIDI_AL { c = BIDI_AN }
+        if c == BIDI_L || c == BIDI_R || c == BIDI_AL { strong = c }
+        b.put(k, c)
+    }
+    for k in 0..n { if b.at(k) == BIDI_AL { b.put(k, BIDI_R) } }
+    for k in 1..std.num.max(n, 1) {
+        let c = b.at(k)
+        if k + 1 >= n || c != BIDI_ES && c != BIDI_CS { continue }
+        let (left, right) = (b.at(k - 1), b.at(k + 1))
+        if left == right && (left == BIDI_EN || left == BIDI_AN && c == BIDI_CS) { b.put(k, left) }
+    }
+    let k: u64 = 0
+    while k < n {
+        if b.at(k) != BIDI_ET { k += 1; continue }
+        let start = k
+        while k < n && b.at(k) == BIDI_ET { k += 1 }
+        if start > 0 && b.at(start - 1) == BIDI_EN || k < n && b.at(k) == BIDI_EN {
+            for j in start..k { b.put(j, BIDI_EN) }
+        }
+    }
+    strong = sos
+    for k in 0..n {
+        match b.at(k) {
+            BIDI_ET | BIDI_ES | BIDI_CS => b.put(k, BIDI_ON),
+            BIDI_L => { strong = BIDI_L },
+            BIDI_R => { strong = BIDI_R },
+            BIDI_EN => if strong == BIDI_L { b.put(k, BIDI_L) },
+            _ => (),
+        }
+    }
+}
+
+/// What a class counts as for the rules on neutrals: `BIDI_ON` when it has no direction.
+priv fn strong_of(c: u8) -> u8 {
+    match c { BIDI_L => BIDI_L, BIDI_R | BIDI_EN | BIDI_AN | BIDI_AL => BIDI_R, _ => BIDI_ON }
+}
+
+/// N0 with BD16.
+priv fn Bidi.brackets(mut b: Bidi, sos: u8, level: u8) {
+    b.pairs.clear()
+    b.open.clear()
+    let n = b.sequence.len()
+    for k in 0..n {
+        if b.at(k) != BIDI_ON { continue }
+        let cp = b.cps[b.sequence[k].to_u64()]
+        let .Some((partner, opens)) = bracket_of(plain_bracket(cp)) else { continue }
+        if opens {
+            if b.open.len() >= 63 { break }
+            b.open.push(.{ partner: plain_bracket(partner), at: k.to_u32() })
+            continue
+        }
+        let depth = b.open.len()
+        while depth > 0 {
+            depth -= 1
+            if b.open[depth].partner == plain_bracket(cp) {
+                b.pairs.push(.{ open: b.open[depth].at, close: k.to_u32() })
+                b.open.truncate(depth)
+                break
+            }
+        }
+    }
+    b.pairs.sort_by { (x: BracketPair, y: BracketPair) -> Ordering => x.open.cmp(y.open) }
+    let own = direction_of(level)
+    // The last strong class before `seen`.
+    let (context, seen): (u8, u64) = (sos, 0)
+    for i in 0..b.pairs.len() {
+        let p = b.pairs[i]
+        while seen < p.open.to_u64() {
+            let c = strong_of(b.at(seen))
+            if c != BIDI_ON { context = c }
+            seen += 1
+        }
+        let (same, other) = (false, false)
+        for k in p.open.to_u64() + 1..p.close.to_u64() {
+            let c = strong_of(b.at(k))
+            if c == own { same = true; break }
+            if c != BIDI_ON { other = true }
+        }
+        if !same && !other { continue }
+        let class = if same || context == own { own } else { context }
+        b.set_bracket(p.open.to_u64(), class)
+        b.set_bracket(p.close.to_u64(), class)
+    }
+}
+/// Gives a bracket its class, and the marks on it as well.
+priv fn Bidi.set_bracket(mut b: Bidi, k: u64, class: u8) {
+    b.put(k, class)
+    for j in k + 1..b.sequence.len() {
+        if char_info(b.cps[b.sequence[j].to_u64()]).bidi_class() != BIDI_NSM { break }
+        b.put(j, class)
+    }
+}
+/// U+2329 and U+232A are the same as U+3008 and U+3009.
+priv fn plain_bracket(cp: u32) -> u32 { match cp { 0x2329 => 0x3008, 0x232A => 0x3009, _ => cp } }
+
+/// N1 and N2.
+priv fn Bidi.neutral(mut b: Bidi, sos: u8, eos: u8, level: u8) {
+    let n = b.sequence.len()
+    let k: u64 = 0
+    let before = sos
+    while k < n {
+        if !is_neutral(b.at(k)) {
+            before = strong_of(b.at(k))
+            k += 1
+            continue
+        }
+        let start = k
+        while k < n && is_neutral(b.at(k)) { k += 1 }
+        let after = if k < n { strong_of(b.at(k)) } else { eos }
+        let class = if before == after { before } else { direction_of(level) }
+        for j in start..k { b.put(j, class) }
+    }
+}

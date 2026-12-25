@@ -1,0 +1,142 @@
+namespace office.text
+
+/// The Unicode properties of one character, in one word. Characters beyond Unicode have those of an unassigned one.
+@derive(Copy, Eq)
+struct CharInfo { bits: u64 }
+
+@inline
+fn char_info(cp: u32) -> CharInfo {
+    let c = cp.to_u64()
+    if c >= 0x110000 { return CharInfo { bits: 0 } }
+    let block = PROPERTY_INDEX[c >> 7].to_u64()
+    CharInfo { bits: PROPERTY_RECORDS[PROPERTY_BLOCKS[(block << 7) | (c & 127)].to_u64()] }
+}
+/// Line breaking class, an `LB_` constant.
+@inline fn CharInfo.line_class(i: CharInfo) -> u8 { (i.bits & 63).to_u8() }
+/// Bidirectional class, a `BIDI_` constant.
+@inline fn CharInfo.bidi_class(i: CharInfo) -> u8 { ((i.bits >> 6) & 31).to_u8() }
+
+/// How a character stands in vertical text (UAX #50).
+@derive(Copy, Eq, Show)
+enum Orientation {
+    Rotated
+    /// Upright with a vertical glyph, else rotated.
+    TransformedRotated
+    /// Upright, with a vertical glyph if there is one.
+    TransformedUpright
+    Upright
+}
+@inline fn CharInfo.orientation(i: CharInfo) -> Orientation {
+    match (i.bits >> 11) & 3 { 0 => .Rotated, 1 => .TransformedRotated, 2 => .TransformedUpright, _ => .Upright }
+}
+
+@derive(Copy, Eq, Show)
+enum Joining { None, Transparent, Causing, Dual, Left, Right }
+fn CharInfo.joining(i: CharInfo) -> Joining {
+    match (i.bits >> 13) & 7 { 1 => .Transparent, 2 => .Causing, 3 => .Dual, 4 => .Left, 5 => .Right, _ => .None }
+}
+
+/// Which of the fonts of a run a character takes.
+@derive(Copy, Eq, Show)
+enum FontSlot {
+    Latin
+    EastAsian
+    /// Latin, or East Asian in a run that hints at it.
+    Shared
+    Complex
+}
+@inline fn CharInfo.slot(i: CharInfo) -> FontSlot {
+    match (i.bits >> 16) & 3 { 0 => .Latin, 1 => .EastAsian, 2 => .Shared, _ => .Complex }
+}
+
+/// What automatic spacing between scripts looks at.
+@derive(Copy, Eq, Show)
+enum LetterGroup { None, EastAsian, Latin, Digit }
+@inline fn CharInfo.letter_group(i: CharInfo) -> LetterGroup {
+    match (i.bits >> 18) & 3 { 0 => .None, 1 => .EastAsian, 2 => .Latin, _ => .Digit }
+}
+
+@inline fn CharInfo.is_mark(i: CharInfo) -> bool { i.bits & (1 << 20) != 0 }
+/// Default ignorable: draws nothing when the font has no glyph for it.
+@inline fn CharInfo.is_ignorable(i: CharInfo) -> bool { i.bits & (1 << 21) != 0 }
+/// Belongs to a script whose glyphs need reordering or conjuncts.
+@inline fn CharInfo.is_reordered(i: CharInfo) -> bool { i.bits & (1 << 22) != 0 }
+@inline fn CharInfo.is_lower(i: CharInfo) -> bool { i.bits & (1 << 23) != 0 }
+@inline fn CharInfo.is_future_pictograph(i: CharInfo) -> bool { i.bits & (1 << 24) != 0 }
+/// East Asian width W, F or H.
+@inline fn CharInfo.is_wide(i: CharInfo) -> bool { i.bits & (1 << 25) != 0 }
+/// General category Mn or Mc.
+@inline fn CharInfo.is_attached(i: CharInfo) -> bool { i.bits & (1 << 26) != 0 }
+@inline fn CharInfo.is_symbol(i: CharInfo) -> bool { i.bits & (1 << 27) != 0 }
+/// May stick out of the end of a line.
+@inline fn CharInfo.hangs(i: CharInfo) -> bool { i.bits & (1 << 41) != 0 }
+
+/// Where the blank half of full-width punctuation is.
+@derive(Copy, Eq, Show)
+enum BlankSide { None, Before, After }
+@inline fn CharInfo.blank_side(i: CharInfo) -> BlankSide {
+    match (i.bits >> 42) & 3 { 1 => .Before, 2 => .After, _ => .None }
+}
+
+/// Bits of the kinsoku sets in `CharInfo.bits`.
+const KINSOKU_JA_START: u64 = 1 << 32
+const KINSOKU_JA_STRICT: u64 = 1 << 33
+const KINSOKU_JA_END: u64 = 1 << 34
+const KINSOKU_ZH_CN_START: u64 = 1 << 35
+const KINSOKU_ZH_CN_END: u64 = 1 << 36
+const KINSOKU_ZH_TW_START: u64 = 1 << 37
+const KINSOKU_ZH_TW_END: u64 = 1 << 38
+const KINSOKU_KO_START: u64 = 1 << 39
+const KINSOKU_KO_END: u64 = 1 << 40
+
+/// The first index in `0..n` for which `at` gives `key` or more.
+priv fn unicode_lower_bound(n: u64, key: u64, at: u64 -> u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, n)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if at(mid) < key { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The character that mirrors `cp` in right-to-left text, or `cp`.
+fn mirrored(cp: u32) -> u32 {
+    let k = unicode_lower_bound(MIRRORED.len() / 2, cp.to_u64()) { i => MIRRORED[i * 2].to_u64() }
+    if k * 2 < MIRRORED.len() && MIRRORED[k * 2] == cp { MIRRORED[k * 2 + 1] } else { cp }
+}
+
+/// The partner of a bracket and whether `cp` is the opening one.
+fn bracket_of(cp: u32) -> Option<(u32, bool)> {
+    let k = unicode_lower_bound(BRACKETS.len() / 2, cp.to_u64()) { i => BRACKETS[i * 2].to_u64() }
+    if k * 2 >= BRACKETS.len() || BRACKETS[k * 2] != cp { return .None }
+    let v = BRACKETS[k * 2 + 1]
+    .Some((v & 0x7FFF_FFFF, v >> 31 != 0))
+}
+
+/// The one character that is canonically equal to a base and a mark, if there is one.
+fn compose(base: u32, mark: u32) -> Option<u32> {
+    if base >= 0x10000 || mark >= 0x10000 { return .None }
+    let key = (base.to_u64() << 32) | (mark.to_u64() << 16)
+    let k = unicode_lower_bound(COMPOSED.len(), key) { i => COMPOSED[i] }
+    if k < COMPOSED.len() && COMPOSED[k] >> 16 == key >> 16 { .Some((COMPOSED[k] & 0xFFFF).to_u32()) } else { .None }
+}
+
+/// A letter's place in its word, in the order of `ARABIC_FORMS`.
+@derive(Copy, Eq, Show)
+enum JoinForm { Isolated, Final, Initial, Medial }
+/// The presentation form of an Arabic letter, or `cp` itself when there is none.
+fn arabic_form(cp: u32, form: JoinForm) -> u32 {
+    if cp < 0x621 || cp > 0x6FF { return cp }
+    let k = unicode_lower_bound(ARABIC_FORMS.len() / 5, cp.to_u64()) { i => ARABIC_FORMS[i * 5].to_u64() }
+    if k * 5 >= ARABIC_FORMS.len() || ARABIC_FORMS[k * 5].to_u32() != cp { return cp }
+    let at: u64 = match form { .Isolated => 1, .Final => 2, .Initial => 3, .Medial => 4 }
+    let f = ARABIC_FORMS[k * 5 + at].to_u32()
+    if f == 0 { cp } else { f }
+}
+/// The ligature of lam and an alef; `joined` when a letter before the lam connects to it.
+fn lam_alef(alef: u32, joined: bool) -> Option<u32> {
+    for i in 0..LAM_ALEF.len() / 2 {
+        if LAM_ALEF[i * 2].to_u32() == alef { return .Some(LAM_ALEF[i * 2 + 1].to_u32() + (if joined { 1 } else { 0 })) }
+    }
+    .None
+}

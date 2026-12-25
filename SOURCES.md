@@ -13,3 +13,9 @@ LibreOffice files consulted, by module.
 ## opc
 
 - `oox/source/vml/vmlinputstream.cxx`: what Office's VML needs before an XML parser takes it
+## text
+
+- `sw/source/filter/ww8/wrtww8.cxx`: Word's kinsoku sets for Japanese, Chinese and Korean
+- `i18npool/source/localedata/data/{ja_JP,zh_CN,zh_TW,ko_KR}.xml`: forbidden and hanging characters
+- `i18npool/source/breakiterator/breakiterator_cjk.cxx`: Hangul words, hanging punctuation
+- `sw/source/core/text/{guess,porlay,itrform2}.cxx`: spaces at line ends, compression of punctuation, space between scripts

@@ -61,11 +61,17 @@ pub struct ShapeOptions {
 pub struct Kinsoku {
     /// False allows a break between any two East Asian characters.
     pub enabled: bool = true
+    /// Whose usual sets hold.
+    pub language: office.font.HanStyle = .Japanese
+    /// Adds small kana and the long vowel mark to the Japanese set: Word's `strictFirstAndLastChars`.
+    pub strict: bool = false
     /// Characters that replace the usual sets when not empty.
     pub not_at_start: str = ""
     pub not_at_end: str = ""
     /// Allows breaks inside Latin words, as Word does with `wordWrap` off.
     pub break_words: bool = false
+    /// Allows breaks between Hangul syllables; otherwise only at spaces.
+    pub break_hangul: bool = false
 }
 
 /// A measured paragraph. Keep one and shape into it again to reuse its memory.

@@ -1,0 +1,255 @@
+namespace office.text
+
+/// Where a line may begin: `out[i]` tells about byte `i` of `text`, and is `.No` inside a character. East Asian
+/// text breaks as `kinsoku` says, other text as Word does it: after spaces, hyphens, dashes and soft hyphens
+/// only, and not after other punctuation, as in a file name or an address.
+pub fn break_opportunities(text: str, kinsoku: Kinsoku, mut out: Vec<LineBreak>) {
+    let rules = BreakRules.new(kinsoku)
+    rules.scan(text, mut out)
+}
+/// The same by the default rules of UAX #14 alone.
+pub fn unicode_break_opportunities(text: str, mut out: Vec<LineBreak>) {
+    let rules = BreakRules { unicode: true, ..BreakRules.new(.{}) }
+    rules.scan(text, mut out)
+}
+
+/// `Kinsoku` made ready for lookups.
+struct BreakRules {
+    /// The bits in `CharInfo` of the sets in use.
+    start_bits: u64
+    end_bits: u64
+    /// Used in place of the bits when not empty.
+    start_own: Vec<u32>
+    end_own: Vec<u32>
+    enabled: bool
+    break_words: bool
+    break_hangul: bool
+    unicode: bool
+}
+
+fn BreakRules.new(k: Kinsoku) -> BreakRules {
+    let (start, end): (u64, u64) = match k.language {
+        .Japanese => (if k.strict { KINSOKU_JA_START | KINSOKU_JA_STRICT } else { KINSOKU_JA_START }, KINSOKU_JA_END),
+        .Simplified => (KINSOKU_ZH_CN_START, KINSOKU_ZH_CN_END),
+        .Traditional => (KINSOKU_ZH_TW_START, KINSOKU_ZH_TW_END),
+        .Korean => (KINSOKU_KO_START, KINSOKU_KO_END),
+    }
+    BreakRules {
+        start_bits: start,
+        end_bits: end,
+        start_own: sorted_chars(k.not_at_start),
+        end_own: sorted_chars(k.not_at_end),
+        enabled: k.enabled,
+        break_words: k.break_words,
+        break_hangul: k.break_hangul,
+        unicode: false,
+    }
+}
+priv fn sorted_chars(s: str) -> Vec<u32> {
+    let v: Vec<u32> = []
+    for c in s.chars() { let cp: u32 = c; v.push(cp) }
+    v.sort()
+    v
+}
+priv fn holds(sorted: Vec<u32>, cp: u32) -> bool {
+    try { let _ = sorted.binary_search(cp)?; true } catch { std.NotFound { .. } => false }
+}
+fn BreakRules.no_start(r: BreakRules, cp: u32, info: CharInfo) -> bool {
+    if r.start_own.is_empty() { info.bits & r.start_bits != 0 } else { holds(r.start_own, cp) }
+}
+fn BreakRules.no_end(r: BreakRules, cp: u32, info: CharInfo) -> bool {
+    if r.end_own.is_empty() { info.bits & r.end_bits != 0 } else { holds(r.end_own, cp) }
+}
+
+/// What the scan remembers of the text before the current character.
+@derive(Copy)
+priv struct BreakState {
+    /// The last character that is no space and no combining mark, with its class after LB1, LB9 and LB10.
+    cp: u32 = 0
+    info: CharInfo = CharInfo { bits: 0 }
+    class: u8 = LB_BK
+    /// Spaces came after it.
+    spaces: bool = false
+    /// The character just before is a zero width joiner.
+    joiner: bool = false
+    /// The class before `class`, `LB_BK` when a space or nothing is between them.
+    before: u8 = LB_BK
+    /// `class` is a regional indicator with an odd number of them up to here.
+    odd_flag: bool = false
+    number: NumberState = .None
+}
+/// How far a number has come: LB25 as a regular expression,
+/// `(PR|PO)? (OP|HY)? NU (NU|SY|IS)* (CL|CP)? (PR|PO)?`.
+@derive(Copy, Eq)
+priv enum NumberState { None, Inside, Closed }
+
+fn BreakRules.scan(r: BreakRules, text: str, mut out: Vec<LineBreak>) {
+    out.clear()
+    out.reserve(text.len())
+    let bytes: [u8] = text
+    let n = bytes.len
+    let s = BreakState {}
+    let i: u64 = 0
+    while i < n {
+        let b0 = bytes[i]
+        let (cp, len): (u32, u64) = if b0 < 128 { (b0.to_u32(), 1) } else {
+            let d = std.text.decode_char(text, i)
+            let c: u32 = d.c
+            (c, std.num.max(d.len, 1))
+        }
+        let info = char_info(cp)
+        let class = info.line_class()
+        // Letters after letters are the bulk of Latin text.
+        if class == LB_AL && s.class == LB_AL && !s.spaces && !s.joiner && !r.break_words && !info.is_symbol() && b0 < 128 {
+            out.push(.No)
+            s.cp = cp
+            s.info = info
+            s.before = LB_AL
+            i += 1
+            continue
+        }
+        let next = if i + len < n && (class == LB_OP || class == LB_HY) { bytes[i + len] } else { 0 }
+        out.push(r.step(mut s, cp, info, next, i == 0))
+        for _ in 1..len { out.push(.No) }
+        i += len
+    }
+}
+
+/// Decides on the break before `cp` and moves the state past it. `next` is the first byte after an `OP` or `HY`.
+priv fn BreakRules.step(r: BreakRules, mut s: BreakState, cp: u32, info: CharInfo, next: u8, first: bool) -> LineBreak {
+    let raw = info.line_class()
+    let class = match raw {
+        LB_AI | LB_SG | LB_XX => LB_AL,
+        LB_SA => if info.is_attached() { LB_CM } else { LB_AL },
+        LB_CJ => LB_NS,
+        _ => raw,
+    }
+    let a = s.class
+    let hard = a == LB_BK || a == LB_LF || a == LB_NL || a == LB_CR && class != LB_LF
+    if first || hard && !s.spaces {
+        s.start(cp, info, if class == LB_CM || class == LB_ZWJ { LB_AL } else { class }, class == LB_ZWJ)
+        return if first { .No } else { .Required }
+    }
+    if class == LB_SP {
+        s.spaces = true
+        s.joiner = false
+        s.number = .None
+        return .No
+    }
+    if (class == LB_CM || class == LB_ZWJ) && !s.spaces && a != LB_ZW {
+        s.joiner = class == LB_ZWJ
+        return .No
+    }
+    let b = if class == LB_CM || class == LB_ZWJ { LB_AL } else { class }
+    let by_rules = r.unicode_break(s, a, b, info, next)
+    let answer = if r.unicode { by_rules } else { r.word_break(s, a, b, cp, info, by_rules) }
+    s.advance(cp, info, b, class == LB_ZWJ)
+    if answer { .Allowed } else { .No }
+}
+
+priv fn BreakState.start(mut s: BreakState, cp: u32, info: CharInfo, class: u8, joiner: bool) {
+    s = BreakState {
+        cp, info, class, joiner, odd_flag: class == LB_RI, number: if class == LB_NU { .Inside } else { .None },
+    }
+    if class == LB_SP {
+        // Spaces at the start of a line: nothing is before them.
+        s.class = LB_WJ
+        s.spaces = true
+    }
+}
+priv fn BreakState.advance(mut s: BreakState, cp: u32, info: CharInfo, b: u8, joiner: bool) {
+    let number: NumberState = if b == LB_NU { .Inside } else if s.number == .Inside && !s.spaces {
+        match b { LB_SY | LB_IS => .Inside, LB_CL | LB_CP => .Closed, _ => .None }
+    } else { .None }
+    s = BreakState {
+        cp,
+        info,
+        class: b,
+        spaces: false,
+        joiner,
+        before: if s.spaces { LB_BK } else { s.class },
+        odd_flag: b == LB_RI && !(s.class == LB_RI && !s.spaces && s.odd_flag),
+        number,
+    }
+}
+
+@inline priv fn is_letter_class(c: u8) -> bool { c == LB_AL || c == LB_HL }
+@inline priv fn is_ideograph_class(c: u8) -> bool { c == LB_ID || c == LB_EB || c == LB_EM }
+@inline priv fn is_hangul_class(c: u8) -> bool { c == LB_JL || c == LB_JV || c == LB_JT || c == LB_H2 || c == LB_H3 }
+
+/// The rules of UAX #14 from LB6 on, for `a` and `b` with or without spaces between them.
+priv fn BreakRules.unicode_break(r: BreakRules, s: BreakState, a: u8, b: u8, info: CharInfo, next: u8) -> bool {
+    let near = !s.spaces
+    match b { LB_BK | LB_CR | LB_LF | LB_NL | LB_ZW => return false, _ => () }
+    if a == LB_ZW { return true }
+    if near && s.joiner { return false }
+    if b == LB_WJ || near && (a == LB_WJ || a == LB_GL) { return false }
+    if b == LB_GL && near && a != LB_BA && a != LB_HY { return false }
+    match b { LB_CL | LB_CP | LB_EX | LB_IS | LB_SY => return false, _ => () }
+    if a == LB_OP { return false }
+    if a == LB_QU && b == LB_OP { return false }
+    if (a == LB_CL || a == LB_CP) && b == LB_NS || a == LB_B2 && b == LB_B2 { return false }
+    if s.spaces { return true }
+    if a == LB_QU || b == LB_QU { return false }
+    if a == LB_CB || b == LB_CB { return true }
+    match b { LB_BA | LB_HY | LB_NS | LB_IN => return false, _ => () }
+    if a == LB_BB || s.before == LB_HL && (a == LB_HY || a == LB_BA) || a == LB_SY && b == LB_HL { return false }
+    if is_letter_class(a) && b == LB_NU || a == LB_NU && is_letter_class(b) { return false }
+    let (a_fix, b_fix) = (a == LB_PR || a == LB_PO, b == LB_PR || b == LB_PO)
+    if a == LB_PR && is_ideograph_class(b) || is_ideograph_class(a) && b == LB_PO { return false }
+    if a_fix && is_letter_class(b) || is_letter_class(a) && b_fix { return false }
+    // LB25 with whole numbers.
+    let digit_next = next >= '0' && next <= '9'
+    if a_fix && (b == LB_NU || (b == LB_OP || b == LB_HY) && digit_next) { return false }
+    if (a == LB_OP || a == LB_HY || a == LB_IS) && b == LB_NU { return false }
+    // A hyphen that starts a word belongs to it, as ICU has it.
+    if (a == LB_HY || s.cp == 0x2010) && (s.before == LB_BK || s.before == LB_ZW) && b == LB_AL { return false }
+    if s.number == .Inside && b == LB_NU { return false }
+    if s.number != .None && b_fix { return false }
+    if a == LB_JL && (b == LB_JL || b == LB_JV || b == LB_H2 || b == LB_H3) { return false }
+    if (a == LB_JV || a == LB_H2) && (b == LB_JV || b == LB_JT) || (a == LB_JT || a == LB_H3) && b == LB_JT { return false }
+    if is_hangul_class(a) && b == LB_PO || a == LB_PR && is_hangul_class(b) { return false }
+    if is_letter_class(a) && is_letter_class(b) || a == LB_IS && is_letter_class(b) { return false }
+    if (is_letter_class(a) || a == LB_NU) && b == LB_OP && !info.is_wide() { return false }
+    if a == LB_CP && !s.info.is_wide() && (is_letter_class(b) || b == LB_NU) { return false }
+    if a == LB_RI && b == LB_RI { return !s.odd_flag }
+    if b == LB_EM && (a == LB_EB || s.info.is_future_pictograph()) { return false }
+    true
+}
+
+/// Whether a character breaks from its neighbours without a space.
+priv fn stands_alone(class: u8, info: CharInfo) -> bool {
+    info.slot() == .EastAsian || is_ideograph_class(class) || is_hangul_class(class) || class == LB_NS || class == LB_CB
+}
+
+/// Word's rules, with those of Unicode in `by_rules`.
+priv fn BreakRules.word_break(
+    r: BreakRules, s: BreakState, a: u8, b: u8, cp: u32, info: CharInfo, by_rules: bool,
+) -> bool {
+    match b { LB_BK | LB_CR | LB_LF | LB_NL | LB_ZW | LB_WJ => return false, _ => () }
+    if s.spaces || a == LB_ZW || s.cp == 9 || s.cp == 0x3000 { return cp != 0x3000 }
+    if s.joiner || a == LB_WJ || a == LB_GL || b == LB_GL { return false }
+    // Spaces other than U+0020, hyphens and tabs stay with what is before them.
+    if b == LB_BA && cp != 0x7C || b == LB_HY { return false }
+    let (alone, next_alone) = (stands_alone(a, s.info), stands_alone(b, info))
+    let kinsoku = r.enabled && (r.no_end(s.cp, s.info) || r.no_start(cp, info))
+    if alone || next_alone {
+        if !r.enabled { return true }
+        if kinsoku { return false }
+        if is_hangul_class(a) && is_hangul_class(b) { return r.break_hangul || r.break_words }
+        if a == LB_JL || b == LB_EM && !by_rules { return false }
+        return true
+    }
+    // Two-character dashes and ellipses.
+    if cp == s.cp && (cp == 0x2014 || cp == 0x2015 || cp == 0x2025 || cp == 0x2026) { return false }
+    if r.break_words { return !kinsoku }
+    // Marks like arrows and squares, but not next to letters.
+    let marks = info.is_symbol() && s.info.is_symbol() && info.slot() == .Shared && s.info.slot() == .Shared
+    if marks && a == LB_AL && b == LB_AL { return !kinsoku }
+    if b == LB_B2 { return false }
+    if (a == LB_HY || s.cp == 0x2010) && s.before != LB_BK && s.before != LB_HY && s.before != LB_OP {
+        // `2024-12` and `e-mail`, but not `-5` or `--x`.
+        return is_letter_class(b) || b == LB_NU || b == LB_OP
+    }
+    match a { LB_BA => by_rules && s.cp != 0x7C, LB_B2 | LB_CB | LB_RI | LB_IN => by_rules && b != LB_QU, _ => false }
+}

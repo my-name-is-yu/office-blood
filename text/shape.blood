@@ -73,15 +73,3 @@ priv fn plain_piece(style: RunStyle, run: u64, cluster: u64) -> Piece {
         line: .{ ascent: m.line.ascent * style.size, descent: m.line.descent * style.size, line_gap: m.line.line_gap * style.size },
     }
 }
-
-/// Where a line may begin: `out[i]` tells about byte `i` of `text`, and is `.No` inside a character. The rules
-/// are those of UAX #14 with `kinsoku` for East Asian text.
-pub fn break_opportunities(text: str, kinsoku: Kinsoku, mut out: Vec<LineBreak>) {
-    out.clear()
-    let last: u8 = 0
-    let bytes: [u8] = text
-    for b in bytes {
-        out.push(if last == '\n' { .Required } else if last == ' ' && b != ' ' { .Allowed } else { .No })
-        last = b
-    }
-}
