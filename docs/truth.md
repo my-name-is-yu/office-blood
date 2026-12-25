@@ -1,7 +1,39 @@
-# What Office itself saved
+# What Office itself drew and saved
 
-`tools/truth` compares our output, and LibreOffice's, with values that Microsoft Office computed and left in its files.
-It stands in for Office PDFs, which do not exist yet.
+Two kinds of evidence: PDFs that Office exported ("Pairs", the strongest there is), and values that Office computed and left in its files
+(everything after that).
+
+## Pairs
+
+Public repositories hold Office files beside the PDF that Office exported from them. `tools/truth/find_pairs.py` finds them,
+`tools/truth/pairs.jsonl` names those of the development half with repository, commit, hashes and licence, and `pairs.py` fetches them:
+
+    python3 -I tools/truth/pairs.py fetch DIR            # DIR/ID.docx and DIR/ID.docx.pdf
+    python3 -I tools/truth/pairs.py fonts DIR            # DIR/equal.txt: fonts that all have stand-ins of the same widths here
+    S="python3 -I tools/score/score.py"
+    $S run --src-dir DIR --candidate soffice --name lo
+    $S run --src-dir DIR --list DIR/equal.txt --name pairs --baseline lo
+
+The files are never added to this repository. They belong to others, mostly without any licence, and are only looked at.
+
+**What counts as a pair**
+
+- The PDF names Word, Excel or PowerPoint for Windows as its producer. Exports of Office for Mac, which Quartz writes, and those through
+  Adobe PDFMaker, which lays out for the printer of Adobe, are kept apart (`dev-mac`, `dev-acrobat`).
+- At least 96% of the words of the file are in the PDF, and the other way round, in the same order and amount.
+- The file was not saved after the export, or on the same day and with 99% of the words.
+- Presentations: a page of the same shape for each visible slide, which leaves out handouts and notes.
+- Workbooks: Excel exports the selected sheets, mostly the one on top. Which ones they were shows in the words that only one sheet
+  has; the others are hidden in our copy. Where that is not clear, the pair does not count.
+- At most three pairs of a format from one repository. A hash of the name of the repository decides whether it belongs to the
+  development half or to the private one, of which only aggregates are ever seen.
+
+**Fonts.** Office drew with the real fonts. `pairs.py fonts` takes the widths of all characters from the PDF and measures the font that
+stands in for each here. Only pairs in which 99.5% of the characters have the same width can be judged by their line breaks.
+
+# What Office saved
+
+`tools/truth/truth.py` compares our output, and LibreOffice's, with values that Office left in its files.
 
     blood build --release -o out/office-blood
     blood build --release office.tools.xlsx_dump.main -o out/xlsx_dump

@@ -55,7 +55,8 @@ Classes describe; they do not decide any verdict. `--cause TEXT` picks the files
 | `--no-png` | Skips the second conversion, to PNG |
 | `--speed RUN` | Takes items 8 and 9 from a run of the `speed` command |
 
-**The LibreOffice references are not the correct result.** They are what is at hand until Office PDFs exist. Where
+**The LibreOffice references are not the correct result.** PDFs that Office exported are
+in the pairs of `docs/truth.md`, for `--src-dir`; they are fewer, but right. Where
 LibreOffice differs from Office, a correct converter loses points. LibreOffice also draws tracked changes, while
 `SCOPE.md` wants them accepted, in the references as well. `python3 tools/score/accept_changes.py --set SET` lets LibreOffice accept them
 and exports those files again to `ref/SET-accepted`, which goes before `ref/SET`. Files without such a reference are marked

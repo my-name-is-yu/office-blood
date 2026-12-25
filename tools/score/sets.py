@@ -40,6 +40,8 @@ def load(name, data, ref_dir=None, src_dir=None, private=False):
     `accepted` when tracked changes are accepted in the reference."""
     items = []
     if src_dir:
+        # The programs run in directories of their own.
+        src_dir, ref_dir = os.path.abspath(src_dir), ref_dir and os.path.abspath(ref_dir)
         if not os.path.isdir(src_dir):
             raise SetError("no directory " + src_dir)
         for root, dirs, files in os.walk(src_dir):

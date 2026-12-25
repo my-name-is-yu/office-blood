@@ -1,0 +1,311 @@
+"""Looks for public repositories that keep an Office file beside the PDF that Office exported from it. See docs/truth.md.
+
+    find_pairs.py files WORK QUERIES     searches GitHub for Office files whose names have the words in QUERIES, one search a line
+    find_pairs.py repos WORK QUERIES     searches GitHub for repositories instead: many more, with fewer hits
+    find_pairs.py trees WORK             lists the files of what was found, and the names that exist in both forms; runs until stopped
+    find_pairs.py collect WORK PAIRS     fetches, checks and keeps pairs in PAIRS/dev and PAIRS/private; runs until stopped
+    find_pairs.py sources PAIRS          writes tools/truth/pairs.jsonl from PAIRS/dev, with the licences
+
+All steps go on where they were stopped, and may run at the same time. Everything fetched is untrusted. A repository belongs to
+one half as a whole. Of the private half nothing but numbers is printed.
+"""
+import collections
+import hashlib
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import pairs  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KEPT, TRIED = 3, 10             # files of a format from one repository
+CLASSES = {"office": "", "mac": "-mac", "acrobat": "-acrobat"}
+LICENCES = (("GNU AFFERO", "AGPL"), ("GNU LESSER", "LGPL"), ("GNU GENERAL PUBLIC", "GPL"), ("Apache License", "Apache-2.0"),
+            ("Mozilla Public", "MPL-2.0"), ("Permission is hereby granted, free of charge", "MIT"), ("unlicense", "Unlicense"),
+            ("Redistribution and use in source", "BSD"), ("CC0", "CC0"), ("Attribution-NonCommercial-ShareAlike", "CC-BY-NC-SA"),
+            ("Attribution-NonCommercial-NoDerivat", "CC-BY-NC-ND"), ("Attribution-NonCommercial", "CC-BY-NC"),
+            ("Attribution-ShareAlike", "CC-BY-SA"), ("Attribution-NoDerivat", "CC-BY-ND"), ("Creative Commons", "CC-BY"))
+# Papers about a person are not pointed at in public.
+PERSONAL = re.compile(r"(?i)resume|r\xe9sum\xe9|curriculum.?vitae|(?<![a-z])cv(?![a-z])|cover.?letter|lebenslauf|\u5c65\u6b74|\u7b80\u5386|\u8077\u52d9\u7d4c\u6b74")
+lock = threading.Lock()
+
+
+def read(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.endswith("\n")]
+
+
+def append(path, value):
+    with lock, open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(value) + "\n")
+
+
+def in_threads(count, todo, work):
+    def run(number):
+        while True:
+            work(number, todo.get()[2:])
+    for number in range(count):
+        threading.Thread(target=run, args=(number,), daemon=True).start()
+
+
+# ---- searching
+
+def ask(path):
+    """An answer of the API of GitHub, or None. Waits when there were too many questions."""
+    for wait in (30, 60, 90, 0):
+        done = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+        if done.returncode == 0:
+            return json.loads(done.stdout)
+        if "rate limit" not in done.stderr.lower() or not wait:
+            return None
+        time.sleep(wait)
+
+
+def search(work, listing, kind):
+    """Adds the names of repositories to repos.jsonl. GitHub allows 10 searches of code and 30 of repositories a minute."""
+    asked = {q["query"] for q in read(os.path.join(work, "queries.jsonl"))}
+    seen = {r["repo"] for r in read(os.path.join(work, "repos.jsonl"))}
+    with open(listing, encoding="utf-8") as f:
+        queries = [line.strip() for line in f if line.strip()]
+    for query in queries:
+        if kind + query in asked:
+            continue
+        before = len(seen)
+        for page in range(1, 11):
+            began = time.monotonic()
+            found = ask("search/%s?q=%s&per_page=100&page=%d" % ("code" if kind == "files" else "repositories", urllib.parse.quote(query), page))
+            if not found:
+                break
+            for item in found["items"]:
+                name = (item.get("repository") or item)["full_name"]
+                if name not in seen:
+                    seen.add(name)
+                    append(os.path.join(work, "repos.jsonl"), {"repo": name, "kind": kind})
+            time.sleep(max(0, (6.3 if kind == "files" else 2.2) - (time.monotonic() - began)))
+            if page * 100 >= found["total_count"]:
+                break
+        append(os.path.join(work, "queries.jsonl"), {"query": kind + query, "new": len(seen) - before})
+        print(query, len(seen) - before, flush=True)
+
+
+# ---- names that exist in both forms
+
+def plain(path):
+    """The name of a file without what may differ between both forms of it."""
+    stem, ext = os.path.splitext(os.path.basename(path).lower())
+    if ext == ".pdf":
+        stem = re.sub(r"[._ -]?(docx?|pptx?|xlsx?)$", "", stem)
+    return re.sub(r"[\s_.-]+", "", stem)
+
+
+def match_names(files):
+    """[(source, its hash, pdf, its hash)] for files given as (path, hash): beside each other, in sister directories, or alone of their name."""
+    named = collections.defaultdict(list)
+    for path, digest in files:
+        if path.lower().endswith(".pdf"):
+            named[plain(path)].append((path, digest))
+    out = []
+    for path, digest in files:
+        name = plain(path)
+        if not path.lower().endswith(tuple("." + e for e in pairs.FORMATS)) or os.path.basename(path).startswith("~$") or len(name) < 2:
+            continue
+        room, some = os.path.dirname(path), named.get(name, [])
+        same = [p for p in some if os.path.dirname(p[0]) == room]
+        near = [p for p in some if room and os.path.dirname(os.path.dirname(p[0])) == os.path.dirname(room)]
+        for pdf, pdf_digest in (same or near or (some if len(some) == 1 else []))[:1]:
+            out.append((path, digest, pdf, pdf_digest))
+    return out
+
+
+def list_files(repo):
+    """The commit at the head of a repository and its files. Fetches the names only."""
+    with tempfile.TemporaryDirectory() as room:
+        def git(*args):
+            return subprocess.run(["git", *args], capture_output=True, timeout=60, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+        if git("clone", "-q", "--bare", "--depth", "1", "--filter=blob:none", "https://github.com/" + repo, room).returncode:
+            return None, []
+        commit = git("-C", room, "rev-parse", "HEAD").stdout.decode().strip()
+        names = git("-C", room, "ls-tree", "-r", "-z", "HEAD").stdout.decode("utf-8", "surrogateescape")
+    files = []
+    for line in names.split("\0"):
+        kind, _, path = line.partition("\t")
+        if kind.split()[1:2] == ["blob"]:
+            files.append((path, kind.split()[2]))
+    return commit, files
+
+
+def trees(work):
+    out = os.path.join(work, "trees.jsonl")
+    known = {t["repo"] for t in read(out)}
+    todo = queue.PriorityQueue()
+
+    def one(_, job):
+        try:
+            commit, files = list_files(job[0])
+        except (subprocess.TimeoutExpired, OSError):
+            commit, files = None, []
+        append(out, {"repo": job[0], "commit": commit, "pairs": match_names(files)})
+    in_threads(6, todo, one)
+    while True:
+        for n, r in enumerate(read(os.path.join(work, "repos.jsonl"))):
+            if r["repo"] not in known:
+                known.add(r["repo"])
+                todo.put((r["kind"] != "files", n, r["repo"]))
+        print("%d repositories to list" % todo.qsize(), flush=True)
+        time.sleep(30)
+
+
+# ---- keeping what fits
+
+def check(*args):
+    """What pair_check.py says, None when it fails, takes too long or too much memory."""
+    try:
+        done = subprocess.run(["bash", "-c", 'ulimit -v 2500000; exec python3 -I "$@"', "check", os.path.join(HERE, "pair_check.py"), *args],
+                              capture_output=True, timeout=60)
+        return json.loads(done.stdout)
+    except (subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def half(repo):
+    return "private" if hashlib.sha256(b"split" + repo.lower().encode()).digest()[0] & 1 else "dev"
+
+
+def keep(out, repo, commit, ext, names, room):
+    """Fetches one pair and puts it in its half. Says what became of it."""
+    path, _, pdf_path, _ = names
+    source, pdf = os.path.join(room, "source"), os.path.join(room, "pdf")
+    if not pairs.download(repo, commit, pdf_path, pdf):
+        return "not fetched"
+    made = check("origin", pdf)
+    if not made or not made["class"] or made["ext"] != ext:
+        return "PDF of another program"
+    if not pairs.download(repo, commit, path, source):
+        return "not fetched"
+    found = check("match", source, pdf)
+    if not found or not found["ok"]:
+        return found and found["why"] or "unreadable"
+    folder = os.path.join(out, half(repo) + CLASSES[made["class"]])
+    name = hashlib.sha256((repo + "\0" + path).encode("utf-8", "surrogateescape")).hexdigest()[:10]
+    entry = {"id": name, "ext": ext, "repo": repo, "commit": commit, "source": path, "pdf": pdf_path, "source_sha256": pairs.file_hash(source),
+             "pdf_sha256": pairs.file_hash(pdf), "hidden_sheets": found.get("hidden_sheets", []), "producer": made["producer"]}
+    if entry["hidden_sheets"]:
+        pairs.hide_sheets(source, source + ".hidden", entry["hidden_sheets"])
+        source += ".hidden"
+    target = os.path.join(folder, name + "." + ext)
+    shutil.move(source, target)
+    shutil.move(pdf, target + ".pdf")
+    append(os.path.join(folder, "sources.jsonl"), entry)
+    return "kept"
+
+
+def collect(work, out, most):
+    folders = [h + c for h in ("dev", "private") for c in CLASSES.values()]
+    used = set()
+    for folder in folders:
+        os.makedirs(os.path.join(out, folder), exist_ok=True)
+        if folder.startswith("private"):
+            open(os.path.join(out, folder, "PRIVATE"), "w").close()
+        for r in read(os.path.join(out, folder, "sources.jsonl")):
+            used.update((r["source_sha256"], r["pdf_sha256"]))
+    log = os.path.join(work, "collected.jsonl")
+    done = {(r["repo"], r["ext"]) for r in read(log)}
+    todo, have, tried = queue.PriorityQueue(), collections.Counter(), set()
+
+    def one(_, job):
+        repo, commit, ext, some = job
+        if have[ext] >= most:
+            return
+        results = collections.Counter()
+        for names in sorted(some, key=lambda p: hashlib.sha256(p[1].encode()).digest())[:TRIED]:
+            with lock:
+                known = names[1] in tried or names[3] in tried
+                tried.update((names[1], names[3]))
+            if not known:
+                with tempfile.TemporaryDirectory(dir=work) as room:
+                    results[keep(out, repo, commit, ext, names, room)] += 1
+            # A repository whose first PDFs all come from other programs is left early.
+            if results["kept"] >= KEPT or results["PDF of another program"] + results["not fetched"] >= 4 and not results["kept"]:
+                break
+        append(log, {"repo": repo, "ext": ext, "results": results})
+    in_threads(8, todo, one)
+    n = 0
+    while True:
+        for t in read(os.path.join(work, "trees.jsonl")):
+            by = collections.defaultdict(list)
+            for p in t["pairs"]:
+                by[p[0].rsplit(".", 1)[1].lower()].append(p)
+            for ext, some in by.items():
+                if (t["repo"], ext) not in done:
+                    done.add((t["repo"], ext))
+                    n += 1
+                    todo.put((ext != "xlsx", n, t["repo"], t["commit"], ext, some))
+        counts = collections.Counter((f, r["ext"]) for f in folders for r in read(os.path.join(out, f, "sources.jsonl")))
+        for ext in pairs.FORMATS:
+            have[ext] = counts["dev", ext] + counts["private", ext]
+        print("%d to look at; " % todo.qsize() + ", ".join("%s %s %d" % (*k, v) for k, v in sorted(counts.items())), flush=True)
+        time.sleep(30)
+
+
+# ---- the list for the repository
+
+def licence(repo, commit, files):
+    """The licence that a file at the root of the repository states, "other" for one that is not known, or "none"."""
+    for path, _ in files:
+        if re.match(r"(licen[cs]e|copying|unlicense)[^/]*$", path, re.I):
+            with tempfile.TemporaryDirectory() as room:
+                target = os.path.join(room, "licence")
+                if not pairs.download(repo, commit, path, target):
+                    return "other"
+                with open(target, encoding="utf-8", errors="replace") as f:
+                    text = " ".join(f.read(20000).split()).lower()
+            return next((name for words, name in LICENCES if words.lower() in text), "other")
+    return "none"
+
+
+def sources(out):
+    target = os.path.join(HERE, "pairs.jsonl")
+    known = {(e["repo"], e["commit"]): e["licence"] for e in read(target)}
+    lines, personal = [], 0
+    for e in sorted(read(os.path.join(out, "dev", "sources.jsonl")), key=lambda e: e["id"]):
+        if PERSONAL.search(e["source"]):
+            personal += 1
+            continue
+        key = e["repo"], e["commit"]
+        if key not in known:
+            known[key] = licence(*key, list_files(e["repo"])[1])
+        lines.append(json.dumps(dict(e, licence=known[key])) + "\n")
+    with open(target, "w", encoding="utf-8") as f:
+        f.writelines(lines)
+    print("%d pairs of %d repositories, %d personal papers left out" % (len(lines), len({json.loads(line)["repo"] for line in lines}), personal))
+
+
+def main():
+    command, folder, *more = sys.argv[1:] + [""] * (3 - len(sys.argv))
+    if command in ("files", "repos") and more[0]:
+        os.makedirs(folder, exist_ok=True)
+        search(folder, more[0], command)
+    elif command == "trees" and folder:
+        trees(folder)
+    elif command == "collect" and more[0]:
+        collect(folder, more[0], int(more[1]) if len(more) > 1 else 400)
+    elif command == "sources" and folder:
+        sources(folder)
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

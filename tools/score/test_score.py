@@ -700,6 +700,18 @@ def damage(path, out, kind):
     pdf.close()
 
 
+class Folders(unittest.TestCase):
+    def test_a_relative_directory_gives_absolute_paths(self):
+        # The programs run in directories of their own and would not find anything else.
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("a.docx", "a.docx.pdf"):
+                open(os.path.join(d, name), "w").close()
+            items, private = sets.load("dev", None, None, os.path.relpath(d))
+            self.assertEqual((items[0]["source"], items[0]["ref"], private), (os.path.join(d, "a.docx"), os.path.join(d, "a.docx.pdf"), False))
+            open(os.path.join(d, "PRIVATE"), "w").close()
+            self.assertTrue(sets.load("dev", None, None, os.path.relpath(d))[1])
+
+
 class Damaged(unittest.TestCase):
     """The whole program on real references."""
 
