@@ -4,9 +4,8 @@ namespace office.raster
 /// way, so that the non-zero rule joins them and no overlap can open a hole.
 struct Stroker {
     line: Vec<Vertex>
-    /// The dash being built, and the first one of a closed line whose end may join it.
+    /// The dash being built. As in PDF, the first and last one of a closed line do not join.
     dash: Vec<Vertex>
-    first: Vec<Vertex>
 }
 /// A corner of a flattened line in device pixels. `smooth` ones lie inside a curve and are never drawn as corners.
 @derive(Copy)
@@ -23,10 +22,12 @@ struct Pen {
 }
 /// How far a flattened curve may stray, in pixels.
 priv const STROKE_TOLERANCE: f64 = 0.1
+/// The same for round caps and joins, whose every step cuts off a little.
+priv const ROUND_TOLERANCE: f64 = 0.04
 /// Dashes of one path, at most. The subpath that reaches it ends there, and those after it are drawn solid.
 priv const MAX_DASHES: u64 = 200_000
 
-fn Stroker.new() -> Stroker { Stroker { line: [], dash: [], first: [] } }
+fn Stroker.new() -> Stroker { Stroker { line: [], dash: [] } }
 
 /// The pen for `style` at `scale` pixels per point. No line is thinner than one pixel.
 fn Pen.of(style: office.scene.StrokeStyle, scale: f64) -> Pen {
@@ -136,7 +137,8 @@ priv fn Stroker.end_line(
     for d in dash { period += d }
     // Dashes too fine to see come out as a solid line.
     if dash.len() == 0 || !(period > 0.05) || !period.is_finite() || dashes >= MAX_DASHES {
-        outline(mut out, s.line, joined, pen)
+        // There and back is one line with two ends.
+        outline(mut out, s.line, joined && s.line.len() > 2, pen)
     } else {
         s.cut(mut out, joined, pen, dash, period, phase, window, mut dashes)
     }
@@ -145,7 +147,11 @@ priv fn Stroker.end_line(
 priv fn dot(mut out: Coverage, p: office.base.Point, pen: Pen) {
     match pen.cap {
         .Butt => {},
-        .Round => arc(mut out, p, pen.reach, 0.0, 360.0 * office.base.RADIANS, false),
+        .Round => {
+            let (east, west) = (office.base.Point { x: p.x + pen.reach, y: p.y }, office.base.Point { x: p.x - pen.reach, y: p.y })
+            fan(mut out, p, east, west, pen.reach, false)
+            fan(mut out, p, west, east, pen.reach, false)
+        },
         .Square => {
             let r = pen.reach
             let (l, t, e, b) = (p.x - r, p.y - r, p.x + r, p.y + r)
@@ -171,8 +177,6 @@ priv fn Stroker.cut(
     let (index, left) = dash_at(dash, whole, phase)
     let started_on = index % 2 == 0
     s.dash.clear()
-    s.first.clear()
-    let holding = closed && started_on
     let n = s.line.len()
     if started_on { s.dash_to(s.line[0]) }
     for i in 0..if closed { n } else { n - 1 } {
@@ -187,7 +191,7 @@ priv fn Stroker.cut(
             let skip = if from >= to { length } else { from * length }
             let was_on = index % 2 == 0
             let (k, l) = dash_at(dash, whole, dash_position(dash, index, left) + skip)
-            if was_on { s.flush(mut out, pen, mut holding) }
+            if was_on { s.flush(mut out, pen) }
             index = k
             left = l
             done = skip
@@ -199,7 +203,7 @@ priv fn Stroker.cut(
             let p = a.lerp(b, done / length)
             if index % 2 == 0 {
                 s.dash_to(.{ p, smooth: false })
-                s.flush(mut out, pen, mut holding)
+                s.flush(mut out, pen)
                 dashes += 1
                 if dashes >= MAX_DASHES { return }
             } else {
@@ -213,7 +217,7 @@ priv fn Stroker.cut(
                 if index % 2 == 0 {
                     // A dash without length is a dot when the caps reach out.
                     s.dash_to(.{ p: a.lerp(b, std.num.min(done / length + 1e-3 / length, 1.0)), smooth: false })
-                    s.flush(mut out, pen, mut holding)
+                    s.flush(mut out, pen)
                 } else { s.dash_to(.{ p, smooth: false }) }
                 index = (index + 1) % (count * 2)
                 left = dash[index % count]
@@ -222,7 +226,7 @@ priv fn Stroker.cut(
         }
         if done >= end && end < length {
             let (k, l) = dash_at(dash, whole, dash_position(dash, index, left) + (length - done))
-            if index % 2 == 0 { s.flush(mut out, pen, mut holding) }
+            if index % 2 == 0 { s.flush(mut out, pen) }
             index = k
             left = l
             if index % 2 == 0 { s.dash_to(next) }
@@ -231,25 +235,15 @@ priv fn Stroker.cut(
         left -= length - done
         if index % 2 == 0 { s.dash_to(next) }
     }
-    if closed && index % 2 == 0 && s.first.len() > 0 && s.dash.len() > 0 {
-        // The last dash runs into the first over the closing corner.
-        for v in s.first[1..] { s.dash_to(v) }
-        s.first.clear()
-    }
-    if s.first.len() > 0 { outline(mut out, s.first, false, pen) }
-    holding = false
-    s.flush(mut out, pen, mut holding)
+    s.flush(mut out, pen)
 }
 priv fn Stroker.dash_to(mut s: Stroker, v: Vertex) {
     let n = s.dash.len()
     if n > 0 && s.dash[n - 1].p.distance(v.p) < 1e-4 { return }
     s.dash.push(v)
 }
-priv fn Stroker.flush(mut s: Stroker, mut out: Coverage, pen: Pen, mut holding: bool) {
-    if holding {
-        holding = false
-        std.mem.swap(mut s.first, mut s.dash)
-    } else if s.dash.len() > 1 { outline(mut out, s.dash, false, pen) }
+priv fn Stroker.flush(mut s: Stroker, mut out: Coverage, pen: Pen) {
+    if s.dash.len() > 1 { outline(mut out, s.dash, false, pen) }
     s.dash.clear()
 }
 /// The entry that holds at `at` along the pattern, twice through for an odd count, and how much of it is left.
@@ -377,10 +371,12 @@ priv fn through(mut out: Coverage, a: office.base.Point, v: office.base.Point, b
     out.line(a.x, a.y, v.x, v.y)
     out.line(v.x, v.y, b.x, b.y)
 }
-/// The round edge from `a` to `b` about `v`, the short way, or from `b` to `a` when `back` is set.
+/// The round edge from `a` to `b` about `v`, or from `b` to `a` when `back` is set. It turns clockwise, or the other
+/// way when `back` is set: a line that turns back on itself leaves no other sign of the way round.
 priv fn fan(mut out: Coverage, v: office.base.Point, a: office.base.Point, b: office.base.Point, r: f64, back: bool) {
     let (ux, uy, wx, wy) = (a.x - v.x, a.y - v.y, b.x - v.x, b.y - v.y)
-    let sweep = (ux * wy - uy * wx).atan2(ux * wx + uy * wy)
+    let angle = (ux * wy - uy * wx).atan2(ux * wx + uy * wy).abs()
+    let sweep = if back { -angle } else { angle }
     let steps = arc_steps(sweep, r)
     let from = uy.atan2(ux)
     let p = a
@@ -394,19 +390,7 @@ priv fn fan(mut out: Coverage, v: office.base.Point, a: office.base.Point, b: of
     }
 }
 priv fn arc_steps(sweep: f64, r: f64) -> u64 {
-    (sweep.abs() * (r / (8.0 * STROKE_TOLERANCE)).sqrt()).min(500.0).ceil().max(2.0).to_u64()
-}
-/// Part of a circle from the angle `from` over `sweep`, both in radians.
-priv fn arc(mut out: Coverage, v: office.base.Point, r: f64, from: f64, sweep: f64, back: bool) {
-    let steps = arc_steps(sweep, r) + 2
-    let (s, c) = from.sin_cos()
-    let p = office.base.Point { x: v.x + r * c, y: v.y + r * s }
-    for i in 1..=steps {
-        let (s, c) = (from + sweep * i.to_f64() / steps.to_f64()).sin_cos()
-        let q = office.base.Point { x: v.x + r * c, y: v.y + r * s }
-        if back { out.line(q.x, q.y, p.x, p.y) } else { out.line(p.x, p.y, q.x, q.y) }
-        p = q
-    }
+    (sweep.abs() * (r / (8.0 * ROUND_TOLERANCE)).sqrt()).min(500.0).ceil().max(2.0).to_u64()
 }
 /// The end of a line that runs along `d` up to `p`.
 priv fn cap(mut out: Coverage, p: office.base.Point, d: office.base.Point, pen: Pen) {

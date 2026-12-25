@@ -90,11 +90,15 @@ priv fn run_job(
     let count = document.pages.len()
     let (first, end) = if args.page is .Some(p) { (p, p + 1) } else { (0u64, count) }
     if first >= count { fail .Unsupported("page ${first + 1} of $count") }
-    for i in first..end {
+    // A few pages for every core at a time, so that a long document does not keep all of its pictures.
+    let step = std.tasks.Tasks.width() * 2
+    while first < end {
         limits.check_time()?
-        let picture = office.raster.render(document, i, fonts, args.dpi, options, mut warnings)?
-        let png = image.png_encode(picture) catch { e => fail .Io { path: job.output.clone(), reason: "PNG encoder: $e" } }
-        write_output(if count > 1 && args.page.is_none() { numbered(job.output, i + 1) } else { job.output.clone() }, png)?
+        let files = office.raster.render_pngs(document, first, std.num.min(first + step, end), fonts, args.dpi, options, mut warnings)?
+        for png in files {
+            write_output(if count > 1 && args.page.is_none() { numbered(job.output, first + 1) } else { job.output.clone() }, png)?
+            first += 1
+        }
     }
 }
 priv fn read_input(path: str, limits: office.base.Limits) -> Vec<u8> needs { std.sys.Fs } fails { office.base.Error } {

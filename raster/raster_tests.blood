@@ -1,0 +1,350 @@
+namespace office.raster
+
+priv fn drawn(move page: office.scene.PageBuilder, dpi: f64) -> image.Image { drawn_with(move page, office.scene.ImageStore.new(), dpi) }
+priv fn drawn_with(move page: office.scene.PageBuilder, move images: office.scene.ImageStore, dpi: f64) -> image.Image {
+    let document = office.scene.Document.new()
+    document.images = move images
+    document.pages.push(page.finish())
+    let fonts = office.font.Db.empty()
+    let warnings = office.base.Warnings.new()
+    let out = render(document, 0, fonts, dpi, .{}, mut warnings) ?? image.Image { w: 0, h: 0, pixels: [] }
+    fonts.close()
+    out
+}
+priv fn at(p: image.Image, x: u64, y: u64) -> office.base.Color {
+    let i = (y * p.w.to_u64() + x) * 4
+    .{ r: p.pixels[i], g: p.pixels[i + 1], b: p.pixels[i + 2], a: p.pixels[i + 3] }
+}
+priv fn near(a: office.base.Color, b: office.base.Color, by: i64) -> bool {
+    apart(a.r, b.r) <= by && apart(a.g, b.g) <= by && apart(a.b, b.b) <= by && apart(a.a, b.a) <= by
+}
+priv fn apart(a: u8, b: u8) -> i64 { (a.to_i64() - b.to_i64()).abs() }
+priv fn shape(points: [(f64, f64)]) -> office.base.Path {
+    let p = office.base.Path.new()
+    for i in 0..points.len() {
+        let (x, y) = points[i]
+        if i == 0 { p.move_to(.{ x, y }) } else { p.line_to(.{ x, y }) }
+    }
+    p.close()
+    p
+}
+priv const RED: office.base.Color = office.base.Color { r: 255, g: 0, b: 0, a: 255 }
+priv const BLUE: office.base.Color = office.base.Color { r: 0, g: 0, b: 255, a: 255 }
+/// The sum of the darkness of all pixels, in whole pixels.
+priv fn ink(p: image.Image) -> f64 {
+    let sum: u64 = 0
+    for i in 0..p.pixels.len() / 4 { sum += 255 - p.pixels[i * 4 + 1].to_u64() }
+    sum.to_f64() / 255.0
+}
+
+test "the picture has the page size at the resolution, white and opaque" {
+    let p = drawn(office.scene.PageBuilder.new(72.0, 36.0), 100.0)
+    assert p.w == 100 && p.h == 50
+    assert at(p, 0, 0) == office.base.WHITE && at(p, 99, 49) == office.base.WHITE
+    let tiny = drawn(office.scene.PageBuilder.new(0.0, 0.0), 96.0)
+    assert tiny.w == 1 && tiny.h == 1
+}
+test "a page that is too large and a page that is not there are errors" {
+    let document = office.scene.Document.new()
+    document.pages.push(office.scene.PageBuilder.new(1e5, 1e5).finish())
+    let fonts = office.font.Db.empty()
+    let w = office.base.Warnings.new()
+    assert (try render(document, 0, fonts, 96.0, .{}, mut w)).is_err()
+    assert (try render(document, 1, fonts, 96.0, .{}, mut w)).is_err()
+    assert (try render(document, 0, fonts, 0.0, .{}, mut w)).is_err()
+    fonts.close()
+}
+test "coverage of slanted edges adds up to the area" {
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    b.fill(shape([(10.3, 5.1), (90.7, 40.2), (30.9, 95.5)]), .NonZero, .Solid(RED))
+    let area = ((90.7 - 10.3) * (95.5 - 5.1) - (30.9 - 10.3) * (40.2 - 5.1)) / 2.0
+    assert (ink(drawn(move b, 72.0)) - area).abs() < 3.0
+}
+test "even-odd leaves a hole where non-zero does not" {
+    for rule in [office.scene.FillRule.EvenOdd, office.scene.FillRule.NonZero] {
+        let path = shape([(1.0, 1.0), (19.0, 1.0), (19.0, 19.0), (1.0, 19.0)])
+        path.append(shape([(6.0, 6.0), (14.0, 6.0), (14.0, 14.0), (6.0, 14.0)]), .{})
+        let b = office.scene.PageBuilder.new(20.0, 20.0)
+        b.fill(path, rule, .Solid(RED))
+        let p = drawn(move b, 72.0)
+        assert at(p, 3, 3) == RED
+        assert at(p, 10, 10) == if rule == .EvenOdd { office.base.WHITE } else { RED }
+    }
+}
+test "shapes far outside the page draw only their part of it" {
+    let b = office.scene.PageBuilder.new(20.0, 20.0)
+    b.fill(shape([(-1e7, -1e7), (1e7, -1e7), (1e7, 10.0), (-1e7, 10.0)]), .NonZero, .Solid(RED))
+    b.fill(shape([(-1e9, 1e9), (10.0, -1e9), (1e9, 1e9)]), .NonZero, .Solid(BLUE.with_opacity(0.0)))
+    b.line(.{ x: -1e8, y: 15.5 }, .{ x: 1e8, y: 15.5 }, .{ width: 1.0, dash: [0.5, 0.5] }, .Solid(BLUE))
+    let p = drawn(move b, 72.0)
+    assert at(p, 0, 0) == RED && at(p, 19, 9) == RED && at(p, 5, 11) == office.base.WHITE
+    assert at(p, 0, 15).b == 255 && at(p, 19, 15).r < 200
+}
+test "rectangles that touch leave no gap and thin ones never disappear" {
+    let b = office.scene.PageBuilder.new(30.0, 10.0)
+    b.fill_rect(.{ x: 0.0, y: 0.0, w: 10.4, h: 10.0 }, .Solid(RED))
+    b.fill_rect(.{ x: 10.4, y: 0.0, w: 10.0, h: 10.0 }, .Solid(RED))
+    b.fill_rect(.{ x: 25.2, y: 0.0, w: 0.01, h: 10.0 }, .Solid(BLUE))
+    let p = drawn(move b, 72.0)
+    for x in 0..20 { assert at(p, x, 5) == RED }
+    assert at(p, 25, 5) == BLUE && at(p, 26, 5) == office.base.WHITE
+}
+test "a hairline is one pixel wide at any resolution" {
+    for dpi in [36.0f64, 72.0, 144.0] {
+        let b = office.scene.PageBuilder.new(40.0, 40.0)
+        b.line(.{ x: 0.0, y: 20.25 }, .{ x: 40.0, y: 20.25 }, .{ width: 0.0 }, .Solid(office.base.BLACK))
+        let p = drawn(move b, dpi)
+        assert (ink(p) - p.w.to_f64()).abs() < 1.0
+    }
+}
+priv fn line_ink(cap: office.scene.LineCap) -> f64 {
+    let b = office.scene.PageBuilder.new(60.0, 30.0)
+    b.line(.{ x: 20.0, y: 15.0 }, .{ x: 40.0, y: 15.0 }, .{ width: 10.0, cap }, .Solid(office.base.BLACK))
+    ink(drawn(move b, 72.0))
+}
+priv fn corner_ink(join: office.scene.LineJoin, limit: f64) -> f64 {
+    let path = office.base.Path.new()
+    path.move_to(.{ x: 10.0, y: 40.0 }); path.line_to(.{ x: 40.0, y: 40.0 }); path.line_to(.{ x: 40.0, y: 10.0 })
+    let b = office.scene.PageBuilder.new(60.0, 60.0)
+    b.stroke(path, .{ width: 10.0, join, miter_limit: limit }, .Solid(office.base.BLACK))
+    ink(drawn(move b, 72.0))
+}
+test "caps and joins cover the area they should" {
+    assert (line_ink(.Butt) - 200.0).abs() < 0.5
+    assert (line_ink(.Square) - 300.0).abs() < 0.5
+    assert (line_ink(.Round) - 278.5).abs() < 1.5
+    assert (corner_ink(.Miter, 10.0) - 600.0).abs() < 0.5
+    assert (corner_ink(.Bevel, 10.0) - 587.5).abs() < 0.5
+    assert (corner_ink(.Miter, 1.2) - 587.5).abs() < 0.5
+    assert (corner_ink(.Round, 10.0) - 594.6).abs() < 1.0
+}
+test "a wide line around a tight curve has no holes" {
+    let path = office.base.Path.new()
+    path.ellipse(.{ x: 27.0, y: 27.0, w: 6.0, h: 6.0 })
+    let b = office.scene.PageBuilder.new(60.0, 60.0)
+    b.stroke(path, .{ width: 40.0 }, .Solid(RED))
+    let p = drawn(move b, 72.0)
+    for i in 10..50 { assert at(p, i, 30) == RED && at(p, 30, i) == RED }
+}
+test "dashes start at the phase and skip the gaps" {
+    let b = office.scene.PageBuilder.new(40.0, 4.0)
+    b.line(.{ x: 0.0, y: 2.0 }, .{ x: 40.0, y: 2.0 }, .{ width: 2.0, dash: [4.0, 6.0], dash_phase: 2.0 }, .Solid(RED))
+    let p = drawn(move b, 72.0)
+    let on: Vec<u64> = [x for x in 0u64..40 if at(p, x, 1) == RED]
+    assert on == [0, 1, 8, 9, 10, 11, 18, 19, 20, 21, 28, 29, 30, 31, 38, 39]
+}
+test "translucent colour blends in sRGB" {
+    let b = office.scene.PageBuilder.new(10.0, 10.0)
+    b.fill_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, .Solid(BLUE))
+    b.fill_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, .Solid(.{ r: 255, g: 0, b: 0, a: 128 }))
+    assert near(at(drawn(move b, 72.0), 9, 9), .{ r: 128, g: 0, b: 127, a: 255 }, 1)
+}
+test "gradients take the colour of their place" {
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    let stops: Vec<office.scene.Stop> = [.{ offset: 0.0, color: office.base.BLACK }, .{ offset: 1.0, color: office.base.WHITE }]
+    let all = office.base.Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }
+    let linear = b.add_gradient(.{ shape: .Linear { from: .{ x: 0.0, y: 0.0 }, to: .{ x: 100.0, y: 0.0 } }, stops: stops.clone() })
+    b.fill_rect(all, linear)
+    let p = drawn(move b, 72.0)
+    assert near(at(p, 0, 50), .{ r: 1, g: 1, b: 1, a: 255 }, 1) && near(at(p, 50, 3), .{ r: 129, g: 129, b: 129, a: 255 }, 1)
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    let center = office.base.Point { x: 50.0, y: 50.0 }
+    let radial = b.add_gradient(.{ shape: .Radial { from: center, from_radius: 0.0, to: center, to_radius: 50.0 }, stops: stops.clone() })
+    b.fill_rect(all, radial)
+    let p = drawn(move b, 72.0)
+    assert at(p, 50, 50).r < 8 && near(at(p, 75, 50), .{ r: 130, g: 130, b: 130, a: 255 }, 2) && at(p, 1, 1) == office.base.WHITE
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    let box = b.add_gradient(.{ shape: .Rect { inner: .{ x: 50.0, y: 50.0 }, outer: all }, stops: move stops })
+    b.fill_rect(all, box)
+    let p = drawn(move b, 72.0)
+    assert at(p, 50, 50).r < 8 && at(p, 75, 74) == at(p, 75, 50) && at(p, 0, 50).r > 250
+}
+test "a pattern of one pixel cells is exact and stays even at other sizes" {
+    // Every second cell, as a chessboard.
+    let bits: u64 = 0xAA55_AA55_AA55_AA55
+    for dpi in [96.0f64, 48.0] {
+        let b = office.scene.PageBuilder.new(24.0, 24.0)
+        let paint = b.add_pattern(.{ bits, foreground: office.base.BLACK, background: office.base.WHITE })
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 24.0, h: 24.0 }, paint)
+        let p = drawn(move b, dpi)
+        if dpi == 96.0 {
+            for i in 0u64..32 { assert at(p, i, 5) == if (i + 5) % 2 == 0 { office.base.BLACK } else { office.base.WHITE } }
+        } else { assert near(at(p, 3, 4), .{ r: 128, g: 128, b: 128, a: 255 }, 1) }
+    }
+}
+/// Two by two pixels: red, blue; white, black.
+priv fn quarters(mut images: office.scene.ImageStore) -> office.base.ImageId {
+    let pixels: Vec<u8> = [255, 0, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255]
+    images.add_rgba(2, 2, move pixels) ?? .{ index: 0 }
+}
+test "images keep their place in every quarter turn and mirrored" {
+    let at_center = [(5u64, 5u64), (15, 5), (5, 15), (15, 15)]
+    let black = office.base.BLACK
+    let white = office.base.WHITE
+    let cases: [(office.base.Matrix, [office.base.Color; 4]); 3] = [
+        (.{ a: 20.0, d: 20.0 }, [RED, BLUE, white, black]),
+        (.{ a: -20.0, d: 20.0, e: 20.0 }, [BLUE, RED, black, white]),
+        (.{ a: 0.0, b: 20.0, c: -20.0, d: 0.0, e: 20.0 }, [white, RED, black, BLUE]),
+    ]
+    for case in cases {
+        let (matrix, want) = case
+        let images = office.scene.ImageStore.new()
+        let id = quarters(mut images)
+        let b = office.scene.PageBuilder.new(20.0, 20.0)
+        b.image(.{ image: id, matrix })
+        let p = drawn_with(move b, move images, 72.0)
+        // Near the outer corners, where no other sample has a part.
+        for i in 0u64..4 {
+            let (x, y) = at_center[i]
+            let (x, y) = (if x < 10 { 1u64 } else { 18 }, if y < 10 { 1u64 } else { 18 })
+            assert at(p, x, y) == want[i]
+        }
+    }
+}
+test "a crop beyond the image shows nothing there" {
+    let images = office.scene.ImageStore.new()
+    let id = quarters(mut images)
+    let b = office.scene.PageBuilder.new(40.0, 20.0)
+    b.image(.{ image: id, matrix: .{ a: 40.0, d: 20.0 }, crop: .{ x: 0.5, y: 0.0, w: 1.0, h: 0.5 } })
+    let p = drawn_with(move b, move images, 72.0)
+    assert at(p, 3, 10) == BLUE && at(p, 19, 10) == BLUE && at(p, 21, 10) == office.base.WHITE
+}
+test "reducing an image keeps its average" {
+    let pixels: Vec<u8> = []
+    for y in 0u64..90 { for x in 0u64..90 { let v: u8 = if (x + y) % 2 == 0 { 255 } else { 0 }; pixels.push_bytes([v, v, v, 255]) } }
+    let images = office.scene.ImageStore.new()
+    let id = images.add_rgba(90, 90, move pixels) ?? .{ index: 0 }
+    let b = office.scene.PageBuilder.new(20.0, 20.0)
+    b.image_in(id, .{ x: 0.0, y: 0.0, w: 7.0, h: 20.0 })
+    let p = drawn_with(move b, move images, 72.0)
+    for x in 0u64..7 { assert near(at(p, x, 10), .{ r: 128, g: 128, b: 128, a: 255 }, 8) }
+}
+test "a tile repeats and mirrors" {
+    let images = office.scene.ImageStore.new()
+    let id = quarters(mut images)
+    let b = office.scene.PageBuilder.new(8.0, 2.0)
+    let paint = b.add_tile(.{ image: id, matrix: .{ a: 2.0, d: 2.0 }, mirror_x: true })
+    b.fill_rect(.{ x: 0.0, y: 0.0, w: 8.0, h: 2.0 }, paint)
+    let p = drawn_with(move b, move images, 72.0)
+    let row: Vec<office.base.Color> = [at(p, x, 0) for x in 0u64..8]
+    assert row == [RED, BLUE, BLUE, RED, RED, BLUE, BLUE, RED]
+}
+test "clips limit, nest and end" {
+    let b = office.scene.PageBuilder.new(40.0, 40.0)
+    let all = office.base.Rect { x: 0.0, y: 0.0, w: 40.0, h: 40.0 }
+    b.push_clip(shape([(0.0, 0.0), (40.0, 0.0), (0.0, 40.0)]), .NonZero)
+    b.push_clip_rect(.{ x: 10.0, y: 0.0, w: 30.0, h: 40.0 })
+    b.fill_rect(all, .Solid(RED))
+    b.pop_clip()
+    b.fill_rect(.{ x: 0.0, y: 0.0, w: 5.0, h: 40.0 }, .Solid(BLUE))
+    b.pop_clip()
+    b.fill_rect(.{ x: 35.0, y: 35.0, w: 5.0, h: 5.0 }, .Solid(BLUE))
+    let p = drawn(move b, 72.0)
+    assert at(p, 12, 5) == RED && at(p, 7, 5) == office.base.WHITE && at(p, 30, 30) == office.base.WHITE
+    assert at(p, 2, 2) == BLUE && at(p, 2, 39) == office.base.WHITE && at(p, 37, 37) == BLUE
+    assert near(at(p, 20, 19), .{ r: 255, g: 128, b: 128, a: 255 }, 2)
+}
+test "a layer is composed once, however its parts overlap" {
+    let b = office.scene.PageBuilder.new(30.0, 10.0)
+    b.push_layer(.{ opacity: 0.5 })
+    b.fill_rect(.{ x: 0.0, y: 0.0, w: 20.0, h: 10.0 }, .Solid(office.base.BLACK))
+    b.fill_rect(.{ x: 10.0, y: 0.0, w: 20.0, h: 10.0 }, .Solid(office.base.BLACK))
+    b.pop_layer()
+    let p = drawn(move b, 72.0)
+    for x in [5u64, 15, 25] { assert near(at(p, x, 5), .{ r: 127, g: 127, b: 127, a: 255 }, 1) }
+}
+test "a shadow falls beside its shape and fades out" {
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    b.push_layer(.{ shadow: .Some(.{ matrix: office.base.Matrix.translation(20.0, 20.0), blur: 10.0, color: office.base.BLACK }) })
+    b.fill_rect(.{ x: 20.0, y: 20.0, w: 40.0, h: 40.0 }, .Solid(RED))
+    b.pop_layer()
+    let p = drawn(move b, 72.0)
+    assert at(p, 30, 30) == RED && at(p, 70, 70).r < 20
+    let edge = at(p, 80, 70).r
+    assert edge > 110 && edge < 150 && at(p, 95, 70) == office.base.WHITE && at(p, 90, 70).r > 240
+}
+test "a shape beyond the page still throws its shadow onto it" {
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    b.push_layer(.{ shadow: .Some(.{ matrix: office.base.Matrix.translation(100.0, 0.0), blur: 0.0, color: office.base.BLACK }) })
+    b.fill_rect(.{ x: -60.0, y: 20.0, w: 40.0, h: 40.0 }, .Solid(RED))
+    b.pop_layer()
+    let p = drawn(move b, 72.0)
+    assert at(p, 60, 40) == office.base.BLACK && at(p, 30, 40) == office.base.WHITE
+}
+test "a glow surrounds the shape and a soft edge eats into it" {
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    b.push_layer(.{ glow: .Some(.{ radius: 10.0, color: BLUE }) })
+    b.fill_rect(.{ x: 30.0, y: 30.0, w: 40.0, h: 40.0 }, .Solid(RED))
+    b.pop_layer()
+    let p = drawn(move b, 72.0)
+    assert at(p, 50, 50) == RED && at(p, 72, 50).r < 60 && at(p, 78, 50).r > 200 && at(p, 85, 50) == office.base.WHITE
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    b.push_layer(.{ soft_edge: 10.0 })
+    b.fill_rect(.{ x: 30.0, y: 30.0, w: 40.0, h: 40.0 }, .Solid(BLUE))
+    b.pop_layer()
+    let p = drawn(move b, 72.0)
+    assert at(p, 50, 50) == BLUE && at(p, 31, 50).r > 225 && at(p, 43, 50).r < 20 && at(p, 25, 50) == office.base.WHITE
+}
+test "a wide blur keeps the weight of the mask" {
+    let m = Mask.zeroed(.{ x0: 0, y0: 0, x1: 40, y1: 30 })
+    std.slice.fill(mut m.data, 255u8)
+    let room = Area { x0: -400, y0: -400, x1: 400, y1: 400 }
+    for sigma in [1.5f64, 6.0, 20.0] {
+        let sum: u64 = 0
+        let out = m.clone().blurred(sigma, room)
+        for v in out.data { sum += v.to_u64() }
+        assert (sum.to_f64() / 255.0 - 1200.0).abs() < 60.0
+    }
+}
+test "an effect mask covers the shadow at its scale" {
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    b.fill_rect(.{ x: 20.0, y: 20.0, w: 40.0, h: 40.0 }, .Solid(RED))
+    let document = office.scene.Document.new()
+    document.pages.push(b.finish())
+    let fonts = office.font.Db.empty()
+    let w = office.base.Warnings.new()
+    let bounds = office.base.Rect { x: 20.0, y: 20.0, w: 40.0, h: 40.0 }
+    let shadow = office.scene.Shadow { matrix: office.base.Matrix.translation(10.0, 0.0), blur: 4.0, color: office.base.BLACK }
+    let made = effect_mask(document, document.pages[0], 0, 1, bounds, .Shadow(shadow), fonts, 2.0, .{}, mut w) ?? .None
+    fonts.close()
+    let .Some(m) = made else { assert false; return }
+    assert m.alpha.len() == m.width.to_u64() * m.height.to_u64()
+    assert m.rect.x <= 30.0 && m.rect.x >= 20.0 && m.rect.right() >= 70.0 && m.rect.right() <= 80.0
+    let middle = m.alpha[(m.height.to_u64() / 2) * m.width.to_u64() + m.width.to_u64() / 2]
+    assert middle == 255 && m.alpha[0] < 3
+}
+test "a damaged image gives a warning and no picture" {
+    let images = office.scene.ImageStore.new()
+    // A PNG header with nothing behind it.
+    let png = image.png_encode(.{ w: 4, h: 4, pixels: Vec.filled(64, 200) }) ?? []
+    png.truncate(45)
+    let document = office.scene.Document.new()
+    let id = images.add(move png)
+    document.images = move images
+    let b = office.scene.PageBuilder.new(10.0, 10.0)
+    if id is .Some(i) { b.image_in(i, .{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }) }
+    document.pages.push(b.finish())
+    let fonts = office.font.Db.empty()
+    let w = office.base.Warnings.new()
+    let p = render(document, 0, fonts, 72.0, .{}, mut w) ?? image.Image { w: 0, h: 0, pixels: [] }
+    fonts.close()
+    assert at(p, 5, 5) == office.base.WHITE
+    assert id.is_none() || w.has(.ImageMalformed)
+}
+test "pages come out as PNG in order, with their resolution and warnings" {
+    provide { std.tasks.PoolTasks } {
+        let document = office.scene.Document.new()
+        for i in 0u64..5 { document.pages.push(office.scene.PageBuilder.new(72.0 * (i + 1).to_f64(), 72.0).finish()) }
+        let fonts = office.font.Db.empty()
+        let w = office.base.Warnings.new()
+        let files = render_pngs(document, 1, 9, fonts, 150.0, .{}, mut w) ?? []
+        fonts.close()
+        assert files.len() == 4
+        for i in 0u64..4 {
+            let p = image.decode(files[i], .{})?
+            assert p.w.to_u64() == 150 * (i + 2) && p.h == 150
+            let (x, y) = office.scene.image_density(files[i])
+            assert (x - 150.0).abs() < 0.1 && x == y
+        }
+    }
+}

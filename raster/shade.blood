@@ -12,6 +12,7 @@ enum Shade {
 struct Ramp { colors: Vec<u32>, shape: office.scene.GradientShape, spread: office.scene.Spread, to_shape: office.base.Matrix }
 /// `texture` once per unit square; `to_unit` maps pixels to units.
 struct TileShade { texture: Texture, to_unit: office.base.Matrix, mirror_x: bool, mirror_y: bool }
+@derive(Copy)
 struct PatternShade {
     bits: u64
     foreground: u32

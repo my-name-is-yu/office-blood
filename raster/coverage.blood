@@ -256,6 +256,7 @@ priv fn draw_edge(e: Edge, top: i32, bottom: i32, stride: u64, mut cells: [i32],
     }
 }
 @inline
+@overflow(wrap)
 priv fn floor_div(a: i64, b: i64) -> i64 {
     let q = a / b
     if a % b < 0 { q - 1 } else { q }
