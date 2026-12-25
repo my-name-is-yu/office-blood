@@ -104,9 +104,9 @@ test "floating tables that must not overlap stand below each other" {
 }
 test "a floating table in a cell goes on with its row, and the text below it stays below" {
     let inner: Vec<Row> = []
-    for i in 0..12u64 { inner.push(.{ cells: [Cell { width: .Points(100.0), blocks: [.Paragraph(words("row $i", 0))] }] }) }
+    for i in 0..12u64 { inner.push(.{ cells: [Cell { width: .Points(150.0), blocks: [.Paragraph(words("row $i", 0))] }] }) }
     let place = TableFloat { vertical: .{ from: .Paragraph, at: .Offset(0.0) } }
-    let blocks: Vec<Block> = [.Table(Table { grid: [100.0], rows: move inner, float: .Some(place) }), .Paragraph(words("after", 0))]
+    let blocks: Vec<Block> = [.Table(Table { grid: [150.0], rows: move inner, float: .Some(place) }), .Paragraph(words("after", 0))]
     let m = sample([.Table(Table { grid: [160.0], rows: [.{ cells: [Cell { width: .Points(160.0), blocks: move blocks }] }] })])
     m.paras[0] = even_lines()
     m.runs[0].size = 18.0
