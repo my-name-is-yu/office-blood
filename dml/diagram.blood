@@ -76,7 +76,7 @@ pub fn lay_out_diagram(
     let d = Diagram.build(data, layout, part.options.limits)?
     let source = DiagramSource { part, data, layout, colors, styles }
     d.settle(mut kit, source, w, h)?
-    if d.nodes.is_empty() { kit.warnings.add(.SmartArtNotStored, "broken data") }
+    if d.nodes.is_empty() { kit.warnings.add(.SmartArtNotStored, "broken data"); return "" }
     for i in 0..d.nodes.len() {
         let n = d.nodes[i]
         // Arrows bent along a ring are drawn where their boxes are, not where they lead.

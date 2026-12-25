@@ -139,8 +139,9 @@ fn Diagram.drawing_xml(d: Diagram, mut kit: DrawingKit, s: DiagramSource) -> str
     out.into_str_lossy()
 }
 /// The place of each node in the order of drawing.
-priv fn Diagram.ranks(d: Diagram, t: office.opc.Tree) -> Vec<u64> {
+fn Diagram.ranks(d: Diagram, t: office.opc.Tree) -> Vec<u64> {
     let out: Vec<u64> = Vec.filled(d.nodes.len(), 0)
+    if out.is_empty() { return out }
     let next: u64 = 0
     let open: Vec<(u32, bool)> = [(0, false)]
     while open.try_pop() is .Some((i, above)) {

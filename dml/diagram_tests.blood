@@ -38,4 +38,5 @@ test "broken data makes no endless walks" {
     assert diagram_nodes(data, loops)? == "root=r n=a n=b "
     assert diagram_nodes(data, "<dgm:forEach name='x' axis='self'><dgm:layoutNode name='n'><dgm:forEach ref='x'/></dgm:layoutNode></dgm:forEach>")?.len() > 100
     assert diagram_nodes(office.opc.Tree.empty(), "")? == ""
+    assert Diagram.build(office.opc.Tree.empty(), office.opc.Tree.empty(), .{})?.ranks(office.opc.Tree.empty()).is_empty()
 }
