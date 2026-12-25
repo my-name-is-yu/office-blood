@@ -28,7 +28,7 @@ pub struct DrawingKit {
     pub shaper: office.text.Shaper
     /// What `slidenum` fields show; `.None` leaves the text that the file has.
     pub slide_number: Option<i64>
-    /// Whether every line is 1.2117 times as high as its type size, whatever the font, as in PowerPoint. Otherwise the
+    /// Whether every line is 1.2 times as high as its type size, whatever the font, as in PowerPoint. Otherwise the
     /// fonts decide.
     pub even_lines: bool
     /// What shows through shapes with `useBgFill`: a page with nothing but its background.

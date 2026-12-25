@@ -65,7 +65,7 @@ test "text takes properties from the nearest source" {
     assert style.resolve(5, part.palette, mut w).run.size == 18.0
     fonts.close()
 }
-test "lines are 1.2117 sizes apart and shrink in steps" {
+test "lines are 1.2 sizes apart and shrink in steps" {
     provide { std.sys.Host } {
         let fonts = office.font.Db.scan(["/usr/share/fonts"])
         let done = (try set_lines(fonts)).is_ok()
@@ -84,7 +84,7 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     kit.even_lines = true
     let plain = TextFrame { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
     let set = layout_text(mut kit, part, body, TextStyle.empty(), plain, 200.0, 50.0)?
-    assert set.lines.len() == 3 && (set.height - 3.0 * 21.8106).abs() < 1e-6 && (set.lines[1].y - set.lines[0].y - 21.8106).abs() < 1e-6
+    assert set.lines.len() == 3 && (set.height - 3.0 * 21.6).abs() < 1e-6 && (set.lines[1].y - set.lines[0].y - 21.6).abs() < 1e-6
     let tight = layout_text(mut kit, part, body, TextStyle.empty(), .{ autofit: .Shrink { scale: .None, cut: 0.0 }, ..plain.clone() }, 200.0, 50.0)?
     assert tight.height <= 50.01 && tight.height > 40.0
     // Two columns of 25 points hold a line each, and the last takes the rest.
@@ -103,7 +103,7 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     let part = DrawingPart { tree: close.tree, ..part }
     let shrunk = TextFrame { autofit: .Shrink { scale: .Some(1.0), cut: 0.2 }, ..plain.clone() }
     let cut = layout_text(mut kit, part, close.tree.first_child(close.tree.root()), TextStyle.empty(), shrunk, 200.0, 50.0)?
-    assert (cut.height - 21.8106 * 0.7).abs() < 1e-6
+    assert (cut.height - 21.6 * 0.7).abs() < 1e-6
     true
 }
 test "text stands around the middle of insets that cross" {
@@ -124,7 +124,7 @@ priv fn draw_crossed(fonts: office.font.Db) -> bool fails { office.base.Error } 
     let kit = DrawingKit.new()
     kit.even_lines = true
     // The insets leave -20 points, whose middle is 50 below the top.
-    for (anchor, top) in [(TextAnchor.Top, 50.0f64), (.Middle, 39.0947), (.Bottom, 28.1894)] {
+    for (anchor, top) in [(TextAnchor.Top, 50.0f64), (.Middle, 39.2), (.Bottom, 28.4)] {
         let frame = TextFrame { left: 0.0, top: 60.0, right: 0.0, bottom: 60.0, anchor }
         let set = layout_text(mut kit, part, body, TextStyle.empty(), frame, 200.0, 100.0)?
         let page = office.scene.PageBuilder.new(200.0, 100.0)

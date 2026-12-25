@@ -49,7 +49,11 @@ believing a number: some files were changed by a program after PowerPoint had sa
   way. `tdf105739.pptx` is one gradient from FF0000 to 00B050 over the whole slide: at the tenths of its diagonal the
   weights are 0.03 0.12 0.23 0.35 0.51 0.66 0.80 0.90 0.97. `tdf109187.pptx` (turned shapes) and `tdf154858.pptx` (three
   stops, round) agree. With this rule the difference from the saved picture falls from 0.80 to 0.00, 0.16 to 0.03 and 0.43 to 0.02.
-- **Lines** are 1.2117 type sizes apart, whatever the font. Boxes fitted to one line of 12, 14, 18, 24, 54 pt are 14.61, 17.03, 21.88,
+- **Lines** are drawn 1.2 type sizes apart, whatever the font. `TextFittingComparisonWithMSO_1.pptx` and `_3.pptx` hold large
+  pictures (2 pixels to a point) of what PowerPoint draws: lines of 32 and 36 pt with spacing of 100%, 120% and 150% are 1.199 to 1.202
+  sizes apart, and text of 14 to 36 pt that shrinks with `lnSpcReduction="20000"` and spacing of 90% about 0.70 of that, with 10% 0.80.
+  The space between paragraphs loses about half as large a part as the lines.
+- Boxes that PowerPoint fits to text count 1.2117 sizes for a line. Boxes fitted to one line of 12, 14, 18, 24, 54 pt are 14.61, 17.03, 21.88,
   29.15, 65.5 pt high inside, and 21.81 pt higher for each further line of 18 pt, in Calibri, Arial, Aptos, Cambria,
   Century Gothic, Segoe UI Light and DejaVu Sans Mono alike. LibreOffice takes the heights of the font.
 - **The baseline** divides the line as it divides ascent and descent of the font: it is 0.945 sizes below the top in Calibri (54 pt:

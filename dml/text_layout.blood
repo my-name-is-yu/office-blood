@@ -146,9 +146,9 @@ priv fn TextLayout.fitted_depth(l: TextLayout, paragraphs: [ParagraphText]) -> f
 
 /// The state of setting one text at one scale.
 priv struct TextSetter { width: f64, limit: f64, column: u32, y: f64, scale: TextScale, even: bool }
-/// The height of an even line as a part of the type size, whatever the font: from the heights of boxes that PowerPoint fitted
-/// to their text. The baseline divides it as it divides the ascent and descent of the font. See `docs/truth.md`.
-priv const EVEN_HEIGHT: f64 = 1.2117
+/// The height of an even line as a part of the type size, whatever the font: that of text in large pictures of slides. The
+/// baseline divides it as it divides the ascent and descent of the font. See `docs/truth.md`.
+priv const EVEN_HEIGHT: f64 = 1.2
 /// What the clusters `from..to` ask of the height of their line.
 priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from: u64, to: u64) -> office.font.LineMetrics {
     if !s.even { return shaped.line_metrics(from, to) }
