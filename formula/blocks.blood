@@ -1,0 +1,118 @@
+namespace office.formula
+
+/// Functions that cut blocks of values and put them together.
+fn Evaluator.blocks<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    let n = args.len()
+    if n == 0 { fail BAD_VALUE }
+    if name == "SEQUENCE" {
+        let (rows, columns) = (e.size_at(args, 0)?, if n > 1 { e.size_at(args, 1)? } else { 1 })
+        if rows.to_u64() * columns.to_u64() > MAX_ITEMS { fail BAD_NUMBER }
+        let (start, step) = (e.number_at(args, 2, 1.0)?, e.number_at(args, 3, 1.0)?)
+        let items: Vec<Value> = []
+        for i in 0..rows.to_u64() * columns.to_u64() { items.push(.Number(start + step * i.to_f64())) }
+        return .Array(.{ rows, columns, items: move items })
+    }
+    if name == "HSTACK" || name == "VSTACK" { return e.stack(args, name == "HSTACK")? }
+    let a = e.to_array(args[0])?
+    match name {
+        "CHOOSEROWS" | "CHOOSECOLS" => {
+            let by_row = name == "CHOOSEROWS"
+            let count = (if by_row { a.rows } else { a.columns }).to_f64()
+            let places: Vec<u32> = []
+            for k in e.numbers(args[1..], false, false)? {
+                let at = k.trunc()
+                if at == 0.0 || at.abs() > count { fail BAD_VALUE }
+                places.push((if at > 0.0 { at - 1.0 } else { count + at }).to_u32())
+            }
+            if places.is_empty() { fail BAD_VALUE }
+            if by_row { a.picked(places, up_to(a.columns)) } else { a.picked(up_to(a.rows), places) }
+        },
+        "TAKE" | "DROP" => {
+            let rows = kept(a.rows, e.number_at(args, 1, if name == "TAKE" { 1e9 } else { 0.0 })?, name == "TAKE")
+            let columns = kept(a.columns, e.number_at(args, 2, if name == "TAKE" { 1e9 } else { 0.0 })?, name == "TAKE")
+            if rows.is_empty() || columns.is_empty() { return error(.{ code: 9 }) }
+            a.picked(rows, columns)
+        },
+        "WRAPROWS" | "WRAPCOLS" => {
+            if n < 2 || a.rows != 1 && a.columns != 1 { fail BAD_VALUE }
+            let length = e.size_at(args, 1)?
+            let lines = (a.items.len().to_u32() + length - 1) / length
+            let blank = if n > 2 { e.single(args[2])? } else { error(NOT_FOUND) }
+            let (rows, columns) = if name == "WRAPROWS" { (lines, length) } else { (length, lines) }
+            if rows.to_u64() * columns.to_u64() > MAX_ITEMS { fail BAD_NUMBER }
+            let items: Vec<Value> = []
+            for r in 0..rows { for c in 0..columns {
+                let i = (if name == "WRAPROWS" { r * length + c } else { c * length + r }).to_u64()
+                items.push(if i < a.items.len() { a.items[i].clone() } else { blank.clone() })
+            } }
+            .Array(.{ rows, columns, items: move items })
+        },
+        "SORTBY" => {
+            let keys: Vec<(Array, bool)> = []
+            let i: u64 = 1
+            while i < n {
+                let key = e.to_array(args[i])?
+                if key.items.len() != (if key.columns == 1 { a.rows } else { a.columns }).to_u64() { fail BAD_VALUE }
+                keys.push((move key, e.number_at(args, i + 1, 1.0)? < 0.0))
+                i += 2
+            }
+            if keys.is_empty() { fail BAD_VALUE }
+            let by_row = keys[0].0.columns == 1
+            let places = up_to(if by_row { a.rows } else { a.columns })
+            places.sort_by { x, y =>
+                let o = Ordering.Equal
+                for (key, falling) in keys {
+                    if o != .Equal { break }
+                    o = compare(key.items[x.to_u64()], key.items[y.to_u64()])
+                    if falling { o = o.reverse() }
+                }
+                if o == .Equal { x.cmp(y) } else { o }
+            }
+            if by_row { a.picked(places, up_to(a.columns)) } else { a.picked(up_to(a.rows), places) }
+        },
+        _ => { e.note_unknown(name); error(BAD_NAME) },
+    }
+}
+priv fn Evaluator.number_at<S: Source>(mut e: Evaluator<S>, args: [Value], i: u64, otherwise: f64) -> f64 fails { office.base.Error, Fault } {
+    if i >= args.len() || args[i] is .Missing { return otherwise }
+    e.single(args[i])?.to_number()?.trunc()
+}
+priv fn Evaluator.size_at<S: Source>(mut e: Evaluator<S>, args: [Value], i: u64) -> u32 fails { office.base.Error, Fault } {
+    let v = e.number_at(args, i, 1.0)?
+    if v < 1.0 || v > ROWS.to_f64() { fail BAD_VALUE }
+    v.to_u32()
+}
+/// Puts blocks beside or below each other; what a smaller one lacks is `#N/A`.
+priv fn Evaluator.stack<S: Source>(mut e: Evaluator<S>, args: [Value], beside: bool) -> Value fails { office.base.Error, Fault } {
+    let parts: Vec<Array> = []
+    let (rows, columns) = (0u32, 0u32)
+    for v in args {
+        let a = e.to_array(v)?
+        if beside { rows = std.num.max(rows, a.rows); columns += a.columns } else { rows += a.rows; columns = std.num.max(columns, a.columns) }
+        if rows.to_u64() * columns.to_u64() > MAX_ITEMS { fail BAD_NUMBER }
+        parts.push(move a)
+    }
+    let items: Vec<Value> = []
+    if beside {
+        for r in 0..rows { for a in parts { for c in 0..a.columns { items.push(a.item_or_missing(r, c)) } } }
+    } else {
+        for a in parts { for r in 0..a.rows { for c in 0..columns { items.push(a.item_or_missing(r, c)) } } }
+    }
+    .Array(.{ rows, columns, items: move items })
+}
+priv fn Array.item_or_missing(a: Array, r: u32, c: u32) -> Value { if r < a.rows && c < a.columns { a.items[(r * a.columns + c).to_u64()].clone() } else { error(NOT_FOUND) } }
+priv fn Array.picked(a: Array, rows: Vec<u32>, columns: Vec<u32>) -> Value {
+    if rows.len() * columns.len() > MAX_ITEMS { return error(BAD_NUMBER) }
+    let items: Vec<Value> = []
+    for r in rows { for c in columns { items.push(a.item_or_missing(r, c)) } }
+    .Array(.{ rows: rows.len().to_u32(), columns: columns.len().to_u32(), items: move items })
+}
+priv fn up_to(n: u32) -> Vec<u32> { let out: Vec<u32> = []; for i in 0..n { out.push(i) }; out }
+/// The places that TAKE keeps, or DROP leaves, of `n`: the first ones, or for a negative count the last ones.
+priv fn kept(n: u32, count: f64, take: bool) -> Vec<u32> {
+    let k = count.abs().min(n.to_f64()).to_u32()
+    let (from, to) = if take { if count >= 0.0 { (0u32, k) } else { (n - k, n) } } else if count >= 0.0 { (k, n) } else { (0u32, n - k) }
+    let out: Vec<u32> = []
+    for i in from..to { out.push(i) }
+    out
+}

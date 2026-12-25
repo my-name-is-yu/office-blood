@@ -18,7 +18,8 @@ fn function_kind(name: str) -> FunctionKind {
         "IF" | "IFS" | "IFERROR" | "IFNA" | "SWITCH" | "CHOOSE" | "LET" | "ISREF" | "ISFORMULA" | "FORMULATEXT" | "ROW" | "COLUMN"
             | "OFFSET" | "CELL" | "SINGLE" => .Lazy,
         "SUMPRODUCT" | "MMULT" | "FREQUENCY" | "TRANSPOSE" | "MDETERM" | "UNIQUE" | "SORT" | "FILTER" | "SUMX2MY2" | "SUMX2PY2" | "SUMXMY2"
-            | "TOCOL" | "TOROW" | "AGGREGATE" => .ListOfArrays,
+            | "TOCOL" | "TOROW" | "AGGREGATE" | "CHOOSEROWS" | "CHOOSECOLS" | "TAKE" | "DROP" | "WRAPROWS" | "WRAPCOLS" | "HSTACK" | "VSTACK" | "SEQUENCE"
+            | "SORTBY" => .ListOfArrays,
         "SUM" | "PRODUCT" | "SUMSQ" | "SUBTOTAL" | "SUMIF" | "SUMIFS" | "COUNTIF" | "COUNTIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS" | "MINIFS"
             | "AVERAGE" | "AVERAGEA" | "COUNT" | "COUNTA" | "COUNTBLANK" | "MIN" | "MAX" | "MINA" | "MAXA" | "MEDIAN" | "MODE" | "MODE.SNGL" | "MODE.MULT"
             | "STDEV" | "STDEV.S" | "STDEV.P" | "STDEVP" | "STDEVA" | "STDEVPA" | "VAR" | "VAR.S" | "VAR.P" | "VARP" | "VARA" | "VARPA"

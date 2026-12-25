@@ -146,6 +146,13 @@ test "mathematics and finance" {
         ("ROUND(NORM.S.DIST(1.96,TRUE),4)", "0.975"), ("ROUND(NORM.S.INV(0.975),4)", "1.96"), ("ROUND(NORM.S.DIST(-5,TRUE),10)", "0.0000002867"), ("ROUND(IPMT(0.1/12,1,36,8000),2)", "-66.67"), ("BINOM.DIST(6,10,0.5,FALSE)", "0.205078125"),
     ])
 }
+test "blocks are cut and put together" {
+    check_all([
+        ("TEXTJOIN(\",\",TRUE,CHOOSEROWS(A1:B3,-1,1))", "3,Banana,1,Fruit"), ("SUM(CHOOSECOLS(A1:C5,1))", "15"), ("SUM(TAKE(A1:A5,2))", "3"), ("SUM(TAKE(A1:A5,-2))", "9"), ("SUM(DROP(A1:A5,1))", "14"), ("SUM(DROP(A1:C5,1,-2))", "14"), ("DROP(A1:A5,9)", "#CALC!"),
+        ("TEXTJOIN(\"\",TRUE,SEQUENCE(2,2,5,-1))", "5432"), ("ROWS(VSTACK(A1:A5,1))", "6"), ("COLUMNS(HSTACK(A1:B5,1))", "3"), ("INDEX(HSTACK(A1:A2,7),2,2)", "#N/A"), ("INDEX(WRAPROWS(A1:A5,2),2,1)", "3"), ("INDEX(WRAPCOLS(A1:A5,2),2,1)", "2"),
+        ("INDEX(SORTBY(B2:B5,C2:C5,-1),1)", "apple pie"), ("INDEX(SORTBY(B2:B5,C2:C5,1,A2:A5,-1),1)", "Cherry"), ("SEQUENCE(0)", "#VALUE!"), ("LET(b,A1:C5,SUM(CHOOSEROWS(b,2)))", "7"),
+    ])
+}
 test "distributions, their inverses and tests of samples" {
     check_all([
         ("ROUND(BETA.DIST(2,8,10,TRUE,1,3),7)", "0.6854706"), ("ROUND(BETA.DIST(2,8,10,FALSE,1,3),7)", "1.4837646"), ("ROUND(BETA.INV(0.685470581,8,10,1,3),6)", "2"), ("BINOM.INV(6,0.5,0.75)", "4"),

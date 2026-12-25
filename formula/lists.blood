@@ -167,6 +167,7 @@ fn Evaluator.aggregate<S: Source>(mut e: Evaluator<S>, name: str, args: [Value])
             }
             return .Text(move out)
         },
+        "CHOOSEROWS" | "CHOOSECOLS" | "TAKE" | "DROP" | "WRAPROWS" | "WRAPCOLS" | "HSTACK" | "VSTACK" | "SEQUENCE" | "SORTBY" => return e.blocks(name, args)?,
         "PHONETIC" => return .Text(e.single(args[0])?.to_text()?),
         "ISBLANK" => return .Bool(e.single(args[0])? is .Empty),
         "TYPE" => return .Number(match args[0] {
