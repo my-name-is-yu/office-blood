@@ -84,11 +84,12 @@ priv struct Setting {
 priv fn Shaped.enter(mut out: Shaped, fonts: office.font.Db, style: RunStyle, run: u64, how: Setting) {
     let at = out.clusters.len().to_u32()
     let sideways = out.vertical && !how.upright
+    let stretch = style.stretch(how.font)
     let n = out.pieces.len()
     if n > 0 {
         let p = out.pieces[n - 1]
         if p.run.to_u64() == run && p.font == how.font.id && p.size == how.size && p.level == how.level && p.sideways == sideways
-            && p.width_scale == style.width_scale { return }
+            && p.width_scale == stretch { return }
     }
     if how.level != 0 || out.level != 0 { out.mixed = true }
     let m = how.font
@@ -103,7 +104,7 @@ priv fn Shaped.enter(mut out: Shaped, fonts: office.font.Db, style: RunStyle, ru
         run: run.to_u32(),
         font: m.id,
         size: how.size,
-        width_scale: style.width_scale,
+        width_scale: stretch,
         synthetic_bold: m.synthetic_bold,
         synthetic_italic: m.synthetic_italic,
         sideways,
@@ -123,6 +124,9 @@ priv fn Shaped.add(mut out: Shaped, at: u64, glyph: u64, advance: f64, kind: Clu
     })
     out.pieces[piece].cluster_end = out.clusters.len().to_u32()
 }
+
+/// How much wider than drawn a glyph of `font` gets: by the run, and to stand in for a font of other widths.
+@inline priv fn RunStyle.stretch(style: RunStyle, font: office.font.Match) -> f64 { style.width_scale * font.width_scale }
 
 /// Which of the fonts of a run a character asks for.
 priv fn RunStyle.font_for(style: RunStyle, cp: u32, slot: FontSlot) -> office.font.Match {
@@ -148,6 +152,10 @@ priv fn Shaper.advance(
     let asked = style.font_for(cp, slot)
     let how = Setting { font: asked, size: style.size, level, upright: options.stacked }
     let before = s.breaks[i]
+    if asked.symbols != .Unicode && (cp > 32 && cp < 256 || cp >= 0xF020 && cp <= 0xF0FF) {
+        s.symbol(fonts, style, options, job, how, i, asked.character(cp), before, mut out, mut warnings)
+        return end
+    }
     if cp <= 32 || cp >= 0x7F && cp <= 0x9F || cp == 0x2028 || cp == 0x2029 {
         let kind: ClusterKind = match cp {
             32 => .Space,
@@ -176,7 +184,7 @@ priv fn Shaper.advance(
             out.enter(fonts, style, job.run, how)
             let glyph = out.glyphs.len()
             let look = s.look(fonts.face(asked.id), '-', 0)
-            out.glyphs.push(.{ gid: look.gid, x: 0.0, y: 0.0, advance: (look.advance.to_f64() * style.size * style.width_scale).to_f32() })
+            out.glyphs.push(.{ gid: look.gid, x: 0.0, y: 0.0, advance: (look.advance.to_f64() * style.size * style.stretch(asked)).to_f32() })
             out.add(i, glyph, 0.0, .SoftHyphen, before)
             return end
         },
@@ -221,6 +229,20 @@ priv fn Shaper.advance(
     s.word(fonts, style, options, job, how, i, word_end, found.is_none(), mut out, mut warnings)
 }
 
+/// Adds a character of a missing symbol font: `shown` is what its code means in the font that stands in.
+priv fn Shaper.symbol(
+    mut s: Shaper, fonts: office.font.Db, style: RunStyle, options: ShapeOptions, job: Job, asked: Setting, i: u64, shown: u32,
+    before: LineBreak, mut out: Shaped, mut warnings: office.base.Warnings,
+) {
+    let how = asked
+    if s.pick(fonts, style, how.font, shown) is .Some(m) { how.font = m } else { warnings.add(.GlyphMissing, "U+${hex4(shown)}") }
+    // A sign of its own: whatever is around it, it neither joins, stretches nor lies down.
+    how.upright = true
+    s.edge = .{}
+    s.single(fonts, style, .{ vertical: options.vertical }, job, how, i, shown, char_info('A'), before, mut out)
+    s.edge = .{}
+}
+
 /// U+2011 stands for a hyphen that does not break, which many fonts lack: Office draws it as a hyphen.
 priv fn plain_hyphen(fonts: office.font.Db, font: office.base.FontId, cp: u32) -> u32 {
     if cp != 0x2011 || fonts.face(font).glyph(cp) != 0 { cp } else { '-' }
@@ -261,7 +283,7 @@ priv fn Shaper.space(
         look = Look { gid: blank.gid, advance: width }
     }
     s.join(face, style, how, look.gid, true, mut out)
-    let advance = look.advance.to_f64() * how.size * style.width_scale + style.letter_spacing
+    let advance = look.advance.to_f64() * how.size * style.stretch(how.font) + style.letter_spacing
     let glyph = out.glyphs.len()
     out.glyphs.push(.{ gid: look.gid, x: 0.0, y: 0.0, advance: advance.to_f32() })
     out.add(i, glyph, advance, kind, before)
@@ -278,7 +300,7 @@ priv fn Shaper.join(
     let (last, glyph) = (out.clusters.len() - 1, out.glyphs.len() - 1)
     // The cluster must be the last of the piece that goes on.
     if out.clusters[last].piece.to_u64() + 1 != out.pieces.len() || out.pieces[out.pieces.len() - 1].cluster.to_u64() > last { return }
-    let by = (k.to_f64() * how.size * style.width_scale).to_f32()
+    let by = (k.to_f64() * how.size * style.stretch(how.font)).to_f32()
     out.clusters[last].advance += by
     out.glyphs[glyph].advance += by
 }
@@ -313,12 +335,12 @@ priv fn Shaper.single(
         + (if info.slot() == .EastAsian { LOOK_HAN + (han_number(style.han) << 3) } else { 0 })
     let shown = if how.level % 2 == 1 { mirrored(cp) } else { cp }
     let look = s.look(face, shown, mode)
-    let scale = how.size * (if column { 1.0 } else { style.width_scale })
+    let scale = how.size * (if column { 1.0 } else { style.stretch(how.font) })
     s.join(face, style, how, look.gid, !column, mut out)
     let advance = look.advance.to_f64() * scale + style.letter_spacing
     let glyph = out.glyphs.len()
     out.glyphs.push(.{
-        gid: look.gid, x: (look.x.to_f64() * how.size * style.width_scale).to_f32(), y: (look.y.to_f64() * how.size).to_f32(),
+        gid: look.gid, x: (look.x.to_f64() * how.size * style.stretch(how.font)).to_f32(), y: (look.y.to_f64() * how.size).to_f32(),
         advance: advance.to_f32(),
     })
     let full = look.advance > 0.75
@@ -410,7 +432,7 @@ priv fn Shaper.word(
     if w.unshaped { warnings.add(.ComplexScript, script_name(std.text.decode_char(out.text, i).c)) }
     if w.markless { warnings.add(.GlyphMissing, "combining marks") }
     let column = options.vertical && how.upright
-    let scale = how.size * style.width_scale
+    let scale = how.size * style.stretch(how.font)
     let g = w.glyph.to_u64()
     let stop = w.glyph_end.to_u64()
     if g >= stop {
@@ -436,7 +458,7 @@ priv fn Shaper.word(
         }
         let last = out.glyphs.len() - 1
         if column {
-            sum = stand_up(face, how.size, style.width_scale, mut out.glyphs, glyph)
+            sum = stand_up(face, how.size, style.stretch(how.font), mut out.glyphs, glyph)
         }
         out.glyphs[last].advance += style.letter_spacing.to_f32()
         last_at = i + at.to_u64()

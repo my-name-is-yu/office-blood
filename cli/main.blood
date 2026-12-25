@@ -96,7 +96,7 @@ priv fn run_job(
         limits.check_time()?
         let files = office.raster.render_pngs(document, first, std.num.min(first + step, end), fonts, args.dpi, options, mut warnings)?
         for png in files {
-            write_output(if count > 1 && args.page.is_none() { numbered(job.output, first + 1) } else { job.output.clone() }, png)?
+            if count > 1 && args.page.is_none() { write_output(numbered(job.output, first + 1), png)? } else { write_output(job.output, png)? }
             first += 1
         }
     }

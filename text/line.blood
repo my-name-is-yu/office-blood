@@ -117,7 +117,7 @@ pub fn Shaped.offset(s: Shaped, from: u64, to: u64, at: u64, gaps: Gaps) -> f64 
 }
 /// How far cluster `i` moves the pen in a line that ends at `end`.
 @inline
-priv fn Shaped.step(s: Shaped, i: u64, end: u64, gaps: Gaps) -> f64 {
+fn Shaped.step(s: Shaped, i: u64, end: u64, gaps: Gaps) -> f64 {
     let c = s.clusters[i]
     let own = c.advance.to_f64() - gaps.squeeze * c.blank.to_f64().abs()
     if i + 1 < end { own + c.glue.to_f64() + s.gap_after(i, end, gaps) } else if c.kind == .SoftHyphen && s.ends_line(i) { s.hyphen_width(i) } else { own }

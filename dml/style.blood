@@ -155,6 +155,8 @@ pub fn effects_of(t: office.opc.Tree, list: office.opc.Node, palette: Palette, m
             },
             "softEdge" => out.soft_edge = emu_attr(t, c, "rad", 0.0).max(0.0),
             "reflection" => {
+                // `Effects.layer` leaves it to the caller, and so far no caller draws it.
+                warnings.add(.ShapeEffect, "reflection")
                 out.reflection = .Some(.{
                     blur: emu_attr(t, c, "blurRad", 0.0).max(0.0),
                     distance: emu_attr(t, c, "dist", 0.0),
@@ -204,7 +206,7 @@ pub fn ShadowEffect.matrix(s: ShadowEffect, box: office.base.Rect, turn: f64) ->
     if m.is_finite() { m } else { office.base.Matrix {} }
 }
 /// The layer to draw a shape in, or `.None` when it needs none. `box` and `turn` are as in `ShadowEffect.matrix`;
-/// `scale` is the size of a point of the shape on the page. The reflection is not part of it.
+/// `scale` is the size of a point of the shape on the page. The reflection is not part of it; reading one gives a warning.
 pub fn Effects.layer(e: Effects, box: office.base.Rect, turn: f64, scale: f64) -> Option<office.scene.Layer> {
     if e.shadow.is_none() && e.glow.is_none() && e.soft_edge <= 0.0 { return .None }
     .Some(.{
@@ -251,10 +253,27 @@ pub fn Look.from_style(t: office.opc.Tree, node: office.opc.Node, theme: Theme, 
     }
     out
 }
+/// Adds a warning when `a:sp3d` or `a:scene3d` below `node` would change how a shape looks.
+fn warn_depth(t: office.opc.Tree, node: office.opc.Node, mut warnings: office.base.Warnings) {
+    let shape = t.child(node, "a:sp3d")
+    if shape.exists() {
+        for name in ["extrusionH", "contourW", "z"] { if (t.attr_i64(shape, name) ?? 0) != 0 { warnings.add(.Shape3d, name) } }
+        if t.has(shape, "a:bevelT") || t.has(shape, "a:bevelB") { warnings.add(.Shape3d, "bevel") }
+    }
+    let camera = t.child(t.child(node, "a:scene3d"), "a:camera")
+    if camera.exists() {
+        let kind = t.attr(camera, "prst") ?? "orthographicFront"
+        let turn = t.child(camera, "a:rot")
+        let turned = false
+        for name in ["lat", "lon", "rev"] { turned = turned || (t.attr_i64(turn, name) ?? 0) != 0 }
+        if kind != "orthographicFront" || turned { warnings.add(.Shape3d, "camera $kind") }
+    }
+}
 /// Puts the fill, line and effects of an `spPr` node, or another with such children, over the look.
 pub fn Look.apply(mut look: Look, t: office.opc.Tree, properties: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) {
     if read_fill(t, properties, palette, mut warnings) is .Some(f) { look.fill = .Some(move f) }
     let line = t.child(properties, "a:ln")
     if line.exists() { look.line = LineStyle.read(t, line, palette, mut warnings).over(look.line) }
     if read_effects(t, properties, palette, mut warnings) is .Some(e) { look.effects = e }
+    warn_depth(t, properties, mut warnings)
 }

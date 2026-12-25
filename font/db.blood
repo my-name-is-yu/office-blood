@@ -138,16 +138,18 @@ priv fn Db.take(mut db: Db, move map: std.ReadMap, mut seen: Set<str>) -> bool {
         }
     }
     if db.faces.len() == before {
-        try { map.close()? } catch { std.os.Errno { .. } => () }
+        let _ = db_unmap(move map)
         return false
     }
     db.files.push_linear(move map)
     true
 }
+/// Whether the system took the file back. It can only refuse a mapping that is not there.
+priv fn db_unmap(move map: std.ReadMap) -> bool { try { map.close()?; true } catch { std.os.Errno { .. } => false } }
 /// Unmaps every file.
 pub fn Db.close(move db: Db) {
     let Db { files, .. } = move db
-    files.drain_with { move m => try { m.close()? } catch { std.os.Errno { .. } => () } }
+    files.drain_with { move m => let _ = db_unmap(move m) }
 }
 /// Adds the faces of a font that came inside a document and gives their ids; none when it cannot be read.
 /// They take part in `find` like the others, before them.
@@ -167,7 +169,7 @@ pub fn Db.add(mut db: Db, move data: Vec<u8>) -> Vec<office.base.FontId> {
 pub fn Db.drop_embedded(mut db: Db) {
     db.faces.truncate(db.scanned_faces)
     while db.files.len() > db.scanned_files {
-        try { db.files.pop_linear()?.close()? } catch { NotFound { .. } | std.os.Errno { .. } => () }
+        try { let _ = db_unmap(db.files.pop_linear()?) } catch { NotFound { .. } => break }
     }
     db.embedded = .new()
 }

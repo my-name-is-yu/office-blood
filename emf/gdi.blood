@@ -843,7 +843,6 @@ fn Gdi.text(mut g: Gdi, mut p: Player, t: GdiText) {
     let dx = t.dx.clone()
     let style = office.font.Style { weight: f.weight, italic: f.italic }
     let face = p.face(family, style)
-    if (f.charset == 2 || family == "Symbol") && face.found.substituted { recode_symbol(family, mut text, mut dx) }
 
     // How logical units come out along and across an unturned line, and which way the line runs on the page.
     // Text is never mirrored: only the directions of the map count.
@@ -916,21 +915,3 @@ fn Gdi.text(mut g: Gdi, mut p: Player, t: GdiText) {
     if clipped { p.set_clip(g.dc.clip.clone()) }
 }
 priv fn dy_used(dy: [f64]) -> bool { for d in dy { if d != 0.0 { return true } }; false }
-/// Replaces the codes of a symbol font that is not there by Unicode characters, and moves the distances along.
-priv fn recode_symbol(family: str, mut text: str, mut dx: Vec<f64>) {
-    if family != "Symbol" && family != "Symbol MT" { return }
-    let out = std.bytes.Bytes.new()
-    let moved: Vec<f64> = []
-    let i: u64 = 0
-    while i < text.len() {
-        let d = std.text.decode_char(text, i)
-        let from = out.len()
-        push_char(mut out, symbol_char(d.c))
-        if dx.len() > 0 {
-            for k in from..out.len() { moved.push(if k == from && i < dx.len() { dx[i] } else { 0.0 }) }
-        }
-        i += d.len
-    }
-    text = out.to_str() ?? ""
-    dx = move moved
-}

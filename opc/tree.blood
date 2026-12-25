@@ -41,7 +41,7 @@ pub const MAX_NODES: u64 = 8_000_000
 
 /// Parses a whole part. `part` names it in errors.
 pub fn Tree.parse(bytes: [u8], part: str, limits: office.base.Limits) -> Tree fails { office.base.Error } {
-    let r = Reader.open(bytes, part, limits)?
+    let r = Reader.open(bytes, part, limits)
     let _ = r.next()?
     r.subtree()?
 }
@@ -49,7 +49,7 @@ pub fn Tree.parse(bytes: [u8], part: str, limits: office.base.Limits) -> Tree fa
 pub fn Tree.parse_prefix(bytes: [u8], part: str, limits: office.base.Limits) -> (Tree, Option<office.base.Error>) {
     let t = TreeBuilder.new()
     let result: Option<office.base.Error> = try {
-        let r = Reader.open(bytes, part, limits)?
+        let r = Reader.open(bytes, part, limits)
         let _ = r.next()?
         r.build(mut t)?
         .None

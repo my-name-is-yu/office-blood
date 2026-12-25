@@ -173,7 +173,6 @@ test "text in a code page keeps the distances of its characters" {
     assert page_text([0xB0, 0xA1], 949, mut used) == "가" && page_text([0xD6, 0xD0], 936, mut used) == "中"
     assert page_text([0xA4, 0xA4], 950, mut used) == "中" && page_text([0xCF], 1251, mut used) == "П"
     assert page_text([0x82], 932, mut used) == "\u{FFFD}"
-    assert symbol_char(0x61) == 0x3B1 && symbol_char(0xF0B3) == 0x2265 && symbol_char(0x3042) == 0x3042
 }
 
 test "run-length and indexed bitmaps decode" {

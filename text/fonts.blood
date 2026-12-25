@@ -1,0 +1,38 @@
+namespace office.text
+
+/// The families a document names for a run. An empty name takes the one of `latin`.
+pub struct FontNames {
+    pub latin: str
+    pub east_asian: str = ""
+    pub complex: str = ""
+    /// Word's `hAnsi`, when it differs from `latin`.
+    pub high_ansi: str = ""
+}
+
+/// The style of a run with its fonts looked up: `latin` and `high_ansi` as fonts of European text, the others as
+/// they are. A family that is not there adds a `FontSubstituted` warning of level `Info`. It takes a few hash
+/// lookups; set the other fields of the result as needed.
+pub fn RunStyle.new(
+    fonts: office.font.Db, names: FontNames, style: office.font.Style, size: f64, mut warnings: office.base.Warnings,
+) -> RunStyle {
+    let latin = find_font(fonts, names.latin, style, true, mut warnings)
+    RunStyle {
+        latin,
+        east_asian: if names.east_asian.is_empty() { find_font(fonts, names.latin, style, false, mut warnings) } else {
+            find_font(fonts, names.east_asian, style, false, mut warnings)
+        },
+        complex: if names.complex.is_empty() { latin } else { find_font(fonts, names.complex, style, false, mut warnings) },
+        high_ansi: if names.high_ansi.is_empty() || names.high_ansi == names.latin { .None } else {
+            .Some(find_font(fonts, names.high_ansi, style, true, mut warnings))
+        },
+        style,
+        size,
+    }
+}
+priv fn find_font(
+    fonts: office.font.Db, family: str, style: office.font.Style, latin: bool, mut warnings: office.base.Warnings,
+) -> office.font.Match {
+    let m = if latin { fonts.find_latin(family, style) } else { fonts.find(family, style) }
+    if m.substituted { warnings.add(.FontSubstituted, "$family: ${fonts.face(m.id).names().family}") }
+    m
+}

@@ -131,10 +131,10 @@ test "warnings stop growing at the limit" {
 
 test "limits fail instead of trapping" {
     let l = Limits { deadline_ns: 0 }
-    let late = try { l.check_time()?; false } catch { Error.LimitExceeded { limit } => limit == .Time, _ => false }
+    let late = try { l.check_time()?; false } catch { Error.LimitExceeded { limit } => limit == .Time, _ => ? }
     assert late
     Limits.starting_now(1000).check_time()?
-    let many = try { l.check_pages(2001)?; false } catch { Error.LimitExceeded { .. } => true, _ => false }
+    let many = try { l.check_pages(2001)?; false } catch { Error.LimitExceeded { .. } => true, _ => ? }
     assert many
     assert Error.LimitExceeded(.Pages).message() == "limit exceeded: Pages"
     assert Error.malformed("a.xml", "no root").message() == "malformed file: a.xml: no root"

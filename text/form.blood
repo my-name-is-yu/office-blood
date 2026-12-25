@@ -98,7 +98,7 @@ fn Shaper.form(
     }
     let first: u32 = std.text.decode_char(word, 0).c
     let han: Option<office.font.HanStyle> = if char_info(first).slot() == .EastAsian { .Some(han_from(key >> WORD_HAN)) } else { .None }
-    face.substitute(.{ vertical: false, proportional: false, han, ..features }, script_tag(first), mut s.refs)
+    face.substitute_with(mut s.plans, .{ vertical: false, proportional: false, han, ..features }, script_tag(first), mut s.refs)
     // Joiners have done their work.
     if joiner != 0 { s.refs.retain { r => r.gid != joiner } }
     s.place(face, word, taken, key & WORD_KERNED != 0 && !reversed, reversed)

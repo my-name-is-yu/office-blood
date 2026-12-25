@@ -1,0 +1,77 @@
+/// Uses the fonts of the system where it finds them; see `fonts_tests.blood`.
+namespace office.text
+
+test "underlines have the names of both formats" {
+    assert Underline.from_name("sng") == .Some(.{}) && Underline.from_name("single") == .Some(.{})
+    assert Underline.from_name("dashDotDotHeavy") == Underline.from_name("dotDotDashHeavy")
+    assert Underline.from_name("wavyDbl") == .Some(.{ line: .Wave, double: true })
+    assert Underline.from_name("none").is_none() && Underline.from_name("").is_none()
+}
+
+test "marks run under their text and join where they are alike" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts"])
+        let warnings = office.base.Warnings.new()
+        let style = RunStyle.new(fonts, .{ latin: "Liberation Serif", east_asian: "IPAGothic" }, .{}, 10.0, mut warnings)
+        let shaper = Shaper.new()
+        let shaped = Shaped.new()
+        let text = "日本 日本語"
+        let runs: Vec<Run> = [.{ end: 7, style: style.clone() }, .{ end: 13, style: style.clone() }, .{ end: 16, style: move style }]
+        shaper.shape(fonts, text, runs, .{}, mut shaped, mut warnings)
+        let black = office.scene.Paint.Solid(office.base.BLACK)
+        let line = RunMarks { underline: .Some(.{}), underline_paint: black, highlight: black }
+        let page = office.scene.PageBuilder.new(100.0, 100.0)
+        let at = office.base.Point { x: 10.0, y: 50.0 }
+        shaped.draw_highlights(mut page, 0, 6, at, .{}, [line, line, .{}], 9.0, 2.0)
+        assert page.op_count() == 1
+        shaped.draw_lines(mut page, fonts, 0, 6, at, .{}, [line, line, .{}])
+        assert page.op_count() == 2
+        // Only below the words, and struck out twice.
+        let words = RunMarks { underline: .Some(.{ words: true }), underline_paint: black, strike: .Double, strike_paint: black }
+        shaped.draw_lines(mut page, fonts, 0, 6, at, .{}, [words, words, words])
+        assert page.op_count() == 6
+        let done = page.finish()
+        if done.ops[0] is .FillRect { rect, .. } {
+            assert rect.x == 10.0 && rect.y == 41.0 && rect.h == 11.0
+            if warnings.items.is_empty() { assert near_width(rect.w.to_f64(), 42.5) }
+        } else { assert false }
+        fonts.close()
+    }
+}
+priv fn near_width(a: f64, b: f64) -> bool { (a - b).abs() < 0.01 }
+
+test "codes of a missing symbol font become characters" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts"])
+        let warnings = office.base.Warnings.new()
+        let style = RunStyle.new(fonts, .{ latin: "Wingdings" }, .{}, 10.0, mut warnings)
+        let known = style.latin.symbols != .Unicode
+        let shaper = Shaper.new()
+        let shaped = Shaped.new()
+        for vertical in [false, true] {
+            shaper.shape(fonts, "\u{F0A7}\u{A7} \u{F0A7}", [.{ end: 9, style: style.clone() }], .{ vertical }, mut shaped, mut warnings)
+            assert shaped.len() == 4
+            if known {
+                assert !warnings.has(.GlyphMissing)
+                assert shaped.glyphs[0].gid != 0 && shaped.glyphs[0].gid == shaped.glyphs[1].gid && shaped.glyphs[0].gid == shaped.glyphs[3].gid
+            }
+        }
+        fonts.close()
+    }
+}
+
+test "a stand-in takes the room of a narrow font" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts"])
+        let warnings = office.base.Warnings.new()
+        let widths: Vec<f64> = []
+        for family in ["Liberation Sans", "Arial Narrow"] {
+            let style = RunStyle.new(fonts, .{ latin: family.clone() }, .{}, 10.0, mut warnings)
+            let shaped = Shaped.new()
+            shape(fonts, "Narrow words", [.{ end: 12, style: style.clone() }], .{}, mut shaped, mut warnings)
+            widths.push(shaped.width(0, shaped.len(), .{}) / style.latin.width_scale)
+        }
+        assert near_width(widths[0], widths[1]) || fonts.has("Arial Narrow") || !fonts.has("Liberation Sans")
+        fonts.close()
+    }
+}

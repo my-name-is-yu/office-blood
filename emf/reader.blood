@@ -150,17 +150,3 @@ fn page_text(d: [u8], page: u32, mut bytes_of: Vec<u8>) -> str {
     }
     out.to_str() ?? ""
 }
-
-priv const SYMBOL_LOW: str = " !∀#∃%&∋()∗+,−./0123456789:;<=>?≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_‾αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼"
-priv const SYMBOL_HIGH: str = "€ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…⏐⎯↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√⋅¬∧∨⇔⇐⇑⇒⇓◊⟨®©™∑⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪\u{F8FF}⟩∫⌠⎮⌡⎞⎟⎠⎤⎥⎦⎫⎬⎭"
-/// The Unicode character for a character code of the `Symbol` font, given as a byte or as U+F000 plus the byte.
-pub fn symbol_char(code: u32) -> u32 {
-    let b = if code >= 0xF000 && code < 0xF100 { code - 0xF000 } else { code }
-    let (text, first): (view str, u32) = if b >= 0x20 && b < 0x7F { (SYMBOL_LOW, 0x20) } else if b >= 0xA0 && b < 0xFF { (SYMBOL_HIGH, 0xA0) } else { return code }
-    let k = first
-    for c in text.chars() {
-        if k == b { return c }
-        k += 1
-    }
-    code
-}

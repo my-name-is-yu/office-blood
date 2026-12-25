@@ -151,7 +151,7 @@ test "shadows move, scale and lean about their anchor" {
     let at = s.matrix.apply(.{ x: 30.0, y: 30.0 })
     assert style_near(at.x, 50.0) && style_near(at.y, 40.0) && s.blur == 2.0 && layer.soft_edge == 2.0 && layer.glow == .Some(.{ radius: 4.0, color: office.base.Color.rgb(255, 0, 0) })
     let .Some(r) = e.reflection else { assert false; return }
-    assert r.start_alpha == 0.5 && r.end == 0.35 && w.items.is_empty()
+    assert r.start_alpha == 0.5 && r.end == 0.35 && w.items.len() == 1 && w.items[0].detail == "reflection"
     let inner = effects_of(t, t.next_sibling(first), test_palette(), mut w)
     assert w.has(.ShapeEffect) && inner.layer(box, 0.0, 1.0).is_none()
     assert read_effects(t, t.root(), test_palette(), mut w).is_some() && read_effects(t, first, test_palette(), mut w).is_none()
@@ -167,4 +167,14 @@ test "lines read every attribute and tolerate nonsense" {
     assert tail.kind == .Triangle && tail.width == .Large && a.head.is_none() && a.stroke().dash.len() == 2
     let b = LineStyle.read(t, t.next_sibling(first), test_palette(), mut w)
     assert b.width == .Some(0.0) && !b.is_visible() && b.stroke().dash.is_empty() && b.over(a).width == .Some(0.0) && b.over(a).cap == .Some(.Square)
+}
+
+test "depth that changes the look gives a warning" {
+    let t = test_tree("<sp3d/><scene3d><camera prst='orthographicFront'><rot lat='0' lon='0' rev='0'/></camera></scene3d>")?
+    let w = office.base.Warnings.new()
+    warn_depth(t, t.root(), mut w)
+    assert w.items.is_empty()
+    let t = test_tree("<sp3d contourW='12700'><bevelT w='1'/></sp3d><scene3d><camera prst='isometricTopUp'/></scene3d>")?
+    warn_depth(t, t.root(), mut w)
+    assert w.items.len() == 3 && w.has(.Shape3d)
 }

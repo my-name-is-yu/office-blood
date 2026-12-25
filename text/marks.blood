@@ -1,0 +1,209 @@
+namespace office.text
+
+/// The lines and colours that go with the text of a run. They are drawn apart from the glyphs: highlights first,
+/// then `Shaped.draw`, then lines.
+@derive(Copy, Eq, Show)
+pub struct RunMarks {
+    /// Behind the text; `Paint.None` for none.
+    pub highlight: office.scene.Paint = .None
+    pub underline: Option<Underline> = .None
+    /// The paint of the underline.
+    pub underline_paint: office.scene.Paint = .None
+    pub strike: Strike = .None
+    /// The paint of the strike-through, usually that of the text.
+    pub strike_paint: office.scene.Paint = .None
+    /// As in `RunPaint`.
+    pub raise: f64 = 0.0
+}
+@derive(Copy, Eq, Show)
+pub enum Strike { None, Single, Double }
+@derive(Copy, Eq, Show)
+pub struct Underline {
+    pub line: UnderlineLine = .Solid
+    pub heavy: bool = false
+    pub double: bool = false
+    /// Leaves out the spaces.
+    pub words: bool = false
+}
+@derive(Copy, Eq, Show)
+pub enum UnderlineLine { Solid, Dotted, Dash, LongDash, DotDash, DotDotDash, Wave }
+
+/// From a value of `w:u` or of DrawingML's `u`. `.None` for `none` and for unknown names.
+pub fn Underline.from_name(name: view str) -> Option<Underline> {
+    let u: Underline = match name {
+        "single" | "sng" => .{},
+        "words" => .{ words: true },
+        "double" | "dbl" => .{ double: true },
+        "thick" | "heavy" => .{ heavy: true },
+        "dotted" => .{ line: .Dotted },
+        "dottedHeavy" => .{ line: .Dotted, heavy: true },
+        "dash" => .{ line: .Dash },
+        "dashedHeavy" | "dashHeavy" => .{ line: .Dash, heavy: true },
+        "dashLong" => .{ line: .LongDash },
+        "dashLongHeavy" => .{ line: .LongDash, heavy: true },
+        "dotDash" => .{ line: .DotDash },
+        "dashDotHeavy" | "dotDashHeavy" => .{ line: .DotDash, heavy: true },
+        "dotDotDash" => .{ line: .DotDotDash },
+        "dashDotDotHeavy" | "dotDotDashHeavy" => .{ line: .DotDotDash, heavy: true },
+        "wave" | "wavy" => .{ line: .Wave },
+        "wavyHeavy" => .{ line: .Wave, heavy: true },
+        "wavyDouble" | "wavyDbl" => .{ line: .Wave, double: true },
+        _ => return .None,
+    }
+    .Some(u)
+}
+
+/// Fills the highlights of the line `from..to`, placed as in `Shaped.draw`, from `ascent` above the baseline to
+/// `descent` below it. In vertical text both count from the centre line of the column, `ascent` to the right.
+pub fn Shaped.draw_highlights(
+    s: Shaped, mut page: office.scene.PageBuilder, from: u64, to: u64, at: office.base.Point, gaps: Gaps, marks: [RunMarks],
+    ascent: f64, descent: f64,
+) {
+    if !any_mark(marks, { m => !m.highlight.is_invisible() }) { return }
+    let spans: Vec<Span> = []
+    s.spans(from, to, gaps, mut spans)
+    let i: u64 = 0
+    while i < spans.len() {
+        let run = spans[i].run.to_u64()
+        let start = spans[i].at
+        let end = start + spans[i].width
+        i += 1
+        if run >= marks.len() { continue }
+        let paint = marks[run].highlight
+        if paint.is_invisible() { continue }
+        while i < spans.len() && spans[i].run.to_u64() < marks.len() && marks[spans[i].run.to_u64()].highlight == paint {
+            end = spans[i].at + spans[i].width
+            i += 1
+        }
+        page.fill_rect(
+            if s.vertical { .{ x: at.x - descent, y: at.y + start, w: ascent + descent, h: end - start } }
+            else { .{ x: at.x + start, y: at.y - ascent, w: end - start, h: ascent + descent } },
+            paint,
+        )
+    }
+}
+priv fn any_mark(marks: [RunMarks], test_mark: RunMarks -> bool) -> bool {
+    for m in marks { if test_mark(m) { return true } }
+    false
+}
+
+/// Draws the underlines and strike-throughs of the line `from..to`, placed as in `Shaped.draw`. Neighbouring runs
+/// with the same marks share one line, as low and as thick as the largest of them asks for. In vertical text an
+/// underline runs on the right of the column.
+pub fn Shaped.draw_lines(
+    s: Shaped, mut page: office.scene.PageBuilder, fonts: office.font.Db, from: u64, to: u64, at: office.base.Point, gaps: Gaps,
+    marks: [RunMarks],
+) {
+    if !any_mark(marks, { m => m.underline.is_some() || m.strike != .None }) { return }
+    let spans: Vec<Span> = []
+    s.spans(from, to, gaps, mut spans)
+    let i: u64 = 0
+    while i < spans.len() {
+        let run = spans[i].run.to_u64()
+        let first = i
+        i += 1
+        if run >= marks.len() { continue }
+        let m = marks[run]
+        if m.underline.is_none() && m.strike == .None { continue }
+        while i < spans.len() && spans[i].run.to_u64() < marks.len() && same_lines(marks[spans[i].run.to_u64()], m) { i += 1 }
+        let last = i - 1
+        // Offsets are down from the baseline, or from the centre of a column to the left.
+        let (below, thick, middle, thin): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+        for span in spans[first..i] {
+            let p = s.pieces[span.piece.to_u64()]
+            let f = fonts.face(p.font).metrics()
+            thick = thick.max(line_thickness(f.underline_thickness) * p.size)
+            below = below.max(std.num.clamp(-f.underline_position, 0.04, 0.3) * p.size)
+            thin = thin.max(line_thickness(f.strikeout_thickness) * p.size)
+            middle = middle.min(-std.num.clamp(f.strikeout_position, 0.15, 0.45) * p.size)
+            if s.vertical {
+                middle = 0.0
+                below = -(p.size / 2.0 + thick)
+            }
+        }
+        let (start, end) = (spans[first].at, spans[last].at + spans[last].width)
+        let place = if s.vertical {
+            office.base.Matrix { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: at.x + m.raise, f: at.y }
+        } else { office.base.Matrix { e: at.x, f: at.y - m.raise } }
+        page.save()
+        page.concat(place)
+        if m.underline is .Some(u) {
+            if u.words {
+                s.each_word(spans[first..i], std.num.min(to, s.len()), gaps, {
+                    (x0: f64, x1: f64) -> () => { marks_line(mut page, u, x0, x1, below, thick, m.underline_paint) }
+                })
+            } else { marks_line(mut page, u, start, end, below, thick, m.underline_paint) }
+        }
+        match m.strike {
+            .None => (),
+            .Single => marks_line(mut page, .{}, start, end, middle, thin, m.strike_paint),
+            .Double => marks_line(mut page, .{ double: true }, start, end, middle - thin, thin, m.strike_paint),
+        }
+        page.restore()
+    }
+}
+priv fn same_lines(a: RunMarks, b: RunMarks) -> bool {
+    a.underline == b.underline && a.strike == b.strike && a.raise == b.raise && a.underline_paint == b.underline_paint
+        && a.strike_paint == b.strike_paint
+}
+priv fn line_thickness(t: f64) -> f64 { if t > 0.01 && t < 0.2 { t } else { 0.05 } }
+
+/// Calls `f` with the start and end of every stretch without spaces.
+priv fn Shaped.each_word(s: Shaped, spans: [Span], end: u64, gaps: Gaps, f: (f64, f64) -> ()) {
+    if spans.is_empty() { return }
+    // Spans lie side by side.
+    let pen = spans[0].at
+    let start = pen
+    for span in spans {
+        for n in span.from..span.to {
+            let k = if span.right_to_left { span.to - 1 - (n - span.from) } else { n }
+            let step = s.step(k, end, gaps)
+            let blank = match s.clusters[k].kind { .Space | .WideSpace | .FixedSpace | .Tab | .Newline => true, _ => false }
+            if blank {
+                if pen > start { f(start, pen) }
+                start = pen + step
+            }
+            pen += step
+        }
+    }
+    if pen > start { f(start, pen) }
+}
+
+/// One line from `x0` to `x1` whose middle is at `y`; a second one goes below it.
+priv fn marks_line(mut page: office.scene.PageBuilder, u: Underline, x0: f64, x1: f64, y: f64, thin: f64, paint: office.scene.Paint) {
+    if !(x1 > x0) || paint.is_invisible() { return }
+    let t = if u.heavy { thin * 2.0 } else { thin }
+    for k in 0..(if u.double { 2u64 } else { 1u64 }) {
+        let y = y + k.to_f64() * (if u.line == .Wave { t * 3.0 } else { t * 2.0 })
+        match u.line {
+            // A stroke, as rectangles are widened to whole pixels, which would close the gap of a double line.
+            .Solid => page.line(.{ x: x0, y }, .{ x: x1, y }, .{ width: t }, paint),
+            .Wave => page.stroke(wave(x0, x1, y, t), .{ width: t, join: .Round }, paint),
+            _ => {
+                let dash: Vec<f64> = match u.line {
+                    .Dotted => [t, t],
+                    .Dash => [t * 4.0, t * 2.0],
+                    .LongDash => [t * 8.0, t * 3.0],
+                    .DotDash => [t * 4.0, t * 2.0, t, t * 2.0],
+                    _ => [t * 4.0, t * 2.0, t, t * 2.0, t, t * 2.0],
+                }
+                page.line(.{ x: x0, y }, .{ x: x1, y }, .{ width: t, dash: move dash }, paint)
+            },
+        }
+    }
+}
+/// A wave about `y`, with at most a few thousand turns.
+priv fn wave(x0: f64, x1: f64, y: f64, t: f64) -> office.base.Path {
+    let p = office.base.Path.new()
+    let half = (t * 2.5).max((x1 - x0) / 4000.0)
+    p.move_to(.{ x: x0, y })
+    let x = x0
+    let side: f64 = -1.0
+    while x < x1 {
+        let next = (x + half).min(x1)
+        p.quad_to(.{ x: (x + next) / 2.0, y: y + side * t * 2.4 * (next - x) / half }, .{ x: next, y })
+        side = -side
+        x = next
+    }
+    p
+}

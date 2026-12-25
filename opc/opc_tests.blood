@@ -103,7 +103,7 @@ test "byte order marks and UTF-16 are understood" {
 priv const ROW: Key = key("a:row")
 
 test "the reader streams and hands out subtrees" {
-    let r = Reader.open("$HEAD<row r='1'><c><v>5</v></c></row><row r='2' s='x&amp;y'/><skip><row/></skip><keep><k z='1'/></keep></r>", "s.xml", .{})?
+    let r = Reader.open("$HEAD<row r='1'><c><v>5</v></c></row><row r='2' s='x&amp;y'/><skip><row/></skip><keep><k z='1'/></keep></r>", "s.xml", .{})
     let rows: u64 = 0
     let text = std.bytes.Bytes.new()
     let kept: u64 = 0

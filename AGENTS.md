@@ -19,7 +19,14 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
 - `font.Db` is linear: tests end with `db.close()`. Code that needs `std.tasks.Tasks` is tested inside
   `provide { std.tasks.PoolTasks } { .. }`.
 
+- `blood-lint.json` allows the lints that are a matter of taste, or that only the Blood packages this one uses would have
+  to fix. It also allows `unwired_export` and `unused_needs`, which wait for the layouts: take both out when those are done.
+
 ## Looking at output
+
+- `out/foundation OUT` (built from `office.tools.foundation.main`) sets a page of styled Japanese and English text.
+  `python3 -I tools/check_foundation.py out/foundation` compares its PDF, drawn by PDFium, with its PNG, and searches the
+  PDF for its text. Run it after a change to `font`, `text`, `scene`, `pdf` or `raster`.
 
 - `blood run office.tools.showcase.main -- OUT.pdf` draws every feature of the display list as a PDF and, by the
   rasteriser, as PNG files beside it. Extend it when the display list grows.

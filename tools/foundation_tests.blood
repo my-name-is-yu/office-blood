@@ -1,0 +1,21 @@
+namespace office.tools.foundation
+
+test "the page of the foundation is drawn without a warning" {
+    provide { std.sys.Host } {
+        provide { std.tasks.PoolTasks } {
+            let fonts = office.font.Db.scan(["/usr/share/fonts"])
+            let warnings = office.base.Warnings.new()
+            let (document, text) = document(fonts, mut warnings)
+            let page = document.pages[0]
+            // Every paragraph is in the page as text; spaces at the ends of lines are not.
+            let found = without_spaces(page.text)
+            for line in text.lines() { assert found.contains(without_spaces(line)) }
+            let pdf = office.pdf.write(document, fonts, .{}, mut warnings) ?? []
+            let pictures = office.raster.render_pngs(document, 0, 1, fonts, 48.0, .{}, mut warnings) ?? []
+            assert std.bytes.starts_with(pdf, b"%PDF-1.7") && pictures.len() == 1
+            if fonts.has("IPAGothic") && fonts.has("Liberation Serif") { assert warnings.is_clean() }
+            fonts.close()
+        }
+    }
+}
+priv fn without_spaces(s: str) -> str { s.replace(" ", "").replace("\u{2028}", "") }

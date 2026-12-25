@@ -352,6 +352,8 @@ priv fn set_text(mut b: office.scene.PageBuilder, fonts: office.font.Db, family:
 test "text is embedded, spaced and searchable" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let fonts = office.font.Db.scan(["/usr/share/fonts/truetype/liberation"])
+        // Without the font there is only the empty face.
+        assert fonts.face_count() >= 1
         if fonts.face_count() > 1 {
             let b = page()
             set_text(mut b, fonts, "Liberation Serif", 20.0, "Plain (text)", 0.0, red())
@@ -367,7 +369,7 @@ test "text is embedded, spaced and searchable" {
             let d = office.scene.Document.new()
             d.pages.push(b.finish())
             let w = office.base.Warnings.new()
-            let file = write(d, fonts, .{}, mut w) catch { _ => [] }
+            let file = write(d, fonts, .{}, mut w) catch { e => { assert e.message() == ""; [] } }
             assert faults(file) == "" && w.is_clean()
             let text = unpacked(file)
             assert text.contains("/Subtype/CIDFontType2") && text.contains("+LiberationSerif")
@@ -382,6 +384,8 @@ test "text is embedded, spaced and searchable" {
 test "colour glyphs become a font of pictures" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let fonts = office.font.Db.scan(["/usr/share/fonts/truetype/noto"])
+        // Without the font there is only the empty face.
+        assert fonts.face_count() >= 1
         if fonts.face_count() > 1 && fonts.face(.{ index: 1 }).names().family == "Noto Color Emoji" {
             let b = page()
             set_text(mut b, fonts, "Noto Color Emoji", 50.0, "\u{1F600}\u{1F601}", 0.0, red())
@@ -389,7 +393,7 @@ test "colour glyphs become a font of pictures" {
             let d = office.scene.Document.new()
             d.pages.push(b.finish())
             let w = office.base.Warnings.new()
-            let file = write(d, fonts, .{}, mut w) catch { _ => [] }
+            let file = write(d, fonts, .{}, mut w) catch { e => { assert e.message() == ""; [] } }
             assert faults(file) == ""
             let text = unpacked(file)
             assert count(text, "/Subtype/Type3") == 1 && count(text, "/Subtype/Image") == 4

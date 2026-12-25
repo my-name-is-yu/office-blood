@@ -256,7 +256,7 @@ pub fn Package.main_part(p: Package) -> (str, Format) fails { office.base.Error 
     (part, format)
 }
 priv fn Package.format_of_root(p: Package, part: str) -> Option<Format> {
-    let r = (try Reader.open((try p.read(part)).ok()?, part, p.limits)).ok()?
+    let r = Reader.open((try p.read(part)).ok()?, part, p.limits)
     let _ = (try r.next()).ok()?
     if r.starts("w:document") { return .Some(.Docx) }
     if r.starts("x:workbook") { return .Some(.Xlsx) }

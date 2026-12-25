@@ -24,7 +24,7 @@ priv fn cases() -> Vec<Case> {
     ]
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() != 1 { std.sys.Stdio.eprintln("usage: text_proof OUT.pdf"); return 2 }
     let fonts = office.font.Db.scan(office.font.system_dirs(""))

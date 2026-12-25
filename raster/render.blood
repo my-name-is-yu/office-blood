@@ -139,26 +139,6 @@ priv fn place_shared(document: office.scene.Document, pages: [u64], dpi: f64) ->
 @derive(Copy)
 priv struct SeenDraw { draw: office.scene.ImageDraw, sheet: Sheet, pages: u64, last: u64 }
 
-/// The picture as a PNG file that states its resolution. Opaque pictures are stored without alpha.
-pub fn encode_png(picture: image.Image, dpi: f64) -> Vec<u8> fails { office.base.Error } {
-    let png = image.png_encode(picture) catch { e => fail .Io { path: "", reason: "PNG encoder: $e" } }
-    // `pHYs` goes between the header, which always ends at byte 33, and the pixels.
-    let per_metre = (dpi / 0.0254).round().max(1.0).min(4e9).to_u32()
-    let chunk: Vec<u8> = Vec.with_capacity(21)
-    chunk.push_u32_be(9)
-    chunk.push_bytes(b"pHYs")
-    chunk.push_u32_be(per_metre)
-    chunk.push_u32_be(per_metre)
-    chunk.push(1)
-    let crc = std.hash.crc32(chunk[4..17])
-    chunk.push_u32_be(crc)
-    let out: Vec<u8> = Vec.with_capacity(png.len() + chunk.len())
-    out.push_bytes(png[..33])
-    out.push_bytes(chunk)
-    out.push_bytes(png[33..])
-    out
-}
-
 /// What a layer does to the outline of its content.
 @derive(Copy, Eq, Show)
 pub enum Effect {

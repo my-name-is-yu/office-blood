@@ -15,6 +15,8 @@ pub struct Shaper {
     breaks: Vec<LineBreak>
     bidi: Bidi
     refs: Vec<office.font.GlyphRef>
+    /// How the features of the fonts met so far are made up.
+    plans: office.font.SubstitutionCache
     letters: Vec<FormLetter>
     /// What the next cluster needs to know of the last one.
     edge: Edge
@@ -73,7 +75,7 @@ struct Edge {
 pub fn Shaper.new() -> Shaper {
     Shaper {
         looks: [], kerns: [], words: [], word_count: 0, word_bytes: [], word_glyphs: [], fallbacks: Map.new(), breaks: [],
-        bidi: Bidi.new(), refs: [], letters: [], edge: .{},
+        bidi: Bidi.new(), refs: [], plans: .new(), letters: [], edge: .{},
     }
 }
 /// Drops everything remembered.
@@ -81,6 +83,7 @@ pub fn Shaper.forget(mut s: Shaper) {
     s.looks.clear()
     s.kerns.clear()
     s.fallbacks = Map.new()
+    s.plans = .new()
     s.forget_words()
 }
 priv fn Shaper.forget_words(mut s: Shaper) {
@@ -114,7 +117,7 @@ priv fn Shaper.look_up(mut s: Shaper, face: office.font.Face, cp: u32, mode: u64
         let han: Option<office.font.HanStyle> = if mode & LOOK_HAN != 0 { .Some(han_from(mode >> 3)) } else { .None }
         let tag = if script_key(cp) == script_key(0x4E00) { "hani" } else { "kana" }
         let one: Vec<office.font.GlyphRef> = [.{ gid, cluster: 0 }]
-        face.substitute(.{ vertical, han }, tag, mut one)
+        face.substitute_with(mut s.plans, .{ vertical, han }, tag, mut one)
         if one.len() == 1 { gid = one[0].gid }
         if vertical && gid == plain {
             let form = face.vertical_form(cp)

@@ -81,6 +81,9 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
   `Match` says about the family holds for the stand-in: `line`, `width_scale` for its advances, and
   `Match.character` to turn the codes of a missing symbol font into characters of the stand-in. `Face.substitute_with`
   takes a cache that belongs to one document and thread.
+- `text.RunStyle.new` does these lookups for a run and warns about missing families. `Shaper.shape` applies `width_scale`
+  and `Match.character` by itself. Highlights, underlines and strike-throughs are `Shaped.draw_highlights` before
+  `Shaped.draw` and `Shaped.draw_lines` after it.
 - `base.Error` ends a conversion; anything less is `Warnings`. `Warnings.set_location(part)` first, then `add` or
   `add_in(kind, place, detail)`. `Info` entries do not count against a clean conversion: a substituted font is one.
 - Loops that the input controls call `options.limits.check_time()` about once per page, row or thousand steps, and

@@ -154,10 +154,14 @@ priv fn read_gradient(t: office.opc.Tree, node: office.opc.Node, palette: Palett
         }
     } else { GradientKind.Linear { angle: angle_attr(t, line, "ang", 0.0), scaled: flag_attr(t, line, "scaled", false) } }
     let flip = color_attr(t, node, "flip") ?? "none"
+    let tile = Insets.read(t, child_of(t, node, "tileRect"))
+    if path.exists() && (tile.left > 0.0 || tile.top > 0.0 || tile.right > 0.0 || tile.bottom > 0.0) {
+        warnings.add(.GradientFill, "repeated path gradient")
+    }
     .Gradient(.{
         stops: move stops,
         kind,
-        tile: Insets.read(t, child_of(t, node, "tileRect")),
+        tile,
         flip_x: flip == "x" || flip == "xy",
         flip_y: flip == "y" || flip == "xy",
         rotate_with_shape: flag_attr(t, node, "rotWithShape", true),

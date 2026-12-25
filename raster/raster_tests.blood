@@ -454,3 +454,26 @@ test "no scene makes the rasteriser trap or run away" {
         assert p.w > 0 && p.pixels[3] == 255
     }
 }
+
+test "PNG files hold the pixels under every filter" {
+    // Flat rows, rows alike, slopes both ways, noise, and widths around the vector size.
+    for w in [1u64, 10, 11, 21, 43, 400] {
+        for clear in [false, true] {
+            let pixels: Vec<u8> = []
+            let seed: u32 = 7
+            for y in 0u64..24 {
+                for x in 0..w {
+                    for k in 0u64..4 {
+                        seed = seed.wrapping_mul(1103515245).wrapping_add(12345)
+                        let v: u64 = match y / 4 { 0 => 255, 1 => x * 3 + k, 2 => y * 9 + k * 40, 3 => x * 2 + y * 5, 4 => (seed >> 16).to_u64(), _ => x * y }
+                        pixels.push(if k == 3 && !clear { 255 } else { (v & 255).to_u8() })
+                    }
+                }
+            }
+            let source = image.Image { w: w.to_u32(), h: 24, pixels: move pixels }
+            let back = image.decode(encode_png(source, 96.0)?, .{})?
+            assert back.w == source.w && back.h == 24 && back.pixels == source.pixels
+        }
+    }
+    assert (try encode_png(.{ w: 2, h: 2, pixels: [1, 2, 3] }, 96.0)).is_err()
+}

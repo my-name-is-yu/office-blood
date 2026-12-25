@@ -12,6 +12,7 @@ struct Player {
     /// How many clips the page has open for `clip`, once `clip_set`.
     priv open: u64
     priv clip_set: bool
+    priv shaper: office.text.Shaper
     /// Text shaped last.
     shaped: office.text.Shaped
     /// Metafiles inside metafiles.
@@ -34,6 +35,7 @@ fn Player.new(page: (f64, f64), fonts: view office.font.Db, move images: office.
         clip: Region.all(),
         open: 0,
         clip_set: false,
+        shaper: office.text.Shaper.new(),
         shaped: office.text.Shaped.new(),
         depth: 0,
         stopped: false,
@@ -106,12 +108,14 @@ struct TextSpec {
 }
 /// The size and lines of a font as the player will use it.
 @derive(Copy)
-struct TextFace { found: office.font.Match, ascent: f64, descent: f64, average: f64 }
+struct TextFace { found: office.font.Match, asian: office.font.Match, ascent: f64, descent: f64, average: f64 }
 
 fn Player.face(p: Player, family: str, style: office.font.Style) -> TextFace {
-    let found = p.fonts.find(if family.is_empty() { "Arial" } else { family }, style)
+    let name = if family.is_empty() { "Arial" } else { family }
+    let found = p.fonts.find_latin(name, style)
     TextFace {
         found,
+        asian: p.fonts.find(name, style),
         ascent: found.line.ascent,
         descent: found.line.descent,
         average: p.fonts.face(found.id).metrics().average_width.max(0.05),
@@ -122,14 +126,14 @@ fn Player.face(p: Player, family: str, style: office.font.Style) -> TextFace {
 fn Player.shape(mut p: Player, spec: TextSpec, face: TextFace, text: str) -> f64 {
     let style = office.text.RunStyle {
         latin: face.found,
-        east_asian: face.found,
+        east_asian: face.asian,
         complex: face.found,
         style: spec.style,
         size: spec.size,
         width_scale: spec.stretch,
     }
     let runs: Vec<office.text.Run> = [.{ end: text.len(), style: move style }]
-    office.text.shape(p.fonts, text, runs, .{ vertical: spec.vertical }, mut p.shaped, mut p.warnings)
+    p.shaper.shape(p.fonts, text, runs, .{ vertical: spec.vertical }, mut p.shaped, mut p.warnings)
     if face.found.substituted && !spec.family.is_empty() { p.warnings.add(.FontSubstituted, spec.family) }
     p.shaped.width(0, p.shaped.len(), .{})
 }
