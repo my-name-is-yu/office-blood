@@ -347,7 +347,7 @@ priv fn Engine.size_line(
     let (blank_ascent, blank_descent): (f64, f64) = (0.0, 0.0)
     let any = false
     // The line of the text that the pictures would be.
-    let object_line: f64 = 0.0
+    let (object_line, object_up): (f64, f64) = (0.0, 0.0)
     if s.pieces.len() > 0 && to > from {
         let first = std.num.min(s.clusters[std.num.min(from, s.len())].piece.to_u64(), s.pieces.len() - 1)
         for k in first..s.pieces.len() {
@@ -362,6 +362,7 @@ priv fn Engine.size_line(
                     descent = descent.max(o.descent - r.lift)
                     let (up, down) = p.line.in_word()
                     object_line = object_line.max(up + down)
+                    object_up = object_up.max(up)
                     any = true
                 },
                 .Mini { index } => {
@@ -425,8 +426,8 @@ priv fn Engine.size_line(
     descent = descent.max(text_descent)
     if pictures && beside == 0.0 {
         // A line of low pictures, such as a horizontal line, is no lower than text would be.
-        ascent = ascent.max(object_line.ascent + object_line.line_gap)
-        descent = descent.max(object_line.height() - ascent)
+        ascent = ascent.max(object_up)
+        descent = descent.max(object_line - ascent)
     }
     let natural = ascent + descent
     let (height, baseline) = (natural, ascent)
