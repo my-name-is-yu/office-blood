@@ -1,0 +1,207 @@
+namespace office.chart
+
+/// A box seen from outside, and how its points come to the page. Coordinates inside run from 0 to 1: `x` to the
+/// right, `y` up and `z` away from the reader before the box is turned.
+@derive(Copy)
+struct Space {
+    /// The sides of the box; only their proportions matter with a camera.
+    width: f64
+    height: f64
+    depth: f64
+    /// Right-angled axes: the front stays a rectangle and the depth leans by these amounts.
+    slant: Option<(f64, f64)>
+    sin_x: f64 = 0.0
+    cos_x: f64 = 1.0
+    sin_y: f64 = 0.0
+    cos_y: f64 = 1.0
+    /// The distance of the camera; 0 for parallel light.
+    camera: f64 = 0.0
+    scale_x: f64 = 1.0
+    scale_y: f64 = 1.0
+    shift: office.base.Point = office.base.Point {}
+}
+/// Before scaling: y runs up.
+priv fn Space.raw(s: Space, x: f64, y: f64, z: f64) -> office.base.Point {
+    if s.slant is .Some((dx, dy)) { return .{ x: x * s.width + z * dx, y: y * s.height + z * dy } }
+    let (px, py, pz) = ((x - 0.5) * s.width, (y - 0.5) * s.height, (z - 0.5) * s.depth)
+    let (a, far) = (px * s.cos_y + pz * s.sin_y, pz * s.cos_y - px * s.sin_y)
+    let (b, away) = (py * s.cos_x + far * s.sin_x, far * s.cos_x - py * s.sin_x)
+    let k = if s.camera > 0.0 { s.camera / (s.camera + away).max(s.camera * 0.05) } else { 1.0 }
+    .{ x: a * k, y: b * k }
+}
+fn Space.at(s: Space, x: f64, y: f64, z: f64) -> office.base.Point {
+    let p = s.raw(x, y, z)
+    .{ x: s.shift.x + p.x * s.scale_x, y: s.shift.y - p.y * s.scale_y }
+}
+/// The space for a box with the sides 1 to `depth`, drawn as large as `room` allows. The height follows the file, or
+/// fills the room.
+fn Space.fit(view: View3d, room: office.base.Rect, depth: f64) -> Space {
+    let (ax, ay) = (view.rot_x * office.base.RADIANS, view.rot_y * office.base.RADIANS)
+    if view.right_angle {
+        let (dx, dy) = (ay.sin() * depth, ax.sin() * depth)
+        let width = room.w / (1.0 + dx.abs())
+        let lean = (dy * width).max(-room.h * 0.6).min(room.h * 0.6)
+        let out = Space { width, height: room.h - lean.abs(), depth: depth * width, slant: .Some((dx * width, lean)) }
+        if view.height is .Some(h) { let wanted = width * h / 100.0; if wanted < out.height { out.height = wanted } }
+        out.shift = .{ x: room.x + (-dx * width).max(0.0), y: room.y + (room.h + out.height + lean.abs()) / 2.0 - (-lean).max(0.0) }
+        return out
+    }
+    let out = Space { width: 1.0, height: (view.height ?? 100.0) / 100.0, depth, slant: .None, sin_x: ax.sin(), cos_x: ax.cos(), sin_y: ay.sin(), cos_y: ay.cos() }
+    let box = office.base.Rect {}
+    for round in 0u64..8 {
+        let radius = out.width.hypot(out.height).hypot(out.depth) / 2.0
+        out.camera = if view.perspective > 0.5 { radius / (view.perspective.min(100.0) / 2.0 * office.base.RADIANS).tan() + radius } else { 0.0 }
+        box = out.raw_bounds()
+        if view.height.is_some() || !(box.w > 0.0 && box.h > 0.0) { break }
+        // Without a height in the file the box grows until it fills the room both ways.
+        let wanted = room.h / room.w * box.w
+        out.height = (out.height * wanted / box.h).max(0.05).min(20.0)
+    }
+    let k = (room.w / box.w).min(room.h / box.h)
+    out.scale_x = k
+    out.scale_y = k
+    let c = room.center()
+    out.shift = .{ x: c.x - (box.x + box.w / 2.0) * k, y: c.y + (box.y + box.h / 2.0) * k }
+    out
+}
+priv fn Space.raw_bounds(s: Space) -> office.base.Rect {
+    let (l, r, b, t): (f64, f64, f64, f64) = (1.0e9, -1.0e9, 1.0e9, -1.0e9)
+    for i in 0u64..8 {
+        let p = s.raw((i & 1).to_f64(), (i >> 1 & 1).to_f64(), (i >> 2).to_f64())
+        l = l.min(p.x); r = r.max(p.x); b = b.min(p.y); t = t.max(p.y)
+    }
+    .{ x: l, y: b, w: r - l, h: t - b }
+}
+/// Whether the outside of a face shows; the corners run clockwise for a reader who faces it.
+fn shows(corners: [office.base.Point]) -> bool {
+    let area = 0.0
+    for i in 0..corners.len() {
+        let (a, b) = (corners[i], corners[(i + 1) % corners.len()])
+        area += a.x * b.y - b.x * a.y
+    }
+    area > 1.0e-6
+}
+fn polygon(corners: [office.base.Point]) -> office.base.Path {
+    let path = office.base.Path.with_capacity(corners.len() + 1, corners.len())
+    for i in 0..corners.len() { if i == 0 { path.move_to(corners[i]) } else { path.line_to(corners[i]) } }
+    path.close()
+    path
+}
+/// The sides of the whole box that face the reader: right, top and front, and otherwise their opposites.
+@derive(Copy)
+struct Facing { right: bool, top: bool, front: bool }
+fn Space.facing(s: Space) -> Facing {
+    Facing {
+        right: shows([s.at(1.0, 1.0, 0.0), s.at(1.0, 1.0, 1.0), s.at(1.0, 0.0, 1.0), s.at(1.0, 0.0, 0.0)]),
+        top: shows([s.at(0.0, 1.0, 1.0), s.at(1.0, 1.0, 1.0), s.at(1.0, 1.0, 0.0), s.at(0.0, 1.0, 0.0)]),
+        front: shows([s.at(0.0, 1.0, 0.0), s.at(1.0, 1.0, 0.0), s.at(1.0, 0.0, 0.0), s.at(0.0, 0.0, 0.0)]),
+    }
+}
+
+/// A block between two corners. `narrow` is how much of its cross section is left at its foot and at its head, for cones
+/// and pyramids; `along_x` lays it on its side.
+@derive(Copy)
+struct Block {
+    x0: f64
+    x1: f64
+    y0: f64
+    y1: f64
+    z0: f64
+    z1: f64
+    foot: f64 = 1.0
+    head: f64 = 1.0
+    round: bool = false
+    along_x: bool = false
+}
+/// The point of a cross section: `u` and `v` from -1 to 1, at the foot or at the head.
+priv fn Block.corner(b: Block, s: Space, u: f64, v: f64, head: bool) -> office.base.Point {
+    let k = if head { b.head } else { b.foot }
+    let z = (b.z0 + b.z1) / 2.0 + v * k * (b.z1 - b.z0) / 2.0
+    if b.along_x {
+        let y = (b.y0 + b.y1) / 2.0 + u * k * (b.y1 - b.y0) / 2.0
+        return s.at(if head { b.x1 } else { b.x0 }, y, z)
+    }
+    let x = (b.x0 + b.x1) / 2.0 + u * k * (b.x1 - b.x0) / 2.0
+    s.at(x, if head { b.y1 } else { b.y0 }, z)
+}
+fn draw_block(mut pen: Pen, source: Source, s: Space, b: Block, look: office.dml.Look) {
+    let turned = if b.along_x { b.x1 < b.x0 } else { b.y1 < b.y0 }
+    let block = if !turned { b } else if b.along_x { Block { x0: b.x1, x1: b.x0, foot: b.head, head: b.foot, ..b } } else { Block { y0: b.y1, y1: b.y0, foot: b.head, head: b.foot, ..b } }
+    if block.round { draw_round(mut pen, source, s, block, look); return }
+    let ring: [(f64, f64); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    // Front, then the right side, the back and the left side, for a block that stands.
+    for i in 0u64..4 {
+        let (a, c) = (ring[i], ring[(i + 1) % 4])
+        let face: [office.base.Point; 4] = [block.corner(s, a.0, a.1, true), block.corner(s, c.0, c.1, true), block.corner(s, c.0, c.1, false), block.corner(s, a.0, a.1, false)]
+        if shows(face) != block.along_x {
+            let k = if i == 0 || i == 2 { 1.0 } else if block.along_x { 0.87 } else { 0.78 }
+            draw_face(mut pen, source, face, look, k)
+        }
+    }
+    for head in [false, true] {
+        let cap: [office.base.Point; 4] = [block.corner(s, -1.0, 1.0, head), block.corner(s, 1.0, 1.0, head), block.corner(s, 1.0, -1.0, head), block.corner(s, -1.0, -1.0, head)]
+        if (if head { block.head } else { block.foot }) <= 0.0 { continue }
+        if shows(cap) == (head != block.along_x) { draw_face(mut pen, source, cap, look, if block.along_x { 0.78 } else { 0.87 }) }
+    }
+}
+/// Draws a flat face in the colours of `look`, darker the smaller `light` is.
+fn draw_face(mut pen: Pen, source: Source, corners: [office.base.Point], look: office.dml.Look, light: f64) {
+    let path = polygon(corners)
+    let fill = (look.fill ?? office.dml.Fill.None).map_colors { c => shade(c, light) }
+    let box = path.bounds() ?? office.base.Rect {}
+    pen.fill(source, path, fill, box)
+    if look.line.is_visible() { pen.stroke(path, look.line) }
+    else if light < 1.0 && fill is .Solid(c) {
+        // A hair of the same colour closes the seams between faces.
+        pen.page.stroke(path, .{ width: 0.2, join: .Round }, .Solid(c))
+    }
+}
+priv fn draw_round(mut pen: Pen, source: Source, s: Space, b: Block, look: office.dml.Look) {
+    let points: Vec<office.base.Point> = []
+    for i in 0u64..48 {
+        let a = i.to_f64() / 48.0 * 360.0 * office.base.RADIANS
+        points.push(b.corner(s, a.cos(), a.sin(), false))
+        points.push(b.corner(s, a.cos(), a.sin(), true))
+    }
+    let path = polygon(hull(points))
+    let fill = look.fill ?? office.dml.Fill.None
+    let box = path.bounds() ?? office.base.Rect {}
+    if fill is .Solid(c) {
+        let across: (office.base.Point, office.base.Point) = if b.along_x { (.{ x: box.x, y: box.y }, .{ x: box.x, y: box.bottom() }) } else { (.{ x: box.x, y: box.y }, .{ x: box.right(), y: box.y }) }
+        let paint = pen.page.add_gradient(.{
+            shape: .Linear { from: across.0, to: across.1 },
+            stops: [.{ offset: 0.0, color: shade(c, 0.85) }, .{ offset: 0.3, color: shade(c, 1.08) }, .{ offset: 1.0, color: shade(c, 0.6) }],
+        })
+        pen.page.fill(path, .NonZero, paint)
+    } else { pen.fill(source, path, fill, box) }
+    pen.stroke(path, look.line)
+    for head in [false, true] {
+        if (if head { b.head } else { b.foot }) <= 0.0 { continue }
+        let cap: Vec<office.base.Point> = []
+        for i in 0u64..48 {
+            let a = -i.to_f64() / 48.0 * 360.0 * office.base.RADIANS
+            cap.push(b.corner(s, a.cos(), a.sin(), head))
+        }
+        if shows(cap) == (head != b.along_x) { draw_face(mut pen, source, cap, look, 0.87) }
+    }
+}
+/// The convex outline of some points.
+priv fn hull(points: Vec<office.base.Point>) -> Vec<office.base.Point> {
+    let p = points.clone()
+    p.sort_by { a, b => if a.x < b.x || a.x == b.x && a.y < b.y { .Less } else if a.x == b.x && a.y == b.y { .Equal } else { .Greater } }
+    let out: Vec<office.base.Point> = []
+    for pass in 0u64..2 {
+        let start = out.len()
+        for i in 0..p.len() {
+            let q = p[if pass == 0 { i } else { p.len() - 1 - i }]
+            while out.len() >= start + 2 {
+                let (a, b) = (out[out.len() - 2], out[out.len() - 1])
+                if (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x) > 0.0 { break }
+                out.truncate(out.len() - 1)
+            }
+            out.push(q)
+        }
+        if out.len() > start + 1 { out.truncate(out.len() - 1) }
+    }
+    out
+}

@@ -136,7 +136,7 @@ priv fn read_view(t: office.opc.Tree, node: office.opc.Node) -> Option<View3d> {
     let out = View3d {}
     if t.attr_f64(t.child(node, "c:rotX"), "val") is .Some(v) { out.rot_x = v.max(-90.0).min(90.0) }
     if t.attr_f64(t.child(node, "c:rotY"), "val") is .Some(v) { out.rot_y = v.max(-360.0).min(360.0) }
-    out.right_angle = chart_flag(t, node, "c:rAngAx", false)
+    out.right_angle = chart_flag(t, node, "c:rAngAx", true)
     // The file holds twice the angle that Office shows.
     if t.attr_f64(t.child(node, "c:perspective"), "val") is .Some(v) { out.perspective = (v / 2.0).max(0.0).min(100.0) }
     if percent(t, node, "c:hPercent") is .Some(v) { out.height = .Some(v.max(5.0).min(500.0)) }

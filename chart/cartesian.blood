@@ -127,6 +127,7 @@ fn draw_cartesian(
     for p in placed {
         p.draw_groups(mut pen, source, looks, chart, { k => k == .Bar })?
         p.draw_groups(mut pen, source, looks, chart, { k => k != .Bar && k != .Area && k != .Surface })?
+        for i in p.set.groups { draw_statistics(mut pen, source, looks, chart, chart.groups[i], p.field, p.categories, p.set.count)? }
     }
     for p in placed {
         p.x_view.draw_labels(mut pen, p.set.x_axis, p.field)
@@ -171,6 +172,7 @@ priv fn PlacedSet.draw_groups(p: PlacedSet, mut pen: Pen, source: Source, looks:
             },
             .Area => draw_areas(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
             .Line | .Stock | .Scatter => draw_lines(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
+            .Bubble => draw_bubbles(mut pen, source, looks, chart, g, p.field)?,
             _ => pen.warnings.add(.ChartType, source.tree.name(g.node).to_owned()),
         }
     }
@@ -181,6 +183,7 @@ priv fn PlacedSet.draw_point_labels(p: PlacedSet, mut pen: Pen, source: Source, 
         match g.kind {
             .Bar => draw_bar_labels(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
             .Area | .Line | .Stock | .Scatter => draw_line_labels(mut pen, source, looks, chart, g, p.field, p.categories, p.set.count)?,
+            .Bubble => draw_bubble_labels(mut pen, source, looks, chart, g, p.field)?,
             _ => {},
         }
     }

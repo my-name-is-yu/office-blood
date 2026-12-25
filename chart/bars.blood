@@ -17,7 +17,7 @@ fn draw_bars(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: Gr
     let slots = group.bar_slots(group.series.len())
     let step = field.x.step()
     let base = field.y.base()
-    if group.series_lines.exists() && group.is_stacked() { draw_series_lines(mut pen, looks, group, field, stacks, slots, count) }
+    if group.series_lines.exists() && group.is_stacked() { draw_series_lines(mut pen, looks, group, field, categories, stacks, slots, count) }
     for k in 0..group.series.len() {
         pen.limits.check_time()?
         let s = group.series[k]
@@ -26,7 +26,7 @@ fn draw_bars(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: Gr
         for i in 0..count {
             let (low, high) = (stacks[k].low[i], stacks[k].high[i])
             if high.is_nan() { continue }
-            let box = bar_box(field, step, slots, k, i, low, high, base)
+            let box = bar_box(field, categories, step, slots, k, i, low, high, base)
             // Bars beyond the axis are cut by the clip; those wholly outside need no drawing.
             let clip = box.intersect(field.box)
             if clip.is_none() && box.w > 0.0 && box.h > 0.0 { continue }
@@ -38,9 +38,9 @@ fn draw_bars(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: Gr
     }
 }
 /// The box of a bar from `low` to `high`; `base` is where unstacked bars start.
-fn bar_box(field: Field, step: f64, slots: BarSlots, k: u64, i: u64, low: f64, high: f64, base: f64) -> office.base.Rect {
+fn bar_box(field: Field, categories: Categories, step: f64, slots: BarSlots, k: u64, i: u64, low: f64, high: f64, base: f64) -> office.base.Rect {
     let offset = slots.start + slots.advance * k.to_f64()
-    let center = field.x.fraction((i + 1).to_f64())
+    let center = field.x.fraction(category_place(field.x, categories, i))
     let (a, b) = (center + offset * step, center + (offset + slots.width) * step)
     let (a, b) = if field.x.reversed { (1.0 - a, 1.0 - b) } else { (a, b) }
     let from = field.y.at_inside(if low == 0.0 { base } else { low })
@@ -58,7 +58,7 @@ priv fn inverted_look(source: Source, look: office.dml.Look, s: Series) -> offic
     }
     out
 }
-priv fn draw_series_lines(mut pen: Pen, looks: Looks, group: Group, field: Field, stacks: [Stack], slots: BarSlots, count: u64) {
+priv fn draw_series_lines(mut pen: Pen, looks: Looks, group: Group, field: Field, categories: Categories, stacks: [Stack], slots: BarSlots, count: u64) {
     let line = looks.of(.OtherLine, group.series_lines, mut pen.warnings).line
     let path = office.base.Path.new()
     let step = field.x.step()
@@ -66,8 +66,8 @@ priv fn draw_series_lines(mut pen: Pen, looks: Looks, group: Group, field: Field
         for i in 1..count {
             let (from, to) = (s.high[i - 1], s.high[i])
             if from.is_nan() || to.is_nan() { continue }
-            let a = field.x.fraction(i.to_f64()) + (slots.start + slots.width) * step
-            let b = field.x.fraction((i + 1).to_f64()) + slots.start * step
+            let a = field.x.fraction(category_place(field.x, categories, i - 1)) + (slots.start + slots.width) * step
+            let b = field.x.fraction(category_place(field.x, categories, i)) + slots.start * step
             path.move_to(field.place(if field.x.reversed { 1.0 - a } else { a }, field.y.at_inside(from)))
             path.line_to(field.place(if field.x.reversed { 1.0 - b } else { b }, field.y.at_inside(to)))
         }
@@ -91,7 +91,7 @@ fn draw_bar_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, gro
             let high = stacks[k].high[i]
             if high.is_nan() { continue }
             let spec = book.of(i) ?? { continue }
-            let box = bar_box(field, field.x.step(), slots, k, i, stacks[k].low[i], high, base)
+            let box = bar_box(field, categories, field.x.step(), slots, k, i, stacks[k].low[i], high, base)
             if box.outset(0.5).intersect(field.box).is_none() { continue }
             let value = s.values.at(i)
             // The way that the bar grows on the page.

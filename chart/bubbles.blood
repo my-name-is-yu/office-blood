@@ -1,0 +1,60 @@
+namespace office.chart
+
+/// The greatest bubble of a chart, whose width is a quarter of the plot at the usual scale.
+priv fn greatest_bubble(chart: Chart) -> f64 {
+    let out: f64 = 0.0
+    for g in chart.groups { if g.kind == .Bubble { for s in g.series { for v in s.sizes.items { if !v.is_nan() { out = out.max(v.abs()) } } } } }
+    out
+}
+priv fn bubble_radius(chart: Chart, g: Group, field: Field, greatest: f64, size: f64) -> f64 {
+    if !(greatest > 0.0) || size.is_nan() || size < 0.0 && !g.show_negative { return 0.0 }
+    let part = size.abs() / greatest
+    field.box.w.min(field.box.h) / 8.0 * g.bubble_scale * if g.bubble_width { part } else { part.sqrt() }
+}
+fn draw_bubbles(mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, field: Field) fails { office.base.Error } {
+    let own = looks.for_group(g)
+    let greatest = greatest_bubble(chart)
+    for s in g.series {
+        pen.limits.check_time()?
+        let view = SeriesView.new(own, g, s, mut pen.warnings)
+        for i in 0..s.values.items.len() {
+            let (x, y) = (s.across_at(i), s.values.at(i))
+            if x.is_nan() || y.is_nan() || !field.x.holds(x) || !field.y.holds(y) { continue }
+            let r = bubble_radius(chart, g, field, greatest, s.sizes.at(i))
+            if !(r > 0.0) { continue }
+            let at = field.point(x, y)
+            let box: office.base.Rect = .{ x: at.x - r, y: at.y - r, w: r * 2.0, h: r * 2.0 }
+            let path = office.base.Path.with_capacity(6, 13)
+            path.ellipse(box)
+            let look = view.of_point(own, g, s, i, mut pen.warnings)
+            if s.sizes.at(i) < 0.0 { look.fill = .Some(.Solid(office.base.WHITE)) }
+            pen.shape(source, path, look, box)
+        }
+    }
+}
+fn draw_bubble_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, field: Field) fails { office.base.Error } {
+    let own = looks.for_group(g)
+    let greatest = greatest_bubble(chart)
+    for s in g.series {
+        let book = LabelBook.read(looks, g, s, mut pen.warnings)
+        if book.is_empty() { continue }
+        let view = SeriesView.new(own, g, s, mut pen.warnings)
+        for i in 0..s.values.items.len() {
+            if i % 64 == 0 { pen.limits.check_time()? }
+            let spec = book.of(i) ?? { continue }
+            let (x, y) = (s.across_at(i), s.values.at(i))
+            if x.is_nan() || y.is_nan() || !field.x.holds(x) || !field.y.holds(y) { continue }
+            let at = field.point(x, y)
+            let r = bubble_radius(chart, g, field, greatest, s.sizes.at(i))
+            let way: office.base.Point = match spec.place {
+                .Above => .{ x: 0.0, y: -1.0 }, .Below => .{ x: 0.0, y: 1.0 }, .Left => .{ x: -1.0, y: 0.0 }, .Center => .{}, _ => .{ x: 1.0, y: 0.0 },
+            }
+            let facts = facts_of(s, .{}, i, chart.date_1904)
+            facts.category = NumberLook.parse(s.across.format).show(x, chart.date_1904)
+            facts.size = s.sizes.at(i)
+            let block = book.block(mut pen, source, spec, facts, chart.date_1904, 0.0)
+            let key: Option<LegendKey> = if spec.key { .Some(.Box(view.of_point(own, g, s, i, mut pen.warnings))) } else { .None }
+            book.draw(mut pen, source, spec, block, beside(block, spec.turn, at, way, r + 2.83), at, key, true)
+        }
+    }
+}

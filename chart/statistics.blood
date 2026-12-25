@@ -1,0 +1,282 @@
+namespace office.chart
+
+/// Draws the trend lines and error bars of a group.
+fn draw_statistics(mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, field: Field, categories: Categories, count: u64) fails { office.base.Error } {
+    let t = source.tree
+    let across = g.has_values_across()
+    let stacks: Vec<Stack> = if across { [] } else { g.stacks(count, chart.blanks) }
+    let slots = g.bar_slots(g.series.len())
+    for k in 0..g.series.len() {
+        let s = g.series[k]
+        if !t.has(s.node, "c:trendline") && !t.has(s.node, "c:errBars") { continue }
+        pen.limits.check_time()?
+        // The place of every point along the axis, and its end on the value axis.
+        let spots: Vec<(f64, f64)> = []
+        let n = if across { s.values.items.len() } else { count }
+        for i in 0..n {
+            let x = if across { field.x.fraction(s.across_at(i)) } else {
+                field.x.fraction(category_place(field.x, categories, i)) + if g.kind == .Bar { (slots.start + slots.advance * k.to_f64() + slots.width / 2.0) * field.x.step() } else { 0.0 }
+            }
+            spots.push((x, if across { s.values.at(i) } else { stacks[k].high[i] }))
+        }
+        pen.page.push_clip_rect(field.box.outset(1.0))
+        for node in t.each(s.node, "c:errBars") { draw_error_bars(mut pen, source, looks, chart, s, node, field, spots, across)? }
+        pen.page.pop_clip()
+        for node in t.each(s.node, "c:trendline") { draw_trend(mut pen, source, looks, chart, s, node, field, across, count)? }
+    }
+}
+priv fn draw_error_bars(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, s: Series, node: office.opc.Node, field: Field, spots: [(f64, f64)], across: bool,
+) fails { office.base.Error } {
+    let t = source.tree
+    let along = across && t.child_val(node, "c:errDir") is .Some("x")
+    let kind = t.child_val(node, "c:errBarType") ?? "both"
+    let amount = t.attr_f64(t.child(node, "c:val"), "val") ?? 0.0
+    let way = t.child_val(node, "c:errValType") ?? "fixedVal"
+    let data = DataReader.new(source, [], chart.date_1904, pen.limits)
+    let plus = if way == "cust" { data.values(t.child(node, "c:plus"), mut pen.warnings)? } else { Values {} }
+    let minus = if way == "cust" { data.values(t.child(node, "c:minus"), mut pen.warnings)? } else { Values {} }
+    let own: Vec<f64> = []
+    for i in 0..spots.len() { own.push(if along { s.across_at(i) } else { s.values.at(i) }) }
+    let (mean, spread, n) = deviation(own)
+    let line = looks.of(.OtherLine, node, mut pen.warnings).line
+    let cap: f64 = if chart_flag(t, node, "c:noEndCap", false) { 0.0 } else { 3.0 }
+    let path = office.base.Path.new()
+    for i in 0..spots.len() {
+        let v = own[i]
+        if v.is_nan() || spots[i].1.is_nan() { continue }
+        let center = if along { v } else { spots[i].1 }
+        let (up, down) = match way {
+            "percentage" => ((v * amount / 100.0).abs(), (v * amount / 100.0).abs()),
+            "stdDev" => { center = mean; (spread * amount, spread * amount) },
+            "stdErr" => (spread / n.max(1.0).sqrt(), spread / n.max(1.0).sqrt()),
+            "cust" => (custom_error(plus, i), custom_error(minus, i)),
+            _ => (amount, amount),
+        }
+        let high = center + if kind == "minus" { 0.0 } else { up }
+        let low = center - if kind == "plus" { 0.0 } else { down }
+        let ends: [f64; 2] = [low, high]
+        let points: [office.base.Point; 2] = [.{}, .{}]
+        for e in 0u64..2 {
+            points[e] = if along { field.place(field.x.at_inside(ends[e]), field.y.at_inside(spots[i].1)) }
+                else { field.place(if field.x.reversed { 1.0 - spots[i].0 } else { spots[i].0 }, field.y.at_inside(ends[e])) }
+        }
+        path.move_to(points[0])
+        path.line_to(points[1])
+        let flat = along != field.swap
+        for e in 0u64..2 {
+            if cap == 0.0 || ends[e] == center { continue }
+            let c: office.base.Point = if flat { .{ x: 0.0, y: cap } } else { .{ x: cap, y: 0.0 } }
+            path.move_to(points[e].sub(c))
+            path.line_to(points[e].add(c))
+        }
+    }
+    if !path.is_empty() { pen.stroke(path, line) }
+}
+/// A single value of a custom error bar stands for all points.
+priv fn custom_error(v: Values, i: u64) -> f64 {
+    let x = if v.items.len() == 1 { v.items[0] } else { v.at(i) }
+    if x.is_nan() { 0.0 } else { x }
+}
+/// Mean, sample deviation and number of the values.
+priv fn deviation(v: [f64]) -> (f64, f64, f64) {
+    let (sum, n): (f64, f64) = (0.0, 0.0)
+    for x in v { if !x.is_nan() { sum += x; n += 1.0 } }
+    if n < 1.0 { return (0.0, 0.0, 0.0) }
+    let mean = sum / n
+    let square = 0.0
+    for x in v { if !x.is_nan() { square += (x - mean) * (x - mean) } }
+    (mean, if n > 1.0 { (square / (n - 1.0)).sqrt() } else { 0.0 }, n)
+}
+
+/// A curve through points. The formula depends on the kind: `c0 + c1 x + c2 x^2...`, `a e^(bx)`, `a ln x + b` or `a x^b`.
+struct Trend { kind: TrendKind, terms: Vec<f64>, fit: f64 }
+@derive(Copy, Eq, Show)
+enum TrendKind { Polynomial, Exponential, Logarithmic, Power }
+fn Trend.at(t: Trend, x: f64) -> f64 {
+    match t.kind {
+        .Polynomial => {
+            let v = 0.0
+            let i = t.terms.len()
+            while i > 0 { i -= 1; v = v * x + t.terms[i] }
+            v
+        },
+        .Exponential => t.terms[0] * (t.terms[1] * x).exp(),
+        .Logarithmic => if x > 0.0 { t.terms[1] * x.ln() + t.terms[0] } else { std.f64.NAN },
+        .Power => if x > 0.0 { t.terms[0] * x.pow(t.terms[1]) } else { std.f64.NAN },
+    }
+}
+/// The curve with the least squares. `through` fixes its value at 0. `.None` when the points do not allow one.
+fn Trend.find(kind: TrendKind, degree: u64, points: [(f64, f64)], through: Option<f64>) -> Option<Trend> {
+    // All kinds but polynomials are straight lines after taking logarithms.
+    let (xs, ys): (Vec<f64>, Vec<f64>) = ([], [])
+    for p in points {
+        let x = if kind is .Logarithmic | .Power { p.0.ln() } else { p.0 }
+        let y = if kind is .Exponential | .Power { p.1.ln() } else { p.1 }
+        if !x.is_finite() || !y.is_finite() { if kind == .Polynomial { continue }; return .None }
+        xs.push(x)
+        ys.push(y)
+    }
+    let fixed: Option<f64> = if through is .Some(v) { match kind { .Polynomial => through, .Exponential => if v > 0.0 { .Some(v.ln()) } else { .None }, _ => .None } } else { .None }
+    let degree = if kind == .Polynomial { std.num.clamp(degree, 1, 6) } else { 1 }
+    if xs.len() <= degree { return .None }
+    let first: u64 = if fixed.is_some() { 1 } else { 0 }
+    let n = degree + 1 - first
+    // Places near 0 keep high powers from drowning the low ones.
+    let scale: f64 = 0.0
+    for x in xs { scale = scale.max(x.abs()) }
+    if !(scale > 0.0) { return .None }
+    let m: [[f64; 8]; 7] = [[0.0; 8]; 7]
+    for i in 0..xs.len() {
+        let x = xs[i] / scale
+        let y = ys[i] - (fixed ?? 0.0)
+        let powers: [f64; 7] = [1.0; 7]
+        for d in 1u64..7 { powers[d] = powers[d - 1] * x }
+        for r in 0..n {
+            for c in 0..n { m[r][c] += powers[r + first] * powers[c + first] }
+            m[r][n] += powers[r + first] * y
+        }
+    }
+    for c in 0..n {
+        let best = c
+        for r in c + 1..n { if m[r][c].abs() > m[best][c].abs() { best = r } }
+        if m[best][c].abs() < 1.0e-13 { return .None }
+        if best != c { let row = m[c]; m[c] = m[best]; m[best] = row }
+        for r in 0..n {
+            if r == c { continue }
+            let k = m[r][c] / m[c][c]
+            for j in c..n + 1 { m[r][j] -= k * m[c][j] }
+        }
+    }
+    let terms: Vec<f64> = []
+    if fixed is .Some(v) { terms.push(v) }
+    let unit = if first == 1 { scale } else { 1.0 }
+    for r in 0..n { terms.push(m[r][n] / m[r][r] / unit); unit *= scale }
+    // R squared, of the logarithms where there are some.
+    let (mean, _, _) = deviation(ys)
+    let (rest, whole): (f64, f64) = (0.0, 0.0)
+    let line = Trend { kind: .Polynomial, terms: terms.clone(), fit: 0.0 }
+    for i in 0..xs.len() {
+        rest += (ys[i] - line.at(xs[i])) * (ys[i] - line.at(xs[i]))
+        whole += (ys[i] - mean) * (ys[i] - mean)
+    }
+    if kind is .Exponential | .Power { terms[0] = terms[0].exp() }
+    .Some(.{ kind, terms, fit: if whole > 0.0 { 1.0 - rest / whole } else { 1.0 } })
+}
+/// The formula as Excel writes it under a trend line.
+fn Trend.formula(t: Trend, look: NumberLook) -> str {
+    let show = ""
+    match t.kind {
+        .Exponential => return "y = ${look.show(t.terms[0], false)}e${superscript("${look.show(t.terms[1], false)}x")}",
+        .Power => return "y = ${look.show(t.terms[0], false)}x${superscript(look.show(t.terms[1], false))}",
+        .Logarithmic => show.push("y = ${look.show(t.terms[1], false)}ln(x)"),
+        .Polynomial => {
+            show.push("y = ")
+            let i = t.terms.len()
+            while i > 1 {
+                i -= 1
+                let v = t.terms[i]
+                if i + 1 < t.terms.len() { show.push(if v < 0.0 { " - " } else { " + " }) } else if v < 0.0 { show.push("-") }
+                show.push("${look.show(v.abs(), false)}x${if i > 1 { superscript("$i") } else { "" }}")
+            }
+        },
+    }
+    let v = t.terms[0]
+    if v != 0.0 { show.push(if v < 0.0 { " - " } else { " + " }); show.push(look.show(v.abs(), false)) }
+    show
+}
+priv fn superscript(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        match c {
+            '0' => out.push("\u{2070}"), '1' => out.push("\u{B9}"), '2' => out.push("\u{B2}"), '3' => out.push("\u{B3}"), '4' => out.push("\u{2074}"),
+            '5' => out.push("\u{2075}"), '6' => out.push("\u{2076}"), '7' => out.push("\u{2077}"), '8' => out.push("\u{2078}"), '9' => out.push("\u{2079}"),
+            '-' => out.push("\u{207B}"), 'x' => out.push("\u{02E3}"), '.' => out.push("\u{B7}"), _ => {},
+        }
+    }
+    out
+}
+priv fn draw_trend(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, s: Series, node: office.opc.Node, field: Field, across: bool, count: u64,
+) fails { office.base.Error } {
+    let t = source.tree
+    let points: Vec<(f64, f64)> = []
+    for i in 0..s.values.items.len() {
+        let (x, y) = (if across { s.across_at(i) } else { (i + 1).to_f64() }, s.values.at(i))
+        if !x.is_nan() && !y.is_nan() { points.push((x, y)) }
+    }
+    if points.len() < 2 { return }
+    if across { points.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
+    let line = looks.of(.OtherLine, node, mut pen.warnings).line
+    let kind = t.child_val(node, "c:trendlineType") ?? "linear"
+    let path = office.base.Path.new()
+    if kind == "movingAvg" {
+        let period = std.num.clamp(t.attr_i64(t.child(node, "c:period"), "val") ?? 2, 2, 255).to_u64()
+        let sum = 0.0
+        for i in 0..points.len() {
+            sum += points[i].1
+            if i >= period { sum -= points[i - period].1 }
+            if i + 1 < period { continue }
+            let p = trend_point(field, points[i].0, sum / period.to_f64())
+            if path.is_empty() { path.move_to(p) } else { path.line_to(p) }
+        }
+        pen.page.push_clip_rect(field.box)
+        pen.stroke(path, line)
+        pen.page.pop_clip()
+        return
+    }
+    let degree = std.num.clamp(t.attr_i64(t.child(node, "c:order"), "val") ?? 2, 2, 6).to_u64()
+    let (form, degree): (TrendKind, u64) = match kind { "exp" => (.Exponential, 1), "log" => (.Logarithmic, 1), "power" => (.Power, 1), "poly" => (.Polynomial, degree), _ => (.Polynomial, 1) }
+    let trend = Trend.find(form, degree, points, t.attr_f64(t.child(node, "c:intercept"), "val")) ?? { return }
+    let from = points[0].0 - (t.attr_f64(t.child(node, "c:backward"), "val") ?? 0.0).max(0.0)
+    let to = points[points.len() - 1].0 + (t.attr_f64(t.child(node, "c:forward"), "val") ?? 0.0).max(0.0)
+    let steps: u64 = if form == .Polynomial && degree == 1 { 1 } else { 100 }
+    for i in 0..=steps {
+        let x = from + (to - from) * i.to_f64() / steps.to_f64()
+        let y = trend.at(x)
+        if !y.is_finite() { continue }
+        let p = trend_point(field, x, y)
+        if path.is_empty() { path.move_to(p) } else { path.line_to(p) }
+    }
+    pen.page.push_clip_rect(field.box)
+    if !path.is_empty() { pen.stroke(path, line) }
+    pen.page.pop_clip()
+
+    let label = t.child(node, "c:trendlineLbl")
+    let (equation, square) = (chart_flag(t, node, "c:dispEq", label.exists()), chart_flag(t, node, "c:dispRSqr", label.exists()))
+    if !equation && !square { return }
+    let format = t.attr(t.child(label, "c:numFmt"), "formatCode") ?? "General"
+    // The usual look of the numbers has four decimals.
+    let look = if format == "General" { NumberLook.parse("0.####") } else { NumberLook.parse(format) }
+    let text = if equation { trend.formula(look) } else { "" }
+    if square { if equation { text.push("\n") }; text.push("R\u{B2} = ${look.show(trend.fit, false)}") }
+    let style = looks.text_of(.Other, label, mut pen.warnings)
+    let rich = t.child(t.child(label, "c:tx"), "c:rich")
+    let paragraphs = if rich.exists() { rich_text(source, rich, style, { _ => .None }, mut pen.warnings) } else { plain_text(text, style, 0.5) }
+    let block = TextBlock.lay(mut pen, source, paragraphs, 0.0)
+    let end = trend_point(field, to, trend.at(to))
+    let at = office.base.Point { x: end.x - block.width / 2.0, y: end.y - block.height / 2.0 - 4.0 }
+    let layout = read_layout(t, label)
+    if layout.x is .Some(x) { at.x = if layout.x_edge { x * source.width + block.width / 2.0 } else { at.x + x * source.width } }
+    if layout.y is .Some(y) { at.y = if layout.y_edge { y * source.height + block.height / 2.0 } else { at.y + y * source.height } }
+    at.x = at.x.max(block.width / 2.0).min(source.width - block.width / 2.0)
+    at.y = at.y.max(block.height / 2.0).min(source.height - block.height / 2.0)
+    pen.shape_rect(source, .{ x: at.x - block.width / 2.0 - 2.0, y: at.y - block.height / 2.0 - 1.0, w: block.width + 4.0, h: block.height + 2.0 }, looks.of(.Plain, label, mut pen.warnings))
+    block.draw_turned(mut pen, at, 0.0)
+}
+/// A point of a trend line. Categories count 1, 2, 3 whatever the axis shows.
+priv fn trend_point(field: Field, x: f64, y: f64) -> office.base.Point {
+    let a = if field.x.kind == .Date { field.x.min + x - 1.0 } else { x }
+    field.place(field.x.at(a).max(-50.0).min(50.0), field.y.at(y).max(-50.0).min(50.0))
+}
+/// The legend text of a trend line without a name.
+fn trend_name(source: Source, node: office.opc.Node, series: str) -> str {
+    let t = source.tree
+    if t.has(node, "c:name") { return t.text(t.child(node, "c:name")).to_owned() }
+    let kind = match t.child_val(node, "c:trendlineType") ?? "linear" {
+        "exp" => "Expon.", "log" => "Log.", "power" => "Power", "poly" => "Poly.",
+        "movingAvg" => return "${t.attr_i64(t.child(node, "c:period"), "val") ?? 2} per. Mov. Avg. ($series)",
+        _ => "Linear",
+    }
+    "$kind ($series)"
+}

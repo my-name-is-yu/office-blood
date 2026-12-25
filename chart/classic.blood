@@ -69,7 +69,7 @@ priv fn room_beside(side: Side, box: LegendBox, room: office.base.Rect) -> offic
 }
 
 /// An axis title on its way to the page.
-priv struct AxisTitle { set: u64, run: Run, block: TitleBlock, layout: Layout }
+priv struct AxisTitle { set: u64, run: Run, block: TitleBlock, layout: Layout, flat: bool, far: bool }
 
 /// Draws the plot area with its axes and their titles into what the legend and the title leave.
 priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, space: office.base.Rect) fails { office.base.Error } {
@@ -87,9 +87,9 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
                 let t = axis.title ?? { continue }
                 if axis.deleted { continue }
                 let block = TitleBlock.lay(mut pen, source, looks, t, .AxisTitle, if flat { 0.0 } else { -90.0 }, if flat { w * 0.8 } else { h * 0.8 }) ?? { continue }
+                let far = (axis.crossing == .Max) != (if run == .Across { sets[i].y_axis.reversed } else { sets[i].x_axis.reversed })
                 if !t.overlay {
                     let (bw, bh) = block.size()
-                    let far = (axis.crossing == .Max) != (if run == .Across { sets[i].y_axis.reversed } else { sets[i].x_axis.reversed })
                     if flat {
                         room.h -= bh + 11.9
                         if far { room.y += bh + 11.9 }
@@ -98,7 +98,7 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
                         if !far { room.x += bw + 12.75 }
                     }
                 }
-                titles.push(.{ set: i, run, block, layout: t.layout })
+                titles.push(.{ set: i, run, block, layout: t.layout, flat, far })
             }
         }
     }
@@ -119,6 +119,19 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
     }
     if room.w <= 1.0 || room.h <= 1.0 { return }
     if round { draw_pies(mut pen, source, looks, chart, fixed ?? room, fixed.is_some())?; return }
+    if chart.groups[0].kind == .Radar { draw_radar(mut pen, source, looks, chart, fixed ?? room, fixed.is_some())?; return }
+    if chart.groups[0].solid || chart.groups[0].kind == .Surface {
+        draw_solid(mut pen, source, looks, chart, room, fixed)?; 
+        // The titles go to the middle of the space that was kept for them.
+        for t in titles {
+            let (bw, bh) = t.block.size()
+            let c = room.center()
+            let at: office.base.Point = if t.flat { .{ x: c.x, y: if t.far { room.y - h * 0.02 - bh / 2.0 } else { room.bottom() + bh / 2.0 + 4.0 } } }
+                else { .{ x: if t.far { room.right() + bw / 2.0 + 4.0 } else { room.x - bw / 2.0 - 4.0 }, y: c.y } }
+            t.block.draw(mut pen, source, t.layout, at)
+        }
+        return
+    }
     let placed = draw_cartesian(mut pen, source, looks, chart, room, fixed)?
     for t in titles {
         let p = placed[t.set]

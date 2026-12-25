@@ -1,0 +1,22 @@
+namespace office.chart
+
+test "trend lines find the curve that made the points" {
+    let line = Trend.find(.Polynomial, 1, [(1.0, 5.0), (2.0, 7.0), (4.0, 11.0)], .None) ?? { assert false; return }
+    assert (line.terms[0] - 3.0).abs() < 1e-9 && (line.terms[1] - 2.0).abs() < 1e-9 && (line.fit - 1.0).abs() < 1e-9
+    assert line.formula(NumberLook.parse("0.####")) == "y = 2x + 3"
+    let points: Vec<(f64, f64)> = []
+    for i in 1..30 { let x = i.to_f64(); points.push((x, 1.0 - 2.0 * x + 0.5 * x * x * x)) }
+    let cubic = Trend.find(.Polynomial, 3, points, .None) ?? { assert false; return }
+    assert (cubic.at(10.0) - 481.0).abs() < 1e-5
+    let through = Trend.find(.Polynomial, 1, [(1.0, 2.1), (2.0, 3.9)], .Some(0.0)) ?? { assert false; return }
+    assert through.terms[0] == 0.0 && (through.terms[1] - 1.98).abs() < 1e-9
+    let power = Trend.find(.Power, 1, [(1.0, 3.0), (2.0, 12.0), (3.0, 27.0)], .None) ?? { assert false; return }
+    assert (power.terms[0] - 3.0).abs() < 1e-9 && (power.terms[1] - 2.0).abs() < 1e-9
+    let grow = Trend.find(.Exponential, 1, [(0.0, 2.0), (1.0, 4.0), (2.0, 8.0)], .None) ?? { assert false; return }
+    assert (grow.at(3.0) - 16.0).abs() < 1e-9
+}
+test "points without a curve give none" {
+    assert Trend.find(.Polynomial, 1, [(1.0, 5.0)], .None).is_none()
+    assert Trend.find(.Polynomial, 1, [(2.0, 5.0), (2.0, 7.0)], .None).is_none()
+    assert Trend.find(.Logarithmic, 1, [(-1.0, 5.0), (2.0, 7.0)], .None).is_none()
+}

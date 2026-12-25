@@ -1,0 +1,116 @@
+namespace office.chart
+
+/// Draws radar charts: a spoke for each category, values from the centre outwards.
+fn draw_radar(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: office.base.Rect, fixed: bool) fails { office.base.Error } {
+    let set = axis_sets(chart)[0].clone()
+    let n = set.count
+    if n == 0 { return }
+    let categories = set.categories(chart)
+    let x_view = AxisView.new(looks, set.x_axis, .Across, set.format_of(chart, set.x_axis, .Across), mut pen.warnings)
+    let y_view = AxisView.new(looks, set.y_axis, .Up, set.format_of(chart, set.y_axis, .Up), mut pen.warnings)
+    let labels: Vec<TextBlock> = []
+    let shown = set.x_axis.label_place != .None && !set.x_axis.deleted && n <= 500
+    if shown {
+        for i in 0..n {
+            let text = categories.label(i, x_view.format, set.x_axis.format.is_some(), chart.date_1904)
+            labels.push(TextBlock.lay(mut pen, source, plain_text(text, x_view.style, 0.5), room.w / 4.0))
+        }
+    }
+    let c = room.center()
+    let radius = room.w.min(room.h) / 2.0
+    if !fixed {
+        // The spokes end where every label still fits beyond them; the circle keeps to the middle of the room.
+        for i in 0..labels.len() {
+            let a = spoke_angle(i, n)
+            let (w, h) = (labels[i].width, labels[i].height)
+            if a.cos().abs() > 0.01 { radius = radius.min((room.w / 2.0 - w - 4.0) / a.cos().abs()) }
+            if a.sin().abs() > 0.01 { radius = radius.min((room.h / 2.0 - h * (0.5 + a.sin().abs() / 2.0) - 4.0) / a.sin().abs()) }
+        }
+        radius = radius.max(room.w.min(room.h) / 6.0)
+    }
+    let range = set.value_range(chart)
+    range.steps = (radius / (y_view.style.size * 1.2)).floor()
+    let scale = value_scale(set.y_axis, range)
+    // Rings and spokes.
+    let whole = office.base.Path.new()
+    add_ring(mut whole, c, radius, n)
+    pen.shape(source, whole, looks.of(.PlotArea, chart.plot_shape, mut pen.warnings), whole.bounds() ?? room)
+    for minor in [true, false] {
+        let node = if minor { set.y_axis.minor_grid } else { set.y_axis.major_grid }
+        if !node.exists() { continue }
+        let line = looks.of(if minor { .MinorGrid } else { .MajorGrid }, node, mut pen.warnings).line
+        let path = office.base.Path.new()
+        for v in scale.ticks(minor) { add_ring(mut path, c, radius * scale.at(v), n) }
+        if !path.is_empty() { pen.stroke(path, line) }
+    }
+    if !set.y_axis.deleted {
+        let spokes = office.base.Path.new()
+        for i in 0..n { spokes.move_to(c); spokes.line_to(spoke(c, radius, i, n)) }
+        pen.stroke(spokes, y_view.line)
+    }
+    for index in set.groups {
+        let g = chart.groups[index]
+        let own = looks.for_group(g)
+        let filled = g.look == "filled"
+        for s in g.series {
+            pen.limits.check_time()?
+            let view = SeriesView.new(own, g, s, mut pen.warnings)
+            let path = office.base.Path.new()
+            let spots: Vec<(u64, office.base.Point)> = []
+            let open = false
+            for i in 0..n {
+                let v = s.values.at(i)
+                if v.is_nan() { if chart.blanks == .Zero || filled { v = 0.0 } else { open = chart.blanks == .Gap; if open && i > 0 { continue } } }
+                if v.is_nan() { continue }
+                spots.push((i, spoke(c, radius * scale.at_inside(v), i, n)))
+            }
+            for i in 0..spots.len() {
+                let gap = i > 0 && spots[i].0 != spots[i - 1].0 + 1 && chart.blanks == .Gap
+                if i == 0 || gap { path.move_to(spots[i].1) } else { path.line_to(spots[i].1) }
+            }
+            if !open { path.close() }
+            if filled { pen.shape(source, path, view.look, path.bounds() ?? room) } else { pen.stroke(path, view.look.line) }
+            for p in spots { view.draw_marker(mut pen, source, p.0, p.1) }
+        }
+    }
+    // Values beside the first spoke, categories beyond the ends.
+    if !set.y_axis.deleted && set.y_axis.label_place != .None {
+        for v in scale.ticks(false) {
+            let block = TextBlock.lay(mut pen, source, plain_text(y_view.format.show(v / set.y_axis.unit, chart.date_1904), y_view.style, 1.0), 0.0)
+            block.draw(mut pen, .{ x: c.x - 5.0 - block.width, y: c.y - radius * scale.at(v) - block.height / 2.0 })
+        }
+    }
+    for i in 0..labels.len() {
+        let a = spoke_angle(i, n)
+        let end = spoke(c, radius, i, n)
+        let b = labels[i]
+        b.draw_turned(mut pen, .{ x: end.x + a.cos() * (b.width / 2.0 + 4.0), y: end.y + a.sin() * (b.height / 2.0 + 4.0) }, 0.0)
+    }
+    for index in set.groups {
+        let g = chart.groups[index]
+        for s in g.series {
+            let book = LabelBook.read(looks, g, s, mut pen.warnings)
+            if book.is_empty() { continue }
+            let view = SeriesView.new(looks, g, s, mut pen.warnings)
+            for i in 0..n {
+                let v = s.values.at(i)
+                if v.is_nan() { continue }
+                let spec = book.of(i) ?? { continue }
+                let block = book.block(mut pen, source, spec, facts_of(s, categories, i, chart.date_1904), chart.date_1904, 0.0)
+                let at = spoke(c, radius * scale.at_inside(v), i, n)
+                let a = spoke_angle(i, n)
+                let key: Option<LegendKey> = if spec.key { .Some(.Line { line: view.look.line.clone(), marker: view.marker_of(i) }) } else { .None }
+                book.draw(mut pen, source, spec, block, .{ x: at.x + a.cos() * (block.width / 2.0 + 3.0), y: at.y + a.sin() * (block.height / 2.0 + 3.0) }, at, key, true)
+            }
+        }
+    }
+}
+priv fn spoke_angle(i: u64, n: u64) -> f64 { (i.to_f64() / n.to_f64() * 360.0 - 90.0) * office.base.RADIANS }
+priv fn spoke(c: office.base.Point, r: f64, i: u64, n: u64) -> office.base.Point {
+    let a = spoke_angle(i, n)
+    .{ x: c.x + a.cos() * r, y: c.y + a.sin() * r }
+}
+priv fn add_ring(mut path: office.base.Path, c: office.base.Point, r: f64, n: u64) {
+    for i in 0..n { if i == 0 { path.move_to(spoke(c, r, i, n)) } else { path.line_to(spoke(c, r, i, n)) } }
+    path.close()
+}

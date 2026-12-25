@@ -14,6 +14,21 @@ fn legend_entries(chart: Chart, looks: Looks, legend: Legend, mut warnings: offi
     let number: u64 = 0
     for g in chart.groups {
         let own = looks.for_group(g)
+        if g.kind == .Surface {
+            // A surface has a colour for each step of its values.
+            let sets = axis_sets(chart)
+            let scale = surface_scale(looks.source, chart, sets[0])
+            let bands = surface_bands(scale)
+            let show = NumberLook.parse(sets[0].format_of(chart, sets[0].y_axis, .Up))
+            for b in 0..bands {
+                if legend.deleted.contains(b) { continue }
+                let low = scale.min + scale.major * b.to_f64()
+                let look = office.dml.Look.empty()
+                look.fill = .Some(.Solid(Looks { last_index: bands - 1, ..looks }.series_color(b)))
+                out.push(.{ key: .Box(look), text: "${show.show(low, false)}-${show.show(low + scale.major, false)}", style: legend.entry_style(looks, b, base, mut warnings) })
+            }
+            return out
+        }
         if g.is_varied() && !g.series.is_empty() {
             let s = g.series[0]
             let view = SeriesView.new(own, g, s, mut warnings)
@@ -41,10 +56,24 @@ fn legend_entries(chart: Chart, looks: Looks, legend: Legend, mut warnings: offi
         }
         // Beside the plot the entries stand in the order that the reader sees: the top of a stack comes first.
         let beside = legend.side.is_upright()
-        if beside && (g.kind == .Bar && !g.horizontal && g.is_stacked() || g.kind == .Area && g.is_stacked() || g.horizontal && !g.is_stacked()) {
+        if beside && (g.kind == .Bar && !g.horizontal && g.is_stacked() || (g.kind is .Area | .Line) && g.is_stacked() || g.horizontal && !g.is_stacked()) {
             let kept: Vec<LegendEntry> = []
             while out.len() > start { kept.push(out.pop() ?? break) }
             for e in move kept { out.push(move e) }
+        }
+    }
+    // Trend lines come after all series.
+    let t = looks.source.tree
+    for g in chart.groups {
+        if g.is_round() { continue }
+        for s in g.series {
+            for node in t.each(s.node, "c:trendline") {
+                let i = number
+                number += 1
+                if legend.deleted.contains(i) || out.len() >= MAX_LEGEND_ENTRIES { continue }
+                let key = LegendKey.Line { line: looks.of(.OtherLine, node, mut warnings).line, marker: .None }
+                out.push(.{ key: move key, text: trend_name(looks.source, node, s.name), style: legend.entry_style(looks, i, base, mut warnings) })
+            }
         }
     }
     out

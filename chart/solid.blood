@@ -1,0 +1,358 @@
+namespace office.chart
+
+/// How a chart with depth divides the depth of its box.
+@derive(Copy)
+priv struct Layers { count: f64, thick: f64 }
+priv fn Layers.of(l: Layers, k: u64, flip: bool) -> (f64, f64) {
+    let i = if flip { l.count - 1.0 - k.to_f64() } else { k.to_f64() }
+    let from = (i + (1.0 - l.thick) / 2.0) / l.count
+    (from, from + l.thick / l.count)
+}
+
+/// An axis of a chart with depth: where it runs, and which way its labels stand.
+priv struct SolidAxis { from: (f64, f64, f64), to: (f64, f64, f64), out: office.base.Point }
+priv fn SolidAxis.at(a: SolidAxis, s: Space, t: f64) -> office.base.Point {
+    s.at(a.from.0 + (a.to.0 - a.from.0) * t, a.from.1 + (a.to.1 - a.from.1) * t, a.from.2 + (a.to.2 - a.from.2) * t)
+}
+priv fn SolidAxis.place(a: SolidAxis, s: Space, block: TextBlock, turn: f64, t: f64, gap: f64) -> office.base.Point {
+    beside(block, turn, a.at(s, t), a.out, gap)
+}
+priv const SOLID_GAP: f64 = 5.0
+
+/// Draws a chart with depth into `room`: bars, lines, areas and surfaces.
+fn draw_solid(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: office.base.Rect, fixed: Option<office.base.Rect>) fails { office.base.Error } {
+    let sets = axis_sets(chart)
+    if sets.is_empty() { return }
+    let set = sets[0].clone()
+    let g = chart.groups[set.groups[0]]
+    let view = chart.view ?? View3d { right_angle: g.kind == .Bar }
+    let categories = set.categories(chart)
+    let deep = g.kind != .Bar && !g.is_stacked() || g.kind == .Bar && g.grouping == .Standard
+    let n = std.num.max(g.series.len(), 1).to_f64()
+    let layers = Layers { count: if deep { if g.kind == .Surface { (n - 1.0).max(1.0) } else { n } } else { 1.0 }, thick: if g.kind == .Surface { 1.0 } else { 1.0 / (1.0 + g.gap_depth / 100.0) } }
+    let x_axis = set.x_axis.clone()
+    let y_axis = set.y_axis.clone()
+    let x_view = AxisView.new(looks, x_axis, .Across, set.format_of(chart, x_axis, .Across), mut pen.warnings)
+    let y_view = AxisView.new(looks, y_axis, .Up, set.format_of(chart, y_axis, .Up), mut pen.warnings)
+    let series_axis = Axis.missing(.Series, .Bottom)
+    for a in chart.axes { if a.kind == .Series { series_axis = a.clone() } }
+    let names: Vec<TextBlock> = []
+    let name_style = looks.text_of(.Other, series_axis.text, mut pen.warnings)
+    if deep && !series_axis.deleted && series_axis.label_place != .None {
+        for s in g.series { if names.len() < 100 { names.push(TextBlock.lay(mut pen, source, plain_text(s.name, name_style, 0.5), 0.0)) } }
+    }
+
+    let between = if g.kind is .Area | .Surface { false } else if g.kind == .Bar { true } else { set.y_axis.between ?? true }
+    let x_scale = category_scale(x_axis, set.count, between)
+    // As deep as a bar is wide, with the gaps before and behind it.
+    let across = if g.kind == .Bar { g.bar_slots(g.series.len()).width } else if g.kind == .Surface { 1.0 } else { 0.5 * layers.thick }
+    let depth = (across * x_scale.step().min(1.0) * layers.count / layers.thick * view.depth / 100.0).max(0.02).min(3.0)
+    // Bars that lie down are as thick as a step of the height.
+    if set.swap { depth *= (room.h / room.w).min(1.0) }
+    let box = fixed ?? room
+    let space = Space.fit(view, box, depth)
+    let y_scale = Scale { kind: .Linear, min: 0.0, max: 1.0, major: 1.0, minor: 1.0 }
+    let swap = set.swap
+    let (cat_line, value_line, name_line) = (SolidAxis { from: (0.0, 0.0, 0.0), to: (1.0, 0.0, 0.0), out: .{} }, SolidAxis { from: (0.0, 0.0, 0.0), to: (0.0, 1.0, 0.0), out: .{} }, SolidAxis { from: (1.0, 0.0, 0.0), to: (1.0, 0.0, 1.0), out: .{} })
+    for round in 0u64..4 {
+        pen.limits.check_time()?
+        space = Space.fit(view, box, depth)
+        let flat = space.flat_line(0.0)
+        let upright = space.upright_line()
+        name_line = space.depth_line()
+        cat_line = if swap { upright } else { flat }
+        value_line = if swap { SolidAxis { from: flat.from, to: flat.to, out: flat.out } } else { space.upright_line() }
+        // The labels are chosen on flat stand-ins of the same lengths.
+        let (w, h) = (flat.at(space, 0.0).distance(flat.at(space, 1.0)), upright.at(space, 0.0).distance(upright.at(space, 1.0)))
+        let field = Field { box: .{ x: 0.0, y: 0.0, w, h }, x: x_scale.clone(), y: y_scale.clone(), swap }
+        let range = set.value_range(chart)
+        let line = y_view.style.size * 1.2
+        range.steps = (field.length(.Up) / if field.is_flat(.Up) { y_view.widest_label().max(line) } else { line }).floor()
+        y_scale = if g.kind == .Surface { surface_scale(source, chart, set) } else { value_scale(y_axis, range) }
+        field.y = y_scale.clone()
+        x_view.arrange(mut pen, source, x_axis, field, categories, chart.date_1904, room.w * 0.4)
+        y_view.arrange(mut pen, source, y_axis, field, categories, chart.date_1904, room.w * 0.4)
+        if fixed.is_some() { if round >= 1 { break }; continue }
+        // The room that the labels take beyond the box.
+        let (l, t, r, b): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+        let spots: Vec<office.base.Rect> = []
+        for v in x_view.labels { spots.push(label_box(v.block, x_view.turn, cat_line.place(space, v.block, x_view.turn, x_scale.at(v.at), SOLID_GAP))) }
+        for v in y_view.labels { spots.push(label_box(v.block, y_view.turn, value_line.place(space, v.block, y_view.turn, y_scale.at(v.at), SOLID_GAP))) }
+        for k in 0..names.len() { spots.push(label_box(names[k], 0.0, name_line.place(space, names[k], 0.0, (k.to_f64() + 0.5) / n, SOLID_GAP))) }
+        for q in spots { l = l.max(room.x - q.x); t = t.max(room.y - q.y); r = r.max(q.right() - room.right()); b = b.max(q.bottom() - room.bottom()) }
+        if l.max(r).max(t).max(b) < 0.3 { break }
+        box = .{ x: box.x + l, y: box.y + t, w: (box.w - l - r).max(room.w / 3.0), h: (box.h - t - b).max(room.h / 3.0) }
+    }
+
+    draw_walls(mut pen, source, looks, chart, space, x_scale, y_scale, x_axis, y_axis, swap)
+    match g.kind {
+        .Bar => draw_solid_bars(mut pen, source, looks, chart, g, space, x_scale, y_scale, layers, deep, swap, set.count)?,
+        .Surface => draw_surface(mut pen, source, looks, chart, g, space, y_scale, set.count)?,
+        _ => draw_ribbons(mut pen, source, looks, chart, g, space, x_scale, y_scale, layers, deep, set.count)?,
+    }
+    for run in 0u64..2 {
+        let v = if run == 0 { x_view } else { y_view }
+        let a = if run == 0 { x_axis } else { y_axis }
+        let scale = if run == 0 { x_scale } else { y_scale }
+        let line = if run == 0 { cat_line } else { value_line }
+        if a.deleted { continue }
+        let path = office.base.Path.new()
+        path.move_to(line.at(space, 0.0))
+        path.line_to(line.at(space, 1.0))
+        if a.major_mark is .Out | .Cross {
+            for t in tick_parts(scale, false) { path.move_to(line.at(space, t)); path.line_to(line.at(space, t).add(line.out.scale(TICK_LENGTH))) }
+        }
+        pen.stroke(path, v.line)
+        for x in v.labels { x.block.draw_turned(mut pen, line.place(space, x.block, v.turn, scale.at(x.at), SOLID_GAP), v.turn) }
+    }
+    for k in 0..names.len() { names[k].draw_turned(mut pen, name_line.place(space, names[k], 0.0, (k.to_f64() + 0.5) / n, SOLID_GAP), 0.0) }
+    draw_solid_labels(mut pen, source, looks, chart, g, space, x_scale, y_scale, layers, deep, swap, categories, set.count)?
+}
+priv fn label_box(b: TextBlock, turn: f64, c: office.base.Point) -> office.base.Rect {
+    let (w, h) = b.turned_size(turn)
+    .{ x: c.x - w / 2.0, y: c.y - h / 2.0, w, h }
+}
+/// The edge at the foot of the box that lies lowest on the page.
+priv fn Space.flat_line(s: Space, y: f64) -> SolidAxis {
+    let near = s.at(0.5, y, 0.0).y >= s.at(0.5, y, 1.0).y
+    let z: f64 = if near { 0.0 } else { 1.0 }
+    SolidAxis { from: (0.0, y, z), to: (1.0, y, z), out: .{ x: 0.0, y: 1.0 } }
+}
+/// The upright edge farthest to the left.
+priv fn Space.upright_line(s: Space) -> SolidAxis {
+    let (best, x, z): (f64, f64, f64) = (1.0e9, 0.0, 0.0)
+    for c in [(0.0f64, 0.0f64), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let at = s.at(c.0, 0.5, c.1).x
+        if at < best - 0.01 { best = at; x = c.0; z = c.1 }
+    }
+    SolidAxis { from: (x, 0.0, z), to: (x, 1.0, z), out: .{ x: -1.0, y: 0.0 } }
+}
+/// The edge that runs into the depth at the foot of the box, on the right.
+priv fn Space.depth_line(s: Space) -> SolidAxis {
+    let x: f64 = if s.at(1.0, 0.0, 0.5).x >= s.at(0.0, 0.0, 0.5).x { 1.0 } else { 0.0 }
+    SolidAxis { from: (x, 0.0, 0.0), to: (x, 0.0, 1.0), out: .{ x: 1.0, y: 0.0 } }
+}
+
+/// The walls and the floor that the reader sees from the inside, with the grids on them.
+priv fn draw_walls(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, s: Space, x_scale: Scale, y_scale: Scale, x_axis: Axis, y_axis: Axis, swap: bool,
+) {
+    let f = s.facing()
+    let (x, y, z): (f64, f64, f64) = (if f.right { 0.0 } else { 1.0 }, if f.top { 0.0 } else { 1.0 }, if f.front { 1.0 } else { 0.0 })
+    let back: [office.base.Point; 4] = [s.at(0.0, 0.0, z), s.at(1.0, 0.0, z), s.at(1.0, 1.0, z), s.at(0.0, 1.0, z)]
+    let side: [office.base.Point; 4] = [s.at(x, 0.0, 0.0), s.at(x, 0.0, 1.0), s.at(x, 1.0, 1.0), s.at(x, 1.0, 0.0)]
+    let floor: [office.base.Point; 4] = [s.at(0.0, y, 0.0), s.at(1.0, y, 0.0), s.at(1.0, y, 1.0), s.at(0.0, y, 1.0)]
+    for (corners, node) in [(back, chart.back_wall), (side, chart.side_wall), (floor, chart.floor)] {
+        let path = polygon(corners)
+        pen.shape(source, path, looks.of(.Wall, node, mut pen.warnings), path.bounds() ?? office.base.Rect {})
+    }
+    for minor in [true, false] {
+        for run in 0u64..2 {
+            let axis = if run == 0 { x_axis } else { y_axis }
+            let node = if minor { axis.minor_grid } else { axis.major_grid }
+            if !node.exists() { continue }
+            let line = looks.of(if minor { .MinorGrid } else { .MajorGrid }, node, mut pen.warnings).line
+            let path = office.base.Path.new()
+            for a in tick_parts(if run == 0 { x_scale } else { y_scale }, minor) {
+                if !(a >= -1.0e-6 && a <= 1.000001) { continue }
+                let corners: [office.base.Point; 3] = if (run == 0) != swap { [s.at(a, y, 1.0 - z), s.at(a, y, z), s.at(a, 1.0 - y, z)] } else { [s.at(x, a, 1.0 - z), s.at(x, a, z), s.at(1.0 - x, a, z)] }
+                path.move_to(corners[0]); path.line_to(corners[1]); path.line_to(corners[2])
+            }
+            if !path.is_empty() { pen.stroke(path, line) }
+        }
+    }
+}
+
+/// The block of a bar.
+priv fn bar_block(
+    g: Group, x_scale: Scale, y_scale: Scale, layers: Layers, deep: bool, swap: bool, flip: bool, k: u64, i: u64, stack: Stack, top: f64,
+) -> Block {
+    let slots = g.bar_slots(g.series.len())
+    let offset = slots.start + slots.advance * k.to_f64()
+    let step = x_scale.step()
+    let middle = x_scale.fraction((i + 1).to_f64())
+    let (a, b) = (middle + offset * step, middle + (offset + slots.width) * step)
+    if x_scale.reversed { let c = a; a = 1.0 - b; b = 1.0 - c }
+    let (low, high) = (if stack.low[i] == 0.0 { y_scale.base() } else { stack.low[i] }, stack.high[i])
+    let (from, to) = (y_scale.at_inside(low), y_scale.at_inside(high))
+    let (z0, z1) = layers.of(if deep { k } else { 0 }, flip)
+    // Cones run to a point at the end of the whole stack, or at the end of the longest bar.
+    let end = match g.bar_shape { .ConeToMax | .PyramidToMax => y_scale.max, _ => top }
+    let pointed = g.bar_shape is .Cone | .ConeToMax | .Pyramid | .PyramidToMax
+    let (foot, head): (f64, f64) = if pointed && end != 0.0 { ((1.0 - low / end).max(0.0).min(1.0), (1.0 - high / end).max(0.0).min(1.0)) } else { (1.0, 1.0) }
+    let round = g.bar_shape is .Cylinder | .Cone | .ConeToMax
+    if swap { Block { x0: from, x1: to, y0: a, y1: b, z0, z1, foot, head, round, along_x: true } } else { Block { x0: a, x1: b, y0: from, y1: to, z0, z1, foot, head, round } }
+}
+/// The bars of the stack of a category end here, for values of this sign.
+priv fn stack_end(g: Group, stacks: [Stack], k: u64, i: u64) -> f64 {
+    let own = stacks[k].high[i]
+    if !g.is_stacked() { return own }
+    let end = own
+    for s in stacks { let v = s.high[i]; if !v.is_nan() && (if own < 0.0 { v < end } else { v > end }) { end = v } }
+    end
+}
+priv fn draw_solid_bars(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, s: Space, x_scale: Scale, y_scale: Scale, layers: Layers, deep: bool,
+    swap: bool, count: u64,
+) fails { office.base.Error } {
+    let own = looks.for_group(g)
+    let stacks = g.stacks(count, chart.blanks)
+    let f = s.facing()
+    let views: Vec<SeriesView> = []
+    for x in g.series { views.push(SeriesView.new(own, g, x, mut pen.warnings)) }
+    let n = g.series.len()
+    // From the back to the front, and towards the side that shows.
+    let toward = (if swap { f.top } else { f.right }) != x_scale.reversed
+    let layered = if deep { n } else { 1 }
+    for layer in 0..layered {
+        let series = if deep { if f.front { n - 1 - layer } else { layer } } else { 0 }
+        for c in 0..count {
+            if c % 64 == 0 { pen.limits.check_time()? }
+            let i = if toward { c } else { count - 1 - c }
+            for q in 0..if deep { 1 } else { n } {
+                let up = if swap { f.right } else { f.top }
+                let k = if deep { series } else if g.is_stacked() { if up != y_scale.reversed { q } else { n - 1 - q } } else if toward { q } else { n - 1 - q }
+                if stacks[k].high[i].is_nan() { continue }
+                let b = bar_block(g, x_scale, y_scale, layers, deep, swap, false, k, i, stacks[k], stack_end(g, stacks, k, i))
+                draw_block(mut pen, source, s, b, views[k].of_point(own, g, g.series[k], i, mut pen.warnings))
+            }
+        }
+    }
+}
+/// Lines as ribbons and areas as slabs.
+priv fn draw_ribbons(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, s: Space, x_scale: Scale, y_scale: Scale, layers: Layers, deep: bool, count: u64,
+) fails { office.base.Error } {
+    let own = looks.for_group(g)
+    let stacks = g.stacks(count, chart.blanks)
+    let f = s.facing()
+    let n = g.series.len()
+    for q in 0..n {
+        pen.limits.check_time()?
+        let k = if deep && f.front { n - 1 - q } else { q }
+        let view = SeriesView.new(own, g, g.series[k], mut pen.warnings)
+        let look = view.look.clone()
+        if g.kind != .Area { look = .{ fill: look.line.fill.clone(), line: .empty(), ..look } }
+        let (z0, z1) = layers.of(if deep { k } else { 0 }, false)
+        let near = if f.front { z0 } else { z1 }
+        for c in 1..std.num.max(count, 1) {
+            let i = if f.right != x_scale.reversed { c } else { count - c }
+            let (a, b) = (stacks[k].high[i - 1], stacks[k].high[i])
+            if a.is_nan() || b.is_nan() { continue }
+            let (xa, xb) = (x_scale.at(i.to_f64()), x_scale.at((i + 1).to_f64()))
+            let (ya, yb) = (y_scale.at_inside(a), y_scale.at_inside(b))
+            let top: [office.base.Point; 4] = [s.at(xa, ya, z0), s.at(xb, yb, z0), s.at(xb, yb, z1), s.at(xa, ya, z1)]
+            // The steeper the ribbon, the less light it gets.
+            let light = if g.kind == .Area { 0.87 } else if yb > ya { 0.8 } else { 0.95 }
+            draw_face(mut pen, source, top, look, light)
+        }
+        if g.kind != .Area || count < 2 { continue }
+        let front: Vec<office.base.Point> = []
+        for i in 0..count { front.push(s.at(x_scale.at((i + 1).to_f64()), y_scale.at_inside(stacks[k].high[i]), near)) }
+        for c in 0..count {
+            let i = count - 1 - c
+            let low = if g.is_stacked() && k > 0 { stacks[k].low[i] } else { y_scale.base() }
+            front.push(s.at(x_scale.at((i + 1).to_f64()), y_scale.at_inside(low), near))
+        }
+        let end = if f.right != x_scale.reversed { count - 1 } else { 0 }
+        let x = x_scale.at((end + 1).to_f64())
+        let low = y_scale.at_inside(if g.is_stacked() && k > 0 { stacks[k].low[end] } else { y_scale.base() })
+        let high = y_scale.at_inside(stacks[k].high[end])
+        draw_face(mut pen, source, [s.at(x, low, z0), s.at(x, high, z0), s.at(x, high, z1), s.at(x, low, z1)], look, 0.78)
+        draw_face(mut pen, source, front, look, 1.0)
+    }
+}
+/// A surface over categories and series, coloured by the steps of the value axis.
+priv fn draw_surface(mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, s: Space, y_scale: Scale, count: u64) fails { office.base.Error } {
+    let bands = surface_bands(y_scale)
+    let colors = Looks { last_index: std.num.max(bands, 1) - 1, ..looks }
+    let f = s.facing()
+    let rows = g.series.len()
+    if rows < 2 || count < 2 { pen.warnings.add(.ChartSurface, "one row of points"); return }
+    for q in 1..rows {
+        pen.limits.check_time()?
+        let r = if f.front { rows - q } else { q }
+        for c in 1..count {
+            let i = if f.right { c } else { count - c }
+            let corners: [(f64, f64, f64); 4] = [
+                surface_point(g, r - 1, i - 1, rows, count), surface_point(g, r - 1, i, rows, count), surface_point(g, r, i, rows, count), surface_point(g, r, i - 1, rows, count),
+            ]
+            for b in 0..bands {
+                let part = cut_band(corners, y_scale.min + y_scale.major * b.to_f64(), y_scale.min + y_scale.major * (b + 1).to_f64())
+                if part.len() < 3 { continue }
+                let face: Vec<office.base.Point> = []
+                for p in part { face.push(s.at(p.0, y_scale.at_inside(p.1), p.2)) }
+                let path = polygon(face)
+                let color = colors.series_color(b)
+                if g.wireframe { pen.page.stroke(path, .{ width: 0.75, join: .Round }, .Solid(color)); continue }
+                pen.page.fill(path, .NonZero, .Solid(color))
+                pen.page.stroke(path, .{ width: 0.3, join: .Round }, .Solid(shade(color, 0.6)))
+            }
+        }
+    }
+}
+/// The value axis of a surface, the same for its legend and its plot.
+fn surface_scale(source: Source, chart: Chart, set: AxisSet) -> Scale {
+    let range = set.value_range(chart)
+    range.steps = (source.height / 25.0).floor()
+    value_scale(set.y_axis, range)
+}
+/// How many colours a surface has: one for each step of the axis.
+fn surface_bands(y: Scale) -> u64 { ((y.max - y.min) / y.major - 1.0e-6).ceil().max(1.0).min(100.0).to_u64() }
+priv fn surface_point(g: Group, r: u64, i: u64, rows: u64, count: u64) -> (f64, f64, f64) {
+    let v = g.series[r].values.at(i)
+    (i.to_f64() / (count - 1).to_f64(), if v.is_nan() { 0.0 } else { v }, r.to_f64() / (rows - 1).to_f64())
+}
+/// The part of a patch whose values lie between two limits.
+priv fn cut_band(corners: [(f64, f64, f64)], low: f64, high: f64) -> Vec<(f64, f64, f64)> {
+    let part: Vec<(f64, f64, f64)> = []
+    for c in corners { part.push(c) }
+    for (limit, above) in [(low, true), (high, false)] {
+        let next: Vec<(f64, f64, f64)> = []
+        for i in 0..part.len() {
+            let (a, b) = (part[i], part[(i + 1) % part.len()])
+            let (ina, inb) = (if above { a.1 >= limit } else { a.1 <= limit }, if above { b.1 >= limit } else { b.1 <= limit })
+            if ina { next.push(a) }
+            if ina != inb {
+                let t = (limit - a.1) / (b.1 - a.1)
+                next.push((a.0 + (b.0 - a.0) * t, limit, a.2 + (b.2 - a.2) * t))
+            }
+        }
+        part = move next
+    }
+    part
+}
+priv fn draw_solid_labels(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, s: Space, x_scale: Scale, y_scale: Scale, layers: Layers, deep: bool,
+    swap: bool, categories: Categories, count: u64,
+) fails { office.base.Error } {
+    if g.kind == .Surface { return }
+    let own = looks.for_group(g)
+    let stacks = g.stacks(count, chart.blanks)
+    for k in 0..g.series.len() {
+        pen.limits.check_time()?
+        let x = g.series[k]
+        let book = LabelBook.read(looks, g, x, mut pen.warnings)
+        if book.is_empty() { continue }
+        let view = SeriesView.new(own, g, x, mut pen.warnings)
+        for i in 0..count {
+            let high = stacks[k].high[i]
+            if high.is_nan() || x.values.at(i).is_nan() { continue }
+            let spec = book.of(i) ?? { continue }
+            let block = book.block(mut pen, source, spec, facts_of(x, categories, i, chart.date_1904), chart.date_1904, source.width / 5.0)
+            let (z0, z1) = layers.of(if deep { k } else { 0 }, false)
+            let anchor = s.at(x_scale.at((i + 1).to_f64()), y_scale.at_inside(high), (z0 + z1) / 2.0)
+            let way: office.base.Point = .{ x: 0.0, y: -1.0 }
+            if g.kind == .Bar {
+                let b = bar_block(g, x_scale, y_scale, layers, deep, swap, false, k, i, stacks[k], stack_end(g, stacks, k, i))
+                let inside = g.is_stacked() || spec.place is .Center | .InsideEnd | .InsideBase
+                let t = match spec.place { .InsideEnd => 0.9, .InsideBase => 0.1, _ => if inside { 0.5 } else { 1.0 } }
+                let along = if swap { b.x0 + (b.x1 - b.x0) * t } else { b.y0 + (b.y1 - b.y0) * t }
+                anchor = if swap { s.at(along, (b.y0 + b.y1) / 2.0, b.z0) } else { s.at((b.x0 + b.x1) / 2.0, along, if inside { b.z0 } else { (b.z0 + b.z1) / 2.0 }) }
+                way = if inside { .{} } else if swap { .{ x: 1.0, y: 0.0 } } else { way }
+            }
+            let key: Option<LegendKey> = if spec.key { .Some(.Box(view.of_point(own, g, x, i, mut pen.warnings))) } else { .None }
+            book.draw(mut pen, source, spec, block, beside(block, spec.turn, anchor, way, 4.0), anchor, key, true)
+        }
+    }
+}

@@ -14,7 +14,7 @@ struct AxisSet {
     percent: bool
     secondary: bool
 }
-priv fn Axis.missing(kind: AxisKind, side: Side) -> Axis { Axis { node: office.opc.NIL, kind, id: "", cross_id: "", side, deleted: true } }
+fn Axis.missing(kind: AxisKind, side: Side) -> Axis { Axis { node: office.opc.NIL, kind, id: "", cross_id: "", side, deleted: true } }
 
 /// Sorts the groups of a chart with axes by those axes, the primary ones first.
 fn axis_sets(chart: Chart) -> Vec<AxisSet> {
