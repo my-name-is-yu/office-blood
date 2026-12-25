@@ -1,0 +1,18 @@
+/// Shows numbers with number formats: reads lines of a code, a tab and a number, and writes one text for each.
+/// `tools/check_numfmt.py` compares them with LibreOffice.
+namespace office.tools.numfmt_show
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let input = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut input) ?? 0) > 0 {}
+    let out = std.bytes.Bytes.new()
+    for line in input.into_str_lossy().lines() {
+        let tab = line.find("\t") ?? continue
+        let v = std.num.parse_f64(line[tab + 1..]) ?? continue
+        let s = office.numfmt.Format.parse(line[..tab]).number(v, .{})
+        out.push_str(if s.overflow { "###" } else { s.text })
+        out.push_str("\n")
+    }
+    std.sys.Stdio.write_out(out) ?? { return 1 }
+    0
+}

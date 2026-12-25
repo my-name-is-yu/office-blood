@@ -54,3 +54,9 @@ LibreOffice files consulted, by module.
 - `oox/source/drawingml/table/predefined-table-styles.cxx`: ids of the built-in table styles. Their looks follow the definitions
   that PowerPoint writes into its files
 - `oox/source/drawingml/table/{tablecell,tableproperties}.cxx`: order of the parts of a style, merged cells
+## numfmt
+
+- `svl/inc/svl/zformat.hxx`, `svl/source/numbers/zformat.cxx`: which section takes a number and when its sign is dropped
+- `sc/source/filter/oox/numberformatsbuffer.cxx`: built-in formats of East Asian Excel
+- `i18npool/source/localedata/data/*.xml`: names of months and weekdays, compiled into `numfmt/names_data.blood` by
+  `tools/gen_numfmt_names.py`

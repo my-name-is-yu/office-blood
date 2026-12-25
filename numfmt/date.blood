@@ -51,10 +51,11 @@ pub fn day_of(year: i64, month: i64, day: i64) -> i64 {
 /// Shows a number as a date, a time or a duration.
 fn show_date(s: Section, value: f64, context: Context) -> Shown {
     let out = Shown { color: s.color }
-    let (decimals, elapsed) = (0u32, false)
+    let (decimals, elapsed, seconds_show) = (0u32, false, false)
     for t in s.tokens {
         if t is .SubSecond(n) { decimals = std.num.max(decimals, n.to_u32()) }
         if t is .Elapsed { .. } { elapsed = true }
+        if t is .Second(_) | .Elapsed { unit: 's', .. } { seconds_show = true }
     }
     if value.abs() > 1e10 { return Shown { overflow: true, ..out } }
     if value < 0.0 {
@@ -62,7 +63,9 @@ fn show_date(s: Section, value: f64, context: Context) -> Shown {
         out.text.push("-")
     }
     let unit = [1i64, 10, 100, 1000][decimals.to_u64()]
-    let ticks = (value.abs() * 86400.0 * unit.to_f64() + 1e-6).round().to_i64()
+    // The last part of the time is rounded when it is seconds, and minutes are cut off.
+    let count = value.abs() * 86400.0 * unit.to_f64()
+    let ticks = (if seconds_show { count + 1e-6 } else { (count + 1e-3).floor() }).round().to_i64()
     let seconds = ticks / unit
     let days = seconds / 86400 + (if context.date1904 { 1462 } else { 0 })
     let clock = seconds % 86400
