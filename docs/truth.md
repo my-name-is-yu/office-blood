@@ -43,6 +43,8 @@ From the metafiles, which our lines match to about half a point where the fonts 
 - **Rows over two pages**: the space after the last paragraph of a cell has to fit on the page with its last line, or that line moves on
   (`floattable-split.docx`; in the 41 pages of tables in `tdf170672.docx` page starts drift by up to 18 lines with this rule and
   by 158 without it).
+- **The last line of a page** has to fit without what line spacing in percent adds to it (`fdo71834.docx`, 115%: 0.1 pt of room; three page
+  starts of `tdf170672.docx`, 110%). `tdf109137.docx`, 150%, speaks against it, but has a picture above whose place is uncertain.
 - **Floating tables** that are moved up, from their paragraph or into the top margin, gain no room: Word cuts them as if they began where the
   paragraph or the margin does (`tdf109053.docx`, 17 pt above the margin).
 

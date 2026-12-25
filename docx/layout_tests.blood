@@ -36,6 +36,15 @@ fn lay(m: Model) -> office.scene.Document needs { std.tasks.Tasks } fails { offi
 /// Every line 20 points high, so that eight stand on a page.
 fn even_lines() -> ParaProps { ParaProps { line: .Exact(20.0) } }
 
+test "what line spacing adds below the last line may reach into the margin" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(8, 0))
+        m.paras[0].line = .Multiple(2.0)
+        // Seven lines take 161 of 160 points, the last of them 11.5 less without its spacing.
+        let d = lay(m)?
+        assert d.pages.len() == 2 && page_texts(d.pages[0]).len() == 7
+    }
+}
 test "lines fill pages from the top margin to the bottom one" {
     provide { std.tasks.PoolTasks } {
         let m = sample(lines(17, 0))
