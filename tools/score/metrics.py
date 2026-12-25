@@ -183,8 +183,8 @@ _NO_CHART = set("this chart isn't isn’t available in your version of excel. wo
                 "into a different file format will permanently break the chart.".split())
 
 
-def excused(ref, m):
-    """Indexes of reference characters without a partner in `m` that belong to such text. The output shows the content itself there, so they
+def excused(ref, m, cand=""):
+    """Indexes of reference characters without a partner in `m`, in the text `cand`, that belong to such text. The output shows the content itself there, so they
     are no loss. A program that leaves the content out as well is seen by its warnings and by the other measures."""
     out = {i for f in _INSTEAD.finditer(ref.string()) for i in range(*f.span()) if m[i] < 0}
     words, at = [], 0
@@ -194,6 +194,12 @@ def excused(ref, m):
     # The sentence may be cut into lines with other text between them.
     if {"available", "permanently"} <= {w for w, _ in words}:
         out |= {i for w, r in words if w in _NO_CHART for i in r if m[i] < 0}
+    # The names that LibreOffice makes up for series without one, such as Column B, where Excel says Series1.
+    named = [[i for i in (*r, *q) if m[i] < 0] for (a, r), (b, q) in zip(words, words[1:])
+             if a == "column" and re.fullmatch("[a-z]{1,2}", b) or a == "row" and re.fullmatch(r"\d{1,3}", b)]
+    named = [n for n in named if n]
+    if len(named) <= len(re.findall(r"series\d", cand)):
+        out.update(*named)
     return out
 
 
@@ -681,7 +687,7 @@ def compare(cand, ref):
     visible = sum(tr.shown)
     out["hidden_text"] = round(len(hidden) / visible, 4) if visible else 0.0
     out["lines"], disputed = line_breaks(tc, tr, m)
-    due = visible - sum(tr.shown[i] for i in excused(tr, m))
+    due = visible - sum(tr.shown[i] for i in excused(tr, m, tc.string()))
     out["aligned"] = sum(j >= 0 for i, j in enumerate(m) if tr.shown[i]) / due if due else 1.0
     out["there"] = there(tc, tr, m, due)
     starts = [i for i in word_starts(tr) if tr.shown[i]]

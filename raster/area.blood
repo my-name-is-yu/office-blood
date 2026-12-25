@@ -24,8 +24,8 @@ fn Area.around(r: office.base.Rect) -> Area {
         y1: area_pixel((r.bottom() - EDGE_SLACK).ceil()),
     }
 }
-/// The whole pixels that stand for a filled rectangle: as many as its size rounded up, at least one each way,
-/// placed where they cover it best. Neighbours that share an edge leave no gap, and a rule never disappears.
+/// The whole pixels that stand for a filled rectangle: as many as its size rounded up, or for a rule the nearest number, at
+/// least one each way, placed where they cover it best. Neighbours that share an edge leave no gap, and a rule never disappears.
 fn Area.snapped(r: office.base.Rect) -> Area {
     let (x0, x1) = area_snap(r.x, r.right())
     let (y0, y1) = area_snap(r.y, r.bottom())
@@ -34,13 +34,16 @@ fn Area.snapped(r: office.base.Rect) -> Area {
 priv fn area_snap(from: f64, to: f64) -> (i64, i64) {
     let (a, b) = (area_pixel((from + EDGE_SLACK).floor()), area_pixel((to - EDGE_SLACK).ceil()))
     let b = std.num.max(b, a + 1)
-    let want = std.num.max(area_pixel((to - from - EDGE_SLACK).ceil()), 1)
+    let size = to - from - EDGE_SLACK
+    let want = std.num.max(area_pixel(if size < RULE { size.round() } else { size.ceil() }), 1)
     if b - a > want {
         if from - a.to_f64() > b.to_f64() - to { return (a + 1, b) }
         return (a, b - 1)
     }
     (a, b)
 }
+/// Rectangles up to so many pixels wide are rules, whose weight shows more than a gap beside them.
+priv const RULE: f64 = 2.5
 priv fn area_pixel(v: f64) -> i64 { if v.is_finite() { v.max(-1e9).min(1e9).to_i64() } else { 0 } }
 
 /// Rounding in single precision page coordinates must not add a pixel.

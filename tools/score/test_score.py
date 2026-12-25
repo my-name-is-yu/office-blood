@@ -374,17 +374,18 @@ class Sources(unittest.TestCase):
         self.assertEqual(source.compare_text(s, text("quar"), pdfread.fold_text, text("quart"))["recall"], 1.0)
 
     def test_what_libreoffice_says_instead_is_no_loss(self):
-        def left(text, kept):
+        def left(text, kept, cand=""):
             ref = pdfread.Text()
             for w in text.split():
                 ref.s.extend(w)
                 ref.word.extend([True] + [False] * (len(w) - 1))
             ref.lines = [(0, len(ref.s))]
             m = [0 if i < kept else -1 for i in range(len(ref.s))]
-            return "".join(ref.s[i] for i in range(len(ref.s)) if m[i] < 0 and i not in metrics.excused(ref, m))
+            return "".join(ref.s[i] for i in range(len(ref.s)) if m[i] < 0 and i not in metrics.excused(ref, m, cand))
         self.assertEqual(left("total #name? err:508 lost ###", 5), "lost")
         self.assertEqual(left("this chart isn't available in 17 your version of excel. will permanently break the sales chart.", 0), "17sales")
         self.assertEqual(left("in this chart", 0), "inthischart")
+        self.assertEqual((left("column b row 12", 0, "series1series2"), left("column b row 12", 0, "series1")), ("", "columnbrow12"))
 
     def test_numbers_that_excel_rounds(self):
         same = lambda a, b: source._same_numbers(collections.Counter(a.split()), collections.Counter(b.split()))
