@@ -100,6 +100,7 @@ priv fn TextLayout.draw_line(
         p.shaped.draw(mut page, line.from, line.to, at, line.gaps, paints)
     }
     if pictured { p.fill_with_pictures(mut kit, mut page, part, line, at, area) }
+    p.draw_equations(mut page, line, at)
     p.shaped.draw_lines(mut page, part.fonts, line.from, line.to, at, line.gaps, marks)
     if !l.links.is_empty() { l.add_links(mut page, p, line, at, above, below) }
 }

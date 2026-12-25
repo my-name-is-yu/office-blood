@@ -17,6 +17,8 @@ struct TextRun {
     look: RunLook
     /// 1 more than its place in `TextLinks`, or 0.
     link: u32
+    /// The `m:oMath` that stands here as one object.
+    equation: office.opc.Node = office.opc.NIL
 }
 struct TextLink { target: office.scene.LinkTarget, tooltip: str }
 
@@ -59,7 +61,7 @@ priv fn ParagraphText.read_content(
             "a:br" => "\n",
             "a:fld" => field_text(kit, part, r, p.look.run.language),
             "a:pPr" | "a:endParaRPr" => continue,
-            "a14:m" | "m:oMath" | "m:oMathPara" => { kit.warnings.add(.Math, "in text"); continue },
+            "a14:m" | "m:oMath" | "m:oMathPara" => { p.push_equations(part, r); continue },
             name => { kit.warnings.add(.UnknownElement, name.to_owned()); continue },
         }
         if said.is_empty() { continue }
@@ -78,6 +80,26 @@ priv fn ParagraphText.read_content(
             }
         }
         p.push(said, look, link)
+    }
+}
+/// Adds the equations of an `a14:m` as one character each. A group of them by itself takes the alignment it asks for.
+priv fn ParagraphText.push_equations(mut p: ParagraphText, part: DrawingPart, node: office.opc.Node) {
+    let t = part.tree
+    if t.is(node, "a14:m") {
+        for c in t.children(node) { p.push_equations(part, c) }
+        return
+    }
+    let group = t.is(node, "m:oMathPara")
+    if group {
+        let c = t.child(t.child(node, "m:oMathParaPr"), "m:jc")
+        p.look.align = match t.attr(c, "m:val") ?? t.attr(c, "val") ?? "" { "left" => .Left, "right" => .Right, _ => .Center }
+    }
+    for e in t.children(node) {
+        if group && !t.is(e, "m:oMath") { continue }
+        let equation = if group { e } else { node }
+        p.text.push("\u{FFFC}")
+        p.runs.push(.{ end: p.text.len(), look: p.look.run.clone(), link: 0, equation })
+        if !group { break }
     }
 }
 /// Adds a run, with its private characters (U+F000 to U+F0FF) in the symbol font of the look.

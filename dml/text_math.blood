@@ -1,0 +1,50 @@
+namespace office.dml
+
+/// Reads the `a:rPr` inside equations. `scale` is how much the text shrinks.
+struct EquationHost { part: view DrawingPart, scale: f64 }
+impl office.math.MathHost for EquationHost {
+    fn look(h: Self, t: office.opc.Tree, properties: office.opc.Node, base: office.math.MathLook) -> office.math.MathLook {
+        if !properties.exists() { return base.clone() }
+        // What it could warn about, such as an effect, does not show in an equation.
+        let ignored = office.base.Warnings.new()
+        let run = RunLook { size: 0.0, bold: base.bold, fill: .Group }
+        run.apply(h.part, properties, h.part.palette, mut ignored)
+        let out = base.clone()
+        if run.size > 0.0 { out.size = run.size * h.scale }
+        out.bold = run.bold
+        if run.fill.color() is .Some(c) { out.paint = .Solid(c) }
+        // The face named here is that of the symbols, `Cambria Math` as a rule.
+        if !run.latin.is_empty() { out.family = h.part.theme.typeface(run.latin, run.language) }
+        out
+    }
+}
+/// Sets the equation of a run at the given size, on a line of its own as in a group or within text.
+fn set_equation(mut kit: DrawingKit, part: DrawingPart, r: TextRun, size: f64) -> office.math.MathLayout fails { office.base.Error } {
+    let look = office.math.MathLook {
+        size, paint: .Solid(r.look.fill.color() ?? office.base.BLACK), bold: r.look.bold,
+        text_latin: part.theme.typeface("+mn-lt", r.look.language), text_east_asian: part.theme.typeface("+mn-ea", "ja-JP"),
+    }
+    let display = part.tree.is(part.tree.parent(r.equation), "m:oMathPara")
+    office.math.layout_math(
+        EquationHost { part, scale: size / r.look.size.max(0.01) }, part.fonts, part.tree, r.equation, look, display, part.options.limits, mut kit.warnings,
+    )?
+}
+/// Draws the equations of the line `line` that begins at `at`.
+fn SetParagraph.draw_equations(p: SetParagraph, mut page: office.scene.PageBuilder, line: SetLine, at: office.base.Point) {
+    if p.equations.is_empty() { return }
+    for i in line.from..line.to {
+        if p.shaped.clusters[i].kind != .Object { continue }
+        let run = p.shaped.pieces[p.shaped.clusters[i].piece.to_u64()].run.to_u64()
+        for (number, e) in p.equations {
+            if number != run { continue }
+            let ahead = p.shaped.offset(line.from, line.to, i, line.gaps)
+            if p.shaped.vertical {
+                // Equations lie on their side in columns.
+                page.save()
+                page.concat(.{ a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: at.x - (e.ascent - e.descent) / 2.0, f: at.y + ahead })
+                e.draw(mut page, .{ x: 0.0, y: 0.0 })
+                page.restore()
+            } else { e.draw(mut page, .{ x: at.x + ahead, y: at.y }) }
+        }
+    }
+}

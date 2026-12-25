@@ -19,3 +19,8 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - XLSX pivot tables: drawn from the saved cells with the pivot style laid over them; LibreOffice computes them again, renames their labels and draws no style.
 - XLSX pattern fills are drawn as patterns; LibreOffice mixes one colour. Icon sets are drawn in the colours of Office.
 - PPTX shrunk text: the scale that the file has stands as long as the text fits; LibreOffice works out its own. Two of its test files hold pictures of what PowerPoint draws, which ours match within a point.
+- SmartArt without a saved drawing: laid out by the rules of its layout definition, as PowerPoint does; LibreOffice approximates several of them.
+- Tables: heading and total rows go over the first and last column, corner styles count only where both are switched on, and rows grow with the text of empty cells; LibreOffice puts columns over rows.
+- Tables: rows with turned text (`vert`, `vert270`) are only as high as the text needs, and its first line is at the top of the turned cell.
+- Tables: borders that are fully transparent are not drawn; LibreOffice draws them opaque.
+- Equations: characters are drawn from a stand-in for Cambria Math of the same widths, with larger brackets and signs from any font with a `MATH` table.

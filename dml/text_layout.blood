@@ -21,6 +21,8 @@ pub struct TextLayout {
 struct SetParagraph {
     shaped: office.text.Shaped
     runs: Vec<SetRun>
+    /// Each with the number of the run that stands for it.
+    equations: Vec<(u64, office.math.MathLayout)>
     bullet: Option<SetBullet>
 }
 /// The look of a run when it is drawn; the glyphs know the rest.
@@ -148,14 +150,19 @@ priv const EVEN_DESCENT: f64 = 0.2
 priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from: u64, to: u64) -> office.font.LineMetrics {
     if !s.even { return shaped.line_metrics(from, to) }
     if shaped.pieces.is_empty() { return .{ ascent: 0.0, descent: 0.0, line_gap: 0.0 } }
-    let size: f64 = 0.0
+    let (size, up, down): (f64, f64, f64) = (0.0, 0.0, 0.0)
     let end = std.num.max(to, from + 1)
     let first = std.num.min(shaped.clusters[std.num.min(from, shaped.len())].piece.to_u64(), shaped.pieces.len() - 1)
     for k in first..shaped.pieces.len() {
         if k > first && shaped.pieces[k].cluster.to_u64() >= end { break }
-        size = size.max(shaped.pieces[k].size)
+        let q = shaped.pieces[k]
+        if shaped.clusters[q.cluster.to_u64()].kind == .Object {
+            up = up.max(q.line.ascent)
+            down = down.max(q.line.descent)
+        } else { size = size.max(q.size) }
     }
-    even_metrics(size)
+    let even = even_metrics(size)
+    .{ ascent: even.ascent.max(up), descent: even.descent.max(down), line_gap: 0.0 }
 }
 priv fn even_metrics(size: f64) -> office.font.LineMetrics { .{ ascent: size * EVEN_ASCENT, descent: size * EVEN_DESCENT, line_gap: 0.0 } }
 
@@ -220,10 +227,17 @@ priv fn TextLayout.set_paragraph(
         },
         hanging_punctuation: p.look.hanging_punctuation,
     }
-    let set = SetParagraph { shaped: .new(), runs: [], bullet: .None }
+    let set = SetParagraph { shaped: .new(), runs: [], equations: [], bullet: .None }
     let runs: Vec<office.text.Run> = []
-    for r in p.runs {
-        runs.push(.{ end: r.end, style: kit.run_style(part, r.look, s.scale.apply(r.look.size), p.text) })
+    for i in 0..p.runs.len() {
+        let r = p.runs[i]
+        let object: Option<f64> = .None
+        if r.equation.exists() {
+            let e = set_equation(mut kit, part, r, s.scale.apply(r.look.size))?
+            object = .Some(e.width)
+            set.equations.push((i, move e))
+        }
+        runs.push(.{ end: r.end, style: kit.run_style(part, r.look, s.scale.apply(r.look.size), p.text), object })
         set.runs.push(SetRun.of(r.look, r.link, s.scale.apply(r.look.size)))
     }
     if runs.is_empty() {
@@ -240,6 +254,10 @@ priv fn TextLayout.set_paragraph(
         return
     }
     kit.shaper.shape(part.fonts, p.text, runs, options, mut set.shaped, mut kit.warnings)
+    // Lines are as high as the equations in them.
+    for (run, e) in set.equations {
+        for q in mut set.shaped.pieces { if q.run.to_u64() == run { q.line = .{ ascent: e.ascent, descent: e.descent, line_gap: 0.0 } } }
+    }
     // The side a line starts from is the right one for text from right to left.
     let backwards = p.look.right_to_left
     let (left, right) = if backwards { (p.look.right, p.look.left) } else { (p.look.left, p.look.right) }

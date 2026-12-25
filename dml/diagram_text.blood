@@ -102,7 +102,7 @@ fn Diagram.text_size(d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, 
     let l = layout_text(mut kit, inner, tree.root(), style, DIAGRAM_TEXT.clone(), w.max(1.0), 1.0)?
     let word = ""
     for r in tree.descendants(tree.root(), "a:t") {
-        for q in tree.text(r).to_owned().split(" ") { if q.len() > word.len() && q.byte(0) < 128 { word = q.clone() } }
+        for q in tree.text(r).to_owned().replace("-", "- ").split(" ") { if q.len() > word.len() && q.byte(0) < 128 { word = q.clone() } }
     }
     let wide: f64 = 0.0
     if word.len() > 1 {
