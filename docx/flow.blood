@@ -560,7 +560,8 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
     let turned = frame.direction != .Horizontal
     let story = e.lay_frame(cx, blocks[from..to], if turned { frame.height ?? f.margin.h } else { frame.width ?? own }, f.margin.h, frame.direction)?
     let w = frame.width ?? own
-    if turned { w = frame.width ?? story.height } else if frame.width.is_none() {
+    // A frame without a width is as wide as its paragraph, and as the column when it holds several.
+    if turned { w = frame.width ?? story.height } else if frame.width.is_none() && to == from + 1 {
         w = e.used_width(cx, story)
         e.release_story(story)
         story = e.lay_frame(cx, blocks[from..to], w + 0.05, f.margin.h, .Horizontal)?
@@ -708,6 +709,8 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64, in_
         while k > 0 && e.keeps_with_next(cx, s.items[k - 1]) { k -= 1 }
         if k > 0 { cut = k }
     }
+    let bottoms: Vec<(u32, f64)> = []
+    for x in s.floats { if x.kind == .Table && x.rect.y < height && x.rect.bottom() > height { bottoms.push((x.source, x.rect.bottom())) } }
     let floats = e.split_floats(cx, mut s, height, cut < s.items.len() || tail.len() > 0)
     if tail.is_empty() && cut >= s.items.len() {
         if floats.is_empty() { return .None }
@@ -723,6 +726,10 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64, in_
     more.reverse()
     for x in move more { tail.push(move x) }
     let top = tail[0].y
+    // Text that stood below a floating table goes on below the rest of it.
+    for x in floats {
+        for (source, bottom) in bottoms { if x.kind == .Table && x.source == source && tail[0].y >= bottom - 0.1 { top = top.min(bottom - x.rect.h) } }
+    }
     for x in mut tail { x.y -= top }
     let own: f64 = 0.0
     for x in s.items { own = own.max(x.y + x.height) }

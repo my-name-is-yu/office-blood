@@ -102,3 +102,42 @@ test "floating tables that must not overlap stand below each other" {
     if m.body[1] is .Table(t) { m.body[1] = .Table(Table { overlap: true, ..t.clone() }) }
     assert distance(lay(m)?) == 0.0
 }
+test "a floating table in a cell goes on with its row, and the text below it stays below" {
+    let inner: Vec<Row> = []
+    for i in 0..12u64 { inner.push(.{ cells: [Cell { width: .Points(100.0), blocks: [.Paragraph(words("row $i", 0))] }] }) }
+    let place = TableFloat { vertical: .{ from: .Paragraph, at: .Offset(0.0) } }
+    let blocks: Vec<Block> = [.Table(Table { grid: [100.0], rows: move inner, float: .Some(place) }), .Paragraph(words("after", 0))]
+    let m = sample([.Table(Table { grid: [160.0], rows: [.{ cells: [Cell { width: .Points(160.0), blocks: move blocks }] }] })])
+    m.paras[0] = even_lines()
+    m.runs[0].size = 18.0
+    let d = lay(m)?
+    assert d.pages.len() == 2 && page_texts(d.pages[0]).len() == 8
+    for (text, _, y) in page_texts(d.pages[1]) { if text == "after" { assert y >= 20.0 + 4.0 * 20.0 } }
+    assert d.pages[1].text.contains("row 11") && d.pages[1].text.contains("after")
+}
+test "objects behind the text of a frame are drawn" {
+    let frame = Frame { width: .Some(80.0), horizontal: .{ from: .Page, at: .Offset(100.0) }, vertical: .{ from: .Page, at: .Offset(100.0) } }
+    let anchor = Anchor { horizontal: .{ from: .Page, at: .Offset(20.0) }, vertical: .{ from: .Page, at: .Offset(30.0) }, behind: true, wrap: .None }
+    let p = Paragraph { props: 1, mark: 0, text: "*", runs: [.{ end: 1, props: 0, kind: .Drawing(0) }] }
+    let m = sample([.Paragraph(move p), .Paragraph(words("text", 0))])
+    m.paras = [even_lines(), ParaProps { frame: .Some(frame), ..even_lines() }]
+    let box = TextBox { blocks: lines(1, 0), margins: .{} }
+    m.drawings = [Drawing { width: 60.0, height: 30.0, anchor: .Some(move anchor), parts: [.Text { frame: move box, width: 60.0, height: 30.0, matrix: .{} }] }]
+    assert lay(m)?.pages[0].text.contains("line 0")
+}
+test "a frame without a width is as wide as its paragraph, or as the column when it holds several" {
+    let line = Border { width: 1.0 }
+    let borders = ParaBorders { left: .Some(line), right: .Some(line) }
+    let frame = Frame { vertical: .{ from: .Page, at: .Offset(20.0) } }
+    let found: Vec<f64> = []
+    for n in 1..3u64 {
+        let body = lines(n, 1)
+        body.push(.Paragraph(words("text", 0)))
+        let m = sample(move body)
+        m.paras = [even_lines(), ParaProps { frame: .Some(frame), borders: .Some(borders), ..even_lines() }]
+        let right: f64 = 0.0
+        for op in lay(m)?.pages[0].ops { if op is .FillRect { rect, .. } { right = right.max(rect.to_rect().right()) } }
+        found.push(right)
+    }
+    assert found[0] > 30.0 && found[0] < 100.0 && found[1] > 175.0
+}

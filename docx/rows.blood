@@ -445,6 +445,8 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
         if c.direction != .Horizontal { if c.full_height > height && c.story.items.len() > 0 { return .None }; continue }
         if c.story.items.is_empty() { continue }
         let room = height - above - c.margins.top
+        // Text below a floating table may go on alone, as the table begins here.
+        if c.story.items[0].y > room && e.table_begins(cx, c.story, room) { continue }
         let first: u64 = 0
         if !force { while first + 1 < c.story.items.len() && e.keeps_with_next(cx, c.story.items[first]) { first += 1 } }
         if first > 0 && c.story.items[first].y > room || !e.can_begin(cx, c.story, first, room) { return .None }
@@ -482,6 +484,13 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
         line_below: row.line_below, outer: row.outer, cant_split: row.cant_split, keep_next: row.keep_next, first: false, last: row.last,
         right_to_left: row.right_to_left,
     })
+}
+/// Whether a floating table in the story shows its first line or row above `height`.
+priv fn Engine.table_begins(e: Engine, cx: Context, s: Story, height: f64) -> bool {
+    for x in s.floats {
+        if x.kind == .Table && x.stories.len() > 0 && x.stories[0].items.len() > 0 && e.can_begin(cx, x.stories[0], 0, height - x.rect.y) { return true }
+    }
+    false
 }
 priv fn CellBox.clone_frame(c: CellBox) -> CellBox {
     CellBox {
