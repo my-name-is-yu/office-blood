@@ -182,6 +182,23 @@ fn Player.draw_text(
     }
     p.page.restore()
 }
+/// The outlines of the shaped text, for text that becomes part of a path. `m` maps text space to the page.
+fn Player.text_outline(p: Player, m: office.base.Matrix, mut out: office.base.Path) {
+    let x: f64 = 0.0
+    for k in 0..p.shaped.len() {
+        let c = p.shaped.clusters[k]
+        let piece = p.shaped.pieces[c.piece.to_u64()]
+        let face = p.fonts.face(piece.font)
+        let pen = x
+        for g in p.shaped.glyphs[c.glyph.to_u64()..p.shaped.clusters[k + 1].glyph.to_u64()] {
+            // Glyph outlines count in parts of the size, up from the baseline.
+            let place = office.base.Matrix { a: piece.size * piece.width_scale, d: -piece.size, e: pen + g.x.to_f64(), f: g.y.to_f64() }
+            let _ = face.outline(g.gid, m.concat(place), mut out)
+            pen += g.advance.to_f64()
+        }
+        x += c.advance.to_f64()
+    }
+}
 /// Whether text drawn with a stand-in font needs squeezing to stay inside the room the file measured.
 fn squeeze(face: TextFace, natural: f64, wanted: f64) -> f64 {
     if face.found.substituted && wanted > 0.0 && natural > wanted * 1.02 { (wanted / natural).max(0.5) } else { 1.0 }

@@ -18,7 +18,7 @@ A module may use only modules listed before it (plus the Blood packages `zip xml
 | `opc` | ZIP container with limits, content types, relationships, a compact read-only XML tree with resolved namespaces, `mc:AlternateContent` choice |
 | `dml` | DrawingML shared by all formats: theme, colours and transforms, fills, lines, effects, preset and custom geometry, text body, tables, pictures, groups |
 | `chart` | Chart parts to scene ops |
-| `emf` | EMF / EMF+ / WMF to scene ops |
+| `emf` | `render`: EMF, EMF+ and WMF pictures (also compressed) to a scene page |
 | `pptx` `xlsx` `docx` | Reading and layout for one format |
 | `cli` | `office-blood [options] IN OUT.pdf|OUT.png`, or `--batch DIR IN...`; `office-blood --help` lists the options |
 

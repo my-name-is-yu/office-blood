@@ -265,3 +265,22 @@ test "damaged files end early and never trap" {
     let _ = drawn([1, 2, 3], 10.0, 10.0, mut warnings, mut images)
     assert warnings.has(.MetafileMalformed) && !is_metafile([1, 2, 3])
 }
+
+test "text between BeginPath and EndPath becomes outlines" {
+    let w = Writer.emf()
+    w.record(59, [])
+    w.record(84, [0, 0, 0, 0, 1, 0, 0, 5, 5, 2, 76, 0, 0, 0, 0, 0, 80, 0x00420041, 9, 9])
+    w.record(60, [])
+    w.record(37, [0x80000004])
+    w.record(62, [])
+    let warnings = office.base.Warnings.new()
+    let images = office.scene.ImageStore.new()
+    let db = provide { std.sys.Host } { office.font.Db.scan(office.font.system_dirs("")) }
+    let has_fonts = db.face_count() > 1
+    let page = render(w.end(), 100.0, 50.0, db, mut images, office.base.Limits {}, mut warnings)
+    db.close()
+    if page is .Some(page) {
+        assert page.runs.is_empty()
+        if has_fonts { assert page.ops.len() == 3 && page.ops[1] is .Fill { .. } }
+    } else { assert false }
+}

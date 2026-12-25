@@ -889,7 +889,11 @@ fn Gdi.text(mut g: Gdi, mut p: Player, t: GdiText) {
         let by: f64 = match g.dc.align & 6 { 2 => -length, 6 => 0.0, _ => length }
         if m.invert() is .Some(back) { g.dc.pos = back.apply(frame.apply(.{ x: by, y: 0.0 })) }
     }
-    if g.recording { p.warnings.add(.EmfRecord, "text in a path"); return }
+    if g.recording {
+        if vertical || dy_used(t.dy) { p.warnings.add_level(.EmfRecord, .Approximate, "vertical text in a path") }
+        if g.path.points.len() < MAX_PATH_POINTS { p.text_outline(frame.concat(office.base.Matrix.translation(left, base)), mut g.path) }
+        return
+    }
     let clipped = t.options & 4 != 0
     if clipped {
         let path = office.base.Path.new()
@@ -911,6 +915,7 @@ fn Gdi.text(mut g: Gdi, mut p: Player, t: GdiText) {
     }
     if clipped { p.set_clip(g.dc.clip.clone()) }
 }
+priv fn dy_used(dy: [f64]) -> bool { for d in dy { if d != 0.0 { return true } }; false }
 /// Replaces the codes of a symbol font that is not there by Unicode characters, and moves the distances along.
 priv fn recode_symbol(family: str, mut text: str, mut dx: Vec<f64>) {
     if family != "Symbol" && family != "Symbol MT" { return }
