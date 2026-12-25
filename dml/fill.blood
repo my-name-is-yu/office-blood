@@ -397,7 +397,9 @@ priv fn GradientFill.shape(g: GradientFill, box: office.base.Rect) -> office.sce
     match g.kind {
         .Linear { angle, scaled } => linear_shape(area, angle, scaled),
         .Circle { focus } => {
+            // In PDFs that PowerPoint exported a focus outside the shape, as at `t="-80000"`, is its middle.
             let c = focus.apply(box).center()
+            if !box.outset(0.01).contains(c) { c = box.center() }
             // The last colour is reached at the corner farthest from the centre.
             let radius = (c.x - area.x).abs().max((area.right() - c.x).abs()).hypot((c.y - area.y).abs().max((area.bottom() - c.y).abs()))
             .Radial { from: c, from_radius: 0.0, to: c, to_radius: radius }

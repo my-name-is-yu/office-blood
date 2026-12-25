@@ -154,7 +154,8 @@ fn MathWork.function<H: MathHost>(
     let out = w.sequence(m, host, p, t.child(node, "m:fName"), depth)?
     let argument = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
     // Brackets stand close to the name.
-    if !argument.items.is_empty() && !out.items.is_empty() && argument.class != .Opening { out.width += 3.0 / 18.0 * p.size(c) }
+    let bracket = t.is(t.first_child(t.child(node, "m:e")), "m:d")
+    if !argument.items.is_empty() && !out.items.is_empty() && argument.class != .Opening && !bracket { out.width += 3.0 / 18.0 * p.size(c) }
     out.append(move argument)
     out.class = .Applied
     out

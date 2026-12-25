@@ -141,7 +141,9 @@ fn MathWork.character(mut w: MathWork, m: MathInput, c: office.font.MathConstant
     }
     let out = w.glyph(m, face, gid, written, size, p.look.paint)
     if own.substituted && !style.normal && p.look.family == "Cambria Math" {
-        if cambria_advance(math_letter(cp, style.alphabet, style.bold, style.italic), p.is_script()) is .Some(width) { out.widen(width * size) }
+        if cambria_advance(math_letter(cp, style.alphabet, style.bold, style.italic), p.is_script()) is .Some(width) {
+            out.widen(width * size, class == .Relation || class == .Binary)
+        }
     }
     out.class = class
     out

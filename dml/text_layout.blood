@@ -114,8 +114,8 @@ fn set_paragraphs(
     out.height = if turned { extent } else { depth }
     out
 }
-/// The state of setting one text at one scale.
-priv struct TextSetter { width: f64, limit: f64, column: u32, y: f64, scale: TextScale, even: bool }
+/// The state of setting one text at one scale. `tall` lines are as high as the equations in them.
+priv struct TextSetter { width: f64, limit: f64, column: u32, y: f64, scale: TextScale, even: bool, tall: bool = false }
 /// The height of an even line as a part of the type size, whatever the font: that of text in large pictures of slides. The
 /// baseline divides it as it divides the ascent and descent of the font. See `docs/truth.md`.
 priv const EVEN_HEIGHT: f64 = 1.2
@@ -126,6 +126,15 @@ priv fn even_ascent(ascent: f64, natural: f64, part: f64) -> f64 {
     if part > 1.0 { usual } else { usual.max(ascent - natural * (1.0 - part)) }
 }
 priv const EVEN_BASELINE: f64 = 0.75
+/// Whether an equation among the clusters `from..to` makes their line as high as it is.
+priv fn is_tall(shaped: office.text.Shaped, from: u64, to: u64, line: office.font.LineMetrics) -> bool {
+    for i in from..to {
+        if shaped.clusters[i].kind != .Object { continue }
+        let own = shaped.pieces[shaped.clusters[i].piece.to_u64()].line
+        if own.ascent >= line.ascent || own.descent >= line.descent { return true }
+    }
+    false
+}
 /// What the clusters `from..to` ask of the height of their line.
 priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from: u64, to: u64) -> office.font.LineMetrics {
     if !s.even { return shaped.line_metrics(from, to) }
@@ -342,7 +351,9 @@ priv fn TextLayout.break_lines(
         for k in at..l.lines.len() { l.lines[k].x += shift; l.lines[k].share = p.share; l.lines[k].shift = shift }
         let metrics = s.line_metrics(shaped, line_start, std.num.max(visible_end, line_start))
         let parts = l.lines.len() - at
+        s.tall = is_tall(shaped, line_start, visible_end, metrics)
         l.settle_lines(mut s, p.look, metrics, parts)
+        s.tall = false
         first_line = false
         begin = p.start
         if from >= shaped.len() {
@@ -395,7 +406,8 @@ priv fn TextLayout.settle_lines(mut l: TextLayout, mut s: TextSetter, look: Para
         .Lines(part) => {
             let part = (part - s.scale.cut).max(0.1)
             height = natural * part
-            if s.even { ascent = even_ascent(ascent, natural, part) } else if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
+            // The spacing of an equation goes to or comes off its top.
+            if s.tall { ascent += height - natural } else if s.even { ascent = even_ascent(ascent, natural, part) } else if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
         },
         .Points(points) => {
             height = points * (1.0 - s.scale.cut)

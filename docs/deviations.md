@@ -108,3 +108,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - A fill or line whose `a:solidFill` names no colour: black, as PowerPoint exports it; LibreOffice draws nothing.
 - Equations on slides: set from their markup, as in PDFs that PowerPoint exported, not shown by the picture saved beside them.
 - DOCX headers: an object placed on the page does not move down with the header it hangs in, so text begins right below both, as in a PDF that Word exported.
+- Round gradients whose centre lies outside the shape, such as `t="-80000"`: around the middle of the shape, as in two PDFs that PowerPoint exported.

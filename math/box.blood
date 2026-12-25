@@ -64,8 +64,14 @@ fn MathBox.append(mut b: MathBox, move inner: MathBox) {
     b.lean = inner.lean
     b.place(move inner, at, 0.0)
 }
-/// Gives a character another width, with its ink in the middle of it.
-fn MathBox.widen(mut b: MathBox, width: f64) {
+/// Gives a character another width, with its ink in the middle of it. Signs of narrower fonts are stretched up to it.
+fn MathBox.widen(mut b: MathBox, width: f64, sign: bool) {
+    if sign && width > b.width && b.width > 0.0 {
+        let k = (width / b.width).min(1.6)
+        for item in mut b.items { if item is .Glyph(g) { item = .Glyph(.{ x: g.x * k, stretch_x: g.stretch_x * k, ..g }) } }
+        b.width *= k
+        b.lean *= k
+    }
     let half = (width - b.width) / 2.0
     for item in mut b.items { if item is .Glyph(g) { item = .Glyph(.{ x: g.x + half, ..g }) } }
     b.lean = (b.lean - half).max(0.0)
