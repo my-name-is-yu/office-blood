@@ -1,0 +1,159 @@
+namespace office.xlsx
+
+/// The cells of a workbook as formulas see them.
+pub struct BookSource {
+    workbook: view Workbook
+    sheets: [Cells]
+}
+fn cell_value(workbook: Workbook, cells: Cells, c: Cell) -> office.formula.Value {
+    match c.kind {
+        .Empty => .Empty,
+        .Number => .Number(c.value),
+        .Bool => .Bool(c.value != 0.0),
+        .Error => .Error(cell_fault(c)),
+        .Shared | .Inline => .Text(std.text.from_utf8_lossy(cells.strings_of(c, workbook).get(c.text_id()))),
+    }
+}
+impl office.formula.Source for BookSource {
+    fn sheet_count(s: BookSource) -> u32 { s.workbook.sheets.len().to_u32() }
+    fn sheet_name(s: BookSource, sheet: u32) -> str {
+        if sheet.to_u64() < s.workbook.sheets.len() { s.workbook.sheets[sheet.to_u64()].name.clone() } else { "" }
+    }
+    fn find_sheet(s: BookSource, name: str) -> Option<u32> {
+        for i in 0..s.workbook.sheets.len() { if s.workbook.sheets[i].name == name { return .Some(i.to_u32()) } }
+        let want = name.lower()
+        for i in 0..s.workbook.sheets.len() { if s.workbook.sheets[i].name.lower() == want { return .Some(i.to_u32()) } }
+        .None
+    }
+    fn cell(s: BookSource, sheet: u32, row: u32, column: u32) -> office.formula.Value {
+        if sheet.to_u64() >= s.sheets.len() { return .Empty }
+        let cells = s.sheets[sheet.to_u64()]
+        let .Some(c) = cells.at(row, column) else { return .Empty }
+        cell_value(s.workbook, cells, c)
+    }
+    fn next_cell(s: BookSource, area: office.formula.Area, mut at: office.formula.Cursor) -> Option<office.formula.Found> {
+        if area.sheet.to_u64() >= s.sheets.len() { return .None }
+        let cells = s.sheets[area.sheet.to_u64()]
+        // `row` is a place in `rows`, and `cell` one in the cells of that row.
+        if !at.started { at = .{ started: true, row: cells.first_row_from(area.top), cell: std.u64.MAX } }
+        while at.row < cells.rows.len() {
+            let row = cells.rows[at.row]
+            if row.index > area.bottom { return .None }
+            if at.cell == std.u64.MAX { at.cell = cells.first_cell_from(row, area.left) }
+            while at.cell < row.count.to_u64() {
+                let c = cells.cells[row.first.to_u64() + at.cell]
+                if c.column.to_u32() > area.right { break }
+                at.cell += 1
+                if c.kind == .Empty && !c.formula { continue }
+                return .Some(.{ row: row.index, column: c.column.to_u32(), value: cell_value(s.workbook, cells, c), unsaved: c.kind == .Empty })
+            }
+            at.row += 1
+            at.cell = std.u64.MAX
+        }
+        .None
+    }
+    fn extent(s: BookSource, sheet: u32) -> (u32, u32) {
+        if sheet.to_u64() >= s.sheets.len() { return (0, 0) }
+        s.sheets[sheet.to_u64()].extent()
+    }
+    fn unsaved(s: BookSource, sheet: u32, row: u32, column: u32) -> Option<office.formula.Unsaved> {
+        if sheet.to_u64() >= s.sheets.len() { return .None }
+        let cells = s.sheets[sheet.to_u64()]
+        let i = cells.find_missing(row, column)?
+        let m = cells.missing[i]
+        if m.formula.is_empty() {
+            let shared = cells.shared.get_view(m.shared?)?
+            return .Some(.{ formula: shared.formula.clone(), row: shared.row, column: shared.column })
+        }
+        .Some(.{ formula: m.formula.clone(), row, column })
+    }
+    fn has_formula(s: BookSource, sheet: u32, row: u32, column: u32) -> bool {
+        if sheet.to_u64() >= s.sheets.len() { return false }
+        if s.sheets[sheet.to_u64()].at(row, column) is .Some(c) { c.formula } else { false }
+    }
+    fn defined_name(s: BookSource, name: str, sheet: u32) -> Option<str> {
+        let want = name.lower()
+        let general: Option<str> = .None
+        for n in s.workbook.names {
+            if n.name.lower() != want { continue }
+            if n.sheet == .Some(sheet.to_u64()) { return .Some(n.formula.clone()) }
+            if n.sheet.is_none() { general = .Some(n.formula.clone()) }
+        }
+        general
+    }
+    fn table(s: BookSource, name: str, sheet: u32, row: u32, column: u32) -> Option<office.formula.Table> {
+        let want = name.lower()
+        for t in s.workbook.tables {
+            let here = if name.is_empty() { t.sheet == sheet.to_u64() && t.range.contains(row, column) } else { t.name.lower() == want }
+            if !here { continue }
+            let r = t.range
+            let columns: Vec<str> = []
+            for c in t.columns { columns.push(c.name.clone()) }
+            return .Some(.{
+                area: .{ sheet: t.sheet.to_u32(), top: r.top, left: r.left, bottom: r.bottom, right: r.right },
+                header_rows: t.header_rows, totals_rows: t.totals_rows, columns: move columns,
+            })
+        }
+        .None
+    }
+}
+/// The place in `rows` of the first row at or after `row`.
+fn Cells.first_row_from(c: Cells, row: u32) -> u64 {
+    let (lo, hi) = (0u64, c.rows.len())
+    while lo < hi { let mid = (lo + hi) / 2; if c.rows[mid].index < row { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+priv fn Cells.first_cell_from(c: Cells, row: Row, column: u32) -> u64 {
+    let (lo, hi) = (0u64, row.count.to_u64())
+    while lo < hi { let mid = (lo + hi) / 2; if c.cells[row.first.to_u64() + mid].column.to_u32() < column { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+/// The last row and column with a cell, 0 and 0 for an empty sheet.
+pub fn Cells.extent(c: Cells) -> (u32, u32) {
+    if c.rows.is_empty() { return (0, 0) }
+    (c.rows[c.rows.len() - 1].index, c.last_column)
+}
+priv fn Cells.find_missing(c: Cells, row: u32, column: u32) -> Option<u64> {
+    let (lo, hi) = (0u64, c.missing.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let m = c.missing[mid]
+        if m.row < row || m.row == row && m.column < column { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < c.missing.len() && c.missing[lo].row == row && c.missing[lo].column == column { .Some(lo) } else { .None }
+}
+
+/// Sets the values of formulas that were saved without one. Call it once all sheets are read and before
+/// `SheetFormats.prepare`. A formula that cannot be computed gives a warning and an empty cell.
+pub fn compute_missing(workbook: Workbook, mut sheets: Vec<Cells>, options: office.base.Options, mut warnings: office.base.Warnings) fails { office.base.Error } {
+    let any = false
+    for s in sheets { if s.missing.len() > 0 { any = true } }
+    if !any { return }
+    let results: Vec<(u64, u32, u32, office.formula.Value)> = []
+    let unknown: Vec<str> = []
+    {
+        let e = office.formula.Evaluator.new<BookSource>(BookSource { workbook, sheets }, options, workbook.date1904)
+        for i in 0..sheets.len() {
+            for m in sheets[i].missing {
+                options.limits.check_time()?
+                results.push((i, m.row, m.column, e.cell(i.to_u32(), m.row, m.column)?))
+            }
+        }
+        unknown = e.unknown.clone()
+    }
+    for (i, row, column, value) in results { sheets[i].set_computed(row, column, value) }
+    for name in unknown { warnings.add(.FormulaWithoutValue, name) }
+}
+priv fn Cells.set_computed(mut c: Cells, row: u32, column: u32, v: office.formula.Value) {
+    let r = c.find_row(row) ?? { return }
+    let i = c.rows[r].first.to_u64() + c.first_cell_from(c.rows[r], column)
+    let (kind, value): (CellKind, f64) = match v {
+        .Number(value) => (.Number, value),
+        .Bool(value) => (.Bool, if value { 1.0 } else { 0.0 }),
+        .Error(fault) => if fault.code == 4 { (.Empty, 0.0) } else { (.Error, fault.code.to_f64()) },
+        .Text(value) => (.Inline, c.strings.add_plain(value).to_f64()),
+        _ => (.Number, 0.0),
+    }
+    c.cells[i].kind = kind
+    c.cells[i].value = value
+}

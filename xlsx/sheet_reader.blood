@@ -29,6 +29,10 @@ pub fn Cells.read(mut c: Cells, mut r: office.opc.Reader, limits: office.base.Li
         if c.cells.len() > MAX_CELLS { fail .LimitExceeded(.Items) }
     }
     if !s.in_order { c.put_in_order() }
+    for i in 0..c.rows.len() {
+        let r = c.rows[i]
+        if r.count > 0 { c.last_column = std.num.max(c.last_column, c.cells[(r.first + r.count - 1).to_u64()].column.to_u32()) }
+    }
 }
 /// More cells than fit in memory beside the text layout.
 priv const MAX_CELLS: u64 = 30_000_000
@@ -180,12 +184,12 @@ priv fn quick_number(text: [u8]) -> Option<f64> {
     .Some(n.to_f64())
 }
 
-/// The names of errors by number: `Cell.value` of an `.Error` cell.
-pub const ERROR_NAMES: [str; 13] = ["#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA", "#SPILL!", "#CALC!", "#FIELD!", "#BLOCKED!", "#CONNECT!"]
+/// The error with that name, `#VALUE!` for an unknown one.
 fn error_number(text: [u8]) -> u64 {
-    for i in 0..ERROR_NAMES.len() { let name: [u8] = ERROR_NAMES[i]; if std.slice.eq(name, text) { return i } }
-    2
+    let f = office.formula.Fault.parse(std.text.from_utf8_lossy(text)) ?? { return 2 }
+    f.code.to_u64()
 }
+fn cell_fault(c: Cell) -> office.formula.Fault { office.formula.Fault { code: std.num.min(c.value.to_u64(), 255).to_u8() } }
 /// `2024-01-31`, `2024-01-31T12:30:00.5Z` or `12:30:00` as a day number of the 1900 system.
 fn parse_iso_date(text: [u8]) -> Option<f64> {
     let numbers: Vec<f64> = []
@@ -240,4 +244,5 @@ priv fn Cells.put_in_order(mut c: Cells) {
     }
     c.rows = move rows
     c.cells = move cells
+    c.missing.sort_by { a, b => a.row.cmp(b.row).then(a.column.cmp(b.column)) }
 }

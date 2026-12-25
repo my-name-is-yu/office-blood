@@ -9,6 +9,7 @@ pub struct Cells {
     pub strings: Strings
     /// The formulas of the cells that were saved without a value, by rising cell.
     missing: Vec<MissingFormula>
+    last_column: u32
     /// The first cell of each shared formula and the formula there.
     shared: Map<u64, SharedFormula>
 }
@@ -50,7 +51,7 @@ struct SharedFormula { row: u32, column: u32, formula: str }
 pub enum CellKind { Empty, Number, Bool, Error, Shared, Inline }
 
 
-pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new(), missing: [], shared: Map.new() } }
+pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new(), missing: [], last_column: 0, shared: Map.new() } }
 /// No cells yet; texts in them will have the colours and the standard font of the workbook.
 pub fn Cells.of_workbook(w: Workbook) -> Cells {
     Cells { strings: Strings.with(w.styles.colors.clone(), w.styles.normal_font.clone()), ..Cells.new() }

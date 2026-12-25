@@ -1,0 +1,341 @@
+namespace office.formula
+
+fn Evaluator.lookup<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error } {
+    let out = try { e.find_by(name, args)? } catch { Fault { code } => error(.{ code }), _ => ? }
+    out
+}
+priv fn Evaluator.flag<S: Source>(mut e: Evaluator<S>, args: [Value], i: u64, otherwise: f64) -> f64 fails { office.base.Error, Fault } {
+    if i >= args.len() { return otherwise }
+    e.single(args[i])?.to_number()?
+}
+priv fn Evaluator.find_by<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    let n = args.len()
+    match name {
+        "ROWS" | "COLUMNS" => {
+            if n != 1 { fail BAD_VALUE }
+            let (rows, columns) = match args[0] {
+                .Ref(areas) => (areas[0].rows(), areas[0].columns()),
+                .Array(a) => (a.rows, a.columns),
+                .Error(fault) => fail fault,
+                _ => (1u32, 1u32),
+            }
+            return .Number((if name == "ROWS" { rows } else { columns }).to_f64())
+        },
+        "AREAS" => { if n == 1 { if args[0] is .Ref(areas) { return .Number(areas.len().to_f64()) } }; fail BAD_VALUE },
+        "SHEET" => {
+            if n == 0 { return .Number(e.place.sheet.to_f64() + 1.0) }
+            if args[0] is .Ref(areas) { return .Number(areas[0].sheet.to_f64() + 1.0) }
+            return .Number((e.source.find_sheet(args[0].to_text()?) ?? { fail NOT_FOUND }).to_f64() + 1.0)
+        },
+        "SHEETS" => return .Number(if n > 0 && args[0] is .Ref(areas) { areas.len().to_f64() } else { e.source.sheet_count().to_f64() }),
+        "INDIRECT" => {
+            if n < 1 { fail BAD_VALUE }
+            let t = e.single(args[0])?.to_text()?
+            if e.flag(args, 1, 1.0)? == 0.0 { t = from_r1c1(t, e.place) ?? { fail BAD_REF } }
+            let f = Formula.parse(t) ?? { fail BAD_REF }
+            // The text is not relative to anything.
+            let before = e.place
+            e.place = Place { base_row: before.row, base_column: before.column, ..before }
+            let v = e.node(f, f.root, 100)?
+            e.place = before
+            return if v is .Ref(_) { v } else { error(BAD_REF) }
+        },
+        "TRANSPOSE" => {
+            let a = e.to_array(args[0])?
+            let items: Vec<Value> = []
+            for c in 0..a.columns { for r in 0..a.rows { items.push(a.items[(r * a.columns + c).to_u64()].clone()) } }
+            return .Array(.{ rows: a.columns, columns: a.rows, items: move items })
+        },
+        "TOCOL" | "TOROW" => {
+            let a = e.to_array(args[0])?
+            let count = a.items.len().to_u32()
+            return .Array(.{ rows: if name == "TOCOL" { count } else { 1 }, columns: if name == "TOCOL" { 1 } else { count }, items: a.items.clone() })
+        },
+        "UNIQUE" | "SORT" | "FILTER" => return e.rows_of(name, args)?,
+        "INDEX" => return e.index(args)?,
+        _ => {},
+    }
+    if n < 2 { fail BAD_VALUE }
+    let want = e.single(args[0])?
+    if want is .Error(fault) { fail fault }
+    if want is .Empty { want = .Number(0.0) }
+    match name {
+        "VLOOKUP" | "HLOOKUP" => {
+            if n < 3 { fail BAD_VALUE }
+            let k = e.flag(args, 2, 0.0)?.trunc()
+            let near = if n > 3 { e.single(args[3])?.to_bool()? } else { true }
+            if k < 1.0 { fail BAD_VALUE }
+            let down = name == "VLOOKUP"
+            let size = match args[1] {
+                .Ref(areas) => if down { areas[0].columns() } else { areas[0].rows() }, .Array(a) => if down { a.columns } else { a.rows }, .Error(fault) => fail fault, _ => fail NOT_FOUND,
+            }
+            if k > size.to_f64() { fail BAD_REF }
+            let line = part_of(args[1], if down { 0 } else { 0 }, down)
+            let i = e.search(want, line, if near { .Sorted } else { .Exact }, false)? ?? { fail NOT_FOUND }
+            return e.item(args[1], if down { i } else { k.to_u32() - 1 }, if down { k.to_u32() - 1 } else { i })?
+        },
+        "MATCH" => {
+            let mode = e.flag(args, 2, 1.0)?
+            let i = e.search(want, args[1], if mode > 0.0 { .Sorted } else if mode < 0.0 { .Falling } else { .Exact }, false)? ?? { fail NOT_FOUND }
+            return .Number(i.to_f64() + 1.0)
+        },
+        "LOOKUP" => {
+            let (rows, columns) = size_of(args[1])
+            let whole = n < 3
+            let down = rows >= columns
+            let line = if whole && rows > 1 && columns > 1 { part_of(args[1], 0, down) } else { args[1].clone() }
+            let i = e.search(want, line, .Sorted, false)? ?? { fail NOT_FOUND }
+            if !whole { let (r, _) = size_of(args[2]); return if r > 1 { e.item(args[2], i, 0)? } else { e.item(args[2], 0, i)? } }
+            return if down { e.item(args[1], i, columns - 1)? } else { e.item(args[1], rows - 1, i)? }
+        },
+        _ => {},
+    }
+    // XLOOKUP and XMATCH
+    let base: u64 = if name == "XLOOKUP" { 4 } else { 2 }
+    let mode = e.flag(args, base, 0.0)?
+    let backwards = e.flag(args, base + 1, 1.0)? < 0.0
+    let i = e.search(want, args[1], if mode < 0.0 { .NextSmaller } else if mode == 1.0 { .NextLarger } else if mode == 2.0 { .Exact } else { .Literal }, backwards)?
+    if name == "XMATCH" { return .Number((i ?? { fail NOT_FOUND }).to_f64() + 1.0) }
+    if n < 3 { fail BAD_VALUE }
+    let .Some(at) = i else { return if n > 3 && !(args[3] is .Missing) { e.single(args[3])? } else { error(NOT_FOUND) } }
+    let (rows, _) = size_of(args[1])
+    let (r, c) = size_of(args[2])
+    if rows > 1 { if c == 1 { return e.item(args[2], at, 0)? } } else if r == 1 { return e.item(args[2], 0, at)? }
+    // A whole row or column of the result.
+    let .Ref(areas) = args[2] else { return e.item(args[2], if rows > 1 { at } else { 0 }, if rows > 1 { 0 } else { at })? }
+    let a = areas[0]
+    if rows > 1 { reference(.{ top: a.top + at, bottom: a.top + at, ..a }) } else { reference(.{ left: a.left + at, right: a.left + at, ..a }) }
+}
+priv fn size_of(v: Value) -> (u32, u32) {
+    match v { .Ref(areas) => if areas.is_empty() { (1, 1) } else { (areas[0].rows(), areas[0].columns()) }, .Array(a) => (a.rows, a.columns), _ => (1, 1) }
+}
+/// The first column or row of a block.
+priv fn part_of(v: Value, at: u32, column: bool) -> Value {
+    match v {
+        .Ref(areas) => { let a = areas[0]; reference(if column { .{ left: a.left + at, right: a.left + at, ..a } } else { .{ top: a.top + at, bottom: a.top + at, ..a } }) },
+        .Array(a) => {
+            let items: Vec<Value> = []
+            if column { for r in 0..a.rows { items.push(a.items[(r * a.columns + at).to_u64()].clone()) } } else { for c in 0..a.columns { items.push(a.items[(at * a.columns + c).to_u64()].clone()) } }
+            .Array(.{ rows: if column { a.rows } else { 1 }, columns: if column { 1 } else { a.columns }, items: move items })
+        },
+        _ => v.clone(),
+    }
+}
+/// One item of a block by its place in it. Of an area it is a reference.
+priv fn Evaluator.item<S: Source>(mut e: Evaluator<S>, v: Value, row: u32, column: u32) -> Value fails { office.base.Error, Fault } {
+    match v {
+        .Ref(areas) => {
+            let a = areas[0]
+            if a.top.to_u64() + row.to_u64() >= ROWS.to_u64() || a.left.to_u64() + column.to_u64() >= COLUMNS.to_u64() { fail BAD_REF }
+            reference(Area.cell(a.sheet, a.top + row, a.left + column))
+        },
+        .Array(a) => if row < a.rows && column < a.columns { a.items[(row * a.columns + column).to_u64()].clone() } else { fail BAD_REF },
+        _ => v.clone(),
+    }
+}
+@derive(Copy, Eq)
+priv enum SearchMode {
+    /// The same value, `*` and `?` standing for other text.
+    Exact
+    Literal
+    /// The last value that is not above, in a list by rising value; and that is not below, in a falling one.
+    Sorted
+    Falling
+    /// The same or the next one, in any order.
+    NextSmaller
+    NextLarger
+}
+/// The place of a value in a row or column.
+priv fn Evaluator.search<S: Source>(mut e: Evaluator<S>, want: Value, v: Value, mode: SearchMode, backwards: bool) -> Option<u32> fails { office.base.Error, Fault } {
+    let (rows, columns) = size_of(v)
+    if rows > 1 && columns > 1 { fail NOT_FOUND }
+    let pattern: Option<str> = .None
+    if mode == .Exact { if want is .Text(t) { if t.contains("*") || t.contains("?") || t.contains("~") { pattern = .Some(t.lower()) } } }
+    let best: Option<u32> = .None
+    let best_value: Value = .Empty
+    let at = Cursor {}
+    let i: u64 = 0
+    loop {
+        let (place, x): (u32, Value) = match v {
+            .Ref(areas) => {
+                let a = areas[0]
+                let .Some(found) = e.next(a, mut at)? else { break }
+                (if columns == 1 { found.row - a.top } else { found.column - a.left }, found.value.clone())
+            },
+            .Array(a) => { if i >= a.items.len() { break }; i += 1; e.tick()?; ((i - 1).to_u32(), a.items[i - 1].clone()) },
+            _ => { if i > 0 { break }; i = 1; (0, v.clone()) },
+        }
+        if !same_kind(want, x) { continue }
+        if pattern is .Some(p) { if x is .Text(t) { if wildcard_matches(p, t.lower()) { if !backwards { return .Some(place) }; best = .Some(place) } }; continue }
+        let o = compare(x, want)
+        match mode {
+            .Exact | .Literal => { if o == .Equal { if !backwards { return .Some(place) }; best = .Some(place) } },
+            .Sorted => { if o == .Greater { break }; best = .Some(place) },
+            .Falling => { if o == .Less { break }; best = .Some(place); if o == .Equal { break } },
+            .NextSmaller | .NextLarger => {
+                if o == .Equal { if !backwards { return .Some(place) }; best = .Some(place); best_value = move x; continue }
+                if (o == .Less) != (mode == .NextSmaller) { continue }
+                let better = best.is_none() || compare(x, best_value) == (if mode == .NextSmaller { .Greater } else { .Less })
+                if better { best = .Some(place); best_value = move x }
+            },
+        }
+    }
+    best
+}
+priv fn same_kind(a: Value, b: Value) -> bool {
+    match a { .Number(_) => b is .Number(_), .Text(_) => b is .Text(_), .Bool(_) => b is .Bool(_), _ => false }
+}
+priv fn Evaluator.index<S: Source>(mut e: Evaluator<S>, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    let n = args.len()
+    if n < 2 { fail BAD_VALUE }
+    let block = args[0].clone()
+    if block is .Error(fault) { fail fault }
+    if n > 3 && block is .Ref(areas) {
+        let k = e.flag(args, 3, 1.0)?
+        if k < 1.0 || k > areas.len().to_f64() { fail BAD_REF }
+        block = reference(areas[k.to_u64() - 1])
+    }
+    let (rows, columns) = size_of(block)
+    let (row, column) = (e.flag(args, 1, 0.0f64)?.trunc(), e.flag(args, 2, 0.0f64)?.trunc())
+    // One number counts along a single row.
+    if n == 2 && rows == 1 && columns > 1 { column = row; row = 1.0 }
+    if row < 0.0 || column < 0.0 { fail BAD_VALUE }
+    if row > rows.to_f64() || column > columns.to_f64() { fail BAD_REF }
+    if row == 0.0 && rows == 1 { row = 1.0 }
+    if column == 0.0 && columns == 1 { column = 1.0 }
+    if row > 0.0 && column > 0.0 { return e.item(block, row.to_u32() - 1, column.to_u32() - 1)? }
+    if row == 0.0 && column == 0.0 { return block }
+    if row == 0.0 { part_of(block, column.to_u32() - 1, true) } else { part_of(block, row.to_u32() - 1, false) }
+}
+/// UNIQUE, SORT and FILTER of whole rows.
+priv fn Evaluator.rows_of<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    let a = e.to_array(args[0])?
+    let width = a.columns.to_u64()
+    let keep: Vec<u64> = []
+    if name == "FILTER" {
+        if args.len() < 2 { fail BAD_VALUE }
+        let take = e.to_array(args[1])?
+        if take.columns != 1 || take.rows != a.rows { fail BAD_VALUE }
+        for r in 0..a.rows.to_u64() { if take.items[r].to_bool()? { keep.push(r) } }
+        if keep.is_empty() { return if args.len() > 2 { args[2].clone() } else { error(.{ code: 9 }) } }
+    } else if name == "UNIQUE" {
+        let seen: Set<str> = Set.new()
+        for r in 0..a.rows.to_u64() {
+            let key = ""
+            for c in 0..width { key.push((a.items[r * width + c].to_text() ?? "#").lower()); key.push("\n") }
+            if seen.insert(move key) { keep.push(r) }
+        }
+    } else {
+        let by = std.num.clamp(e.flag(args, 1, 1.0)?.to_i64(), 1, width.to_i64()).to_u64() - 1
+        let falling = e.flag(args, 2, 1.0)? < 0.0
+        for r in 0..a.rows.to_u64() { keep.push(r) }
+        keep.sort_by { x, y =>
+            let o = compare(a.items[x * width + by], a.items[y * width + by])
+            let o = if falling { o.reverse() } else { o }
+            if o == .Equal { x.cmp(y) } else { o }
+        }
+    }
+    let items: Vec<Value> = []
+    for r in keep { for c in 0..width { items.push(a.items[r * width + c].clone()) } }
+    .Array(.{ rows: keep.len().to_u32(), columns: a.columns, items: move items })
+}
+
+/// The text of a reference: `kind` 1 is `$A$1`, 2 `A$1`, 3 `$A1` and 4 `A1`; or `R1C1`.
+fn address(row: u32, column: u32, kind: i64, a1: bool, sheet: str) -> str {
+    let out = ""
+    if !sheet.is_empty() { out.push(if sheet.contains(" ") { "'$sheet'" } else { sheet.clone() }); out.push("!") }
+    let (fixed_row, fixed_column) = (kind == 1 || kind == 2, kind == 1 || kind == 3)
+    if !a1 {
+        out.push(if fixed_row { "R${row + 1}" } else { "R[${row + 1}]" })
+        out.push(if fixed_column { "C${column + 1}" } else { "C[${column + 1}]" })
+        return out
+    }
+    if fixed_column { out.push("$$") }
+    out.push(column_letters(column))
+    if fixed_row { out.push("$$") }
+    out.push("${row + 1}")
+    out
+}
+priv fn column_letters(column: u32) -> str {
+    let letters: Vec<u8> = []
+    let n = column + 1
+    while n > 0 { letters.push(((n - 1) % 26).to_u8() + 'A'); n = (n - 1) / 26 }
+    letters.reverse()
+    std.text.from_utf8_lossy(letters)
+}
+priv fn from_r1c1(t: str, place: Place) -> Option<str> {
+    let out = ""
+    let (sheet, body) = if t.contains("!") { let i = t.find("!") ?? 0; (t[..i + 1].clone(), t[i + 1..].clone()) } else { ("", t.clone()) }
+    out.push(sheet)
+    let first = true
+    for part in body.upper().split(":") {
+        let c = part.find("C") ?? { return .None }
+        if !part.starts_with("R") { return .None }
+        let row = r1c1_number(part[1..c].clone(), place.row)?
+        let column = r1c1_number(part[c + 1..].clone(), place.column)?
+        if row >= ROWS || column >= COLUMNS { return .None }
+        if !first { out.push(":") }
+        first = false
+        out.push(address(row, column, 1, true, ""))
+    }
+    .Some(out)
+}
+priv fn r1c1_number(t: str, here: u32) -> Option<u32> {
+    if t.is_empty() { return .Some(here) }
+    let v = if t.starts_with("[") && t.ends_with("]") { here.to_i64() + (std.num.parse_i64(t[1..t.len() - 1]) ?? { return .None }) } else { (std.num.parse_i64(t) ?? { return .None }) - 1 }
+    if v >= 0 && v < ROWS.to_i64() { .Some(v.to_u32()) } else { .None }
+}
+
+/// The cells of columns `from` to before `to` of a table: `part` 0 is everything, 1 the data, 2 the header, 3 the totals.
+fn table_columns(t: Table, part: u8, from: u32, to: u32) -> Value {
+    let a = t.area
+    let (top, bottom) = match part {
+        1 => (a.top + t.header_rows, a.bottom.to_i64() - t.totals_rows.to_i64()),
+        2 => (a.top, a.top.to_i64() + t.header_rows.to_i64() - 1),
+        3 => (a.bottom + 1 - std.num.min(t.totals_rows, a.bottom + 1), a.bottom.to_i64()),
+        _ => (a.top, a.bottom.to_i64()),
+    }
+    if bottom < top.to_i64() || from >= to || a.left + to - 1 > a.right { return error(BAD_REF) }
+    reference(.{ sheet: a.sheet, top, bottom: bottom.to_u32(), left: a.left + from, right: a.left + to - 1 })
+}
+/// Reads `Table1[Column]`, `[@Column]`, `Table1[[#Totals],[A]:[B]]` and the like.
+fn Evaluator.table<S: Source>(mut e: Evaluator<S>, text: str) -> Value {
+    let open = text.find("[") ?? { return error(BAD_REF) }
+    let .Some(t) = e.source.table(text[..open].clone(), e.place.sheet, e.place.row, e.place.column) else { return error(BAD_REF) }
+    // Splits the inside into parts such as `#This Row`, `Column` and the colon between two columns.
+    let parts: Vec<str> = []
+    let (word, ranged, this_row) = ("", false, false)
+    let quoted = false
+    for c in text[open..].chars() {
+        if quoted { push_letter(mut word, c); quoted = false; continue }
+        if c == '\'' { quoted = true; continue }
+        if c == '@' && word.is_empty() { this_row = true; continue }
+        if c == '[' || c == ']' || (c == ',' && word.is_empty()) || (c == ':' && word.is_empty()) {
+            if c == ':' { ranged = true }
+            if !word.trim().is_empty() { parts.push(word.clone()) }
+            word = ""
+            continue
+        }
+        push_letter(mut word, c)
+    }
+    let part: u8 = 1
+    let (from, to): (Option<u32>, Option<u32>) = (.None, .None)
+    for p in parts {
+        match p.trim().lower() {
+            "#all" => part = 0, "#data" => part = 1, "#headers" => part = 2, "#totals" => part = 3, "#this row" => this_row = true,
+            _ => {
+                let at: Option<u32> = .None
+                for i in 0..t.columns.len() { if t.columns[i].lower() == p.lower() { at = .Some(i.to_u32()) } }
+                if at.is_none() { return error(BAD_REF) }
+                if from.is_none() { from = at }
+                to = at
+            },
+        }
+    }
+    let (a, b) = (from ?? 0, (to ?? t.area.columns() - 1) + 1)
+    if this_row {
+        if e.place.row < t.area.top || e.place.row > t.area.bottom { return error(BAD_VALUE) }
+        return reference(.{ sheet: t.area.sheet, top: e.place.row, bottom: e.place.row, left: t.area.left + a, right: t.area.left + b - 1 })
+    }
+    table_columns(t, part, a, b)
+}

@@ -1,0 +1,451 @@
+namespace office.formula
+
+/// Functions that take references and lists as they are.
+fn Evaluator.list_function<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error } {
+    match name {
+        "COUNTIF" | "COUNTIFS" | "SUMIF" | "SUMIFS" | "AVERAGEIF" | "AVERAGEIFS" | "MAXIFS" | "MINIFS" => return e.conditional(name, args)?,
+        "DSUM" | "DCOUNT" | "DCOUNTA" | "DAVERAGE" | "DMAX" | "DMIN" | "DGET" | "DPRODUCT" => return e.database(name, args)?,
+        "VLOOKUP" | "HLOOKUP" | "LOOKUP" | "XLOOKUP" | "MATCH" | "XMATCH" | "INDEX" | "INDIRECT" | "ROWS" | "COLUMNS" | "AREAS" | "SHEET" | "SHEETS" | "TRANSPOSE" | "UNIQUE" | "SORT" | "FILTER" | "TOCOL" | "TOROW" =>
+            return e.lookup(name, args)?,
+        _ => {},
+    }
+    let out = try { e.aggregate(name, args)? } catch { Fault { code } => error(.{ code }), _ => ? }
+    out
+}
+
+/// The numbers of the arguments. Of cells and lists only numbers count, or with `all` text as 0 and truth values as well;
+/// a value given directly must read as a number. An error among them is the result, unless `skip_errors`.
+fn Evaluator.numbers<S: Source>(mut e: Evaluator<S>, args: [Value], all: bool, skip_errors: bool) -> Vec<f64> fails { office.base.Error, Fault } {
+    let out: Vec<f64> = []
+    for v in args {
+        match v {
+            .Ref(areas) => {
+                for a in areas {
+                    let at = Cursor {}
+                    loop {
+                        let .Some(x) = e.next(a, mut at)? else { break }
+                        push_listed(x.value, all, skip_errors, mut out)?
+                    }
+                }
+            },
+            .Array(a) => { for x in a.items { push_listed(x, all, skip_errors, mut out)? } },
+            .Missing => out.push(0.0),
+            _ => out.push(v.to_number()?),
+        }
+    }
+    out
+}
+priv fn push_listed(v: Value, all: bool, skip_errors: bool, mut out: Vec<f64>) fails { Fault } {
+    match v {
+        .Number(x) => out.push(x),
+        .Error(fault) => { if !skip_errors { fail fault } },
+        .Bool(b) => { if all { out.push(if b { 1.0 } else { 0.0 }) } },
+        .Text(_) => { if all { out.push(0.0) } },
+        _ => {},
+    }
+}
+priv fn Evaluator.one<S: Source>(mut e: Evaluator<S>, args: [Value], i: u64) -> f64 fails { office.base.Error, Fault } {
+    if i >= args.len() { fail BAD_VALUE }
+    e.single(args[i])?.to_number()?
+}
+priv fn sum_of(xs: [f64]) -> f64 {
+    let (sum, lost) = (0.0f64, 0.0f64)
+    for x in xs { let y = x - lost; let t = sum + y; lost = (t - sum) - y; sum = t }
+    // Digits that only the binary form of the numbers brings in are dropped, as in Excel.
+    if xs.len() > 1 && sum.is_finite() { office.numfmt.round_digits(sum) } else { sum }
+}
+/// The sum of the squares of the distances from the mean.
+priv fn spread_of(xs: [f64]) -> f64 {
+    let mean = plain_sum(xs) / xs.len().to_f64()
+    let s = 0.0f64
+    for x in xs { s += (x - mean) * (x - mean) }
+    s
+}
+priv fn plain_sum(xs: [f64]) -> f64 { let s = 0.0f64; for x in xs { s += x }; s }
+fn sort_numbers(mut xs: Vec<f64>) { xs.sort_by { a, b => order(a, b) } }
+
+fn Evaluator.aggregate<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    let n = args.len()
+    if n == 0 { fail BAD_VALUE }
+    match name {
+        "SUM" => return number(sum_of(e.numbers(args, false, false)?)),
+        "COUNT" => {
+            // Text given directly counts when it reads as a number, and errors do not matter.
+            let count = 0.0f64
+            for v in args {
+                match v {
+                    .Ref(_) | .Array(_) => count += e.numbers([v.clone()], false, true)?.len().to_f64(),
+                    .Error(_) => {},
+                    .Text(t) => { if parse_number(t).is_some() { count += 1.0 } },
+                    _ => count += 1.0,
+                }
+            }
+            return .Number(count)
+        },
+        "COUNTA" | "COUNTBLANK" => {
+            let (filled, cells) = (0.0f64, 0.0f64)
+            for v in args {
+                match v {
+                    .Ref(areas) => {
+                        for a in areas {
+                            cells += a.rows().to_f64() * a.columns().to_f64()
+                            let at = Cursor {}
+                            loop {
+                                let .Some(x) = e.next(a, mut at)? else { break }
+                                if name == "COUNTBLANK" { if x.value is .Text(t) { if t.is_empty() { continue } } }
+                                filled += 1.0
+                            }
+                        }
+                    },
+                    .Array(a) => { for x in a.items { if !(x is .Empty) { filled += 1.0 } }; cells += a.items.len().to_f64() },
+                    _ => { filled += 1.0; cells += 1.0 },
+                }
+            }
+            return .Number(if name == "COUNTA" { filled } else { cells - filled })
+        },
+        "AND" | "OR" | "XOR" => {
+            let (all, any, odd, seen) = (true, false, false, false)
+            for v in args {
+                let xs: Vec<f64> = if v is .Ref(_) | .Array(_) { e.numbers([v.clone()], false, false)? } else { [if v.to_bool()? { 1.0 } else { 0.0 }] }
+                if v is .Ref(_) | .Array(_) { for b in e.truths(v)? { xs.push(if b { 1.0 } else { 0.0 }) } }
+                for x in xs { seen = true; if x != 0.0 { any = true; odd = !odd } else { all = false } }
+            }
+            if !seen { fail BAD_VALUE }
+            return .Bool(match name { "AND" => all, "OR" => any, _ => odd })
+        },
+        "SUBTOTAL" | "AGGREGATE" => {
+            let code = e.one(args, 0)?.to_i64()
+            let from: u64 = if name == "AGGREGATE" { 2 } else { 1 }
+            if n <= from { fail BAD_VALUE }
+            let inner = match code % 100 {
+                1 => "AVERAGE", 2 => "COUNT", 3 => "COUNTA", 4 => "MAX", 5 => "MIN", 6 => "PRODUCT", 7 => "STDEV.S", 8 => "STDEV.P", 9 => "SUM", 10 => "VAR.S", 11 => "VAR.P",
+                12 => "MEDIAN", 13 => "MODE.SNGL", 14 => "LARGE", 15 => "SMALL", 16 => "PERCENTILE.INC", 17 => "QUARTILE.INC", _ => fail BAD_VALUE,
+            }
+            return e.aggregate(inner, args[from..])?
+        },
+        "CONCAT" | "TEXTJOIN" => {
+            let (mark, skip, from) = ("", true, 0u64)
+            if name == "TEXTJOIN" { if n < 3 { fail BAD_VALUE }; mark = e.single(args[0])?.to_text()?; skip = e.single(args[1])?.to_bool()?; from = 2 }
+            let out = ""
+            let first = true
+            for v in args[from..] {
+                for x in e.to_array(v)?.items {
+                    let t = x.to_text()?
+                    if t.is_empty() && skip { continue }
+                    if !first { out.push(mark) }
+                    first = false
+                    out.push(t)
+                    if out.len() > 100_000 { fail BAD_VALUE }
+                }
+            }
+            return .Text(move out)
+        },
+        "PHONETIC" => return .Text(e.single(args[0])?.to_text()?),
+        "ISBLANK" => return .Bool(e.single(args[0])? is .Empty),
+        "TYPE" => return .Number(match args[0] {
+            .Array(_) => 64.0,
+            v => match e.single(v)? { .Text(_) => 2.0, .Bool(_) => 4.0, .Error(_) => 16.0, _ => 1.0 },
+        }),
+        "N" => return match e.single(args[0])? { .Number(x) => .Number(x), .Bool(b) => .Number(if b { 1.0 } else { 0.0 }), .Error(x) => .Error(x), _ => .Number(0.0) },
+        "T" => return match e.single(args[0])? { .Text(t) => .Text(t.clone()), .Error(x) => .Error(x), _ => .Text("") },
+        "SUMPRODUCT" => return e.sum_of_products(args)?,
+        "MMULT" | "MDETERM" | "FREQUENCY" | "SUMX2MY2" | "SUMX2PY2" | "SUMXMY2" | "SERIESSUM" => return e.matrix(name, args)?,
+        "NETWORKDAYS" | "NETWORKDAYS.INTL" | "WORKDAY" | "WORKDAY.INTL" => return e.work_days(name, args)?,
+        "NPV" | "IRR" => {
+            let xs = e.numbers(if name == "NPV" { args[1..] } else { args[0..1] }, false, false)?
+            if name == "IRR" { return internal_rate(xs, if n > 1 { e.one(args, 1)? } else { 0.1 }) }
+            let rate = 1.0 + e.one(args, 0)?
+            let (total, factor) = (0.0f64, 1.0f64)
+            for x in xs { factor *= rate; total += x / factor }
+            return number(total)
+        },
+        "CORREL" | "PEARSON" | "SLOPE" | "INTERCEPT" | "RSQ" | "FORECAST" | "FORECAST.LINEAR" | "COVAR" | "COVARIANCE.P" | "COVARIANCE.S" => return e.pairs(name, args)?,
+        _ => {},
+    }
+    let with_all = name == "AVERAGEA" || name == "MINA" || name == "MAXA" || name == "STDEVA" || name == "STDEVPA" || name == "VARA" || name == "VARPA"
+    let extra: u64 = match name {
+        "LARGE" | "SMALL" | "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC" | "QUARTILE" | "QUARTILE.INC" | "QUARTILE.EXC" | "PERCENTRANK" | "PERCENTRANK.INC" | "TRIMMEAN" => 1,
+        "RANK" | "RANK.EQ" | "RANK.AVG" => 2,
+        _ => 0,
+    }
+    if n <= std.num.min(extra, 1) { fail BAD_VALUE }
+    let xs = e.numbers(if extra == 1 { args[0..1] } else if extra == 2 { args[1..2] } else { args }, with_all, false)?
+    let count = xs.len().to_f64()
+
+    match name {
+        "PRODUCT" => { if xs.is_empty() { return .Number(0.0) }; let p = 1.0f64; for x in xs { p *= x }; number(p) },
+        "SUMSQ" => { let s = 0.0f64; for x in xs { s += x * x }; number(s) },
+        "AVERAGE" | "AVERAGEA" => if count == 0.0 { error(DIVISION) } else { number(sum_of(xs) / count) },
+        "MIN" | "MINA" => { if xs.is_empty() { return .Number(0.0) }; let m = xs[0]; for x in xs { m = m.min(x) }; .Number(m) },
+        "MAX" | "MAXA" => { if xs.is_empty() { return .Number(0.0) }; let m = xs[0]; for x in xs { m = m.max(x) }; .Number(m) },
+        "STDEV" | "STDEV.S" | "STDEVA" => if count < 2.0 { error(DIVISION) } else { number((spread_of(xs) / (count - 1.0)).sqrt()) },
+        "STDEV.P" | "STDEVP" | "STDEVPA" => if count < 1.0 { error(DIVISION) } else { number((spread_of(xs) / count).sqrt()) },
+        "VAR" | "VAR.S" | "VARA" => if count < 2.0 { error(DIVISION) } else { number(spread_of(xs) / (count - 1.0)) },
+        "VAR.P" | "VARP" | "VARPA" => if count < 1.0 { error(DIVISION) } else { number(spread_of(xs) / count) },
+        "DEVSQ" => if count < 1.0 { error(BAD_NUMBER) } else { number(spread_of(xs)) },
+        "AVEDEV" => {
+            if count < 1.0 { return error(BAD_NUMBER) }
+            let (mean, s) = (plain_sum(xs) / count, 0.0f64)
+            for x in xs { s += (x - mean).abs() }
+            number(s / count)
+        },
+        "GEOMEAN" | "HARMEAN" => {
+            let s = 0.0f64
+            for x in xs { if x <= 0.0 { return error(BAD_NUMBER) }; s += if name == "GEOMEAN" { x.ln() } else { 1.0 / x } }
+            if count < 1.0 { error(BAD_NUMBER) } else if name == "GEOMEAN" { number((s / count).exp()) } else { number(count / s) }
+        },
+        "SKEW" | "KURT" => {
+            let least = if name == "SKEW" { 3.0 } else { 4.0 }
+            let d = (spread_of(xs) / (count - 1.0)).sqrt()
+            if count < least || !(d > 0.0) { return error(DIVISION) }
+            let (mean, s) = (plain_sum(xs) / count, 0.0f64)
+            for x in xs { s += ((x - mean) / d).pow(least) }
+            if name == "SKEW" { return number(s * count / ((count - 1.0) * (count - 2.0))) }
+            number(s * count * (count + 1.0) / ((count - 1.0) * (count - 2.0) * (count - 3.0)) - 3.0 * (count - 1.0) * (count - 1.0) / ((count - 2.0) * (count - 3.0)))
+        },
+        "GCD" | "LCM" => {
+            let r = if name == "GCD" { 0.0 } else { 1.0 }
+            for x in xs {
+                let v = x.trunc()
+                if v < 0.0 || v > 9e15 { return error(BAD_NUMBER) }
+                if name == "GCD" { r = common(r, v) } else { r = if v == 0.0 { 0.0 } else { r / common(r, v) * v } }
+            }
+            number(r)
+        },
+        "MULTINOMIAL" => { let (s, p) = (0.0f64, 1.0f64); for x in xs { s += x.trunc(); p *= factorial(x.trunc()) }; number((factorial(s) / p).round()) },
+        "MODE" | "MODE.SNGL" => {
+            // The first of the most frequent ones in the order given.
+            let seen: Map<u64, (f64, u64)> = Map.new()
+            for x in xs { let k = x.to_bits(); let (_, c) = seen.lookup(k) ?? (x, 0); seen.insert(k, (x, c + 1)) }
+            let (best, most) = (0.0f64, 1u64)
+            for x in xs { let (_, c) = seen.lookup(x.to_bits()) ?? (x, 0); if c > most { best = x; most = c } }
+            if most < 2 { error(NOT_FOUND) } else { .Number(best) }
+        },
+        "MEDIAN" => { sort_numbers(mut xs); if xs.is_empty() { error(BAD_NUMBER) } else { number(quantile(xs, 0.5)) } },
+        "LARGE" | "SMALL" => {
+            sort_numbers(mut xs)
+            let k = e.one(args, 1)?.ceil()
+            if k < 1.0 || k > count { return error(BAD_NUMBER) }
+            .Number(xs[if name == "SMALL" { k.to_u64() - 1 } else { xs.len() - k.to_u64() }])
+        },
+        "PERCENTILE" | "PERCENTILE.INC" | "QUARTILE" | "QUARTILE.INC" | "PERCENTILE.EXC" | "QUARTILE.EXC" => {
+            sort_numbers(mut xs)
+            let k = e.one(args, 1)?
+            if name.starts_with("Q") { k = k.trunc() / 4.0 }
+            if xs.is_empty() || k < 0.0 || k > 1.0 { return error(BAD_NUMBER) }
+            if name.ends_with(".EXC") {
+                let at = k * (count + 1.0)
+                if at < 1.0 || at > count { return error(BAD_NUMBER) }
+                let i = at.floor()
+                let low = xs[i.to_u64() - 1]
+                return number(if at > i { low + (at - i) * (xs[i.to_u64()] - low) } else { low })
+            }
+            number(quantile(xs, k))
+        },
+        "PERCENTRANK" | "PERCENTRANK.INC" => {
+            sort_numbers(mut xs)
+            let v = e.one(args, 1)?
+            if xs.is_empty() || v < xs[0] || v > xs[xs.len() - 1] { return error(NOT_FOUND) }
+            let below = 0.0
+            for i in 0..xs.len() {
+                if xs[i] < v { below = i.to_f64(); if xs[i + 1] > v { below += (v - xs[i]) / (xs[i + 1] - xs[i]) } else { below += 1.0 } }
+            }
+            let digits = 10.0f64.pow(if n > 2 { e.one(args, 2)?.trunc() } else { 3.0 })
+            number((below / (count - 1.0) * digits + 1e-9).floor() / digits)
+        },
+        "TRIMMEAN" => {
+            sort_numbers(mut xs)
+            let cut = (count * e.one(args, 1)? / 2.0 + 1e-9).floor()
+            if xs.is_empty() || cut < 0.0 || cut * 2.0 >= count { return error(BAD_NUMBER) }
+            let c = cut.to_u64()
+            number(plain_sum(xs[c..xs.len() - c]) / (count - 2.0 * cut))
+        },
+        "RANK" | "RANK.EQ" | "RANK.AVG" => {
+            let v = e.one(args, 0)?
+            let rising = n > 2 && e.one(args, 2)? != 0.0
+            let (before, same) = (0.0f64, 0.0f64)
+            for x in xs { if x == v { same += 1.0 } else if (x < v) == rising { before += 1.0 } }
+            if same == 0.0 { error(NOT_FOUND) } else { .Number(before + 1.0 + (if name == "RANK.AVG" { (same - 1.0) / 2.0 } else { 0.0 })) }
+        },
+        _ => { e.note_unknown(name); error(BAD_NAME) },
+    }
+}
+/// The truth values among cells or a list, which `numbers` leaves out.
+priv fn Evaluator.truths<S: Source>(mut e: Evaluator<S>, v: Value) -> Vec<bool> fails { office.base.Error } {
+    let out: Vec<bool> = []
+    match v {
+        .Array(a) => { for x in a.items { if x is .Bool(b) { out.push(b) } } },
+        .Ref(areas) => {
+            for a in areas {
+                let at = Cursor {}
+                loop { let .Some(x) = e.next(a, mut at)? else { break }; if x.value is .Bool(b) { out.push(b) } }
+            }
+        },
+        _ => {},
+    }
+    out
+}
+/// The value a part `k` of the way through sorted numbers.
+fn quantile(xs: [f64], k: f64) -> f64 {
+    let at = k * (xs.len() - 1).to_f64()
+    let i = at.floor().to_u64()
+    if i + 1 >= xs.len() { return xs[xs.len() - 1] }
+    xs[i] + (at - i.to_f64()) * (xs[i + 1] - xs[i])
+}
+priv fn common(a: f64, b: f64) -> f64 { let (x, y) = (a, b); while y >= 1.0f64 { let r = x % y; x = y; y = r }; x }
+
+priv fn Evaluator.sum_of_products<S: Source>(mut e: Evaluator<S>, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    let lists: Vec<Array> = []
+    let clipped = false
+    for v in args { if v is .Ref(areas) { if areas.len() == 1 && areas[0].rows() > 1000 { clipped = true } }; lists.push(e.to_array(v)?) }
+    let (rows, columns) = (lists[0].rows, lists[0].columns)
+    for a in lists { if clipped { rows = std.num.min(rows, a.rows); columns = std.num.min(columns, a.columns) } else if a.rows != rows || a.columns != columns { fail BAD_VALUE } }
+    let sum = 0.0f64
+    for r in 0..rows {
+        for c in 0..columns {
+            e.tick()?
+            let p = 1.0f64
+            for a in lists { match a.items[(r * a.columns + c).to_u64()] { .Number(x) => p *= x, .Error(fault) => fail fault, _ => p = 0.0 } }
+            sum += p
+        }
+    }
+    number(sum)
+}
+priv fn numbers_of(a: Array) -> Vec<f64> fails { Fault } { let out: Vec<f64> = []; for x in a.items { out.push(x.to_number()?) }; out }
+priv fn Evaluator.matrix<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    let a = e.to_array(args[0])?
+    if name == "MDETERM" {
+        let m = numbers_of(a)?
+        let size = a.rows.to_u64()
+        if a.rows != a.columns || size > 200 { fail BAD_VALUE }
+        let det: f64 = 1.0
+        for c in 0..size {
+            let p = c
+            for r in c + 1..size { if m[r * size + c].abs() > m[p * size + c].abs() { p = r } }
+            if m[p * size + c] == 0.0 { return .Number(0.0) }
+            if p != c { det = -det; for k in 0..size { let t = m[p * size + k]; m[p * size + k] = m[c * size + k]; m[c * size + k] = t } }
+            det *= m[c * size + c]
+            for r in c + 1..size { let q = m[r * size + c] / m[c * size + c]; for k in c..size { m[r * size + k] -= q * m[c * size + k] } }
+        }
+        return number(det)
+    }
+    if name == "SERIESSUM" {
+        if args.len() != 4 { fail BAD_VALUE }
+        let (x, at, step, s) = (e.one(args, 0)?, e.one(args, 1)?, e.one(args, 2)?, 0.0f64)
+        for c in e.numbers(args[3..4], false, false)? { s += c * x.pow(at); at += step }
+        return number(s)
+    }
+    if args.len() != 2 { fail BAD_VALUE }
+    let b = e.to_array(args[1])?
+    if name == "FREQUENCY" {
+        let (xs, bins) = (e.numbers(args[0..1], false, false)?, e.numbers(args[1..2], false, false)?)
+        let counts: Vec<f64> = []
+        for _ in 0..bins.len() + 1 { counts.push(0.0) }
+        for x in xs {
+            let best = bins.len()
+            for i in 0..bins.len() { e.tick()?; if x <= bins[i] && (best == bins.len() || bins[i] < bins[best]) { best = i } }
+            counts[best] += 1.0
+        }
+        let items: Vec<Value> = []
+        for c in counts { items.push(.Number(c)) }
+        return .Array(.{ rows: items.len().to_u32(), columns: 1, items: move items })
+    }
+    let (x, y) = (numbers_of(a)?, numbers_of(b)?)
+    if name == "MMULT" {
+        if a.columns != b.rows || a.rows.to_u64() * b.columns.to_u64() > MAX_ITEMS { fail BAD_VALUE }
+        let items: Vec<Value> = []
+        for r in 0..a.rows { for c in 0..b.columns {
+            let s = 0.0f64
+            for k in 0..a.columns { s += x[(r * a.columns + k).to_u64()] * y[(k * b.columns + c).to_u64()] }
+            e.steps += a.columns.to_u64()
+            e.tick()?
+            items.push(number(s))
+        } }
+        return .Array(.{ rows: a.rows, columns: b.columns, items: move items })
+    }
+    if x.len() != y.len() { fail NOT_FOUND }
+    let s = 0.0f64
+    for i in 0..x.len() { let (p, q) = (x[i], y[i]); s += match name { "SUMX2MY2" => p * p - q * q, "SUMX2PY2" => p * p + q * q, _ => (p - q) * (p - q) } }
+    number(s)
+}
+/// Regression and correlation of two lists; places where one has no number are left out.
+priv fn Evaluator.pairs<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    let from: u64 = if name.starts_with("FORECAST") { 1 } else { 0 }
+    if args.len() < from + 2 { fail BAD_VALUE }
+    let (a, b) = (e.to_array(args[from])?, e.to_array(args[from + 1])?)
+    if a.items.len() != b.items.len() { fail NOT_FOUND }
+    let (n, sx, sy) = (0.0f64, 0.0f64, 0.0f64)
+    let points: Vec<(f64, f64)> = []
+    for i in 0..a.items.len() {
+        if a.items[i] is .Error(fault) { fail fault }
+        if b.items[i] is .Error(fault) { fail fault }
+        if a.items[i] is .Number(y) { if b.items[i] is .Number(x) { points.push((x, y)); n += 1.0; sx += x; sy += y } }
+    }
+    if n == 0.0 { fail DIVISION }
+    let (mx, my) = (sx / n, sy / n)
+    let (xx, yy, xy) = (0.0f64, 0.0f64, 0.0f64)
+    for (x, y) in points { xx += (x - mx) * (x - mx); yy += (y - my) * (y - my); xy += (x - mx) * (y - my) }
+
+    match name {
+        "SLOPE" => if xx == 0.0 { error(DIVISION) } else { number(xy / xx) },
+        "INTERCEPT" => if xx == 0.0 { error(DIVISION) } else { number(my - xy / xx * mx) },
+        "FORECAST" | "FORECAST.LINEAR" => if xx == 0.0 { error(DIVISION) } else { number(my + xy / xx * (e.one(args, 0)? - mx)) },
+        "RSQ" => if xx * yy == 0.0 { error(DIVISION) } else { number(xy * xy / (xx * yy)) },
+        "COVAR" | "COVARIANCE.P" => number(xy / n),
+        "COVARIANCE.S" => if n < 2.0 { error(DIVISION) } else { number(xy / (n - 1.0)) },
+        _ => if xx * yy == 0.0 { error(DIVISION) } else { number(xy / (xx * yy).sqrt()) },
+    }
+}
+priv fn internal_rate(xs: [f64], guess: f64) -> Value {
+    let rate = guess
+    for _ in 0..100 {
+        let (v, slope, factor) = (0.0f64, 0.0f64, 1.0f64)
+        for i in 0..xs.len() { v += xs[i] / factor; slope -= i.to_f64() * xs[i] / (factor * (1.0 + rate)); factor *= 1.0 + rate }
+        if slope == 0.0 || !v.is_finite() { break }
+        let next = rate - v / slope
+        if (next - rate).abs() < 1e-12 { return number(next) }
+        rate = if next > -0.999999 { next } else { (rate - 0.999999) / 2.0 }
+    }
+    error(BAD_NUMBER)
+}
+/// The days between two dates without weekends and holidays, or the date so many of them away.
+priv fn Evaluator.work_days<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error, Fault } {
+    let start = e.one(args, 0)?.floor()
+    let other = e.one(args, 1)?.trunc()
+    let own = name.ends_with(".INTL")
+    // Monday first.
+    let off = [false, false, false, false, false, true, true]
+    if own && args.len() > 2 {
+        match e.single(args[2])? {
+            .Missing | .Empty => {},
+            .Text(t) => { if t.len() != 7 { fail BAD_VALUE }; for i in 0..7u64 { off[i] = t.byte(i) == '1' } },
+            v => {
+                let k = v.to_number()?.to_i64()
+                off = [false, false, false, false, false, false, false]
+                if k >= 1 && k <= 7 { off[((k + 4) % 7).to_u64()] = true; off[((k + 5) % 7).to_u64()] = true } else if k >= 11 && k <= 17 { off[((k - 11 + 6) % 7).to_u64()] = true } else { fail BAD_NUMBER }
+            },
+        }
+        if off[0] && off[1] && off[2] && off[3] && off[4] && off[5] && off[6] { fail BAD_VALUE }
+    }
+    let at: u64 = if own { 3 } else { 2 }
+    let holidays: Set<i64> = Set.new()
+    if args.len() > at { for x in e.numbers(args[at..at + 1], false, false)? { let _ = holidays.insert(x.floor().to_i64()) } }
+    if start < 0.0 || start > 2_958_465.0 { fail BAD_NUMBER }
+    let day = start.to_i64()
+    if name.starts_with("NETWORKDAYS") {
+        if other < 0.0 || other > 2_958_465.0 { fail BAD_NUMBER }
+        let (from, to) = (std.num.min(day, other.to_i64()), std.num.max(day, other.to_i64()))
+        let count = 0.0f64
+        for d in from..to + 1 { e.tick()?; if !off[((d + 5) % 7).to_u64()] && !holidays.contains(d) { count += 1.0 } }
+        return .Number(if other.to_i64() < day { -count } else { count })
+    }
+    let left = other.abs()
+    let step = if other < 0.0 { -1 } else { 1 }
+    while left > 0.0 {
+        e.tick()?
+        day += step
+        if day < 0 || day > 2_958_465 { fail BAD_NUMBER }
+        if !off[((day + 5) % 7).to_u64()] && !holidays.contains(day) { left -= 1.0 }
+    }
+    .Number(day.to_f64())
+}

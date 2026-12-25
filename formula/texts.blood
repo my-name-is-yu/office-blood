@@ -1,0 +1,243 @@
+namespace office.formula
+
+priv const MAX_TEXT: u64 = 100_000
+
+/// Characters by UTF-16 units, as Excel counts them. Halves of a pair stay together.
+priv struct Letters { chars: Vec<u32> }
+priv fn Letters.of(s: view str) -> Letters { let chars: Vec<u32> = []; for x in s.chars() { let c: u32 = x; chars.push(c) }; Letters { chars: move chars } }
+priv fn Letters.slice(l: Letters, from: u64, count: u64) -> str {
+    let out = ""
+    let i = std.num.min(from, l.chars.len())
+    let end = i + std.num.min(count, l.chars.len() - i)
+    while i < end { push_letter(mut out, l.chars[i]); i += 1 }
+    out
+}
+fn push_letter(mut out: str, c: u32) { if std.text.Char.check(c) is .Some(ch) { out.push_char(ch) } }
+/// Bytes in the double-byte character set: 2 for full-width characters.
+priv fn letter_bytes(c: u32) -> u64 { if c < 0x80 || c >= 0xFF61 && c <= 0xFF9F { 1 } else { 2 } }
+
+fn Args.count(a: Args, i: u64, otherwise: f64) -> u64 fails { Fault } {
+    let n = a.number_or(i, otherwise)?
+    if n < 0.0 { fail BAD_VALUE }
+    n.min(1e9).to_u64()
+}
+fn Args.text_function(a: Args, name: str) -> Option<Value> fails { Fault } {
+    .Some(match name {
+        "LEN" => { let n: u64 = 0; for c in a.text(0)?.chars() { n += if c > 0xFFFF { 2 } else { 1 } }; .Number(n.to_f64()) },
+        "LENB" => { let n: u64 = 0; for c in a.text(0)?.chars() { n += letter_bytes(c) }; .Number(n.to_f64()) },
+        "LEFT" => .Text(Letters.of(a.text(0)?).slice(0, a.count(1, 1.0)?)),
+        "RIGHT" => { let l = Letters.of(a.text(0)?); let n = std.num.min(a.count(1, 1.0)?, l.chars.len()); .Text(l.slice(l.chars.len() - n, n)) },
+        "MID" => { let from = a.count(1, 0.0)?; if from < 1 { fail BAD_VALUE }; .Text(Letters.of(a.text(0)?).slice(from - 1, a.count(2, 0.0)?)) },
+        "LEFTB" | "RIGHTB" | "MIDB" => .Text(slice_bytes(a, name)?),
+        "FIND" | "SEARCH" | "FINDB" | "SEARCHB" => {
+            let from = a.count(2, 1.0)?
+            let (want, text) = (a.text(0)?, a.text(1)?)
+            let bytes = name.ends_with("B")
+            let at = find_text(want, text, from, name.starts_with("SEARCH")) ?? { fail BAD_VALUE }
+            if bytes { let n: u64 = 1; for c in Letters.of(text).slice(0, at).chars() { n += letter_bytes(c) }; .Number(n.to_f64()) } else { .Number(at.to_f64() + 1.0) }
+        },
+        "SUBSTITUTE" => {
+            let (text, old, new) = (a.text(0)?, a.text(1)?, a.text(2)?)
+            if old.is_empty() { return .Some(.Text(move text)) }
+            let only = if a.has(3) { let n = a.number(3)?; if n < 1.0 { fail BAD_VALUE }; n.to_u64() } else { 0 }
+            let (out, at, k) = ("", 0u64, 0u64)
+            loop {
+                let i = text.find_from(old, at) ?? { break }
+                k += 1
+                out.push(text[at..i])
+                out.push(if only == 0 || k == only { new } else { old })
+                at = i + old.len()
+                if out.len() > MAX_TEXT { fail BAD_VALUE }
+            }
+            out.push(text[at..])
+            .Text(move out)
+        },
+        "REPLACE" => {
+            let l = Letters.of(a.text(0)?)
+            let from = a.count(1, 0.0)?
+            if from < 1 { fail BAD_VALUE }
+            let out = l.slice(0, from - 1)
+            out.push(a.text(3)?)
+            out.push(l.slice(from - 1 + a.count(2, 0.0)?, l.chars.len()))
+            .Text(move out)
+        },
+        "TRIM" => { let out = ""; for w in a.text(0)?.split(" ") { if !w.is_empty() { if !out.is_empty() { out.push(" ") }; out.push(w) } }; .Text(move out) },
+        "CLEAN" => { let out = ""; for c in a.text(0)?.chars() { if c >= 32 { push_letter(mut out, c) } }; .Text(move out) },
+        "UPPER" => .Text(a.text(0)?.upper()),
+        "LOWER" => .Text(a.text(0)?.lower()),
+        "PROPER" => {
+            let (out, inside) = ("", false)
+            for c in a.text(0)?.chars() {
+                let one = ""
+                push_letter(mut one, c)
+                let letter = one.upper() != one.lower()
+                out.push(if letter && !inside { one.upper() } else { one.lower() })
+                inside = letter
+            }
+            .Text(move out)
+        },
+        "CONCATENATE" => { let out = ""; for v in a.items { out.push(v.to_text()?); if out.len() > MAX_TEXT { fail BAD_VALUE } }; .Text(move out) },
+        "TEXT" => {
+            let format = office.numfmt.Format.parse(a.text(1)?)
+            let v: Value = if a.items[0] is .Text(t) { if parse_number(t) is .Some(x) { .Number(x) } else { .Text(t.clone()) } } else { a.items[0].clone() }
+            match v {
+                .Text(t) => .Text(format.text(t).text),
+                .Bool(_) | .Error(_) => .Text(v.to_text()?),
+                _ => { let s = format.number(v.to_number()?, .{}); if s.overflow { fail BAD_VALUE }; .Text(s.text) },
+            }
+        },
+        "VALUE" => { if a.len() < 1 { fail BAD_VALUE }; .Number(a.number(0)?) },
+        "NUMBERVALUE" => {
+            let (point, group) = (if a.has(1) { a.text(1)? } else { "." }, if a.has(2) { a.text(2)? } else { "," })
+            let t = a.text(0)?.replace(" ", "")
+            if !group.is_empty() { t = t.replace(group, "") }
+            if !point.is_empty() { t = t.replace(point, ".") }
+            if t.is_empty() { return .Some(.Number(0.0)) }
+            .Number(parse_number(t) ?? { fail BAD_VALUE })
+        },
+        "FIXED" | "DOLLAR" | "YEN" => {
+            let places = a.number_or(1, if name == "YEN" { 0.0 } else { 2.0 })?.trunc()
+            if places > 100.0 { fail BAD_VALUE }
+            let v = round_to(a.number(0)?, places, 0)
+            let code = if name == "FIXED" && a.bool_or(2, false)? { "0" } else { "#,##0" }
+            if places > 0.0 { code.push("."); for _ in 0..places.to_u64() { code.push("0") } }
+            let shown = office.numfmt.Format.parse(code).number(v.abs(), .{}).text
+            let money = if name == "DOLLAR" { "$$" } else if name == "YEN" { "¥" } else { "" }
+            .Text(if v >= 0.0 { "$money$shown" } else if name == "DOLLAR" { "($money$shown)" } else { "-$money$shown" })
+        },
+        "CHAR" | "UNICHAR" => {
+            let n = a.number(0)?.trunc()
+            if n < 1.0 || n > (if name == "CHAR" { 255.0 } else { 1114111.0 }) { fail BAD_VALUE }
+            let c = n.to_u32()
+            if name == "CHAR" && c >= 0x80 && c < 0xA0 { c = WINDOWS_1252[(c - 0x80).to_u64()].to_u32() }
+            let out = ""
+            push_letter(mut out, c)
+            .Text(move out)
+        },
+        "CODE" | "UNICODE" => {
+            let t = a.text(0)?
+            if t.is_empty() { fail BAD_VALUE }
+            let c: u32 = std.text.decode_char(t, 0).c
+            if name == "CODE" && c >= 0x100 { for i in 0..32u64 { if WINDOWS_1252[i].to_u32() == c { return .Some(.Number(i.to_f64() + 128.0)) } }; c = 63 }
+            .Number(c.to_f64())
+        },
+        "REPT" => {
+            let (t, n) = (a.text(0)?, a.count(1, 0.0f64)?)
+            if t.len() * std.num.min(n, MAX_TEXT) > MAX_TEXT { fail BAD_VALUE }
+            let out = ""
+            if !t.is_empty() { for _ in 0..n { out.push(t) } }
+            .Text(move out)
+        },
+        "EXACT" => .Bool(a.text(0)? == a.text(1)?),
+        "ASC" => .Text(change_width(a.text(0)?, false)),
+        "JIS" | "DBCS" => .Text(change_width(a.text(0)?, true)),
+        "TEXTBEFORE" | "TEXTAFTER" => {
+            let (text, mark, n) = (a.text(0)?, a.text(1)?, a.number_or(2, 1.0f64)?.trunc())
+            if n == 0.0 || mark.is_empty() { fail BAD_VALUE }
+            let places: Vec<u64> = []
+            let (t, m) = if a.number_or(3, 0.0)? != 0.0 { (text.lower(), mark.lower()) } else { (text.clone(), mark.clone()) }
+            if t.len() != text.len() { fail BAD_VALUE }
+            let at: u64 = 0
+            loop { let i = t.find_from(m, at) ?? { break }; places.push(i); at = i + m.len() }
+            let count = places.len().to_f64()
+            if n.abs() > count { if a.has(5) { return .Some(a.items[5].clone()) }; fail NOT_FOUND }
+            let i = places[(if n > 0.0 { n - 1.0 } else { count + n }).to_u64()]
+            .Text(if name == "TEXTBEFORE" { text[..i].clone() } else { text[i + mark.len()..].clone() })
+        },
+        "NUMBERSTRING" => {
+            let kind = a.number(1)?.to_i64()
+            if kind < 1 || kind > 3 { fail BAD_NUMBER }
+            let code = if kind == 3 { "[DBNum1][$$-411]0" } else { "[DBNum$kind][$$-411]General" }
+            .Text(office.numfmt.Format.parse(code).number(a.number(0)?.trunc(), .{}).text)
+        },
+        _ => return .None,
+    })
+}
+/// The place of a text in another one from character `from` on, both counted in characters. `loose` ignores case and
+/// knows `?` and `*`.
+priv fn find_text(want: str, text: str, from: u64, loose: bool) -> Option<u64> {
+    let l = Letters.of(if loose { text.lower() } else { text.clone() })
+    if from < 1 || from > l.chars.len() + 1 { return .None }
+    let w = Letters.of(if loose { want.lower() } else { want.clone() })
+    let marks = loose && (want.contains("?") || want.contains("*") || want.contains("~"))
+    for i in from - 1..l.chars.len() + 1 {
+        if marks {
+            if l.chars.len() > 2000 { return .None }
+            if wildcard_matches("${want.lower()}*", l.slice(i, l.chars.len())) { return .Some(i) }
+            continue
+        }
+        if i + w.chars.len() > l.chars.len() { break }
+        let same = true
+        for k in 0..w.chars.len() { if l.chars[i + k] != w.chars[k] { same = false; break } }
+        if same { return .Some(i) }
+    }
+    .None
+}
+priv fn slice_bytes(a: Args, name: str) -> str fails { Fault } {
+    let l = Letters.of(a.text(0)?)
+    let total: u64 = 0
+    for c in l.chars { total += letter_bytes(c) }
+    let count = a.count(if name == "MIDB" { 2 } else { 1 }, 1.0)?
+    let from = match name { "LEFTB" => 0, "RIGHTB" => total - std.num.min(count, total), _ => { let n = a.count(1, 0.0)?; if n < 1 { fail BAD_VALUE }; n - 1 } }
+    let (out, at) = ("", 0u64)
+    for c in l.chars {
+        let size = letter_bytes(c)
+        // Half a character shows as a space.
+        if at >= from && at + size <= from + count { push_letter(mut out, c) } else if at < from + count && at + size > from { out.push(" ") }
+        at += size
+    }
+    out
+}
+priv const WINDOWS_1252: [u16; 32] = [
+    0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
+]
+
+/// Half-width katakana from U+FF61 on, as full-width ones.
+priv const KATAKANA: str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜"
+priv const VOICED: str = "ガギグゲゴザジズゼゾダヂヅデドバビブベボヴ"
+priv const PLAIN: str = "カキクケコサシスセソタチツテトハヒフヘホウ"
+priv const HALF_VOICED: str = "パピプペポ"
+priv const HALF_PLAIN: str = "ハヒフヘホ"
+priv fn swap_letter(c: u32, from: str, to: str) -> Option<u32> {
+    let i: u64 = 0
+    for x in from.chars() {
+        if x == c { let k: u64 = 0; for y in to.chars() { if k == i { return .Some(y) }; k += 1 } }
+        i += 1
+    }
+    .None
+}
+/// Full-width letters, digits and katakana to half-width ones, or the other way.
+priv fn change_width(text: str, wide: bool) -> str {
+    let l = Letters.of(text)
+    let kana = Letters.of(KATAKANA)
+    let out = ""
+    let i: u64 = 0
+    while i < l.chars.len() {
+        let c = l.chars[i]
+        i += 1
+        if wide {
+            if c == ' ' { push_letter(mut out, 0x3000); continue }
+            if c > ' ' && c < 0x7F { push_letter(mut out, if c == '\\' { 0xFFE5 } else { c + 0xFEE0 }); continue }
+            if c >= 0xFF61 && c <= 0xFF9F {
+                let k = kana.chars[(c - 0xFF61).to_u64()]
+                if i < l.chars.len() && l.chars[i] == 0xFF9E { if swap_letter(k, PLAIN, VOICED) is .Some(v) { push_letter(mut out, v); i += 1; continue } }
+                if i < l.chars.len() && l.chars[i] == 0xFF9F { if swap_letter(k, HALF_PLAIN, HALF_VOICED) is .Some(v) { push_letter(mut out, v); i += 1; continue } }
+                push_letter(mut out, k)
+                continue
+            }
+            push_letter(mut out, c)
+            continue
+        }
+        if c == 0x3000 { out.push(" "); continue }
+        if c > 0xFF00 && c < 0xFF5F { push_letter(mut out, c - 0xFEE0); continue }
+        if c == 0xFFE5 { out.push("\\"); continue }
+        let (base, mark) = if swap_letter(c, VOICED, PLAIN) is .Some(p) { (p, 0xFF9Eu32) } else if swap_letter(c, HALF_VOICED, HALF_PLAIN) is .Some(p) { (p, 0xFF9Fu32) } else { (c, 0u32) }
+        let half: u32 = 0
+        for k in 0..kana.chars.len() { if kana.chars[k] == base { half = 0xFF61 + k.to_u32() } }
+        if half == 0 { push_letter(mut out, c); continue }
+        push_letter(mut out, half)
+        if mark != 0 { push_letter(mut out, mark) }
+    }
+    out
+}

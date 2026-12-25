@@ -1,0 +1,28 @@
+namespace office.formula
+
+/// The cells and names formulas refer to. Sheets are counted from 0.
+pub trait Source {
+    fn sheet_count(s: Self) -> u32
+    fn sheet_name(s: Self, sheet: u32) -> str
+    fn find_sheet(s: Self, name: str) -> Option<u32>
+    /// The saved value of a cell.
+    fn cell(s: Self, sheet: u32, row: u32, column: u32) -> Value
+    /// The next cell in the area that is not empty, row by row; `at` is left where the search went on.
+    fn next_cell(s: Self, area: Area, mut at: Cursor) -> Option<Found>
+    /// The last row and column with a cell.
+    fn extent(s: Self, sheet: u32) -> (u32, u32)
+    /// The formula of a cell that was saved without a value, and the cell its references are relative to.
+    fn unsaved(s: Self, sheet: u32, row: u32, column: u32) -> Option<Unsaved>
+    fn has_formula(s: Self, sheet: u32, row: u32, column: u32) -> bool
+    /// The formula of a defined name; names of the given sheet go first.
+    fn defined_name(s: Self, name: str, sheet: u32) -> Option<str>
+    /// A table by its name, or with an empty name the one around a cell.
+    fn table(s: Self, name: str, sheet: u32, row: u32, column: u32) -> Option<Table>
+}
+/// Where a walk over cells stands. Its fields mean what the source makes of them; it starts with zeros.
+@derive(Copy)
+pub struct Cursor { pub started: bool = false, pub row: u64 = 0, pub cell: u64 = 0 }
+pub struct Found { pub row: u32, pub column: u32, pub value: Value, pub unsaved: bool }
+pub struct Unsaved { pub formula: str, pub row: u32, pub column: u32 }
+/// `area` holds the header and totals rows as well.
+pub struct Table { pub area: Area, pub header_rows: u32, pub totals_rows: u32, pub columns: Vec<str> }

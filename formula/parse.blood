@@ -1,0 +1,383 @@
+namespace office.formula
+
+/// A formula as a tree. References keep their place relative to the cell the formula was written for.
+pub struct Formula {
+    nodes: Vec<Node>
+    /// Children of calls.
+    args: Vec<u32>
+    texts: Vec<str>
+    refs: Vec<RefNode>
+    root: u32
+}
+@derive(Copy)
+enum Node {
+    Number { value: f64 }
+    Text { text: u32 }
+    Bool { value: bool }
+    Error { fault: Fault }
+    Missing
+    Ref { index: u32 }
+    /// A sheet, or empty, and a name.
+    Name { text: u32 }
+    /// `Table[[#This Row],[Column]]`: the whole text.
+    Table { text: u32 }
+    /// `texts[name]` in capitals, and `count` children at `args[first]`.
+    Call { name: u32, kind: FunctionKind, first: u32, count: u32 }
+    Unary { op: u8, a: u32 }
+    Binary { op: Operator, a: u32, b: u32 }
+    /// Rows of the same length, as children.
+    Array { rows: u32, columns: u32, first: u32 }
+}
+@derive(Copy, Eq)
+enum Operator { Add, Subtract, Multiply, Divide, Power, Join, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual, Range, Union, Intersect }
+/// Rows and columns with a flag for `$`. `sheet` and `last_sheet` index `Formula.texts`; without one it is the sheet of the formula.
+@derive(Copy)
+struct RefNode {
+    sheet: Option<u32>
+    last_sheet: Option<u32>
+    top: u32
+    left: u32
+    bottom: u32
+    right: u32
+    fixed_top: bool
+    fixed_left: bool
+    fixed_bottom: bool
+    fixed_right: bool
+    whole_rows: bool
+    whole_columns: bool
+}
+
+pub struct SyntaxError { pub at: u64 }
+/// Nesting, and the length Excel allows.
+priv const MAX_DEPTH: u64 = 128
+priv const MAX_LENGTH: u64 = 32_768
+
+/// Reads a formula in the notation of files, with or without a leading `=`.
+pub fn Formula.parse(code: view str) -> Formula fails { SyntaxError } {
+    if code.len() > MAX_LENGTH { fail SyntaxError { at: 0 } }
+    let p = FormulaParser { at: 0, depth: 0, out: Formula { nodes: [], args: [], texts: [], refs: [], root: 0 } }
+    p.space(code)
+    if p.peek(code) == '=' { p.at += 1 }
+    p.out.root = p.expression(code, 0)?
+    p.space(code)
+    if p.at < code.len() { fail SyntaxError { at: p.at } }
+    p.out
+}
+
+priv struct FormulaParser { at: u64, depth: u64, out: Formula }
+
+priv fn FormulaParser.peek(p: FormulaParser, s: view str) -> u8 { if p.at < s.len() { s.byte(p.at) } else { 0 } }
+priv fn FormulaParser.peek_at(p: FormulaParser, s: view str, n: u64) -> u8 { if p.at + n < s.len() { s.byte(p.at + n) } else { 0 } }
+priv fn FormulaParser.space(mut p: FormulaParser, s: view str) -> bool {
+    let from = p.at
+    while p.at < s.len() && (s.byte(p.at) == ' ' || s.byte(p.at) == '\n' || s.byte(p.at) == '\r' || s.byte(p.at) == '\t') { p.at += 1 }
+    p.at > from
+}
+priv fn FormulaParser.add(mut p: FormulaParser, n: Node) -> u32 { p.out.nodes.push(n); (p.out.nodes.len() - 1).to_u32() }
+priv fn FormulaParser.add_text(mut p: FormulaParser, move s: str) -> u32 { p.out.texts.push(move s); (p.out.texts.len() - 1).to_u32() }
+
+/// Reads operators that bind at least as tightly as `level`.
+priv fn FormulaParser.expression(mut p: FormulaParser, s: view str, level: u8) -> u32 fails { SyntaxError } {
+    p.depth += 1
+    if p.depth > MAX_DEPTH { fail SyntaxError { at: p.at } }
+    let left = p.prefix(s)?
+    loop {
+        let before = p.at
+        let spaced = p.space(s)
+        let (op, len, power) = p.operator(s, spaced) ?? { p.at = before; break }
+        if power < level { p.at = before; break }
+        p.at += len
+        let _ = p.space(s)
+        let right = p.expression(s, power + 1)?
+        left = p.add(.Binary { op, a: left, b: right })
+    }
+    p.depth -= 1
+    left
+}
+/// The operator that stands here, its length and how tightly it binds.
+priv fn FormulaParser.operator(p: FormulaParser, s: view str, spaced: bool) -> Option<(Operator, u64, u8)> {
+    let (c, d) = (p.peek(s), p.peek_at(s, 1))
+    .Some(match c {
+        '=' => (.Equal, 1, 1),
+        '<' => if d == '>' { (.NotEqual, 2, 1) } else if d == '=' { (.LessEqual, 2, 1) } else { (.Less, 1, 1) },
+        '>' => if d == '=' { (.GreaterEqual, 2, 1) } else { (.Greater, 1, 1) },
+        '&' => (.Join, 1, 2),
+        '+' => (.Add, 1, 3),
+        '-' => (.Subtract, 1, 3),
+        '*' => (.Multiply, 1, 4),
+        '/' => (.Divide, 1, 4),
+        '^' => (.Power, 1, 5),
+        ':' => (.Range, 1, 9),
+        0 | ')' | ',' | ';' | '}' | '%' | ']' => return .None,
+        _ => { if !spaced { return .None }; (.Intersect, 0, 8) },
+    })
+}
+priv fn FormulaParser.prefix(mut p: FormulaParser, s: view str) -> u32 fails { SyntaxError } {
+    let _ = p.space(s)
+    let c = p.peek(s)
+    if c == '-' || c == '+' || c == '@' {
+        p.at += 1
+        // Binds more tightly than a power.
+        let a = p.expression(s, 6)?
+        return if c == '@' { a } else { p.add(.Unary { op: c, a }) }
+    }
+    let node = p.primary(s)?
+    loop {
+        if p.peek(s) == '%' { p.at += 1; node = p.add(.Unary { op: '%', a: node }) }
+            else if p.peek(s) == '#' && p.at > 0 { p.at += 1 } else { break }
+    }
+    node
+}
+priv fn FormulaParser.primary(mut p: FormulaParser, s: view str) -> u32 fails { SyntaxError } {
+    let c = p.peek(s)
+    match c {
+        '"' => {
+            let text = p.quoted(s, '"')?
+            let i = p.add_text(move text)
+            return p.add(.Text(i))
+        },
+        '(' => {
+            p.at += 1
+            let node = p.expression(s, 0)?
+            let _ = p.space(s)
+            while p.peek(s) == ',' {
+                p.at += 1
+                let b = p.expression(s, 0)?
+                node = p.add(.Binary { op: .Union, a: node, b })
+                let _ = p.space(s)
+            }
+            if p.peek(s) != ')' { fail SyntaxError { at: p.at } }
+            p.at += 1
+            return node
+        },
+        '{' => return p.array(s)?,
+        '#' => {
+            for i in 0..ERROR_NAMES.len() {
+                if s[p.at..].starts_with(ERROR_NAMES[i]) { p.at += ERROR_NAMES[i].len(); return p.add(.Error(.{ code: i.to_u8() })) }
+            }
+            fail SyntaxError { at: p.at }
+        },
+        _ => {},
+    }
+    if c >= '0' && c <= '9' || c == '.' { if p.number_end(s) is .Some(end) { return p.number(s, end)? } }
+    p.name_or_ref(s)?
+}
+/// Text between quotes, which are doubled inside.
+priv fn FormulaParser.quoted(mut p: FormulaParser, s: view str, quote: u8) -> str fails { SyntaxError } {
+    p.at += 1
+    let out = ""
+    let mark = if quote == '"' { "\"" } else { "'" }
+    loop {
+        let end = s.find_from(mark, p.at) ?? { fail SyntaxError { at: p.at } }
+        out.push(s[p.at..end])
+        p.at = end + 1
+        if p.peek(s) != quote { break }
+        out.push(mark)
+        p.at += 1
+    }
+    out
+}
+/// The end of the number that starts here, unless it begins a row reference such as `1:3`.
+priv fn FormulaParser.number_end(p: FormulaParser, s: view str) -> Option<u64> {
+    let i = p.at
+    let digits = false
+    let whole = true
+    while i < s.len() && (s.byte(i) >= '0' && s.byte(i) <= '9' || s.byte(i) == '.') { if s.byte(i) == '.' { whole = false } else { digits = true }; i += 1 }
+    if !digits { return .None }
+    if whole && i < s.len() && s.byte(i) == ':' { return .None }
+    if i < s.len() && (s.byte(i) == 'E' || s.byte(i) == 'e') {
+        let k = i + 1
+        if k < s.len() && (s.byte(k) == '+' || s.byte(k) == '-') { k += 1 }
+        let from = k
+        while k < s.len() && s.byte(k) >= '0' && s.byte(k) <= '9' { k += 1 }
+        if k > from { i = k }
+    }
+    .Some(i)
+}
+priv fn FormulaParser.number(mut p: FormulaParser, s: view str, end: u64) -> u32 fails { SyntaxError } {
+    let value = std.num.parse_f64(s[p.at..end]) ?? { fail SyntaxError { at: p.at } }
+    p.at = end
+    p.add(.Number(value))
+}
+priv fn FormulaParser.array(mut p: FormulaParser, s: view str) -> u32 fails { SyntaxError } {
+    p.at += 1
+    let items: Vec<u32> = []
+    let (rows, columns, column) = (1u32, 0u32, 0u32)
+    loop {
+        items.push(p.expression(s, 2)?)
+        column += 1
+        let _ = p.space(s)
+        let c = p.peek(s)
+        p.at += 1
+        if c == ',' { continue }
+        if rows == 1 { columns = column } else if columns != column { fail SyntaxError { at: p.at } }
+        column = 0
+        if c == '}' { break }
+        if c != ';' { fail SyntaxError { at: p.at } }
+        rows += 1
+    }
+    let first = p.out.args.len().to_u32()
+    for i in items { p.out.args.push(i) }
+    p.add(.Array { rows, columns, first })
+}
+priv fn is_name_byte(c: u8) -> bool {
+    c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '\\' || c == '?' || c == '$' || c >= 0x80
+}
+/// A cell, an area, a name, a table reference or a call, with the sheet before it.
+priv fn FormulaParser.name_or_ref(mut p: FormulaParser, s: view str) -> u32 fails { SyntaxError } {
+    let start = p.at
+    let (sheet, last_sheet): (Option<u32>, Option<u32>) = (.None, .None)
+    if p.peek(s) == '\'' || p.peek(s) == '[' || sheet_ends(s, p.at) {
+        let external = p.peek(s) == '['
+        if external && !s[p.at..].contains("!") { return p.table(s, start)? }
+        let name = ""
+        if p.peek(s) == '\'' { name = p.quoted(s, '\'')? } else {
+            while p.at < s.len() && s.byte(p.at) != '!' { p.at += 1 }
+            name = s[start..p.at].clone()
+        }
+        if p.peek(s) == ':' && s[p.at..].contains("!") {
+            // 'A':'B'!C1
+            let from = p.at + 1
+            while p.at < s.len() && s.byte(p.at) != '!' { p.at += 1 }
+            name.push(":")
+            let last = s[from..p.at].clone()
+            name.push(last.replace("'", ""))
+        }
+        if p.peek(s) != '!' { fail SyntaxError { at: p.at } }
+        p.at += 1
+        // Other workbooks are not at hand.
+        if name.contains("]") { let index = name.find("]") ?? 0; if !name.starts_with("[0]") { sheet = .Some(p.add_text("[]")) } else { name = name[index + 1..].clone() } }
+        if sheet.is_none() && !name.is_empty() {
+            let colon = name.find(":") ?? name.len()
+            sheet = .Some(p.add_text(name[..colon].clone()))
+            if colon < name.len() { last_sheet = .Some(p.add_text(name[colon + 1..].clone())) }
+        }
+        if p.peek(s) == '#' { p.at += 5; return p.add(.Error(BAD_REF)) }
+    }
+    if read_area(s, p.at) is .Some((area, end)) {
+        p.at = end
+        p.out.refs.push(RefNode { sheet, last_sheet, ..area })
+        return p.add(.Ref((p.out.refs.len() - 1).to_u32()))
+    }
+    let from = p.at
+    while p.at < s.len() && is_name_byte(s.byte(p.at)) { p.at += 1 }
+    if p.at == from { fail SyntaxError { at: p.at } }
+    let word = s[from..p.at].clone()
+    if p.peek(s) == '(' { return p.call(s, word)? }
+    if p.peek(s) == '[' { return p.table(s, from)? }
+    let upper = word.upper()
+    if upper == "TRUE" { return p.add(.Bool(true)) }
+    if upper == "FALSE" { return p.add(.Bool(false)) }
+    if sheet is .Some(_) && last_sheet.is_none() {
+        // The name of a sheet before a name matters only when several sheets have it.
+        let i = p.add_text(move word)
+        return p.add(.Name(i))
+    }
+    let i = p.add_text(move word)
+    p.add(.Name(i))
+}
+/// Whether an unquoted sheet name, or two with a colon, starts here.
+priv fn sheet_ends(s: view str, from: u64) -> bool {
+    let i = from
+    while i < s.len() && (is_name_byte(s.byte(i)) || s.byte(i) == ':') { i += 1 }
+    i > from && i < s.len() && s.byte(i) == '!'
+}
+priv fn FormulaParser.call(mut p: FormulaParser, s: view str, word: str) -> u32 fails { SyntaxError } {
+    let name = word.upper()
+    loop {
+        if name.starts_with("_XLFN.") { name = name[6..].clone() } else if name.starts_with("_XLWS.") { name = name[6..].clone() } else { break }
+    }
+    p.at += 1
+    let args: Vec<u32> = []
+    let _ = p.space(s)
+    if p.peek(s) == ')' { p.at += 1 } else {
+        loop {
+            let _ = p.space(s)
+            let c = p.peek(s)
+            args.push(if c == ',' || c == ')' { p.add(.Missing) } else { p.expression(s, 0)? })
+            let _ = p.space(s)
+            let end = p.peek(s)
+            p.at += 1
+            if end == ')' { break }
+            if end != ',' || args.len() > 255 { fail SyntaxError { at: p.at } }
+        }
+    }
+    let first = p.out.args.len().to_u32()
+    for a in args { p.out.args.push(a) }
+    let kind = function_kind(name)
+    let i = p.add_text(move name)
+    p.add(.Call { name: i, kind, first, count: args.len().to_u32() })
+}
+/// Reads the brackets of a structured reference, which may nest.
+priv fn FormulaParser.table(mut p: FormulaParser, s: view str, from: u64) -> u32 fails { SyntaxError } {
+    while p.at < s.len() && s.byte(p.at) != '[' { p.at += 1 }
+    let depth: i64 = 0
+    loop {
+        let c = p.peek(s)
+        if c == 0 { fail SyntaxError { at: p.at } }
+        p.at += 1
+        if c == '\'' { p.at += 1; continue }
+        if c == '[' { depth += 1 }
+        if c == ']' { depth -= 1; if depth == 0 { break } }
+    }
+    let i = p.add_text(s[from..std.num.min(p.at, s.len())].clone())
+    p.add(.Table(i))
+}
+
+/// Reads `A1`, `$A$1:B2`, `A:C` or `1:3` when it stands here as a whole word.
+fn read_area(s: view str, from: u64) -> Option<(RefNode, u64)> {
+    let (a, end) = read_corner(s, from)?
+    let single = a.row.is_some() && a.column.is_some()
+    let out = RefNode {
+        sheet: .None, last_sheet: .None, top: a.row ?? 0, left: a.column ?? 0, bottom: a.row ?? ROWS - 1, right: a.column ?? COLUMNS - 1,
+        fixed_top: a.fixed_row, fixed_left: a.fixed_column, fixed_bottom: a.fixed_row, fixed_right: a.fixed_column,
+        whole_rows: a.column.is_none(), whole_columns: a.row.is_none(),
+    }
+    if end < s.len() && s.byte(end) == ':' {
+        if read_corner(s, end + 1) is .Some((b, last)) {
+            if a.row.is_some() == b.row.is_some() && a.column.is_some() == b.column.is_some() {
+                out.bottom = b.row ?? ROWS - 1
+                out.right = b.column ?? COLUMNS - 1
+                out.fixed_bottom = b.fixed_row
+                out.fixed_right = b.fixed_column
+                return .Some((out, last))
+            }
+        }
+    }
+    if single { .Some((out, end)) } else { .None }
+}
+@derive(Copy)
+priv struct Corner { row: Option<u32>, column: Option<u32>, fixed_row: bool, fixed_column: bool }
+priv fn read_corner(s: view str, from: u64) -> Option<(Corner, u64)> {
+    let i = from
+    let c = Corner { row: .None, column: .None, fixed_row: false, fixed_column: false }
+    let dollar = i < s.len() && s.byte(i) == '$'
+    if dollar { i += 1 }
+    let letters = i
+    let column: u32 = 0
+    while i < s.len() && i - letters < 4 {
+        let b = s.byte(i) | 32
+        if b < 'a' || b > 'z' { break }
+        column = column * 26 + (b - 'a').to_u32() + 1
+        i += 1
+    }
+    if i > letters {
+        if column > COLUMNS { return .None }
+        c.column = .Some(column - 1)
+        c.fixed_column = dollar
+        dollar = i < s.len() && s.byte(i) == '$'
+        if dollar { i += 1 }
+    }
+    let digits = i
+    let row: u32 = 0
+    while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' && i - digits < 8 { row = row * 10 + (s.byte(i) - '0').to_u32(); i += 1 }
+    if i > digits {
+        if row == 0 || row > ROWS { return .None }
+        c.row = .Some(row - 1)
+        c.fixed_row = dollar
+    } else if dollar { return .None }
+    if c.row.is_none() && c.column.is_none() { return .None }
+    // Part of a longer word, a call or a table.
+    if i < s.len() && (is_name_byte(s.byte(i)) || s.byte(i) == '(' || s.byte(i) == '[' || s.byte(i) == '!') { return .None }
+    .Some((c, i))
+}

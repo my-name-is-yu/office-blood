@@ -120,6 +120,17 @@ fn Strings.add(mut s: Strings, text: [u8]) -> u32 {
     s.ends.push(s.text.len().to_u32())
     (s.ends.len() - 1).to_u32()
 }
+/// Adds a text that has no escapes.
+fn Strings.add_plain(mut s: Strings, text: str) -> u32 {
+    s.text.push_str(text)
+    s.ends.push(s.text.len().to_u32())
+    (s.ends.len() - 1).to_u32()
+}
+fn unescape(text: view str) -> str {
+    let out = std.bytes.Bytes.new()
+    push_unescaped(text, mut out)
+    out.into_str_lossy()
+}
 /// Collects the text of the current element, and leaves the reader at its end tag.
 fn StringScratch.read_text(mut s: StringScratch, mut r: office.opc.Reader) fails { office.base.Error } {
     s.text.clear()

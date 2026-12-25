@@ -1,0 +1,144 @@
+namespace office.formula
+
+/// Two sheets, `Data` and `My sheet`, given as rows of cells.
+priv struct TestBook { data: Vec<Vec<Value>> }
+impl Source for TestBook {
+    fn sheet_count(s: TestBook) -> u32 { 2 }
+    fn sheet_name(s: TestBook, sheet: u32) -> str { if sheet == 0 { "Data" } else { "My sheet" } }
+    fn find_sheet(s: TestBook, name: str) -> Option<u32> { match name.lower() { "data" => .Some(0), "my sheet" => .Some(1), _ => .None } }
+    fn cell(s: TestBook, sheet: u32, row: u32, column: u32) -> Value {
+        if sheet == 1 { return if row == 0 && column == 0 { .Number(42.0) } else { .Empty } }
+        if row.to_u64() < s.data.len() && column.to_u64() < s.data[row.to_u64()].len() { s.data[row.to_u64()][column.to_u64()].clone() } else { .Empty }
+    }
+    fn next_cell(s: TestBook, area: Area, mut at: Cursor) -> Option<Found> {
+        if !at.started { at = .{ started: true, row: area.top.to_u64(), cell: area.left.to_u64() } }
+        while at.row <= area.bottom.to_u64() && at.row < 100 {
+            while at.cell <= area.right.to_u64() && at.cell < 100 {
+                let (row, column) = (at.row.to_u32(), at.cell.to_u32())
+                at.cell += 1
+                let unsaved = s.unsaved(area.sheet, row, column).is_some()
+                let value = s.cell(area.sheet, row, column)
+                if !(value is .Empty) || unsaved { return .Some(.{ row, column, value, unsaved }) }
+            }
+            at.row += 1
+            at.cell = area.left.to_u64()
+        }
+        .None
+    }
+    fn extent(s: TestBook, sheet: u32) -> (u32, u32) { (9, 9) }
+    fn unsaved(s: TestBook, sheet: u32, row: u32, column: u32) -> Option<Unsaved> {
+        if sheet == 0 && row == 8 { .Some(.{ formula: if column == 9 { "I9+J9" } else { "A1+1" }, row: 8, column: 0 }) } else { .None }
+    }
+    fn has_formula(s: TestBook, sheet: u32, row: u32, column: u32) -> bool { row == 8 }
+    fn defined_name(s: TestBook, name: str, sheet: u32) -> Option<str> {
+        match name.lower() { "rate" => .Some("0.1"), "above" => .Some("Data!A1"), "list" => .Some("Data!$$A$$1:$$A$$5"), "round" => .Some("round+1"), _ => .None }
+    }
+    fn table(s: TestBook, name: str, sheet: u32, row: u32, column: u32) -> Option<Table> {
+        if name != "T1" && !name.is_empty() { return .None }
+        .Some(.{ area: Area { sheet: 0, top: 0, left: 1, bottom: 5, right: 2 }, header_rows: 1, totals_rows: 1, columns: ["Fruit", "Count"] })
+    }
+}
+/// A: 1 to 5 and an empty cell; B and C: a table of fruit; D: dates; E: mixed.
+priv fn book() -> TestBook {
+    TestBook { data: [
+        [.Number(1.0), .Text("Fruit"), .Text("Count"), .Number(45000.0), .Text("x")],
+        [.Number(2.0), .Text("Apple"), .Number(5.0), .Number(45001.0), .Bool(true)],
+        [.Number(3.0), .Text("Banana"), .Number(7.0), .Number(45010.0), .Error(DIVISION)],
+        [.Number(4.0), .Text("apple pie"), .Number(9.0), .Number(45100.0), .Text("12")],
+        [.Number(5.0), .Text("Cherry"), .Number(5.0), .Number(45400.0), .Text("")],
+        [.Empty, .Text("Total"), .Number(26.0), .Empty, .Number(8.0)],
+    ] }
+}
+priv fn show(v: Value) -> str { if v is .Error(fault) { fault.name() } else { v.to_text() ?? "?" } }
+priv fn compute_in(code: str, arrays: bool) -> str {
+    let e = Evaluator.new<TestBook>(book(), .{ now: 1_700_000_000 }, false)
+    let f = Formula.parse(code) ?? { return "syntax" }
+    show(e.run(f, .{ sheet: 0, row: 2, column: 6, base_row: 2, base_column: 6 }, arrays) ?? .Text("limit"))
+}
+priv fn check(code: str, want: str) {
+    let got = compute_in(code, false)
+    if got != want { let _ = dbg("$code: [$got], not [$want]"); assert false }
+}
+priv fn check_all(cases: [(str, str)]) { for (code, want) in cases { check(code, want) } }
+
+test "operators bind as in Excel" {
+    check_all([
+        ("=1+2*3", "7"), ("(1+2)*3", "9"), ("-2^2", "4"), ("2^3^2", "64"), ("10%", "0.1"), ("5%%", "0.0005"), ("1&2+3", "15"), ("\"a\"\"b\"&1", "a\"b1"),
+        ("1=1", "TRUE"), ("\"A\"=\"a\"", "TRUE"), ("2>\"1\"", "FALSE"), ("TRUE>\"z\"", "TRUE"), ("1<>2", "TRUE"), ("- - 3", "3"), ("2^-1", "0.5"), ("0.1+0.2=0.3", "TRUE"),
+        ("1/0", "#DIV/0!"), ("\"x\"+1", "#VALUE!"), ("\"3\"*\"4\"", "12"), ("1 + 1 ", "2"), ("\"2024/1/31\"+1", "45323"), ("#N/A", "#N/A"), ("1.5E+3", "1500"), ("A6=0", "TRUE"), ("A6=\"\"", "TRUE"),
+        ("1-0.9-0.1", "0"),
+    ])
+}
+test "references, names and tables" {
+    check_all([
+        ("SUM(A1:A5)", "15"), ("SUM(A:A)", "17"), ("SUM(1:2)", "90009"), ("'My sheet'!A1", "42"), ("SUM('Data:My sheet'!A1)", "43"), ("Nope!A1", "#REF!"), ("A1:A5", "3"), ("D1:D5 A3:Z3", "45010"),
+        ("SUM((A1,A3))", "4"), ("rate*10", "1"), ("above", ""), ("SUM(list)", "15"), ("nothing", "#NAME?"), ("round", "#NAME?"), ("SUM(T1[Count])", "26"), ("T1[[#Totals],[Count]]", "26"), ("T1[[#Headers],[Count]]", "Count"),
+        ("T1[@Count]", "7"), ("T1[[#This Row],[Fruit]]", "Banana"), ("COUNTA(T1[#All])", "12"), ("ROWS(T1)", "4"), ("SUM(A1:INDEX(A:A,3))", "6"), ("[1]Sheet1!A1", "#REF!"), ("B9", "2"), ("SUM(A9:B9)", "44"), ("J9", "5"),
+        ("$$A$$1", "1"), ("#REF!+1", "#REF!"), ("Data!#REF!", "#REF!"),
+    ])
+}
+test "logic and information" {
+    check_all([
+        ("IF(A1=1,\"yes\",\"no\")", "yes"), ("IF(FALSE,1)", "FALSE"), ("IF(1,,2)", "0"), ("AND(TRUE,1,A1:A5)", "TRUE"), ("OR(FALSE,0)", "FALSE"), ("XOR(TRUE,TRUE,TRUE)", "TRUE"), ("NOT(0)", "TRUE"),
+        ("IFERROR(1/0,\"e\")", "e"), ("IFNA(VLOOKUP(\"zz\",B:C,2,0),\"none\")", "none"), ("IFNA(1/0,2)", "#DIV/0!"), ("IFS(A1=2,\"a\",A1=1,\"b\")", "b"), ("SWITCH(3,1,\"a\",3,\"c\",\"d\")", "c"), ("SWITCH(9,1,\"a\",\"d\")", "d"),
+        ("CHOOSE(2,\"a\",\"b\")", "b"), ("ISBLANK(A6)", "TRUE"), ("ISNUMBER(A1)", "TRUE"), ("ISNUMBER(\"1\")", "FALSE"), ("ISTEXT(B1)", "TRUE"), ("ISERROR(E3)", "TRUE"), ("ISNA(NA())", "TRUE"), ("ISEVEN(4)", "TRUE"), ("ISFORMULA(A9)", "TRUE"),
+        ("TYPE(B1)", "2"), ("ERROR.TYPE(E3)", "2"), ("LET(x,5,y,x*2,x+y)", "15"), ("_xlfn.IFS(TRUE,1)", "1"), ("IF(E3,1,2)", "#DIV/0!"), ("N(TRUE)", "1"), ("CELL(\"address\",B2)", "$$B$$2"),
+    ])
+}
+test "sums and statistics" {
+    check_all([
+        ("SUM(E1:E2,TRUE,\"3\")", "4"), ("SUM(E:E)", "#DIV/0!"), ("AVERAGE(A1:A5)", "3"), ("COUNT(E1:E6,\"7\",\"x\")", "2"), ("COUNTA(E1:E6)", "6"), ("COUNTBLANK(E1:E6)", "1"), ("COUNTBLANK(A1:A6)", "1"), ("MAX(A1:A5,9)", "9"), ("MIN(A1:A5)", "1"),
+        ("MEDIAN(1,2,3,4)", "2.5"), ("MODE(C2:C5)", "5"), ("ROUND(STDEV(A1:A5),6)", "1.581139"), ("ROUND(STDEVP(A1:A5),6)", "1.414214"), ("VAR(A1:A5)", "2.5"), ("LARGE(A1:A5,2)", "4"), ("SMALL(A1:A5,2)", "2"), ("RANK(7,C2:C5)", "2"),
+        ("RANK(5,C2:C5,1)", "1"), ("PERCENTILE(A1:A5,0.3)", "2.2"), ("QUARTILE(A1:A5,1)", "2"), ("PERCENTRANK(A1:A5,4)", "0.75"), ("SUMPRODUCT(A2:A5,C2:C5)", "92"), ("SUMPRODUCT((A2:A5>2)*C2:C5)", "21"), ("SUBTOTAL(9,A1:A5)", "15"), ("SUBTOTAL(103,A1:A5)", "5"),
+        ("COUNTIF(B1:B6,\"apple*\")", "2"), ("COUNTIF(A1:A6,\">=3\")", "3"), ("COUNTIF(A1:A6,\"\")", "1"), ("COUNTIF(A1:A6,\"<>3\")", "5"), ("COUNTIF(B1:B6,B2)", "1"), ("SUMIF(B1:B6,\"*an*\",C1:C6)", "7"), ("SUMIF(A1:A5,\">2\")", "12"),
+        ("COUNTIFS(A2:A5,\">2\",C2:C5,5)", "1"), ("SUMIFS(C2:C5,A2:A5,\">2\",B2:B5,\"<>Cherry\")", "16"), ("AVERAGEIF(A1:A5,\">3\")", "4.5"), ("MAXIFS(C2:C5,A2:A5,\"<4\")", "7"), ("PRODUCT(A1:A5)", "120"), ("SUMSQ(3,4)", "25"), ("GCD(12,18)", "6"), ("LCM(4,6)", "12"),
+        ("CORREL(A1:A5,A1:A5)", "1"), ("SLOPE(A1:A5,D1:D5)>0", "TRUE"), ("GEOMEAN(2,8)", "4"), ("DEVSQ(A1:A5)", "10"), ("AVERAGE(A6)", "#DIV/0!"), ("SUM(0.1,0.2)=0.3", "TRUE"), ("ROUND(NPV(0.1,100,100),4)", "173.5537"), ("ROUND(IRR({-100,60,60}),6)", "0.130662"),
+    ])
+}
+test "looking up" {
+    check_all([
+        ("VLOOKUP(\"banana\",B1:C6,2,FALSE)", "7"), ("VLOOKUP(3.5,A1:C5,3,TRUE)", "7"), ("VLOOKUP(0,A1:C5,3)", "#N/A"), ("VLOOKUP(1,A1:C5,4,0)", "#REF!"), ("HLOOKUP(\"Count\",B1:C6,3,0)", "7"), ("MATCH(3,A1:A5,0)", "3"), ("MATCH(\"ch*\",B1:B6,0)", "5"),
+        ("MATCH(4.5,A1:A5)", "4"), ("INDEX(B1:C6,2,1)", "Apple"), ("INDEX(A1:A5,4)", "4"), ("SUM(INDEX(A1:C5,0,1))", "15"), ("INDEX(A1:A5,9)", "#REF!"), ("LOOKUP(2.5,A1:A5,B1:B5)", "Apple"), ("XLOOKUP(\"Cherry\",B1:B6,C1:C6)", "5"), ("XLOOKUP(\"q\",B1:B6,C1:C6,\"no\")", "no"),
+        ("XLOOKUP(3.5,A1:A5,B1:B5,,1)", "apple pie"), ("XMATCH(5,C2:C5,0,-1)", "4"), ("OFFSET(A1,2,1)", "Banana"), ("SUM(OFFSET(A1,0,0,3))", "6"), ("OFFSET(A1,-1,0)", "#REF!"), ("INDIRECT(\"A\"&2)", "2"), ("SUM(INDIRECT(\"'My sheet'!A1:A3\"))", "42"),
+        ("ROW()", "3"), ("COLUMN(C1)", "3"), ("ROWS(A1:A5)", "5"), ("COLUMNS(A1:C1)", "3"), ("ADDRESS(2,3)", "$$C$$2"), ("ADDRESS(2,3,4)", "C2"), ("INDIRECT(\"R1C1\",FALSE)", "1"), ("SUM(TRANSPOSE(A1:A3))", "6"), ("SUM(FILTER(A1:A5,A1:A5>3))", "9"), ("ROWS(UNIQUE(C2:C5))", "3"),
+    ])
+}
+test "text is cut, joined and converted" {
+    check_all([
+        ("LEN(\"日本語\")", "3"), ("LENB(\"日本語a\")", "7"), ("LEFT(\"abc\",2)", "ab"), ("RIGHT(\"abc\")", "c"), ("MID(\"abcdef\",2,3)", "bcd"), ("FIND(\"c\",\"abc\")", "3"), ("SEARCH(\"B?\",\"abc\")", "2"), ("FIND(\"B\",\"abc\")", "#VALUE!"),
+        ("SUBSTITUTE(\"a-b-c\",\"-\",\"+\",2)", "a-b+c"), ("REPLACE(\"abcdef\",2,3,\"X\")", "aXef"), ("TRIM(\"  a   b \")", "a b"), ("UPPER(\"abc\")", "ABC"), ("PROPER(\"john o'neil 2nd\")", "John O'Neil 2Nd"), ("CONCATENATE(\"a\",1,TRUE)", "a1TRUE"), ("TEXTJOIN(\",\",TRUE,A1:A3,\"\",\"z\")", "1,2,3,z"),
+        ("CONCAT(A1:A3)", "123"), ("TEXT(1234.5,\"#,##0.00\")", "1,234.50"), ("TEXT(45000,\"yyyy-mm-dd\")", "2023-03-15"), ("VALUE(\"1,234\")", "1234"), ("VALUE(\"12%\")", "0.12"), ("FIXED(1234.567,1)", "1,234.6"), ("DOLLAR(-5)", "($$5.00)"), ("CHAR(65)", "A"), ("CODE(\"a\")", "97"), ("REPT(\"ab\",3)", "ababab"),
+        ("EXACT(\"a\",\"A\")", "FALSE"), ("ASC(\"ＡＢＣ　ガ\")", "ABC ｶﾞ"), ("JIS(\"AB ｶﾞﾊﾟ\")", "ＡＢ　ガパ"), ("TEXTBEFORE(\"a-b-c\",\"-\",2)", "a-b"), ("TEXTAFTER(\"a-b-c\",\"-\",-1)", "c"), ("NUMBERSTRING(123,1)", "百二十三"), ("LEFTB(\"日本\",3)", "日 "), ("UNICHAR(12354)", "あ"),
+    ])
+}
+test "dates are taken apart and counted" {
+    check_all([
+        ("DATE(2024,2,30)", "45352"), ("YEAR(45000)", "2023"), ("MONTH(45000)", "3"), ("DAY(45000)", "15"), ("HOUR(0.75)", "18"), ("MINUTE(0.7549)", "7"), ("WEEKDAY(45000)", "4"), ("WEEKDAY(45000,2)", "3"), ("WEEKDAY(45000,3)", "2"), ("WEEKNUM(45000)", "11"), ("ISOWEEKNUM(DATE(2021,1,1))", "53"),
+        ("TODAY()", "45244"), ("EDATE(DATE(2024,1,31),1)", "45351"), ("EOMONTH(DATE(2024,1,5),0)", "45322"), ("DATEDIF(DATE(2020,2,15),DATE(2024,1,10),\"Y\")", "3"), ("DATEDIF(DATE(2020,2,15),DATE(2024,1,10),\"YM\")", "10"), ("DATEDIF(DATE(2020,2,15),DATE(2024,1,10),\"MD\")", "26"),
+        ("NETWORKDAYS(DATE(2024,1,1),DATE(2024,1,31))", "23"), ("NETWORKDAYS(DATE(2024,1,1),DATE(2024,1,31),DATE(2024,1,8))", "22"), ("WORKDAY(DATE(2024,1,5),1)", "45299"), ("DAYS(10,3)", "7"), ("DAYS360(DATE(2024,1,31),DATE(2024,3,31))", "60"), ("YEARFRAC(DATE(2024,1,1),DATE(2024,7,1))", "0.5"),
+        ("DATEVALUE(\"2024年1月31日\")", "45322"), ("DATEVALUE(\"令和6年1月31日\")", "45322"), ("DATEVALUE(\"31-Jan-2024\")", "45322"), ("DATEVALUE(\"1/31/2024\")", "45322"), ("TIMEVALUE(\"6:00 PM\")", "0.75"), ("TIME(12,0,0)", "0.5"), ("DATE(1900,3,1)", "61"), ("DATE(24,1,1)", "8767"),
+    ])
+}
+test "mathematics and finance" {
+    check_all([
+        ("ROUND(2.5,0)", "3"), ("ROUND(-2.5,0)", "-3"), ("ROUND(1.005,2)", "1.01"), ("ROUND(1234,-2)", "1200"), ("ROUNDUP(1.21,1)", "1.3"), ("ROUNDDOWN(-1.29,1)", "-1.2"), ("INT(-1.5)", "-2"), ("TRUNC(-1.5)", "-1"), ("MOD(-3,2)", "1"), ("MOD(5.5,2)", "1.5"), ("CEILING(2.1,0.5)", "2.5"), ("FLOOR(-2.1,-1)", "-2"),
+        ("CEILING.MATH(-5.5)", "-5"), ("MROUND(10,3)", "9"), ("EVEN(1.5)", "2"), ("ODD(-2)", "-3"), ("SQRT(-1)", "#NUM!"), ("FACT(5)", "120"), ("COMBIN(5,2)", "10"), ("PERMUT(5,2)", "20"), ("LOG(8,2)", "3"), ("LN(1)", "0"), ("ATAN2(1,1)*4=PI()", "TRUE"), ("0^0", "#NUM!"), ("ROMAN(1994)", "MCMXCIV"), ("BASE(255,16,4)", "00FF"),
+        ("DEC2BIN(-2)", "1111111110"), ("HEX2DEC(\"FF\")", "255"), ("BITXOR(5,3)", "6"), ("ROUND(PMT(0.05/12,360,100000),2)", "-536.82"), ("ROUND(FV(0.05,10,-100),2)", "1257.79"), ("ROUND(PV(0.05,10,-100),2)", "772.17"), ("ROUND(RATE(10,-100,772.17),4)", "0.05"), ("ROUND(NPER(0.05,-100,772.17),2)", "10"),
+        ("ROUND(NORM.S.DIST(1.96,TRUE),4)", "0.975"), ("ROUND(NORM.S.INV(0.975),4)", "1.96"), ("ROUND(NORM.S.DIST(-5,TRUE),10)", "0.0000002867"), ("ROUND(IPMT(0.1/12,1,36,8000),2)", "-66.67"), ("BINOM.DIST(6,10,0.5,FALSE)", "0.205078125"),
+    ])
+}
+test "areas count item by item in array formulas" {
+    assert compute_in("SUM(IF(A1:A5>2,A1:A5))", true) == "12" && compute_in("SUM(LEN(B2:B3))", true) == "11"
+    assert compute_in("MAX((B2:B5=\"Cherry\")*C2:C5)", true) == "5" && compute_in("AND(A1:A5>0)", true) == "TRUE"
+    assert compute_in("OR(B1:B6={\"Banana\",\"x\"})", true) == "TRUE" && compute_in("SUM(ROW(A1:A4))", true) == "10"
+}
+test "unknown functions are named, and broken formulas do not trap" {
+    let e = Evaluator.new<TestBook>(book(), .{}, false)
+    let f = Formula.parse("FOO(1)+BAR(2)") ?? { assert false; return }
+    assert e.run(f, .{ sheet: 0, row: 0, column: 0, base_row: 0, base_column: 0 }, false)?.is_error() && e.unknown == ["FOO", "BAR"]
+    let codes = ["", "=", "(", ")", "1+", "SUM(", "SUM(1,", "{1,2;3}", "{", "'a", "'a'!", "\"", "A1:", "A1:B", "[", "T1[", "T1[[", "#", "#FOO", "1 2", "A1 A2", ",", "@", "-", "%", "SUM(,,,)", "INDEX(A1:A5,1E300)", "OFFSET(A1,1E300,-1E300)", "REPT(\"a\",1E300)", "DATE(1E300,1E300,1E300)", "MID(\"a\",1E300,1E300)", "T1[nope]", "1E999", "FACT(1E300)", "ROW(1:1048576)", "SUM(XFD1048576:A1)", "ZZZZ1", "A0", "A1048577", "🙂", "CHOOSE(1E300,1)", "VLOOKUP(1,2,3)", "MATCH(1,A1:C5,0)", "TEXT(1E300,\"yyyy\")", "CHAR(-1)", "WEEKDAY(-1)", "EDATE(1,1E300)", "LARGE(A1:A5,-1)", "PERCENTILE(A6,0.5)", "MMULT(A1:A5,A1:A5)", "ROUND(1,1E300)", "BASE(5,1)", "COMBIN(1E300,1E299)"]
+    for code in codes { let _ = compute_in(code, false); let _ = compute_in(code, true) }
+    let deep = ""
+    for _ in 0..5000u64 { deep.push("(") }
+    assert compute_in(deep, false) == "syntax"
+}

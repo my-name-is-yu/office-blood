@@ -1,0 +1,71 @@
+namespace office.xlsx
+
+/// A table on a sheet.
+pub struct TableArea {
+    pub name: str
+    pub sheet: u64
+    /// Header and totals included.
+    pub range: CellRange
+    pub header_rows: u32
+    pub totals_rows: u32
+    pub columns: Vec<TableColumn>
+    style: str
+    first_column: bool
+    last_column: bool
+    row_stripes: bool
+    column_stripes: bool
+    /// Indexes of differential formats for the header, the data and the totals, and of the borders of table and header.
+    header_dxf: Option<u64>
+    data_dxf: Option<u64>
+    totals_dxf: Option<u64>
+    border_dxf: Option<u64>
+    header_border_dxf: Option<u64>
+    totals_border_dxf: Option<u64>
+}
+pub struct TableColumn { pub name: str, header_dxf: Option<u64>, data_dxf: Option<u64>, totals_dxf: Option<u64> }
+
+priv fn dxf_id(t: office.opc.Tree, n: office.opc.Node, name: str) -> Option<u64> {
+    let i = t.attr_i64(n, name)?
+    if i >= 0 { .Some(i.to_u64()) } else { .None }
+}
+/// Reads a table part, or `.None` when it has no range.
+fn TableArea.read(t: office.opc.Tree, sheet: u64) -> Option<TableArea> {
+    let root = t.root()
+    let range = CellRange.parse(t.attr(root, "ref") ?? "")?
+    let columns: Vec<TableColumn> = []
+    for c in t.each(t.child(root, "x:tableColumns"), "x:tableColumn") {
+        if columns.len() >= MAX_COLUMNS.to_u64() { break }
+        columns.push(.{
+            name: unescape(t.attr(c, "name") ?? ""), header_dxf: dxf_id(t, c, "headerRowDxfId"), data_dxf: dxf_id(t, c, "dataDxfId"),
+            totals_dxf: dxf_id(t, c, "totalsRowDxfId"),
+        })
+    }
+    let info = t.child(root, "x:tableStyleInfo")
+    let size = range.bottom - range.top + 1
+    let header_rows = std.num.clamp(t.attr_i64(root, "headerRowCount") ?? 1, 0, size.to_i64()).to_u32()
+    .Some(TableArea {
+        name: (t.attr(root, "displayName") ?? (t.attr(root, "name") ?? "")).to_owned(), sheet, range, header_rows,
+        totals_rows: std.num.clamp(t.attr_i64(root, "totalsRowCount") ?? 0, 0, (size - header_rows).to_i64()).to_u32(), columns: move columns,
+        style: (t.attr(info, "name") ?? "").to_owned(),
+        first_column: t.attr_bool(info, "showFirstColumn") ?? false, last_column: t.attr_bool(info, "showLastColumn") ?? false,
+        row_stripes: t.attr_bool(info, "showRowStripes") ?? false, column_stripes: t.attr_bool(info, "showColumnStripes") ?? false,
+        header_dxf: dxf_id(t, root, "headerRowDxfId"), data_dxf: dxf_id(t, root, "dataDxfId"), totals_dxf: dxf_id(t, root, "totalsRowDxfId"),
+        border_dxf: dxf_id(t, root, "tableBorderDxfId"), header_border_dxf: dxf_id(t, root, "headerRowBorderDxfId"),
+        totals_border_dxf: dxf_id(t, root, "totalsRowBorderDxfId"),
+    })
+}
+/// All tables of all sheets.
+fn read_tables(package: office.opc.Package, sheets: Vec<SheetEntry>, options: office.base.Options, mut warnings: office.base.Warnings) -> Vec<TableArea> fails { office.base.Error } {
+    let out: Vec<TableArea> = []
+    for i in 0..sheets.len() {
+        if sheets[i].part.is_empty() { continue }
+        let rels = package.rels_or_empty(sheets[i].part, mut warnings)
+        for rel in rels.items {
+            if rel.kind != "table" || rel.external { continue }
+            options.limits.check_time()?
+            warnings.set_location(rel.target)
+            if TableArea.read(package.tree_or_empty(rel.target, mut warnings), i) is .Some(t) { out.push(t.clone()) }
+        }
+    }
+    out
+}

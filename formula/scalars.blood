@@ -1,0 +1,377 @@
+namespace office.formula
+
+@derive(Copy)
+struct ScalarContext { now: i64, date1904: bool }
+
+/// Functions that take one value for each argument.
+fn scalar_function(name: str, args: [Value], context: ScalarContext) -> Value {
+    // These look at errors instead of passing them on.
+    if args.len() > 0 {
+        let v = args[0]
+        match name {
+            "ISNUMBER" => return .Bool(v is .Number(_)),
+            "ISTEXT" => return .Bool(v is .Text(_)),
+            "ISNONTEXT" => return .Bool(!(v is .Text(_))),
+            "ISLOGICAL" => return .Bool(v is .Bool(_)),
+            "ISERROR" => return .Bool(v.is_error()),
+            "ISERR" => return .Bool(v is .Error(fault) && fault != NOT_FOUND),
+            "ISNA" => return .Bool(v is .Error(fault) && fault == NOT_FOUND),
+            "ERROR.TYPE" => return if v is .Error(fault) { .Number(fault.code.to_f64() + 1.0) } else { error(NOT_FOUND) },
+            _ => {},
+        }
+    }
+    let a = Args { items: args }
+    try { a.compute(name, context)? } catch { Fault { code } => error(.{ code }) }
+}
+priv fn Args.compute(a: Args, name: str, context: ScalarContext) -> Value fails { Fault } {
+    a.math(name)? ?? (a.text_function(name)? ?? (a.date_function(name, context)? ?? (a.other_function(name)? ?? error(BAD_NAME))))
+}
+
+/// The arguments of a function, with defaults for those left out.
+struct Args { items: [Value] }
+fn Args.len(a: Args) -> u64 { a.items.len() }
+fn Args.has(a: Args, i: u64) -> bool { i < a.items.len() && !(a.items[i] is .Missing) }
+fn Args.number(a: Args, i: u64) -> f64 fails { Fault } { if i >= a.items.len() { fail BAD_VALUE }; a.items[i].to_number()? }
+fn Args.number_or(a: Args, i: u64, v: f64) -> f64 fails { Fault } { if a.has(i) { a.number(i)? } else { v } }
+fn Args.text(a: Args, i: u64) -> str fails { Fault } { if i >= a.items.len() { fail BAD_VALUE }; a.items[i].to_text()? }
+fn Args.bool_or(a: Args, i: u64, v: bool) -> bool fails { Fault } { if a.has(i) { a.items[i].to_bool()? } else { v } }
+
+/// Rounds to `places` digits after the point; `way` is 0 for halves away from zero, 1 for away from zero, -1 for towards it.
+fn round_to(v: f64, places: f64, way: i64) -> f64 {
+    let p = places.trunc().max(-300.0).min(300.0)
+    if v == 0.0 || !v.is_finite() || p > 15.0 && way == 0 { return v }
+    let scale = 10.0f64.pow(p.abs())
+    let x = if p >= 0.0 { v.abs() * scale } else { v.abs() / scale }
+    if !x.is_finite() { return v }
+    // 1.005 * 100 is a little less than 100.5 in binary; 15 digits settle it.
+    let x = office.numfmt.round_digits(x)
+    let r = if way == 0 { (x + 0.5).floor() } else if way > 0 { x.ceil() } else { x.floor() }
+    let out = office.numfmt.round_digits(if p >= 0.0 { r / scale } else { r * scale })
+    if v < 0.0 { -out } else { out }
+}
+fn factorial(n: f64) -> f64 { let r = 1.0; let i = 2.0; while i <= n && i <= 171.0 { r *= i; i += 1.0 }; r }
+priv fn choose(n: f64, k: f64) -> f64 { let r = 1.0; let i = 1.0; while i <= k && i < 1100.0 { r = r * (n - k + i) / i; i += 1.0 }; r.round() }
+/// The multiple of `step` next to a number: `up` away from the lower one.
+priv fn multiple(v: f64, step: f64, up: bool) -> f64 {
+    if step == 0.0 { return 0.0 }
+    let q = office.numfmt.round_digits(v / step)
+    office.numfmt.round_digits((if up { q.ceil() } else { q.floor() }) * step)
+}
+
+fn Args.math(a: Args, name: str) -> Option<Value> fails { Fault } {
+    let out: f64 = match name {
+        "ABS" => a.number(0)?.abs(),
+        "INT" => office.numfmt.round_digits(a.number(0)?).floor(),
+        "TRUNC" => round_to(a.number(0)?, a.number_or(1, 0.0)?, -1),
+        "ROUND" => round_to(a.number(0)?, a.number_or(1, 0.0)?, 0),
+        "ROUNDUP" => round_to(a.number(0)?, a.number_or(1, 0.0)?, 1),
+        "ROUNDDOWN" => round_to(a.number(0)?, a.number_or(1, 0.0)?, -1),
+        "MROUND" => {
+            let (v, step) = (a.number(0)?, a.number(1)?)
+            if v * step < 0.0 { fail BAD_NUMBER }
+            if step == 0.0 { 0.0 } else { office.numfmt.round_digits((office.numfmt.round_digits(v / step) + 0.5).floor() * step) }
+        },
+        "CEILING" | "FLOOR" => {
+            let (v, step) = (a.number(0)?, a.number(1)?)
+            if v > 0.0 && step < 0.0 { fail BAD_NUMBER }
+            if step == 0.0 && name == "FLOOR" && v != 0.0 { fail DIVISION }
+            multiple(v, step, (name == "CEILING"))
+        },
+        "CEILING.MATH" | "FLOOR.MATH" => {
+            let v = a.number(0)?
+            let step = a.number_or(1, 1.0)?.abs()
+            let up = name == "CEILING.MATH"
+            if v < 0.0 && a.number_or(2, 0.0)? != 0.0 { multiple(v, step, !up) } else { multiple(v, step, up) }
+        },
+        "CEILING.PRECISE" | "ISO.CEILING" => multiple(a.number(0)?, a.number_or(1, 1.0)?.abs(), true),
+        "FLOOR.PRECISE" => multiple(a.number(0)?, a.number_or(1, 1.0)?.abs(), false),
+        "MOD" => {
+            let (x, y) = (a.number(0)?, a.number(1)?)
+            if y == 0.0 { fail DIVISION }
+            office.numfmt.round_digits(x - y * (x / y).floor())
+        },
+        "QUOTIENT" => { let y = a.number(1)?; if y == 0.0 { fail DIVISION }; (a.number(0)? / y).trunc() },
+        "SIGN" => { let x = a.number(0)?; if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 } },
+        "SQRT" => { let x = a.number(0)?; if x < 0.0 { fail BAD_NUMBER }; x.sqrt() },
+        "SQRTPI" => { let x = a.number(0)?; if x < 0.0 { fail BAD_NUMBER }; (x * std.f64.PI).sqrt() },
+        "POWER" => return .Some(power(a.number(0)?, a.number(1)?)),
+        "EXP" => a.number(0)?.exp(),
+        "LN" => { let x = a.number(0)?; if x <= 0.0 { fail BAD_NUMBER }; x.ln() },
+        "LOG10" => { let x = a.number(0)?; if x <= 0.0 { fail BAD_NUMBER }; x.log10() },
+        "LOG" => {
+            let (x, base) = (a.number(0)?, a.number_or(1, 10.0f64)?)
+            if x <= 0.0 || base <= 0.0 { fail BAD_NUMBER }
+            if base == 1.0 { fail DIVISION }
+            if base == 10.0 { x.log10() } else { office.numfmt.round_digits(x.ln() / base.ln()) }
+        },
+        "PI" => std.f64.PI,
+        "RADIANS" => a.number(0)? * std.f64.PI / 180.0,
+        "DEGREES" => a.number(0)? * 180.0 / std.f64.PI,
+        "SIN" => a.number(0)?.sin(),
+        "COS" => a.number(0)?.cos(),
+        "TAN" => a.number(0)?.tan(),
+        "COT" => { let t = a.number(0)?.tan(); if t == 0.0 { fail DIVISION }; 1.0 / t },
+        "SEC" => 1.0 / a.number(0)?.cos(),
+        "CSC" => { let s = a.number(0)?.sin(); if s == 0.0 { fail DIVISION }; 1.0 / s },
+        "ASIN" => { let x = a.number(0)?; if x.abs() > 1.0 { fail BAD_NUMBER }; x.asin() },
+        "ACOS" => { let x = a.number(0)?; if x.abs() > 1.0 { fail BAD_NUMBER }; x.acos() },
+        "ATAN" => a.number(0)?.atan(),
+        "ACOT" => std.f64.PI / 2.0 - a.number(0)?.atan(),
+        "ATAN2" => { let (x, y) = (a.number(0)?, a.number(1)?); if x == 0.0f64 && y == 0.0f64 { fail DIVISION }; y.atan2(x) },
+        "SINH" => { let x = a.number(0)?; (x.exp() - (-x).exp()) / 2.0 },
+        "COSH" => { let x = a.number(0)?; (x.exp() + (-x).exp()) / 2.0 },
+        "TANH" => { let x = a.number(0)?; if x.abs() > 20.0 { if x > 0.0 { 1.0 } else { -1.0 } } else { let (p, q) = (x.exp(), (-x).exp()); (p - q) / (p + q) } },
+        "ASINH" => { let x = a.number(0)?; if x < 0.0 { -((-x + (x * x + 1.0).sqrt()).ln()) } else { (x + (x * x + 1.0).sqrt()).ln() } },
+        "ACOSH" => { let x = a.number(0)?; if x < 1.0 { fail BAD_NUMBER }; (x + (x * x - 1.0).sqrt()).ln() },
+        "ATANH" => { let x = a.number(0)?; if x.abs() >= 1.0 { fail BAD_NUMBER }; ((1.0 + x) / (1.0 - x)).ln() / 2.0 },
+        "EVEN" | "ODD" => {
+            let x = a.number(0)?
+            let v = x.abs().ceil()
+            let v = if (v % 2.0 == 0.0) == (name == "EVEN") { v } else { v + 1.0 }
+            if x < 0.0 { -v } else { v }
+        },
+        "FACT" => { let x = a.number(0)?.trunc(); if x < 0.0 || x > 170.0 { fail BAD_NUMBER }; factorial(x) },
+        "FACTDOUBLE" => { let x = a.number(0)?.trunc(); if x < -1.0 || x > 300.0 { fail BAD_NUMBER }; let r = 1.0; while x > 1.0 { r *= x; x -= 2.0 }; r },
+        "COMBIN" | "PERMUT" | "COMBINA" => {
+            let (n, k) = (a.number(0)?.trunc(), a.number(1)?.trunc())
+            if n < 0.0 || k < 0.0 || (n < k && name != "COMBINA") { fail BAD_NUMBER }
+            if name == "COMBIN" { choose(n, k.min(n - k)) } else if name == "COMBINA" { if n + k == 0.0 { 1.0 } else { choose(n + k - 1.0, k) } }
+                else { let r = 1.0; let i = 0.0; while i < k && r.is_finite() { r *= n - i; i += 1.0 }; r }
+        },
+        // Numbers by chance cannot match what was on the screen.
+        "RAND" => 0.5,
+        "RANDBETWEEN" => ((a.number(0)? + a.number(1)?) / 2.0).ceil(),
+        "BITAND" | "BITOR" | "BITXOR" => {
+            let (x, y) = (a.number(0)?, a.number(1)?)
+            if x < 0.0 || y < 0.0 || x >= 281474976710656.0 || y >= 281474976710656.0 { fail BAD_NUMBER }
+            let (p, q) = (x.to_u64(), y.to_u64())
+            (if name == "BITAND" { p & q } else if name == "BITOR" { p | q } else { p ^ q }).to_f64()
+        },
+        "BITLSHIFT" | "BITRSHIFT" => {
+            let (x, k) = (a.number(0)?, a.number(1)?)
+            if x < 0.0 || x >= 281474976710656.0 || k.abs() > 53.0 { fail BAD_NUMBER }
+            (x * 2.0f64.pow(if name == "BITLSHIFT" { k.trunc() } else { -k.trunc() })).floor()
+        },
+        "DELTA" => if a.number(0)? == a.number_or(1, 0.0)? { 1.0 } else { 0.0 },
+        "GESTEP" => if a.number(0)? >= a.number_or(1, 0.0)? { 1.0 } else { 0.0 },
+        "TRUE" => return .Some(.Bool(true)),
+        "FALSE" => return .Some(.Bool(false)),
+        "NOT" => { if a.len() < 1 { fail BAD_VALUE }; return .Some(.Bool(!a.items[0].to_bool()?)) },
+        "ISEVEN" | "ISODD" => { let even = a.number(0)?.trunc().abs() % 2.0 == 0.0; return .Some(.Bool(even == (name == "ISEVEN"))) },
+        "NA" => return .Some(error(NOT_FOUND)),
+        _ => return .None,
+    }
+    .Some(number(out))
+}
+
+/// Finance, probability and number systems.
+fn Args.other_function(a: Args, name: str) -> Option<Value> fails { Fault } {
+    let out: f64 = match name {
+        "PMT" => payment(a.number(0)?, a.number(1)?, a.number(2)?, a.number_or(3, 0.0)?, a.number_or(4, 0.0)?),
+        "PV" => {
+            let (r, n, p, fv, due) = (a.number(0)?, a.number(1)?, a.number(2)?, a.number_or(3, 0.0f64)?, a.number_or(4, 0.0f64)?)
+            if r == 0.0 { -(fv + p * n) } else { let g = (1.0 + r).pow(n); -(fv + p * (1.0 + r * due) * (g - 1.0) / r) / g }
+        },
+        "FV" => future(a.number(0)?, a.number(1)?, a.number(2)?, a.number_or(3, 0.0)?, a.number_or(4, 0.0)?),
+        "NPER" => {
+            let (r, p, pv, fv, due) = (a.number(0)?, a.number(1)?, a.number(2)?, a.number_or(3, 0.0f64)?, a.number_or(4, 0.0f64)?)
+            if r == 0.0 { if p == 0.0 { fail DIVISION }; -(pv + fv) / p } else {
+                let q = p * (1.0 + r * due)
+                let ratio = (q - fv * r) / (pv * r + q)
+                if !(ratio > 0.0) { fail BAD_NUMBER }
+                ratio.ln() / (1.0 + r).ln()
+            }
+        },
+        "RATE" => {
+            let (n, p, pv, fv, due, x) = (a.number(0)?, a.number(1)?, a.number(2)?, a.number_or(3, 0.0f64)?, a.number_or(4, 0.0f64)?, a.number_or(5, 0.1f64)?)
+            let (r, found) = (x, false)
+            for _ in 0..100 {
+                let f = future(r, n, p, pv, due) + fv
+                let h = 1e-6
+                let slope = (future(r + h, n, p, pv, due) + fv - f) / h
+                if slope == 0.0 || !slope.is_finite() { break }
+                let next = r + -f / slope
+                if (next - r).abs() < 1e-11 { r = next; found = true; break }
+                r = next.max(-0.99)
+            }
+            if !found { fail BAD_NUMBER }
+            r
+        },
+        "IPMT" | "PPMT" => {
+            let (r, k, n, pv, fv, due) = (a.number(0)?, a.number(1)?, a.number(2)?, a.number(3)?, a.number_or(4, 0.0f64)?, a.number_or(5, 0.0f64)?)
+            if k < 1.0 || k > n { fail BAD_NUMBER }
+            let p = payment(r, n, pv, fv, due)
+            let interest = interest_of(r, k, p, pv, due)
+            if name == "IPMT" { interest } else { p - interest }
+        },
+        "CUMIPMT" | "CUMPRINC" => {
+            let (r, n, pv, from, to, due) = (a.number(0)?, a.number(1)?, a.number(2)?, a.number(3)?.ceil(), a.number(4)?.floor(), a.number_or(5, 0.0f64)?)
+            if r <= 0.0 || n <= 0.0 || pv <= 0.0 || from < 1.0 || to < from || to > n || to > 1e5 { fail BAD_NUMBER }
+            let p = payment(r, n, pv, 0.0, due)
+            let (total, k) = (0.0f64, from)
+            while k <= to { let i = interest_of(r, k, p, pv, due); total += if name == "CUMIPMT" { i } else { p - i }; k += 1.0 }
+            total
+        },
+        "SLN" => { let life = a.number(2)?; if life == 0.0 { fail DIVISION }; (a.number(0)? - a.number(1)?) / life },
+        "SYD" => { let (life, k) = (a.number(2)?, a.number(3)?); if life <= 0.0f64 { fail BAD_NUMBER }; (a.number(0)? - a.number(1)?) * (life - k + 1.0f64) * 2.0f64 / (life * (life + 1.0f64)) },
+        "DB" => {
+            let (cost, rest, life, k, months) = (a.number(0)?, a.number(1)?, a.number(2)?, a.number(3)?.trunc(), a.number_or(4, 12.0f64)?.trunc())
+            if cost <= 0.0 || life <= 0.0 || k < 1.0 || k > life + 1.0 || life > 1e4 { fail BAD_NUMBER }
+            let rate = round_to(1.0 - (rest / cost).pow(1.0 / life), 3.0, 0)
+            let (total, now, i) = (0.0f64, cost * rate * months / 12.0f64, 1.0f64)
+            while i < k { total += now; i += 1.0; now = if i > life { (cost - total) * rate * (12.0 - months) / 12.0 } else { (cost - total) * rate } }
+            now
+        },
+        "DDB" => {
+            let (cost, rest, life, k, factor) = (a.number(0)?, a.number(1)?, a.number(2)?, a.number(3)?.trunc(), a.number_or(4, 2.0f64)?)
+            if cost < 0.0 || life <= 0.0 || k < 1.0 || k > life || life > 1e4 { fail BAD_NUMBER }
+            let (total, now, i) = (0.0f64, 0.0f64, 1.0f64)
+            while i <= k { now = ((cost - total) * (factor / life).min(1.0)).min((cost - rest - total).max(0.0)); total += now; i += 1.0 }
+            now
+        },
+        "EFFECT" => { let (r, n) = (a.number(0)?, a.number(1)?.trunc()); if r <= 0.0f64 || n < 1.0f64 { fail BAD_NUMBER }; (1.0f64 + r / n).pow(n) - 1.0f64 },
+        "NOMINAL" => { let (r, n) = (a.number(0)?, a.number(1)?.trunc()); if r <= 0.0f64 || n < 1.0f64 { fail BAD_NUMBER }; n * ((1.0f64 + r).pow(1.0f64 / n) - 1.0f64) },
+        "NORM.DIST" | "NORMDIST" => {
+            let (x, mean, d) = (a.number(0)?, a.number(1)?, a.number(2)?)
+            if d <= 0.0 { fail BAD_NUMBER }
+            let z = (x - mean) / d
+            if a.bool_or(3, true)? { normal_below(z) } else { density(z) / d }
+        },
+        "NORM.S.DIST" => { let z = a.number(0)?; if a.bool_or(1, true)? { normal_below(z) } else { density(z) } },
+        "NORMSDIST" => normal_below(a.number(0)?),
+        "PHI" => density(a.number(0)?),
+        "GAUSS" => normal_below(a.number(0)?) - 0.5,
+        "NORM.INV" | "NORMINV" => { let d = a.number(2)?; if d <= 0.0 { fail BAD_NUMBER }; a.number(1)? + d * normal_quantile(a.number(0)?)? },
+        "NORM.S.INV" | "NORMSINV" => normal_quantile(a.number(0)?)?,
+        "STANDARDIZE" => { let d = a.number(2)?; if d <= 0.0 { fail BAD_NUMBER }; (a.number(0)? - a.number(1)?) / d },
+        "EXPON.DIST" | "EXPONDIST" => { let (x, l) = (a.number(0)?, a.number(1)?); if x < 0.0f64 || l <= 0.0f64 { fail BAD_NUMBER }; if a.bool_or(2, true)? { 1.0f64 - (-l * x).exp() } else { l * (-l * x).exp() } },
+        "POISSON" | "POISSON.DIST" => {
+            let (k, mean) = (a.number(0)?.trunc(), a.number(1)?)
+            if k < 0.0 || mean < 0.0 || k > 1e5 { fail BAD_NUMBER }
+            let (p, sum, i) = ((-mean).exp(), 0.0f64, 0.0f64)
+            while i < k { sum += p; i += 1.0; p = p * mean / i }
+            if a.bool_or(2, true)? { sum + p } else { p }
+        },
+        "BINOM.DIST" | "BINOMDIST" => {
+            let (k, n, p) = (a.number(0)?.trunc(), a.number(1)?.trunc(), a.number(2)?)
+            if k < 0.0 || k > n || p < 0.0 || p > 1.0 || n > 1000.0 { fail BAD_NUMBER }
+            let (sum, i) = (0.0f64, if a.bool_or(3, true)? { 0.0f64 } else { k })
+            while i <= k { sum += choose(n, i) * p.pow(i) * (1.0 - p).pow(n - i); i += 1.0 }
+            sum
+        },
+        "DEC2HEX" | "DEC2BIN" | "DEC2OCT" | "HEX2BIN" | "BIN2HEX" => {
+            let v = match name { "HEX2BIN" => from_base(a.text(0)?, 16, 40)?, "BIN2HEX" => from_base(a.text(0)?, 2, 10)?, _ => a.number(0)?.trunc() }
+            let (base, bits) = match name { "DEC2HEX" | "BIN2HEX" => (16u64, 40u64), "DEC2OCT" => (8u64, 30u64), _ => (2u64, 10u64) }
+            let size = 2.0f64.pow(bits.to_f64())
+            if v >= size / 2.0 || v < -size / 2.0 { fail BAD_NUMBER }
+            let digits = in_base((if v < 0.0 { v + size } else { v }).to_u64(), base)
+            return .Some(.Text(pad(digits, if v < 0.0 { 0.0 } else { a.number_or(1, 0.0)? })?))
+        },
+        "HEX2DEC" => from_base(a.text(0)?, 16, 40)?,
+        "BIN2DEC" => from_base(a.text(0)?, 2, 10)?,
+        "OCT2DEC" => from_base(a.text(0)?, 8, 30)?,
+        "BASE" => {
+            let (v, base) = (a.number(0)?.trunc(), a.number(1)?.trunc())
+            if v < 0.0 || v > 9007199254740991.0 || base < 2.0 || base > 36.0 { fail BAD_NUMBER }
+            return .Some(.Text(pad(in_base(v.to_u64(), base.to_u64()), a.number_or(2, 0.0)?)?))
+        },
+        "DECIMAL" => { let base = a.number(1)?.trunc(); if base < 2.0 || base > 36.0 { fail BAD_NUMBER }; from_base(a.text(0)?, base.to_u64(), 0)? },
+        "ROMAN" => {
+            let n = a.number(0)?.trunc()
+            if n < 0.0 || n > 3999.0 { fail BAD_VALUE }
+            let (left, out) = (n.to_i64(), "")
+            let steps: [(i64, str); 13] = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+            for i in 0..13u64 { while left >= steps[i].0 { out.push(steps[i].1); left -= steps[i].0 } }
+            return .Some(.Text(move out))
+        },
+        "ARABIC" => {
+            let (sum, last) = (0.0f64, 0.0f64)
+            for c in a.text(0)?.trim().upper().chars() {
+                let v = match c { 'M' => 1000.0, 'D' => 500.0, 'C' => 100.0, 'L' => 50.0, 'X' => 10.0, 'V' => 5.0, 'I' => 1.0, _ => fail BAD_VALUE }
+                if v > last { sum -= 2.0 * last }
+                sum += v
+                last = v
+            }
+            sum
+        },
+        "HYPERLINK" => return .Some(if a.has(1) { a.items[1].clone() } else { .Text(a.text(0)?) }),
+        "ADDRESS" => {
+            let (row, column, kind) = (a.number(0)?.trunc(), a.number(1)?.trunc(), a.number_or(2, 1.0f64)?.trunc())
+            if row < 1.0 || row > ROWS.to_f64() || column < 1.0 || column > COLUMNS.to_f64() || kind < 1.0 || kind > 4.0 { fail BAD_VALUE }
+            return .Some(.Text(address(row.to_u32() - 1, column.to_u32() - 1, kind.to_i64(), a.bool_or(3, true)?, if a.has(4) { a.text(4)? } else { "" })))
+        },
+        _ => return .None,
+    }
+    .Some(number(out))
+}
+priv fn payment(r: f64, n: f64, pv: f64, fv: f64, due: f64) -> f64 {
+    if r == 0.0 { return -(pv + fv) / n }
+    let g = (1.0 + r).pow(n)
+    -(pv * g + fv) * r / ((1.0 + r * due) * (g - 1.0))
+}
+priv fn future(r: f64, n: f64, p: f64, pv: f64, due: f64) -> f64 {
+    if r == 0.0 { return -(pv + p * n) }
+    let g = (1.0 + r).pow(n)
+    -(pv * g + p * (1.0 + r * due) * (g - 1.0) / r)
+}
+priv fn interest_of(r: f64, k: f64, p: f64, pv: f64, due: f64) -> f64 {
+    if k == 1.0 { return if due != 0.0 { 0.0 } else { -pv * r } }
+    let v = future(r, k - 1.0, p, pv, due)
+    if due != 0.0 { (v - p) * r / (1.0 + r) * (1.0 + r) / (1.0 + r) } else { v * r }
+}
+priv fn density(z: f64) -> f64 { (-z * z / 2.0).exp() / (2.0 * std.f64.PI).sqrt() }
+/// The share of a normal distribution below `z`.
+priv fn normal_below(z: f64) -> f64 {
+    let x = z.abs()
+    if x > 38.0 { return if z > 0.0 { 1.0 } else { 0.0 } }
+    // A series near the middle and a continued fraction in the tails.
+    let tail = if x < 4.0 {
+        let (sum, term, k) = (x, x, 1.0f64)
+        while term.abs() > 1e-17 * sum.abs() && k < 200.0 { term = term * x * x / (2.0 * k + 1.0); sum += term; k += 1.0 }
+        0.5 - sum * density(x)
+    } else {
+        let f = x
+        let k = 60.0
+        while k > 0.0 { f = x + k / f; k -= 1.0 }
+        density(x) / f
+    }
+    if z > 0.0 { 1.0 - tail } else { tail }
+}
+priv fn normal_quantile(p: f64) -> f64 fails { Fault } {
+    if !(p > 0.0 && p < 1.0) { fail BAD_NUMBER }
+    let (low, high) = (-40.0f64, 40.0f64)
+    for _ in 0..200 { let mid = (low + high) / 2.0; if normal_below(mid) < p { low = mid } else { high = mid } }
+    office.numfmt.round_digits((low + high) / 2.0)
+}
+priv fn in_base(v: u64, base: u64) -> str {
+    if v == 0 { return "0" }
+    let digits: Vec<u8> = []
+    let n = v
+    while n > 0 { let d = (n % base).to_u8(); digits.push(if d < 10 { '0' + d } else { 'A' + d - 10 }); n = n / base }
+    digits.reverse()
+    std.text.from_utf8_lossy(digits)
+}
+/// `bits` is the width of a number whose highest bit is its sign, or 0 for one without a sign.
+priv fn from_base(t: str, base: u64, bits: u64) -> f64 fails { Fault } {
+    let v = 0.0
+    if t.len() > 60 { fail BAD_NUMBER }
+    for c in t.upper().chars() {
+        let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'A' && c <= 'Z' { (c - 'A').to_u64() + 10 } else { fail BAD_NUMBER }
+        if d >= base { fail BAD_NUMBER }
+        v = v * base.to_f64() + d.to_f64()
+    }
+    if bits > 0 {
+        let size = 2.0f64.pow(bits.to_f64())
+        if v >= size { fail BAD_NUMBER }
+        if v >= size / 2.0 { v -= size }
+    }
+    v
+}
+priv fn pad(digits: str, places: f64) -> str fails { Fault } {
+    let n = places.trunc()
+    if n < 0.0 || n > 255.0 || (n > 0.0 && n < digits.len().to_f64()) { fail BAD_NUMBER }
+    let out = ""
+    for _ in digits.len()..std.num.max(n.to_u64(), digits.len()) { out.push("0") }
+    out.push(digits)
+    out
+}

@@ -6,6 +6,8 @@ pub struct Workbook {
     pub styles: Styles
     pub strings: Strings
     pub names: Vec<DefinedName>
+    /// The tables of all sheets.
+    pub tables: Vec<TableArea>
     pub theme: office.dml.Theme
     pub palette: office.dml.Palette
     pub date1904: bool
@@ -77,8 +79,10 @@ pub fn Workbook.load(package: office.opc.Package, main: str, options: office.bas
     let view = t.child(t.child(root, "x:bookViews"), "x:workbookView")
     let active = std.num.max(t.attr_i64(view, "activeTab") ?? 0, 0).to_u64()
     let japanese = styles.japanese
+    let tables = read_tables(package, sheets, options, mut warnings)?
+    warnings.set_location(main)
     Workbook {
-        sheets: move sheets, styles: move styles, strings: move strings, names: move names, theme: move theme, palette,
+        sheets: move sheets, styles: move styles, strings: move strings, names: move names, tables: move tables, theme: move theme, palette,
         date1904: t.attr_bool(t.child(root, "x:workbookPr"), "date1904") ?? false, japanese, part: main.clone(), active,
     }
 }

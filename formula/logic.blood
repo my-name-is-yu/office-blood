@@ -1,0 +1,139 @@
+namespace office.formula
+
+/// Functions that decide themselves which arguments they compute, or that need the reference and not its value.
+fn Evaluator.lazy_function<S: Source>(mut e: Evaluator<S>, f: Formula, name: str, args: [u32], depth: u64) -> Value fails { office.base.Error } {
+    let n = args.len()
+    match name {
+        "IF" => {
+            if n < 1 || n > 3 { return error(BAD_VALUE) }
+            let v = e.node(f, args[0], depth)?
+            let condition = e.operand(v)?
+            if condition is .Array(_) {
+                let list: Vec<Value> = [move condition]
+                for i in 1u64..3 {
+                    if i < n { let x = e.node(f, args[i], depth)?; list.push(e.operand(x)?) } else { list.push(if i == 2 { .Bool(false) } else { .Bool(true) }) }
+                }
+                return e.spread(list) { items =>
+                    match try items[0].to_bool() { .Ok(yes) => items[if yes { 1u64 } else { 2 }].clone(), .Err(fault) => error(fault) }
+                }?
+            }
+            let yes = try { condition.to_bool()? } catch { Fault { code } => return error(.{ code }) }
+            if yes { return if n > 1 { e.node(f, args[1], depth)?.or_zero() } else { .Bool(true) } }
+            if n > 2 { e.node(f, args[2], depth)?.or_zero() } else { .Bool(false) }
+        },
+        "IFS" => {
+            for i in 0..n / 2 {
+                let v = e.node(f, args[2 * i], depth)?
+                let condition = e.single(v)?
+                let yes = try { condition.to_bool()? } catch { Fault { code } => return error(.{ code }) }
+                if yes { return e.node(f, args[2 * i + 1], depth)? }
+            }
+            error(NOT_FOUND)
+        },
+        "IFERROR" | "IFNA" => {
+            if n < 1 { return error(BAD_VALUE) }
+            let v = e.node(f, args[0], depth)?
+            let x = e.operand(v)?
+            let other: Value = if n > 1 { e.node(f, args[1], depth)?.or_zero() } else { .Number(0.0) }
+            if x is .Array(_) {
+                let list: Vec<Value> = [move x, e.operand(other)?]
+                return e.spread(list) { items => if is_caught(items[0], name == "IFNA") { items[1].clone() } else { items[0].clone() } }?
+            }
+            if is_caught(x, name == "IFNA") { other } else { v }
+        },
+        "SWITCH" => {
+            if n < 3 { return error(BAD_VALUE) }
+            let v = e.node(f, args[0], depth)?
+            let x = e.single(v)?
+            if x.is_error() { return x }
+            let i: u64 = 1
+            while i + 1 < n {
+                let w = e.node(f, args[i], depth)?
+                if compare(x, e.single(w)?) == .Equal { return e.node(f, args[i + 1], depth)? }
+                i += 2
+            }
+            if i < n { e.node(f, args[i], depth)? } else { error(NOT_FOUND) }
+        },
+        "CHOOSE" => {
+            if n < 2 { return error(BAD_VALUE) }
+            let v = e.node(f, args[0], depth)?
+            let i = try { e.single(v)?.to_number()? } catch { Fault { code } => return error(.{ code }), _ => ? }
+            if i >= 1.0 && i < n.to_f64() { e.node(f, args[i.to_u64()], depth)? } else { error(BAD_VALUE) }
+        },
+        "LET" => {
+            if n < 3 || n % 2 == 0 { return error(BAD_VALUE) }
+            let before = e.scope.len()
+            for i in 0..n / 2 {
+                let .Name(text) = f.nodes[args[2 * i].to_u64()] else { return error(BAD_NAME) }
+                let v = e.node(f, args[2 * i + 1], depth)?
+                e.scope.push((f.texts[text.to_u64()].clone(), move v))
+            }
+            let v = e.node(f, args[n - 1], depth)?
+            e.scope.truncate(before)
+            v
+        },
+        "SINGLE" => { if n != 1 { return error(BAD_VALUE) }; let v = e.node(f, args[0], depth)?; e.single(v)? },
+        "ISREF" => { if n != 1 { return error(BAD_VALUE) }; .Bool(e.node(f, args[0], depth)? is .Ref(_)) },
+        "ISFORMULA" | "FORMULATEXT" | "ROW" | "COLUMN" | "CELL" => {
+            let at = Area.cell(e.place.sheet, e.place.row, e.place.column)
+            let which = if name == "CELL" { 1u64 } else { 0 }
+            if n > which {
+                let .Ref(areas) = e.node(f, args[which], depth)? else { return error(BAD_VALUE) }
+                if areas.is_empty() { return error(BAD_REF) }
+                at = areas[0]
+            }
+            match name {
+                "ISFORMULA" => .Bool(e.source.has_formula(at.sheet, at.top, at.left)),
+                "FORMULATEXT" => { e.note_unknown(name); error(NOT_FOUND) },
+                "ROW" => if at.top == at.bottom || !e.arrays { .Number(at.top.to_f64() + 1.0) } else { count_up(e.clip(at).rows(), at.top, true) },
+                "COLUMN" => if at.left == at.right || !e.arrays { .Number(at.left.to_f64() + 1.0) } else { count_up(e.clip(at).columns(), at.left, false) },
+                _ => e.cell_information(f, args, at, depth)?,
+            }
+        },
+        "OFFSET" => {
+            if n < 3 || n > 5 { return error(BAD_VALUE) }
+            let .Ref(areas) = e.node(f, args[0], depth)? else { return error(BAD_VALUE) }
+            if areas.is_empty() { return error(BAD_REF) }
+            let a = areas[0]
+            let sizes = [0i64, 0, a.rows().to_i64(), a.columns().to_i64()]
+            for i in 1..n {
+                let v = e.node(f, args[i], depth)?
+                let x = e.single(v)?
+                if x is .Missing { continue }
+                sizes[i - 1] = try { x.to_number()?.trunc().to_i64() } catch { Fault { code } => return error(.{ code }) }
+            }
+            moved(a, sizes)
+        },
+        _ => { e.note_unknown(name); error(BAD_NAME) },
+    }
+}
+/// Omitted results count as 0.
+priv fn Value.or_zero(move v: Value) -> Value { if v is .Missing { .Number(0.0) } else { v } }
+priv fn is_caught(v: Value, only_missing: bool) -> bool { if v is .Error(fault) { !only_missing || fault == NOT_FOUND } else { false } }
+priv fn count_up(n: u32, from: u32, down: bool) -> Value {
+    let items: Vec<Value> = []
+    for i in 0..n { items.push(.Number((from + i).to_f64() + 1.0)) }
+    .Array(.{ rows: if down { n } else { 1 }, columns: if down { 1 } else { n }, items: move items })
+}
+/// `sizes` holds the rows and columns to move by, and the new height and width.
+priv fn moved(a: Area, sizes: [i64]) -> Value {
+    let (h, w) = (sizes[2], sizes[3])
+    if h == 0 || w == 0 || h.abs() > ROWS.to_i64() || w.abs() > COLUMNS.to_i64() || sizes[0].abs() > ROWS.to_i64() || sizes[1].abs() > ROWS.to_i64() { return error(BAD_REF) }
+    let (top, left) = (a.top.to_i64() + sizes[0], a.left.to_i64() + sizes[1])
+    let (bottom, right) = (top + h - (if h < 0 { -1 } else { 1 }), left + w - (if w < 0 { -1 } else { 1 }))
+    let (t, b, l, r) = (std.num.min(top, bottom), std.num.max(top, bottom), std.num.min(left, right), std.num.max(left, right))
+    if t < 0 || l < 0 || b >= ROWS.to_i64() || r >= COLUMNS.to_i64() { return error(BAD_REF) }
+    reference(.{ sheet: a.sheet, top: t.to_u32(), left: l.to_u32(), bottom: b.to_u32(), right: r.to_u32() })
+}
+priv fn Evaluator.cell_information<S: Source>(mut e: Evaluator<S>, f: Formula, args: [u32], at: Area, depth: u64) -> Value fails { office.base.Error } {
+    let v = e.node(f, args[0], depth)?
+    let what = e.single(v)?.to_text() ?? ""
+    match what.lower() {
+        "row" => .Number(at.top.to_f64() + 1.0),
+        "col" => .Number(at.left.to_f64() + 1.0),
+        "address" => .Text(address(at.top, at.left, 1, true, "")),
+        "contents" => e.cell(at.sheet, at.top, at.left)?,
+        "type" => .Text(match e.cell(at.sheet, at.top, at.left)? { .Empty => "b", .Text(_) => "l", _ => "v" }),
+        _ => { e.note_unknown("CELL(\"$what\")"); error(BAD_NAME) },
+    }
+}

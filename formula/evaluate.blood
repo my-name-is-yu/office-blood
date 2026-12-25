@@ -1,0 +1,336 @@
+namespace office.formula
+
+/// Computes formulas over the cells of a source. Keep one for many formulas: it remembers the cells it had to compute.
+pub struct Evaluator<S> {
+    source: S
+    limits: office.base.Limits
+    /// Seconds since 1970 in local time, for TODAY and NOW.
+    now: i64
+    date1904: bool
+    /// The names of functions and of names that are not known, one each. A formula that needs them gives `#NAME?`.
+    pub unknown: Vec<str>
+    place: Place
+    /// Formulas are computed item by item where Excel does so for array formulas.
+    arrays: bool
+    /// The names that LET has given, the latest last.
+    scope: Vec<(str, Value)>
+    computed: Map<(u32, u32, u32), Value>
+    /// Cells and names whose formula is being computed, to end circles.
+    running: Vec<(u32, u32, u32)>
+    steps: u64
+}
+/// The cell a formula stands in and the one its references are relative to.
+@derive(Copy)
+pub struct Place { pub sheet: u32, pub row: u32, pub column: u32, pub base_row: u32, pub base_column: u32 }
+
+/// Nesting of formulas in formulas, names and calls together.
+priv const MAX_NESTING: u64 = 200
+/// The most items of a list that is held in memory.
+const MAX_ITEMS: u64 = 2_000_000
+
+pub fn Evaluator.new<S>(move source: S, options: office.base.Options, date1904: bool) -> Evaluator<S> {
+    Evaluator {
+        source: move source, limits: options.limits, now: options.now, date1904, unknown: [], place: Place { sheet: 0, row: 0, column: 0, base_row: 0, base_column: 0 },
+        arrays: false, scope: [], computed: Map.new(), running: [], steps: 0,
+    }
+}
+/// Computes a formula for one cell. The result is a single value: of a list or an area the one that Excel shows.
+/// With `arrays` areas stand for all their cells everywhere, as in conditional formats.
+pub fn Evaluator.run<S: Source>(mut e: Evaluator<S>, f: Formula, place: Place, arrays: bool) -> Value fails { office.base.Error } {
+    let (before, mode) = (e.place, e.arrays)
+    e.place = place
+    e.arrays = arrays
+    let v = e.node(f, f.root, 0)?
+    let out = e.single(v)?
+    e.place = before
+    e.arrays = mode
+    out
+}
+/// The areas a formula refers to; none when it does not give a reference.
+pub fn Evaluator.areas<S: Source>(mut e: Evaluator<S>, f: Formula, place: Place) -> Vec<Area> fails { office.base.Error } {
+    let before = e.place
+    e.place = place
+    let v = e.node(f, f.root, 0)?
+    e.place = before
+    match v { .Ref(areas) => areas.clone(), _ => [] }
+}
+/// The value of a cell; one that was saved without a value is computed.
+pub fn Evaluator.cell<S: Source>(mut e: Evaluator<S>, sheet: u32, row: u32, column: u32) -> Value fails { office.base.Error } {
+    let v = e.source.cell(sheet, row, column)
+    if !(v is .Empty) { return v }
+    let .Some(u) = e.source.unsaved(sheet, row, column) else { return v }
+    e.compute(sheet, row, column, u)?
+}
+priv fn Evaluator.compute<S: Source>(mut e: Evaluator<S>, sheet: u32, row: u32, column: u32, u: Unsaved) -> Value fails { office.base.Error } {
+    let key = (sheet, row, column)
+    if e.computed.get_view(key) is .Some(v) { return v.to_owned() }
+    if e.running.contains(key) || e.running.len() >= 60 { return .Number(0.0) }
+    e.running.push(key)
+    let f = Formula.parse(u.formula) ?? Formula { nodes: [.Error(BAD_NAME)], args: [], texts: [], refs: [], root: 0 }
+    let scope = std.mem.take(mut e.scope)
+    let v = e.run(f, .{ sheet, row, column, base_row: u.row, base_column: u.column }, false)?
+    e.scope = move scope
+    let _ = e.running.try_pop()
+    let out: Value = if v is .Empty { .Number(0.0) } else { move v }
+    e.computed.insert(key, out.clone())
+    out
+}
+fn Evaluator.tick<S>(mut e: Evaluator<S>) fails { office.base.Error } {
+    e.steps += 1
+    if e.steps % 1024 == 0 { e.limits.check_time()? }
+}
+fn Evaluator.note_unknown<S>(mut e: Evaluator<S>, name: str) { if e.unknown.len() < 100 && !e.unknown.contains(name) { e.unknown.push(name.clone()) } }
+
+/// Computes a node. References stay references.
+fn Evaluator.node<S: Source>(mut e: Evaluator<S>, f: Formula, n: u32, depth: u64) -> Value fails { office.base.Error } {
+    e.tick()?
+    if depth > MAX_NESTING { return error(BAD_NUMBER) }
+    match f.nodes[n.to_u64()] {
+        .Number(value) => .Number(value),
+        .Text(i) => .Text(f.texts[i.to_u64()].clone()),
+        .Bool(value) => .Bool(value),
+        .Error(fault) => .Error(fault),
+        .Missing => .Missing,
+        .Ref(index) => e.resolve(f, f.refs[index.to_u64()]),
+        .Name(i) => e.name(f.texts[i.to_u64()], depth)?,
+        .Table(i) => e.table(f.texts[i.to_u64()]),
+        .Array { rows, columns, first } => {
+            let items: Vec<Value> = []
+            for i in first..first + rows * columns { let v = e.node(f, f.args[i.to_u64()], depth + 1)?; items.push(e.single(v)?) }
+            .Array(.{ rows, columns, items: move items })
+        },
+        .Unary { op, a } => {
+            let v = e.node(f, a, depth + 1)?
+            let v = e.operand(v)?
+            if v is .Array(list) {
+                let items: Vec<Value> = []
+                for x in list.items { items.push(unary(op, x)) }
+                return .Array(.{ rows: list.rows, columns: list.columns, items: move items })
+            }
+            unary(op, v)
+        },
+        .Binary { op, a, b } => {
+            let x = e.node(f, a, depth + 1)?
+            let y = e.node(f, b, depth + 1)?
+            if op == .Range || op == .Union || op == .Intersect { return join_areas(op, x, y) }
+            let x = e.operand(x)?
+            let y = e.operand(y)?
+            if x is .Array(_) || y is .Array(_) { return e.spread([x.clone(), y.clone()]) { items => binary(op, items[0], items[1]) }? }
+            binary(op, x, y)
+        },
+        .Call { name, kind, first, count } => e.call(f, f.texts[name.to_u64()], kind, f.args.view_of()[first.to_u64()..(first + count).to_u64()], depth + 1)?,
+    }
+}
+priv fn unary(op: u8, v: Value) -> Value {
+    if op == '+' { return v.clone() }
+    let x = try { v.to_number()? } catch { Fault { code } => return error(.{ code }) }
+    if op == '-' { .Number(-x) } else { .Number(x / 100.0) }
+}
+fn binary(op: Operator, a: Value, b: Value) -> Value {
+    if a is .Error(fault) { return .Error(fault) }
+    if b is .Error(fault) { return .Error(fault) }
+    let _: u64 = match op {
+        .Equal => return .Bool(compare(a, b) == .Equal),
+        .NotEqual => return .Bool(compare(a, b) != .Equal),
+        .Less => return .Bool(compare(a, b) == .Less),
+        .LessEqual => return .Bool(compare(a, b) != .Greater),
+        .Greater => return .Bool(compare(a, b) == .Greater),
+        .GreaterEqual => return .Bool(compare(a, b) != .Less),
+        _ => 0,
+    }
+    try {
+        if op == .Join {
+            let out = a.to_text()?
+            out.push(b.to_text()?)
+            return .Text(move out)
+        }
+        let (x, y) = (a.to_number()?, b.to_number()?)
+        match op {
+            .Add => number(settle(x + y, x, y)),
+            .Subtract => number(settle(x - y, x, y)),
+            .Multiply => number(x * y),
+            .Divide => if y == 0.0 { error(DIVISION) } else { number(x / y) },
+            _ => power(x, y),
+        }
+    } catch { Fault { code } => error(.{ code }) }
+}
+/// A sum that is nothing but the rounding error of its parts is 0, as in Excel.
+priv fn settle(sum: f64, a: f64, b: f64) -> f64 { if sum != 0.0 && sum.abs() < a.abs().max(b.abs()) * 1e-15 { 0.0 } else { sum } }
+fn power(x: f64, y: f64) -> Value {
+    if x == 0.0 && y == 0.0 { return error(BAD_NUMBER) }
+    if x == 0.0 && y < 0.0 { return error(DIVISION) }
+    if y == 2.0 { return number(x * x) }
+    number(x.pow(y))
+}
+priv fn join_areas(op: Operator, a: Value, b: Value) -> Value {
+    let .Ref(x) = a else { return if a.is_error() { a.clone() } else { error(BAD_VALUE) } }
+    let .Ref(y) = b else { return if b.is_error() { b.clone() } else { error(BAD_VALUE) } }
+    if op == .Union { let out = x.clone(); for v in y { if out.len() < 1000 { out.push(v) } }; return .Ref(move out) }
+    if op == .Range {
+        if x.is_empty() || y.is_empty() || x[0].sheet != y[0].sheet { return error(BAD_REF) }
+        return reference(.{
+            sheet: x[0].sheet, top: std.num.min(x[0].top, y[0].top), left: std.num.min(x[0].left, y[0].left),
+            bottom: std.num.max(x[0].bottom, y[0].bottom), right: std.num.max(x[0].right, y[0].right),
+        })
+    }
+    let out: Vec<Area> = []
+    for p in x { for q in y { if p.intersect(q) is .Some(c) { if out.len() < 1000 { out.push(c) } } } }
+    if out.is_empty() { error(NULL_FAULT) } else { .Ref(move out) }
+}
+
+/// Moves a reference to where the formula is computed. Rows and columns that leave the sheet come in on the other side.
+priv fn Evaluator.resolve<S: Source>(e: Evaluator<S>, f: Formula, r: RefNode) -> Value {
+    let sheet = e.place.sheet
+    if r.sheet is .Some(i) { sheet = e.source.find_sheet(f.texts[i.to_u64()]) ?? { return error(BAD_REF) } }
+    let p = e.place
+    let (top, bottom) = (shift(r.top, r.fixed_top || r.whole_columns, p.row, p.base_row, ROWS), shift(r.bottom, r.fixed_bottom || r.whole_columns, p.row, p.base_row, ROWS))
+    let (left, right) = (shift(r.left, r.fixed_left || r.whole_rows, p.column, p.base_column, COLUMNS), shift(r.right, r.fixed_right || r.whole_rows, p.column, p.base_column, COLUMNS))
+    let area = Area { sheet, top: std.num.min(top, bottom), left: std.num.min(left, right), bottom: std.num.max(top, bottom), right: std.num.max(left, right) }
+    if r.last_sheet is .Some(i) {
+        let last = e.source.find_sheet(f.texts[i.to_u64()]) ?? { return error(BAD_REF) }
+        let areas: Vec<Area> = []
+        for s in std.num.min(sheet, last)..std.num.max(sheet, last) + 1 { if areas.len() < 1000 { areas.push(.{ sheet: s, ..area }) } }
+        return .Ref(move areas)
+    }
+    reference(area)
+}
+priv fn shift(at: u32, fixed: bool, place: u32, base: u32, size: u32) -> u32 {
+    if fixed { return at }
+    let v = at.to_i64() + place.to_i64() - base.to_i64()
+    (((v % size.to_i64()) + size.to_i64()) % size.to_i64()).to_u32()
+}
+priv fn Evaluator.name<S: Source>(mut e: Evaluator<S>, name: str, depth: u64) -> Value fails { office.base.Error } {
+    let i = e.scope.len()
+    while i > 0 { i -= 1; if e.scope[i].0.lower() == name.lower() { return e.scope[i].1.clone() } }
+    let .Some(formula) = e.source.defined_name(name, e.place.sheet) else {
+        // The name of a table alone stands for its cells.
+        if e.source.table(name, 0, 0, 0) is .Some(t) { return table_columns(t, 1, 0, t.columns.len().to_u32()) }
+        e.note_unknown(name)
+        return error(BAD_NAME)
+    }
+    if depth > MAX_NESTING / 2 { return error(BAD_NAME) }
+    let f = Formula.parse(formula) ?? { return error(BAD_NAME) }
+    // References in names are relative to A1.
+    let before = e.place
+    e.place = Place { base_row: 0, base_column: 0, ..before }
+    let v = e.node(f, f.root, depth + 16)?
+    e.place = before
+    v
+}
+
+/// What an operator takes: a single value, or a list where lists are computed item by item.
+fn Evaluator.operand<S: Source>(mut e: Evaluator<S>, v: Value) -> Value fails { office.base.Error } {
+    match v {
+        .Array(_) => v.clone(),
+        .Ref(areas) => {
+            if e.arrays && !v.is_single() && areas.len() == 1 { return .Array(e.to_array(v)?) }
+            e.single(v)?
+        },
+        _ => v.clone(),
+    }
+}
+/// One value: the first item of a list, and of an area the cell in the row or column of the formula.
+fn Evaluator.single<S: Source>(mut e: Evaluator<S>, v: Value) -> Value fails { office.base.Error } {
+    match v {
+        .Array(a) => if a.items.is_empty() { error(BAD_VALUE) } else { a.items[0].clone() },
+        .Ref(areas) => {
+            if areas.len() != 1 { return error(BAD_VALUE) }
+            let a = areas[0]
+            let (row, column) = if a.is_cell() || e.arrays { (a.top, a.left) }
+                else if a.left == a.right && e.place.row >= a.top && e.place.row <= a.bottom { (e.place.row, a.left) }
+                else if a.top == a.bottom && e.place.column >= a.left && e.place.column <= a.right { (a.top, e.place.column) }
+                else { return error(BAD_VALUE) }
+            e.cell(a.sheet, row, column)?
+        },
+        _ => v.clone(),
+    }
+}
+/// The area without the rows and columns after the last used ones, at least one cell.
+fn Evaluator.clip<S: Source>(e: Evaluator<S>, a: Area) -> Area {
+    let (row, column) = e.source.extent(a.sheet)
+    Area { bottom: std.num.max(a.top, std.num.min(a.bottom, row)), right: std.num.max(a.left, std.num.min(a.right, column)), ..a }
+}
+/// Holds all values of an area or list in memory. Cells after the last used row are left out.
+fn Evaluator.to_array<S: Source>(mut e: Evaluator<S>, v: Value) -> Array fails { office.base.Error } {
+    match v {
+        .Array(a) => .{ rows: a.rows, columns: a.columns, items: a.items.clone() },
+        .Ref(areas) => {
+            if areas.is_empty() { return .{ rows: 1, columns: 1, items: [error(BAD_REF)] } }
+            let a = areas[0]
+            if a.bottom - a.top > 1000 || a.right - a.left > 1000 { a = e.clip(a) }
+            let size = a.rows().to_u64() * a.columns().to_u64()
+            if size > MAX_ITEMS { return .{ rows: 1, columns: 1, items: [error(BAD_NUMBER)] } }
+            let items: Vec<Value> = Vec.with_capacity(size)
+            for _ in 0..size { items.push(.Empty) }
+            let at = Cursor {}
+            loop {
+                let .Some(x) = e.next(a, mut at)? else { break }
+                items[(x.row - a.top).to_u64() * a.columns().to_u64() + (x.column - a.left).to_u64()] = move x.value
+            }
+            .{ rows: a.rows(), columns: a.columns(), items: move items }
+        },
+        _ => .{ rows: 1, columns: 1, items: [v.clone()] },
+    }
+}
+/// The next cell of an area that is not empty, computed if need be.
+fn Evaluator.next<S: Source>(mut e: Evaluator<S>, a: Area, mut at: Cursor) -> Option<Found> fails { office.base.Error } {
+    e.tick()?
+    let .Some(x) = e.source.next_cell(a, mut at) else { return .None }
+    if x.unsaved { x.value = e.cell(a.sheet, x.row, x.column)? }
+    .Some(move x)
+}
+/// Computes a function for every place in lists of values. A list of one row or column is repeated; places that only one
+/// of several longer lists has give `#N/A`.
+fn Evaluator.spread<S: Source>(mut e: Evaluator<S>, values: Vec<Value>, compute: [Value] -> Value) -> Value fails { office.base.Error } {
+    let (rows, columns) = (1u32, 1u32)
+    for v in values { if v is .Array(a) { rows = std.num.max(rows, a.rows); columns = std.num.max(columns, a.columns) } }
+    if rows.to_u64() * columns.to_u64() > MAX_ITEMS { return error(BAD_NUMBER) }
+    let items: Vec<Value> = Vec.with_capacity(rows.to_u64() * columns.to_u64())
+    let args: Vec<Value> = []
+    for r in 0..rows {
+        for c in 0..columns {
+            e.tick()?
+            args.clear()
+            for v in values {
+                args.push(match v {
+                    .Array(a) => {
+                        let (y, x) = (if a.rows == 1 { 0 } else { r }, if a.columns == 1 { 0 } else { c })
+                        if y < a.rows && x < a.columns { a.items[(y * a.columns + x).to_u64()].clone() } else { error(NOT_FOUND) }
+                    },
+                    _ => v.clone(),
+                })
+            }
+            items.push(compute(args))
+        }
+    }
+    .Array(.{ rows, columns, items: move items })
+}
+
+fn Evaluator.call<S: Source>(mut e: Evaluator<S>, f: Formula, name: str, kind: FunctionKind, args: [u32], depth: u64) -> Value fails { office.base.Error } {
+    match kind {
+        .Unknown => { e.note_unknown(name); error(BAD_NAME) },
+        .Lazy => e.lazy_function(f, name, args, depth)?,
+        .Scalar => {
+            let values: Vec<Value> = []
+            let lists = false
+            for a in args {
+                let v = e.node(f, a, depth)?
+                let x = e.operand(v)?
+                if x is .Array(_) { lists = true }
+                values.push(move x)
+            }
+            let context = ScalarContext { now: e.now, date1904: e.date1904 }
+            if lists { return e.spread(values) { items => scalar_function(name, items, context) }? }
+            scalar_function(name, values, context)
+        },
+        .List | .ListOfArrays => {
+            let mode = e.arrays
+            if kind == .ListOfArrays { e.arrays = true }
+            let values: Vec<Value> = []
+            for a in args { values.push(e.node(f, a, depth)?) }
+            let v = e.list_function(name, values)?
+            e.arrays = mode
+            v
+        },
+    }
+}

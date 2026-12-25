@@ -1,0 +1,57 @@
+/// Lists what the cells of a workbook show, for comparing with other programs and for timing the readers.
+///
+///     xlsx_dump FILE          sheet, cell and text of every cell, apart by tabs
+///     xlsx_dump --time FILE   the milliseconds of each step
+namespace office.tools.xlsx_dump
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let timed = args.len() > 1 && args[0] == "--time"
+    let path = if timed { args[1].clone() } else { args.get(0) ?? "" }
+    try { dump(path, timed)?; 0 } catch {
+        std.sys.IoError { path: p, .. } => { std.sys.Stdio.eprintln("cannot read $p"); 2 },
+        office.base.Error.Unsupported(_) => { std.sys.Stdio.eprintln("unsupported"); 1 },
+        office.base.Error.Malformed { part, reason } => { std.sys.Stdio.eprintln("$part: $reason"); 1 },
+        _ => { std.sys.Stdio.eprintln("a limit was reached"); 1 },
+    }
+}
+priv fn dump(path: str, timed: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, office.base.Error } {
+    let data = std.sys.Fs.read(path)?
+    let options = office.base.Options { limits: .starting_now(60) }
+    let warnings = office.base.Warnings.new()
+    let clock = std.perf.now_ns()
+    let package = office.opc.Package.open(data, options.limits)?
+    let (main, _) = package.main_part()?
+    let book = office.xlsx.Workbook.load(package, main, options, mut warnings)?
+    let loaded = std.perf.now_ns()
+    let sheets: Vec<office.xlsx.Cells> = []
+    let count: u64 = 0
+    for s in book.sheets {
+        let cells = office.xlsx.Cells.of_workbook(book)
+        if s.kind == .Worksheet && !s.part.is_empty() { let _ = office.xlsx.Sheet.load(package, s.part, s.name, mut cells, mut warnings)? }
+        count += cells.cells.len()
+        sheets.push(move cells)
+    }
+    let read = std.perf.now_ns()
+    office.xlsx.compute_missing(book, mut sheets, options, mut warnings)?
+    let computed = std.perf.now_ns()
+    let out = std.bytes.Bytes.new()
+    for i in 0..sheets.len() {
+        for row in sheets[i].rows {
+            for cell in sheets[i].row(row.index) {
+                if cell.kind == .Empty { continue }
+                let shown = office.xlsx.show_cell(book, sheets[i], cell, book.styles.cell(cell.style), 255)
+                out.push_str("${i + 1}\t${office.xlsx.cell_name(row.index, cell.column.to_u32())}\t")
+                for c in shown.text.chars() { if c == '\n' || c == '\t' || c == '\r' { out.push_str(" ") } else { let one = ""; one.push_char(c); out.push_str(one) } }
+                out.push_str("\n")
+            }
+        }
+    }
+    let shown = std.perf.now_ns()
+    if timed {
+        std.sys.Stdio.write_out("$count cells: workbook ${ms(clock, loaded)}, sheets ${ms(loaded, read)}, formulas ${ms(read, computed)}, texts ${ms(computed, shown)} ms\n")?
+        return
+    }
+    std.sys.Stdio.write_out(out)?
+}
+priv fn ms(from: u64, to: u64) -> str { std.text.fmt_f64_fixed((to - from).to_f64() / 1e6, 1) }

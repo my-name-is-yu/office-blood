@@ -1,0 +1,188 @@
+namespace office.formula
+
+/// A condition such as `">=10"`, `"<>"` or `"ab*"`, as COUNTIF and advanced filters read it.
+struct Criterion { op: Operator, value: Value, pattern: Option<str> }
+
+fn Criterion.new(v: Value) -> Criterion {
+    let .Text(whole) = v else { return Criterion { op: .Equal, value: if v is .Missing | .Empty { .Number(0.0) } else { v.clone() }, pattern: .None } }
+    let (op, skip): (Operator, u64) = if whole.starts_with("<>") { (.NotEqual, 2) } else if whole.starts_with("<=") { (.LessEqual, 2) }
+        else if whole.starts_with(">=") { (.GreaterEqual, 2) } else if whole.starts_with("<") { (.Less, 1) } else if whole.starts_with(">") { (.Greater, 1) }
+        else if whole.starts_with("=") { (.Equal, 1) } else { (.Equal, 0) }
+    let rest = whole[skip..].clone()
+    if rest.is_empty() && skip > 0 { return Criterion { op, value: .Empty, pattern: .None } }
+    if parse_number(rest) is .Some(x) { return Criterion { op, value: .Number(x), pattern: .None } }
+    let upper = rest.upper()
+    if upper == "TRUE" || upper == "FALSE" { return Criterion { op, value: .Bool(upper == "TRUE"), pattern: .None } }
+    if Fault.parse(upper) is .Some(fault) { return Criterion { op, value: .Error(fault), pattern: .None } }
+    let has_marks = rest.contains("*") || rest.contains("?") || rest.contains("~")
+    Criterion { op, value: .Text(rest.clone()), pattern: if has_marks { .Some(rest.lower()) } else { .None } }
+}
+/// Whether empty cells match, which a walk over the cells that exist does not meet.
+fn Criterion.takes_empty(c: Criterion) -> bool {
+    match c.value { .Empty => c.op == .Equal, .Text(t) => c.op == .NotEqual || t.is_empty() && c.op == .Equal, _ => c.op == .NotEqual }
+}
+fn Criterion.matches(c: Criterion, v: Value) -> bool {
+    let is_equal = match c.value {
+        .Empty => match v { .Empty | .Missing => true, .Text(t) => c.op == .Equal && false || t.is_empty() && c.op != .NotEqual, _ => false },
+        .Error(fault) => v is .Error(other) && other == fault,
+        .Text(want) => match v {
+            .Text(t) => if c.pattern is .Some(p) { wildcard_matches(p, t.lower()) } else { t.lower() == want.lower() },
+            .Empty | .Missing => want.is_empty(),
+            _ => false,
+        },
+        .Number(want) => match v { .Number(x) => x == want, .Text(t) => parse_number(t) == .Some(want), _ => false },
+        .Bool(want) => v is .Bool(x) && x == want,
+        _ => false,
+    }
+    match c.op {
+        .Equal => is_equal,
+        .NotEqual => !is_equal,
+        _ => {
+            // Only values of the same kind compare.
+            let same = match c.value { .Number(_) => v is .Number(_), .Text(_) => v is .Text(_), .Bool(_) => v is .Bool(_), _ => false }
+            if !same { return false }
+            let o = compare(v, c.value)
+            match c.op { .Less => o == .Less, .LessEqual => o != .Greater, .Greater => o == .Greater, _ => o != .Less }
+        },
+    }
+}
+/// `*` stands for any text, `?` for one character, and `~` takes the meaning from the next. Both in lower case.
+fn wildcard_matches(pattern: str, text: str) -> bool {
+    let (p, t): (Vec<u32>, Vec<u32>) = ([], [])
+    let quoted = false
+    for x in pattern.chars() {
+        let c: u32 = x
+        if quoted { p.push(c); quoted = false } else if c == '~' { quoted = true } else { let mark: u32 = if c == '*' { ANY_TEXT } else if c == '?' { ANY_CHAR } else { c }; p.push(mark) }
+    }
+    for x in text.chars() { let c: u32 = x; t.push(c) }
+    let (i, k) = (0u64, 0u64)
+    let star: Option<(u64, u64)> = .None
+    while k < t.len() {
+        if i < p.len() && p[i] == ANY_TEXT { star = .Some((i, k)); i += 1 }
+        else if i < p.len() && (p[i] == ANY_CHAR || p[i] == t[k]) { i += 1; k += 1 }
+        else if star is .Some((at, from)) { i = at + 1; k = from + 1; star = .Some((at, from + 1)) } else { return false }
+    }
+    while i < p.len() && p[i] == ANY_TEXT { i += 1 }
+    i == p.len()
+}
+priv const ANY_TEXT: u32 = 0xFFFFFFFF
+priv const ANY_CHAR: u32 = 0xFFFFFFFE
+
+/// COUNTIF, SUMIFS and the like. The areas of all conditions run side by side.
+fn Evaluator.conditional<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error } {
+    let n = args.len()
+    let single = name == "COUNTIF" || name == "SUMIF" || name == "AVERAGEIF"
+    let counts = name == "COUNTIF" || name == "COUNTIFS"
+    let first: u64 = if single || counts { 0 } else { 1 }
+    if n < first + 2 { return error(BAD_VALUE) }
+    let places: Vec<Area> = []
+    let tests: Vec<Criterion> = []
+    let i = first
+    while i + 1 < n && (!single || i == first) {
+        let .Ref(areas) = args[i] else { return error(BAD_VALUE) }
+        if areas.len() != 1 { return error(BAD_VALUE) }
+        places.push(areas[0])
+        let v = e.single(args[i + 1])?
+        tests.push(Criterion.new(v))
+        i += 2
+    }
+    let base = places[0]
+    for p in places { if p.rows() != base.rows() || p.columns() != base.columns() { return error(BAD_VALUE) } }
+    let values = base
+    if !counts {
+        let from: u64 = if single { if n > 2 { 2 } else { 0 } } else { 0 }
+        if args[from] is .Ref(areas) { if areas.len() != 1 { return error(BAD_VALUE) }; values = areas[0] } else { return error(BAD_VALUE) }
+        if !single && (values.rows() != base.rows() || values.columns() != base.columns()) { return error(BAD_VALUE) }
+    }
+    let (count, sum, low, high) = (0.0f64, 0.0f64, std.f64.INFINITY, std.f64.NEG_INFINITY)
+    // Walks the cells of the first condition; the empty ones between them matter only when it takes them.
+    let empties = tests[0].takes_empty()
+    let hits: Vec<(u32, u32)> = []
+    let at = Cursor {}
+    let (seen, size) = (0.0f64, base.rows().to_f64() * base.columns().to_f64())
+    if empties && !counts || empties && tests.len() > 1 {
+        let a = e.clip(base)
+        let far = e.clip(values)
+        a.bottom = std.num.min(base.bottom, std.num.max(a.bottom, base.top + (far.bottom - far.top)))
+        a.right = std.num.min(base.right, std.num.max(a.right, base.left + (far.right - far.left)))
+        for row in a.top..a.bottom + 1 {
+            for column in a.left..a.right + 1 {
+                let v = e.cell(base.sheet, row, column)?
+                e.tick()?
+                if tests[0].matches(v) { hits.push((row - base.top, column - base.left)) }
+            }
+        }
+    } else {
+        loop {
+            let .Some(x) = e.next(base, mut at)? else { break }
+            seen += 1.0
+            if !tests[0].matches(x.value) { continue }
+            if counts && tests.len() == 1 { count += 1.0 } else { hits.push((x.row - base.top, x.column - base.left)) }
+        }
+        if empties { count += size - seen }
+    }
+    for (row, column) in hits {
+        let good = true
+        for k in 1..tests.len() {
+            let v = e.cell(places[k].sheet, places[k].top + row, places[k].left + column)?
+            e.tick()?
+            if !tests[k].matches(v) { good = false; break }
+        }
+        if !good { continue }
+        if counts { count += 1.0; continue }
+        match e.cell(values.sheet, values.top + row, values.left + column)? {
+            .Number(x) => { count += 1.0; sum += x; low = low.min(x); high = high.max(x) },
+            .Error(fault) => return .Error(fault),
+            _ => {},
+        }
+    }
+    match name {
+        "COUNTIF" | "COUNTIFS" => .Number(count),
+        "SUMIF" | "SUMIFS" => number(sum),
+        "MAXIFS" => .Number(if count > 0.0 { high } else { 0.0 }),
+        "MINIFS" => .Number(if count > 0.0 { low } else { 0.0 }),
+        _ => if count > 0.0 { number(sum / count) } else { error(DIVISION) },
+    }
+}
+
+/// DSUM and the like: the rows of a table with headings that a block of conditions takes.
+fn Evaluator.database<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error } {
+    if args.len() != 3 { return error(BAD_VALUE) }
+    let data = e.to_array(args[0])?
+    let field = e.single(args[1])?
+    let rules = e.to_array(args[2])?
+    let column: Option<u32> = .None
+    match field {
+        .Number(x) => { if x >= 1.0 && x <= data.columns.to_f64() { column = .Some(x.to_u32() - 1) } },
+        .Text(t) => { for c in 0..data.columns { if data.items[c.to_u64()] is .Text(head) { if head.lower() == t.lower() { column = .Some(c) } } } },
+        _ => {},
+    }
+    if column.is_none() && !(name == "DCOUNT" || name == "DCOUNTA") { return error(BAD_VALUE) }
+    let found: Vec<Value> = []
+    for r in 1..data.rows {
+        e.tick()?
+        let taken = false
+        for k in 1..rules.rows {
+            let all = true
+            for c in 0..rules.columns {
+                let rule = rules.items[(k * rules.columns + c).to_u64()].clone()
+                if rule is .Empty { continue }
+                let head = rules.items[c.to_u64()].to_text() ?? ""
+                // Text matches from its start on.
+                if rule is .Text(t) { if !t.is_empty() && !is_operator(t.byte(0)) && parse_number(t).is_none() { rule = .Text("$t*") } }
+                let condition = Criterion.new(rule)
+                for d in 0..data.columns {
+                    if (data.items[d.to_u64()].to_text() ?? "").lower() == head.lower() && !condition.matches(data.items[(r * data.columns + d).to_u64()]) { all = false }
+                }
+            }
+            if all { taken = true; break }
+        }
+        if taken { found.push(if column is .Some(c) { data.items[(r * data.columns + c).to_u64()].clone() } else { .Number(1.0) }) }
+    }
+    if name == "DGET" { return if found.is_empty() { error(BAD_VALUE) } else if found.len() > 1 { error(BAD_NUMBER) } else { found[0].clone() } }
+    let inner = match name { "DSUM" => "SUM", "DCOUNT" => "COUNT", "DCOUNTA" => "COUNTA", "DAVERAGE" => "AVERAGE", "DMAX" => "MAX", "DMIN" => "MIN", _ => "PRODUCT" }
+    let rows = found.len().to_u32()
+    if rows == 0 { return if inner == "AVERAGE" { error(DIVISION) } else { .Number(0.0) } }
+    e.list_function(inner, [.Array(.{ rows, columns: 1, items: move found })])?
+}
+priv fn is_operator(c: u8) -> bool { c == '<' || c == '>' || c == '=' }
