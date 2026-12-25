@@ -9,7 +9,7 @@ struct SheetHost { workbook: view Workbook, all: view Vec<Cells>, limits: office
 
 impl office.dml.DrawingHost for SheetHost {
     fn frame(
-        mut h: Self, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: office.dml.DrawingPart, node: office.opc.Node,
+        mut h: Self, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: view office.dml.DrawingPart, node: office.opc.Node,
         box: office.base.Rect,
     ) fails { office.base.Error } {
         let t = part.tree
