@@ -81,7 +81,7 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     }
     let body = src.tree.first_child(src.tree.root())
     let kit = DrawingKit.new()
-    kit.even_lines = true
+    kit.lines = .Even
     let plain = TextFrame { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
     let set = layout_text(mut kit, part, body, TextStyle.empty(), plain, 200.0, 50.0)?
     assert set.lines.len() == 3 && (set.height - 3.0 * 21.6).abs() < 1e-6 && (set.lines[1].y - set.lines[0].y - 21.6).abs() < 1e-6
@@ -110,6 +110,13 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     let shrunk = TextFrame { autofit: .Shrink { scale: 1.0, cut: 0.2 }, ..plain.clone() }
     let cut = layout_text(mut kit, part, close.tree.first_child(close.tree.root()), TextStyle.empty(), shrunk, 200.0, 50.0)?
     assert (cut.height - 21.6 * 0.7).abs() < 1e-6
+    // In diagrams the font gives the height of lines, its gap stands above the text, and what spacing takes off comes off there.
+    kit.lines = .Diagram
+    let drawn = layout_text(mut kit, part, close.tree.first_child(close.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?
+    kit.lines = .Even
+    let m = drawn.lines[0]
+    let font = drawn.paragraphs[0].shaped.pieces[0].line
+    assert (m.height - 0.9 * font.height()).abs() < 1e-6 && (m.y - font.ascent - font.line_gap + 0.1 * font.height()).abs() < 1e-6
     // The space between paragraphs is a part of the line height, or whole points, and does not shrink with the lines.
     let spaced = TestPart.new("<p:txBody><a:p><a:pPr><a:spcAft><a:spcPct val='20000'/></a:spcAft></a:pPr><a:r><a:t>one</a:t></a:r></a:p><a:p><a:pPr><a:spcBef><a:spcPts val='550'/></a:spcBef></a:pPr><a:r><a:t>two</a:t></a:r></a:p></p:txBody>")
     let part = DrawingPart { tree: spaced.tree, ..part }
@@ -143,7 +150,7 @@ priv fn draw_crossed(fonts: office.font.Db) -> bool fails { office.base.Error } 
     }
     let body = src.tree.first_child(src.tree.root())
     let kit = DrawingKit.new()
-    kit.even_lines = true
+    kit.lines = .Even
     // The insets leave -20 points, whose middle is 50 below the top.
     for (anchor, top) in [(TextAnchor.Top, 50.0f64), (.Middle, 39.2), (.Bottom, 28.4)] {
         let frame = TextFrame { left: 0.0, top: 60.0, right: 0.0, bottom: 60.0, anchor }

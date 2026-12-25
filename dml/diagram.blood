@@ -6,9 +6,9 @@ pub fn draw_diagram<H: DrawingHost>(
     mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
     box: office.base.Rect,
 ) fails { office.base.Error } {
-    let even = std.mem.replace(mut kit.even_lines, false)
+    let lines = std.mem.replace(mut kit.lines, .Diagram)
     draw_diagram_shapes(mut kit, mut host, mut page, part, node, box)?
-    kit.even_lines = even
+    kit.lines = lines
 }
 priv fn draw_diagram_shapes<H: DrawingHost>(
     mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,

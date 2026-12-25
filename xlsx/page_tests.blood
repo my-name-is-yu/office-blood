@@ -20,9 +20,12 @@ priv fn workbook_with(sheet: str, names: str, styles: str, relationships: str, p
 }
 priv fn pages_of(sheet: str, names: str) -> office.scene.Document fails { office.base.Error, zip.Error } { styled_pages(sheet, names, "")? }
 priv fn styled_pages(sheet: str, names: str, styles: str) -> office.scene.Document fails { office.base.Error, zip.Error } {
+    let warnings = office.base.Warnings.new()
+    warned_pages(sheet, names, styles, mut warnings)?
+}
+priv fn warned_pages(sheet: str, names: str, styles: str, mut warnings: office.base.Warnings) -> office.scene.Document fails { office.base.Error, zip.Error } {
     let package = workbook_of(sheet, names, styles)?
     let fonts = office.font.Db.empty()
-    let warnings = office.base.Warnings.new()
     let result = try convert(package, "xl/workbook.xml", mut fonts, .{}, mut warnings)
     fonts.close()
     match result { .Ok(d) => d, .Err(e) => fail e }
@@ -268,9 +271,10 @@ test "columns wider than the page are cut to it, and rows that Excel wrote witho
 test "empty pages are printed before the last one that has something, unless there are too many" {
     let row = "<row r='1'><c r='A1' t='str'><v>a</v></c></row>"
     let order = ""
-    for p in pages_of("<sheetFormatPr defaultRowHeight='15'/><sheetData>$row<row r='120'><c r='A120' t='str'><v>b</v></c></row><row r='300' ht='20'/></sheetData>$A4", "")?.pages { order.push("[${text_on(p)}]") }
-    assert order == "[a][][b]"
+    let warnings = office.base.Warnings.new()
+    for p in warned_pages("<sheetFormatPr defaultRowHeight='15'/><sheetData>$row<row r='120'><c r='A120' t='str'><v>b</v></c></row><row r='300' ht='20'/></sheetData>$A4", "", "", mut warnings)?.pages { order.push("[${text_on(p)}]") }
+    assert order == "[a][][b]" && !warnings.to_json().contains("LimitReached")
     order = ""
-    for p in pages_of("<sheetFormatPr defaultRowHeight='15'/><sheetData>$row<row r='500000'><c r='A500000' t='str'><v>z</v></c></row></sheetData>$A4", "")?.pages { order.push("[${text_on(p)}]") }
-    assert order == "[a][z]"
+    for p in warned_pages("<sheetFormatPr defaultRowHeight='15'/><sheetData>$row<row r='500000'><c r='A500000' t='str'><v>z</v></c></row></sheetData>$A4", "", "", mut warnings)?.pages { order.push("[${text_on(p)}]") }
+    assert order == "[a][z]" && warnings.to_json().contains("LimitReached")
 }

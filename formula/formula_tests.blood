@@ -116,6 +116,8 @@ test "counting equal values in a large area gives the same as walking through it
         ("SUMIFS(A1:A120,B1:B120,\"apple\",C1:C120,\"<>99\")=SUMIFS(A1:A6,B1:B6,\"apple\",C1:C6,\"<>99\")", "TRUE"), ("AVERAGEIF(B1:B120,\"none\",A1:A120)", "#DIV/0!"),
         ("COUNTIF(A1:A120,\">3\")", "2"), ("COUNTIF(A1:A120,\">=3\")", "3"), ("COUNTIF(A1:A120,\"<3\")", "3"), ("COUNTIF(A1:A120,\"<=3\")", "4"), ("COUNTIF(A1:A120,\">\"&A5)", "0"),
     ])
+    // A formula such as `-A1` gives a zero with a sign.
+    assert count_key(-0.0) == count_key(0.0) && count_key(-1.5) != count_key(1.5)
 }
 test "looking up" {
     check_all([

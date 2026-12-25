@@ -202,6 +202,9 @@ believing a number: some files were changed by a program after PowerPoint had sa
   0.991, Consolas 113% 1.019, Calibri 107% 0.964 and 150% 1.355, Corbel 200% 1.805. Below 100% what is taken away comes off above the
   text: Calibri 0.936 at 100% and 0.816 at 90%, Verdana 0.979 and 0.858.
 - **Text in diagrams** is the exception: its lines have the height of the font, 1.035 sizes for Arial at 90% (`0b70897cde`, `cc4c59cdb4`), where a text box has 1.08.
+  The gap between lines that the font asks for stands above the text, and spacing below 100% comes off there too: the first baseline of Arial at 90% is 0.823 sizes
+  down (105 words within 0.1 pt), and that of Calibri 0.83 (32 lines in 13 slide pictures are 1.3 pt off, 1.6 with the
+  baseline at four fifths of the line; the seven of `tdf125551.pptx` alone speak against it).
 - The 1.2 sizes and the division of the line hold in all fonts seen in exports: Calibri 0.936, Arial 0.973, Times New Roman 0.966, Georgia 0.968,
   Consolas 0.945, Candara 0.938, Aptos 0.924, Segoe UI 0.972, SimSun 0.958, Microsoft YaHei 0.960 sizes from the top to the first baseline.
 - A path gradient without `a:fillToRect` starts in the middle (`tdf154858.pptx`).

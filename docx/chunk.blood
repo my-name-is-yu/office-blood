@@ -17,6 +17,12 @@ fn DocReader.read_chunk(mut r: DocReader, s: StoryPart, node: office.opc.Node, l
         for part in ["w:drawing", "w:pict", "w:object", "w:numPr", "w:footnoteReference", "w:endnoteReference"] {
             for _ in tree.descendants(tree.root(), part) { r.warnings.add(.EmbeddedDocument, "$part in altChunk"); break }
         }
+        for (part, kind) in [("w:pStyle", StyleKind.Paragraph), ("w:rStyle", .Character), ("w:tblStyle", .Table)] {
+            for node in tree.descendants(tree.root(), part) {
+                let id = tree.attr(node, "w:val") ?? ""
+                if r.styles.find(id, kind).is_none() { r.warnings.add(.EmbeddedDocument, "style $id of altChunk"); break }
+            }
+        }
         return r.read_foreign(move tree, name, look, depth, mut f, mut out)?
     }
     let is_html = kind.contains("html") || lower.ends_with(".html") || lower.ends_with(".htm")

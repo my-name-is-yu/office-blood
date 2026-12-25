@@ -1,0 +1,99 @@
+namespace office.docx
+
+/// The texts that `STYLEREF` fields repeat, in the order of the document.
+struct SeenTexts {
+    items: Vec<SeenText> = []
+    /// The items of each style.
+    of_style: Map<u32, Vec<u32>> = Map.new()
+    /// The last item with a number for each list and level.
+    numbered: Map<(u32, u32), u32> = Map.new()
+}
+struct SeenText {
+    page: u64
+    /// The style of the paragraph, or of the characters that `text` holds.
+    style: u32
+    text: str
+    /// The number of the paragraph with its list and level.
+    number: str = ""
+    list: u32 = 0
+    level: u32 = 0
+    /// The last item before it that numbers a higher level of the list.
+    above: Option<u32> = .None
+}
+
+fn SeenTexts.push(mut t: SeenTexts, move s: SeenText) {
+    let at = t.items.len().to_u32()
+    for level in 0..std.num.min(s.level, 9) {
+        if t.numbered.lookup((s.list, level)) is .Some(i) { if i > (s.above ?? 0) || s.above.is_none() { s.above = .Some(i) } }
+    }
+    if !s.number.is_empty() { t.numbered.insert((s.list, s.level), at) }
+    let _ = t.of_style.push_entry(s.style, at)
+    t.items.push(move s)
+}
+/// The first or last text of a style on a page, or else the last one before it. Pages come in rising order.
+fn SeenTexts.find(t: SeenTexts, style: u32, page: u64, last: bool) -> Option<u64> {
+    let .Some(list) = t.of_style.get_view(style) else { return .None }
+    let end = t.count_before(list, page + 1)
+    if end == 0 { return .None }
+    let first = if last { end } else { t.count_before(list, page) }
+    .Some(list[if first < end { first } else { end - 1 }].to_u64())
+}
+/// How many of the items stand on pages before `page`.
+priv fn SeenTexts.count_before(t: SeenTexts, list: view Vec<u32>, page: u64) -> u64 {
+    let (low, high) = (0u64, list.len())
+    while low < high { let mid = (low + high) / 2; if t.items[list[mid].to_u64()].page < page { low = mid + 1 } else { high = mid } }
+    low
+}
+
+/// The number of a paragraph with those of the levels above that it does not show itself, without a dot at the end. `digits` leaves
+/// out words such as `Chapter`.
+fn SeenTexts.number(t: SeenTexts, index: u64, digits: bool) -> str {
+    let s = t.items[index]
+    let out = s.number.clone()
+    let shown = 0u32
+    let was = false
+    for c in out.chars() { let is = is_digit(c); if is && !was { shown += 1 }; was = is }
+    if shown <= 1 && s.level > 0 {
+        let next = s.above
+        while next is .Some(i) {
+            let above = t.items[i.to_u64()]
+            out = "${above.number}$out"
+            next = above.above
+        }
+    }
+    if digits {
+        let kept = ""
+        for c in out.chars() { if is_digit(c) || c < 128 && !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z') { kept.push(char_text(c)) } }
+        out = kept.trim()
+    }
+    let end = out.trim().len()
+    let whole = out.trim()
+    while end > 0 && whole.byte(end - 1) == '.' { end -= 1 }
+    whole[..end].clone()
+}
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+/// Keeps the text of the paragraph that starts in some lines, and of its character styles there, for fields that repeat it.
+fn Engine.note_styles(mut e: Engine, cx: Context, b: ParaBox, from: u64, to: u64) {
+    let page = e.page.index
+    let (list, level) = (b.list ?? 0, b.level)
+    let number = if b.label is .Some(l) { l.shaped.text.trim() } else { "" }
+    if from == 0 { e.seen.push(.{ page, style: cx.para(b.props).style, text: b.shaped.text.trim(), number: number.clone(), list, level }) }
+    if from >= to || to > b.lines.len() { return }
+    let (first, last) = (b.lines[from].from, b.lines[to - 1].to)
+    let start = 0u32
+    let i: u64 = 0
+    while i < b.runs.len() {
+        let style = cx.run(b.runs[i].props).style
+        let end = b.runs[i].end
+        i += 1
+        while i < b.runs.len() && cx.run(b.runs[i].props).style == style { end = b.runs[i].end; i += 1 }
+        let at = b.shaped.cluster_at(start.to_u64()).to_u32()
+        if style is .Some(s) && at >= first && at < last {
+            let text = b.shaped.text[start.to_u64()..end.to_u64()].trim()
+            // The style of a paragraph holds for its words as well.
+            if !text.is_empty() { e.seen.push(.{ page, style: s, text: text, number: number.clone(), list, level }) }
+        }
+        start = end
+    }
+}

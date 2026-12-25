@@ -48,7 +48,7 @@ priv fn Engine.start_over(mut e: Engine) {
     e.held = .None
     e.found.clear()
     e.headings.clear()
-    e.seen.clear()
+    e.seen = .{}
     e.heights = Map.new()
     e.edge_outs = Map.new()
     e.guessed = false

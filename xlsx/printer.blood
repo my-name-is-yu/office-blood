@@ -159,6 +159,7 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
         if scale != measures.scale {
             // Cells cut to whole dots can take a little more room than allowed.
             loop {
+                limits.check_time()?
                 measures.scale = scale
                 grid = Grid.new(sheet, usual, measures)
                 grid.set_heights(cells, heights, measures)
@@ -188,7 +189,7 @@ priv fn drop_blank_pages(
     if pages.len() < 2 { return }
     let kept: Vec<PagePart> = []
     let ends = SpillEnds { ends: Map.new() }
-    let i = pages.len()
+    let (i, last) = (pages.len(), 0u64)
     while i > 0 {
         i -= 1
         limits.check_time()?
@@ -199,10 +200,11 @@ priv fn drop_blank_pages(
         for o in objects { if o.box.intersect(area).is_some() { shows = true; break } }
         if !shows && !v.shows_cells(mut formats, mut writer, mut ends, mut kit, fonts, page.cells, limits)? { continue }
         if i < limits.pages && kept.is_empty() { pages.truncate(i + 1); return }
+        if kept.is_empty() { last = i }
         kept.push(page)
     }
     kept.reverse()
-    if kept.is_empty() { kept.push(pages[0]) }
+    if kept.is_empty() { kept.push(pages[0]) } else if last >= kept.len() { kit.warnings.add(.LimitReached, "more empty pages than there may be") }
     pages = move kept
 }
 /// Whether any cell of a range has content or a look that shows, or text from the left of it reaches in.

@@ -40,6 +40,30 @@ def effects(inside, fill=SOLID):
     return shape(f"{RECT}{fill}<a:effectLst>{inside}</a:effectLst>")
 
 
+def solid(depth, bevel, camera="isometricTopUp", geometry=RECT, box=(500000, 500000, 6000000, 4000000), more="", fill=SOLID, text=""):
+    """A shape with a depth and a bevel in EMU, seen by a camera; `more` stands in `a:sp3d`."""
+    return shape(f'{geometry}{fill}<a:scene3d><a:camera prst="{camera}" fov="10800000"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>'
+                 f'<a:sp3d extrusionH="{depth}" contourW="{bevel}"><a:bevelT w="{bevel}" h="{bevel}" prst="artDeco"/>{more}</a:sp3d>', text, box=box)
+
+
+SOLID_LOOK = ('<a:scene3d><a:camera prst="isometricTopUp"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>'
+              '<a:sp3d extrusionH="300000"><a:bevelT w="100000" h="100000"/></a:sp3d>')
+
+
+def ink(strokes, brush='<inkml:brushProperty name="width" value="0.05" units="cm"/><inkml:brushProperty name="fitToCurve" value="1"/>'):
+    """A slide with the strokes of a pen in InkML."""
+    part = ('<p:contentPart r:id="rIdI"><p:nvContentPartPr><p:cNvPr id="9" name="i"/><p:cNvContentPartPr/><p:nvPr/></p:nvContentPartPr>'
+            '<p:xfrm><a:off x="0" y="0"/><a:ext cx="9000000" cy="6000000"/></p:xfrm></p:contentPart>')
+    data = ('<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"><inkml:definitions><inkml:context xml:id="c"><inkml:inkSource xml:id="s"><inkml:traceFormat>'
+            '<inkml:channel name="X" type="integer"/><inkml:channel name="Y" type="integer"/><inkml:channel name="F" type="integer" max="1023"/></inkml:traceFormat></inkml:inkSource></inkml:context>'
+            f'<inkml:brush xml:id="b">{brush}</inkml:brush></inkml:definitions>{strokes}</inkml:ink>')
+    return pptx(part, links=[("rIdI", "customXml", "../ink/ink1.xml")], more={"ppt/ink/ink1.xml": (data, "application/inkml+xml")})
+
+
+def stroke(points):
+    return f'<inkml:trace contextRef="#c" brushRef="#b">{points}</inkml:trace>'
+
+
 def picture(link, props="", box=(0, 0, 9000000, 6000000)):
     x, y, w, h = box
     return (f'<p:pic><p:nvPicPr><p:cNvPr id="5" name="p"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="{link}"/>{props}</p:blipFill>'
@@ -77,6 +101,14 @@ def cases():
         "alternatives-nested": lambda: pptx("<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"><mc:Choice Requires=\"zz\"/><mc:Fallback>" * 3000 + shape() + "</mc:Fallback></mc:AlternateContent>" * 3000),
         # Relationships in a circle.
         "layout-of-itself": lambda: pptx(shape(text=para()), more={"ppt/slideLayouts/_rels/slideLayout1.xml.rels": rels([("rId1", "slideMaster", "../slideLayouts/slideLayout1.xml"), ("rId2", "slideLayout", "slideLayout1.xml")]), "ppt/slideMasters/_rels/slideMaster1.xml.rels": rels([("rId1", "slideMaster", "slideMaster1.xml"), ("rId2", "theme", "slideMaster1.xml")])}),
+        "solids-many": lambda: pptx("".join(solid(300000, 80000, box=(i % 40 * 200000, i // 40 * 200000, 400000, 400000)) for i in range(1000))),
+        "solids-large": lambda: pptx(solid(9000000, 2000000, "perspectiveLeft", box=(-90000000, -90000000, 900000000, 900000000)) * 30),
+        "solids-endless": lambda: pptx("".join(solid(EDGE, EDGE, c, box=b) for c in ("isometricTopUp", "legacyPerspectiveTopRight", "orthographicFront") for b in ((0, 0, EDGE, EDGE), (0, 0, 1, EDGE), (0, 0, 0, 0)))),
+        "solids-of-many-points": lambda: pptx("".join(drawn(f"<a:moveTo>{point(0, 0)}</a:moveTo>" + "".join(f'<a:lnTo>{point(i * 7919 % 100, i * 104729 % 100)}</a:lnTo>' for i in range(60000)), more=SOLID + SOLID_LOOK) for _ in range(5))),
+        "solids-with-text": lambda: pptx(solid(300000, 80000, text=para(long[:4000], run='sz="1200"')) * 40),
+        "ink-long": lambda: ink(stroke(",".join(f"{i * 7919 % 90000} {i * 104729 % 60000} {i % 1024}" for i in range(400000)))),
+        "ink-many": lambda: ink("".join(stroke(f"{i % 9000} {i % 6000} 500, '3 '5 '1, \"1 \"1 \"1") for i in range(100000))),
+        "ink-huge": lambda: ink(stroke("0 0 1023, 1e300 " + "9" * 400 + " -5, " + "'999999999999 '-999999999999 '1," * 50000), '<inkml:brushProperty name="width" value="1e300" units="in"/><inkml:brushProperty name="tip" value="rectangle"/>'),
         "slide-as-its-own-chart": lambda: pptx("".join(frame(k) for k in ("chart", "diagram", "ole")) * 20, links=[("rIdC", "chart", "slide1.xml"), ("rIdD", "diagramData", "slide1.xml")]),
         # Texts.
         "text-long": lambda: pptx(shape(text=para(long) * 200)),

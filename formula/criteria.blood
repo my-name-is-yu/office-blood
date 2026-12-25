@@ -204,8 +204,10 @@ priv const COUNTED_PLACES: u64 = 4_000_000
 /// Under what a condition finds its cells in an index; `.None` for conditions that ask for more than an equal number or text.
 priv fn Criterion.key(c: Criterion) -> Option<str> {
     if c.op != .Equal || c.pattern.is_some() { return .None }
-    match c.value { .Number(x) => .Some("n$x"), .Text(t) => if t.is_empty() { .None } else { .Some("t${t.lower()}") }, _ => .None }
+    match c.value { .Number(x) => .Some(count_key(x)), .Text(t) => if t.is_empty() { .None } else { .Some("t${t.lower()}") }, _ => .None }
 }
+/// Zero has one key, whatever its sign.
+priv fn count_key(x: f64) -> str { "n${x + 0.0}" }
 /// Makes the index of an area unless it is there. False for small areas and when there is no room for it.
 priv fn Evaluator.index_area<S: Source>(mut e: Evaluator<S>, area: Area) -> bool fails { office.base.Error } {
     if area.rows().to_u64() * area.columns().to_u64() < COUNTED_CELLS { return false }
@@ -218,10 +220,10 @@ priv fn Evaluator.index_area<S: Source>(mut e: Evaluator<S>, area: Area) -> bool
             let .Some(x) = e.next(area, mut at)? else { break }
             let (row, column) = (x.row - area.top, x.column - area.left)
             match x.value {
-                .Number(v) => { index.add("n$v", row, column); index.sorted.push(v) },
+                .Number(v) => { index.add(count_key(v), row, column); index.sorted.push(v) },
                 .Text(t) => {
                     index.add("t${t.lower()}", row, column)
-                    if parse_number(t) is .Some(v) { index.add("n$v", row, column) }
+                    if parse_number(t) is .Some(v) { index.add(count_key(v), row, column) }
                 },
                 _ => {},
             }

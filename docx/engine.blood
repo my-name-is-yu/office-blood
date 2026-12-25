@@ -59,7 +59,7 @@ struct Engine {
     found: Vec<Found> = []
     headings: Vec<office.scene.Bookmark> = []
     /// Paragraphs by page, for fields that repeat the nearest heading; only kept when there are such fields.
-    seen: Vec<SeenPara> = []
+    seen: SeenTexts = .{}
     wants_seen: bool = false
     foot_ordinals: Vec<i64> = []
     end_ordinals: Vec<i64> = []
@@ -98,16 +98,6 @@ struct PageNow {
     index: u64 = 0
 }
 /// Where a bookmark is.
-struct SeenPara {
-    page: u64
-    /// The style of the paragraph, or of the characters that `text` holds.
-    style: u32
-    text: str
-    /// The number of the paragraph with its list and level.
-    number: str = ""
-    list: u32 = 0
-    level: u32 = 0
-}
 struct Found { name: str, dest: office.scene.Dest, number: str }
 
 /// The deepest nesting of tables and boxes that is laid out.

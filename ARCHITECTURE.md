@@ -12,14 +12,14 @@ masks of effects from `raster`, and `emf` the pattern and line helpers of `dml`.
 |---|---|
 | `base` | `Point Rect Matrix Color Path` geometry in points (f64, y down), `Error`, `Warnings` (typed kind + location, deduplicated), unit conversion (EMU, twip, half-point, px) |
 | `scene` | The display list. Pages of ops: fill path, stroke path (dash, cap, join, arrow heads already expanded), glyph run, image, clip push/pop, layer push/pop (group alpha, soft shadow), link. Paint: solid, linear, radial/rect gradient, pattern/tile. Immutable once built. No format knowledge |
-| `font` | SFNT/TTC parsing, cmap 4/12/14, hmtx/vmtx, glyf (composite) and CFF/CFF2 outlines, kern/GPOS pairs, GSUB (liga, calt basics, vert), OS/2 metrics, colour bitmaps for emoji (CBDT), font database (scan dirs, family/weight/style match, metric-compatible substitution table, per-character fallback), subsetting |
+| `font` | SFNT/TTC parsing, cmap 4/12/14, hmtx/vmtx, glyf (composite) and CFF/CFF2 outlines, kern/GPOS pairs, GSUB (liga, calt basics, vert), OS/2 metrics, colour bitmaps for emoji (CBDT), font database (scan dirs, family/weight/style match, metric-compatible substitution table, per-character fallback), known advances of fonts that are not here, subsetting |
 | `text` | Itemisation, shaping, UAX#14 line breaking adapted to Word with Japanese kinsoku, UAX#9 bidi, justification, vertical text. Gives measured clusters; owns no paragraph semantics or tab stops |
 | `pdf` | Scene to PDF 1.7: compressed streams, Type0 fonts with subsets and ToUnicode, images (JPEG passthrough, SMask), shadings, transparency, links, metadata |
 | `raster` | Scene page to RGBA at a DPI, then PNG |
 | `opc` | ZIP container with limits, content types, relationships, a compact read-only XML tree with resolved namespaces, `mc:AlternateContent` choice |
-| `math` | Office Math (`m:oMath`) to a measured box that draws itself; the caller's `MathHost` reads run properties |
+| `math` | Office Math (`m:oMath`) and the formulas of `EQ` fields to a measured box that draws itself; the caller's `MathHost` reads run properties |
 | `emf` | `render`: EMF, EMF+ and WMF pictures (also compressed) to a scene page. It takes the pattern and line helpers of `dml` |
-| `dml` | DrawingML shared by all formats: theme, colours and transforms, fills, lines, effects, preset and custom geometry, text body, tables, pictures, groups |
+| `dml` | DrawingML shared by all formats: theme, colours and transforms, fills, lines, effects, preset and custom geometry, text body, tables, pictures, groups, diagrams, solid shapes (`solid*.blood`, see `docs/solids.md`), ink |
 | `numfmt` | Excel number formats: a format code, a number and a context to text with colour, fill characters and spaces of a given width. Dates of both systems. Used by `chart`, `formula` and `xlsx` |
 | `chart` | Chart parts to scene ops |
 | `formula` | Formulas: parser and evaluator over a `Source` of cells, names and tables. Conditional formats need it, and cells saved without a value |
@@ -84,7 +84,7 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
   `dml.DrawingKit` for the conversion (images, warnings, shaped words). `dml.draw_tree` draws a shape tree and
   `dml.draw_object` one object, at its own place or at the one given. What a format adds (placeholder inheritance, graphic
   frames, WordprocessingML text) comes from its `impl dml.DrawingHost`; link targets inside the document go into `DrawingKit.places`. `dml.layout_text` sets a DrawingML text body
-  anywhere else, such as in table cells and chart titles: a `TextStyle` lists where inherited properties come from, the
+  anywhere else, such as in table cells and chart titles; `DrawingKit.lines` says by which rule lines are high: a `TextStyle` lists where inherited properties come from, the
   weakest first, and a `TextFrame` holds what `a:bodyPr` says.
 - Line heights come from `font.Match.line`, the metrics of the font that was asked for, and not from the face used.
 - A run of Latin text asks `font.Db.find_latin`, East Asian text `find`: they differ only for a missing font. What
@@ -117,6 +117,13 @@ numbers, conflicts between the borders of neighbours, column widths and everythi
 - A drawing is a list of parts. `Art` is drawn by `Media.draw_art` when the layout knows its size; `Text` has blocks of its own.
   A group becomes its parts, each with a matrix.
 - `number_text` writes page numbers, labels and note marks alike.
+- `w:altChunk` parts are turned into the elements of a document and read by the same reader (`docx/chunk.blood`).
+
+## XLSX
+
+Excel lays pages out for a printer of 600 dots per inch, not by the pixels that the file counts in. `Measures` (`xlsx/measures.blood`) knows both: what
+the screen of the author made of widths and heights, and what the printer makes of them. `Grid` is in points of the page before scaling, cut to
+whole dots at the scale of the sheet, so a new scale needs a new grid. What the rules rest on is in `docs/truth.md`.
 
 ## Effect masks
 

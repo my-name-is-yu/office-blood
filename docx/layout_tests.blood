@@ -691,3 +691,13 @@ test "text beside the line above notes is drawn" {
         assert page_texts(lay(m)?.pages[0]).any { t => t.0 == "above" }
     }
 }
+test "repeated texts are found by page, with the numbers of the levels above them" {
+    let seen = SeenTexts {}
+    for (page, style, number, level) in [(0u64, 1u32, "1.", 0u32), (0, 2, "a.", 1), (2, 1, "2.", 0), (2, 2, "a.", 1), (2, 2, "b.", 1), (2, 2, "", 1)] {
+        seen.push(.{ page, style, text: "p$page", number: number.clone(), list: 4, level })
+    }
+    // The first on the page, the last on it, and the last before it.
+    assert seen.find(2, 2, false) == .Some(3) && seen.find(2, 2, true) == .Some(5) && seen.find(2, 1, false) == .Some(1)
+    assert seen.find(1, 1, true) == .Some(0) && seen.find(3, 2, true).is_none()
+    assert seen.number(1, false) == "1.a" && seen.number(4, false) == "2.b" && seen.number(4, true) == "2"
+}

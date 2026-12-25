@@ -219,6 +219,12 @@ def cases():
         "eq-many-looks": lambda: docx("<w:p>" + field("EQ \\a(", '<w:r><w:instrText>x,</w:instrText></w:r><w:r><w:rPr><w:b/></w:rPr><w:instrText>y,</w:instrText></w:r>' * 100000) + "</w:p>"),
         "eq-many": lambda: docx(("<w:p>" + field("EQ \\o(\\s\\up 9(a),b)\\r(3,x)") + "</w:p>") * 20000),
         "styleref-of-characters": lambda: docx(("<w:p>" + '<w:r><w:rPr><w:rStyle w:val="c"/></w:rPr><w:t>x </w:t></w:r><w:r><w:t>y </w:t></w:r>' * 50 + "</w:p>") * 2000, page(links='<w:headerReference w:type="default" r:id="more1"/>'), more={**headers("<w:p>" + field('STYLEREF "c"') + field('STYLEREF "c" \\l') + "</w:p>"), **styles('<w:style w:type="character" w:styleId="c"><w:name w:val="c"/></w:style>')}),
+        "styleref-of-numbers": lambda: docx('<w:p><w:pPr><w:pStyle w:val="h"/><w:numPr><w:ilvl w:val="8"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>x</w:t></w:r></w:p>' * 60000,
+                                             page(links='<w:headerReference w:type="default" r:id="more1"/>'), more={**headers("<w:p>" + field('STYLEREF "h" \\n') * 200 + "</w:p>"), **numbering(
+                                                 '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="8"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%9."/></w:lvl></w:abstractNum>'
+                                                 '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'),
+                                             "styles.xml": (word_part("styles", '<w:style w:type="paragraph" w:styleId="h"><w:name w:val="h"/></w:style>'), "styles", WORD + "styles+xml")}),
+        "tables-floating-in-cells": lambda: docx(table(row(cell((table(row(cell(p(WORDS)) * 2) * 20, props='<w:tblpPr w:leftFromText="180" w:rightFromText="180" w:vertAnchor="text" w:tblpY="1"/>') + p("x")) * 20) * 2) * 20)),
         "chunk-of-tables": lambda: docx('<w:altChunk r:id="more1"/>', more={"a.html": ("<table><tr><td>" * 100000 + "x", "aFChunk", "text/html")}),
         "chunk-of-blanks": lambda: docx('<w:altChunk r:id="more1"/>', more={"a.html": ("<p>&amp;&#x;<b><li><!-- -->" * 300000, "aFChunk", "text/html")}),
         "chunk-of-lines": lambda: docx('<w:altChunk r:id="more1"/>', more={"a.txt": ("line\n" * 500000, "aFChunk", "text/plain")}),

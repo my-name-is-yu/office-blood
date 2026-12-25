@@ -16,7 +16,7 @@ pub fn convert(
     let document = office.scene.Document.new()
     document.meta = package.properties().metadata()
     let kit = office.dml.DrawingKit.new()
-    kit.even_lines = true
+    kit.lines = .Even
     kit.warnings.set_location(main)
     draw_slides(package, presentation, fonts, options, mut kit, mut document)?
     document.images = office.dml.DrawingKit.finish(move kit, mut warnings)

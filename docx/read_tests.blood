@@ -17,7 +17,10 @@ priv fn read(body: str, parts: [(str, str)]) -> (Model, office.base.Warnings) fa
     a.put("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/word/document.xml' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'/></Types>", .Deflated)?
     a.put("word/document.xml", "<w:document $NS><w:body>$body</w:body></w:document>", .Deflated)?
     a.put("word/_rels/document.xml.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>$rels</Relationships>", .Deflated)?
-    let package = office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
+    read_packed(zip.Archive.to_bytes(a))?
+}
+priv fn read_packed(data: [u8]) -> (Model, office.base.Warnings) fails { office.base.Error } {
+    let package = office.opc.Package.open(data, .{})?
     let fonts = office.font.Db.empty()
     let warnings = office.base.Warnings.new()
     let options = office.base.Options { now: 1_709_210_096, file_name: "a.docx" }
@@ -253,6 +256,29 @@ test "HTML and documents inside the document are read in their place" {
         h.read(bad, .{})?
         h.finish()
         let _ = text_of(h.out)?
+    }
+}
+/// A package with `body`, the styles whose elements are given, and a document inside it.
+priv fn packed(body: str, styles: str, inner: Option<Vec<u8>>) -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    let main = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    a.put("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Default Extension='docx' ContentType='$main'/><Override PartName='/word/document.xml' ContentType='$main'/></Types>", .Deflated)?
+    a.put("_rels/.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='a' Type='$REL/officeDocument' Target='word/document.xml'/></Relationships>", .Deflated)?
+    a.put("word/document.xml", "<w:document $NS><w:body>$body</w:body></w:document>", .Deflated)?
+    a.put("word/styles.xml", "<w:styles $NS>$styles</w:styles>", .Deflated)?
+    let rels = "<Relationship Id='s' Type='$REL/styles' Target='styles.xml'/><Relationship Id='c' Type='$REL/aFChunk' Target='c.docx'/>"
+    a.put("word/_rels/document.xml.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>$rels</Relationships>", .Deflated)?
+    if inner is .Some(data) { a.put("word/c.docx", data, .Stored)? }
+    zip.Archive.to_bytes(a)
+}
+test "a document inside the document takes its styles from the one around it, and warns where they are not there" {
+    let both = "<w:style w:type='paragraph' w:styleId='A'><w:name w:val='A'/></w:style>"
+    for (named, silent) in [("A", true), ("B", false)] {
+        let inner = packed("<w:p><w:pPr><w:pStyle w:val='$named'/></w:pPr>${run("in")}</w:p>", "$both<w:style w:type='paragraph' w:styleId='B'><w:name w:val='B'/><w:rPr><w:b/></w:rPr></w:style>", .None)?
+        let (m, warnings) = read_packed(packed("${p(run("one"))}<w:altChunk r:id='c'/>${p(run("two"))}", both, .Some(move inner))?)?
+        let out = ""
+        texts(m.body, mut out)
+        assert out == "one|in|two|" && warnings.is_clean() == silent
     }
 }
 test "the other name of a font stands in for one that nobody knows" {

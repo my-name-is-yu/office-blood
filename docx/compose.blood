@@ -198,48 +198,10 @@ priv fn Engine.push_field(mut e: Engine, cx: Context, f: PageField, saved: str, 
             else { e.guessed = true }
         },
         .StyleRef { style, last, part } => {
-            // The first or last text of the style on the page, or else the last one before it.
-            let found: Option<u64> = .None
-            for i in 0..e.seen.len() {
-                let s = e.seen[i]
-                if s.style != style || s.page > e.page.index { continue }
-                if s.page == e.page.index && !last { if found is .Some(k) && e.seen[k].page == s.page {} else { found = .Some(i) } } else { found = .Some(i) }
-            }
-            if found is .Some(k) { text.push(if part == .Text { e.seen[k].text.clone() } else { e.seen_number(k, part == .Digits) }) } else { text.push(saved) }
+            if e.seen.find(style, e.page.index, last) is .Some(k) { text.push(if part == .Text { e.seen.items[k].text.clone() } else { e.seen.number(k, part == .Digits) }) } else { text.push(saved) }
         },
     }
 }
-
-/// The number of a paragraph with those of the levels above that it does not show itself, without a dot at the end. `digits` leaves
-/// out words such as `Chapter`.
-priv fn Engine.seen_number(e: Engine, index: u64, digits: bool) -> str {
-    let s = e.seen[index]
-    let out = s.number.clone()
-    let shown = 0u32
-    let was = false
-    for c in out.chars() { let is = is_digit(c); if is && !was { shown += 1 }; was = is }
-    if shown <= 1 && s.level > 0 {
-        let i = index
-        let level = s.level
-        while i > 0 && level > 0 {
-            i -= 1
-            let above = e.seen[i]
-            if above.number.is_empty() || above.list != s.list || above.level >= level { continue }
-            level = above.level
-            out = "${above.number}$out"
-        }
-    }
-    if digits {
-        let kept = ""
-        for c in out.chars() { if is_digit(c) || c < 128 && !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z') { kept.push(char_text(c)) } }
-        out = kept.trim()
-    }
-    let end = out.trim().len()
-    let whole = out.trim()
-    while end > 0 && whole.byte(end - 1) == '.' { end -= 1 }
-    whole[..end].clone()
-}
-priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
 
 /// The number of the next note and its text.
 fn Engine.note_number(mut e: Engine, cx: Context, index: u32, end: bool) -> str {

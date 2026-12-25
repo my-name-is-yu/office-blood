@@ -35,7 +35,7 @@ LibreOffice files consulted, by module.
 - `unotools/source/misc/fontcvt.cxx`: codes of Symbol, Wingdings and similar fonts in OpenSymbol, compiled into
   `font/symbols_data.blood` by the same script
 - Widths of characters in fonts that are not here (`font/advances_data.blood`): the `/W` and `/Widths` arrays of some 400 public PDFs that Microsoft
-  Office exported, read by `tools/font_advances.py`
+  Office exported, read by `tools/font_advances.py`; the same for the characters of Cambria Math (`math/cambria_data.blood`), read by `tools/math_advances.py`
 - `vcl/source/font/fontmetric.cxx`: which of the line metrics in a font to trust
 
 ## pdf
@@ -118,7 +118,7 @@ Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. N
 
 - `sc/source/filter/oox/{pagesettings,unitconverter,worksheethelper,worksheetfragment,sheetdatacontext}.cxx`: digit widths,
   page setup defaults, row heights of files from Excel
-- `sc/source/ui/view/printfun.cxx`: how the scale for a number of pages is found, and that blank pages are left out
+- `sc/source/ui/view/printfun.cxx`: how the scale for a number of pages is found. Which blank pages are printed follows Microsoft's article 277601 instead
 - `sc/source/core/data/{patattr,table1}.cxx`: which formats of empty cells count for the range that is printed
 - `filter/source/msfilter/util.cxx`: paper sizes by number, compiled into `xlsx/page_setup.blood`
 
