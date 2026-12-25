@@ -123,8 +123,9 @@ fn read_fill(t: office.opc.Tree, node: office.opc.Node, colors: Colors, differen
     let background = colors.read(t, back) ?? office.base.WHITE
     let name = kind ?? (if differential && (front.exists() || back.exists()) { "solid" } else { "none" })
     if name == "solid" {
-        if differential && !front.exists() && !back.exists() { return .None }
-        return .Some(.Solid(if differential && back.exists() { background } else { foreground }))
+        // There the background is the colour, and one with a foreground only shows nothing, as three workbooks that Excel exported have it.
+        if differential { return if back.exists() { .Some(.Solid(background)) } else { .None } }
+        return .Some(.Solid(foreground))
     }
     let bits = pattern_bits(name) ?? { return .Some(.None) }
     .Some(.Pattern(.{ bits, foreground, background }))

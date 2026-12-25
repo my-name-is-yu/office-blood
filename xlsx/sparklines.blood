@@ -148,8 +148,9 @@ pub fn SheetFormats.draw_sparkline(f: SheetFormats, line: Sparkline, area: offic
     let g = f.groups[line.group.to_u64()]
     let n = line.values.len()
     if n == 0 || line.places.len() != n { return }
-    let margin = (area.w * 0.05).min(3.0).max(1.0)
-    let box = area.inset(margin, (area.h * 0.1).min(3.0).max(1.0), margin, (area.h * 0.1).min(3.0).max(1.0))
+    // Read off 16 sparklines that Excel exported.
+    let (side, edge) = ((area.w * 0.08).min(5.0).max(1.0), (area.h * 0.16).min(3.0).max(1.0))
+    let box = area.inset(side, edge, side, edge)
     if box.is_empty() { return }
     // What empty cells stand for.
     let values: Vec<Option<f64>> = []
