@@ -7,11 +7,13 @@ pub struct DrawingPart {
     pub tree: view office.opc.Tree
     /// The part name, to resolve targets and to name in warnings.
     pub name: str
-    pub rels: office.opc.Rels
+    pub rels: view office.opc.Rels
     pub theme: view Theme
     pub palette: Palette
     pub fonts: view office.font.Db
     pub options: view office.base.Options
+    /// The part whose objects this one takes missing properties from: the layout of a slide, the master of a layout.
+    pub above: Option<view DrawingPart>
 }
 /// An element together with the part it stands in.
 @derive(Copy)
@@ -26,13 +28,20 @@ pub struct DrawingKit {
     pub shaper: office.text.Shaper
     /// What `slidenum` fields show; `.None` leaves the text that the file has.
     pub slide_number: Option<i64>
+    /// The page being drawn, counted from 0, where links such as "next slide" make sense.
+    pub page: Option<i64>
+    /// What `slidecount` fields show, likewise.
+    pub slide_count: Option<i64>
+    /// Part names of link targets inside the document to names in `Document.dests`.
+    pub places: Map<str, str>
     pictures: PictureCache
-    /// Paragraphs whose memory can be used again.
-    spare: Vec<office.text.Shaped>
+    /// Fonts that were looked up before, by the names and style asked for.
+    font_sets: Map<str, FontSet>
 }
 pub fn DrawingKit.new() -> DrawingKit {
     DrawingKit {
-        images: .new(), warnings: .new(), shaper: .new(), slide_number: .None, pictures: PictureCache.new(), spare: [],
+        images: .new(), warnings: .new(), shaper: .new(), slide_number: .None, slide_count: .None, page: .None, places: Map.new(),
+        pictures: PictureCache.new(), font_sets: Map.new(),
     }
 }
 /// Gives up the images and adds the findings to `warnings`.
@@ -46,10 +55,10 @@ pub fn DrawingKit.finish(move kit: DrawingKit, mut warnings: office.base.Warning
 /// `impl office.dml.DrawingHost for Mine {}` is a complete host.
 pub trait DrawingHost {
     /// The shapes that `node` takes missing properties from, such as the placeholders of the layout and the master:
-    /// position, geometry, fill, line, effects and `bodyPr`. The weakest comes first.
-    fn bases(h: Self, part: DrawingPart, node: office.opc.Node) -> Vec<Element> { [] }
+    /// position, geometry, fill, line, effects and `bodyPr`. They stand in the parts above `part`. The weakest comes first.
+    fn bases(h: Self, part: DrawingPart, node: office.opc.Node) -> Vec<Element> from { part } { [] }
     /// The text properties that hold below the style, the list style and the paragraphs of the shape itself.
-    fn text_style(h: Self, part: DrawingPart, node: office.opc.Node) -> TextStyle { TextStyle.empty() }
+    fn text_style(h: Self, part: DrawingPart, node: office.opc.Node) -> TextStyle from { part } { TextStyle.empty() }
     /// Draws the content of a graphic frame (`node` is the `p:graphicFrame`, `xdr:graphicFrame` or `wpg:graphicFrame`)
     /// into `box`, in the current coordinates of `page`.
     fn frame(
@@ -62,16 +71,24 @@ pub trait DrawingHost {
         mut h: Self, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
         frame: TextFrame, box: office.base.Rect,
     ) -> bool fails { office.base.Error } { false }
-    /// Where an `a:hlinkClick` leads. The default knows links out of the document.
-    fn link(h: Self, part: DrawingPart, node: office.opc.Node) -> Option<office.scene.LinkTarget> { external_link(part, node) }
 }
 /// A host that adds nothing.
 pub struct PlainHost {}
 impl DrawingHost for PlainHost {}
 
-/// The address of an `a:hlinkClick` or another node whose `r:id` leads out of the document.
-pub fn external_link(part: DrawingPart, node: office.opc.Node) -> Option<office.scene.LinkTarget> {
-    let rel = part.rels.by_id(part.tree.attr(node, "r:id") ?? { return .None }) ?? { return .None }
-    if !rel.external || rel.target.is_empty() { return .None }
-    .Some(.Uri(rel.target.clone()))
+/// Where an `a:hlinkClick` or another node with an `r:id` leads: out of the document, to a part in `DrawingKit.places`, or
+/// to a slide relative to this one. `.None` for actions that a page cannot have, such as starting a program.
+pub fn link_target(kit: DrawingKit, part: DrawingPart, node: office.opc.Node) -> Option<office.scene.LinkTarget> {
+    let action = part.tree.attr(node, "action") ?? ""
+    if part.rels.by_id(part.tree.attr(node, "r:id") ?? "") is .Some(rel) {
+        if rel.external { return if rel.target.is_empty() || !action.is_empty() && !action.starts_with("ppaction://hlinkfile") { .None } else { .Some(.Uri(rel.target.clone())) } }
+        if kit.places.get_view(rel.target) is .Some(name) { return .Some(.Named(name.to_owned())) }
+        return .None
+    }
+    let .Some(here) = kit.page else { return .None }
+    let to: i64 = if action.ends_with("jump=firstslide") { 0 } else if action.ends_with("jump=nextslide") { here + 1 }
+        else if action.ends_with("jump=previousslide") { here - 1 }
+        else if action.ends_with("jump=lastslide") { (kit.slide_count ?? 1) - 1 } else { return .None }
+    if to < 0 { return .None }
+    .Some(.Place(.{ page: to.to_u32() }))
 }

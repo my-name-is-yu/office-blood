@@ -1,0 +1,40 @@
+namespace office.dml
+
+/// The fonts of one set of names.
+@derive(Copy)
+struct FontSet { latin: office.font.Match, east_asian: office.font.Match, complex: office.font.Match }
+
+/// The part of the size that raised and lowered text has.
+const SCRIPT_SIZE: f64 = 2.0 / 3.0
+
+/// The style for shaping a run of `text` at `size` points.
+fn DrawingKit.run_style(mut kit: DrawingKit, part: DrawingPart, look: RunLook, size: f64, text: str) -> office.text.RunStyle {
+    let style = office.font.Style.new(look.bold, look.italic)
+    let set = kit.font_set(part, look, style, text)
+    let real = if look.baseline == 0.0 { size } else { size * SCRIPT_SIZE }
+    .{
+        latin: set.latin, east_asian: set.east_asian, complex: set.complex, style, size: real, letter_spacing: look.spacing,
+        kern: if look.kern is .Some(from) { size >= from } else { false }, caps: look.caps, han: office.font.HanStyle.from_tag(look.language),
+    }
+}
+priv fn DrawingKit.font_set(mut kit: DrawingKit, part: DrawingPart, look: RunLook, style: office.font.Style, text: str) -> FontSet {
+    let latin: view str = if look.latin.is_empty() { "+mn-lt" } else { look.latin }
+    let asian: view str = if look.east_asian.is_empty() { "+mn-ea" } else { look.east_asian }
+    let complex: view str = if look.complex.is_empty() { "+mn-cs" } else { look.complex }
+    // Theme fonts depend on the language, which many files do not give for Japanese text.
+    let language: view str = if script_of(look.language).is_empty() && asian.starts_with("+m") && has_kana(text) { "ja-JP" } else { look.language }
+    let key = "$latin\n$asian\n$complex\n$language\n${style.weight} ${style.italic}\n${part.theme.part}"
+    if kit.font_sets.get_view(key) is .Some(set) { return set.to_owned() }
+    let names = office.text.FontNames {
+        latin: part.theme.typeface(latin, language), east_asian: part.theme.typeface(asian, language), complex: part.theme.typeface(complex, language),
+    }
+    let found = office.text.RunStyle.new(part.fonts, names, style, 10.0, mut kit.warnings)
+    let set = FontSet { latin: found.latin, east_asian: found.east_asian, complex: found.complex }
+    // A file can make up any number of names.
+    if kit.font_sets.len() < 10_000 { kit.font_sets.insert(move key, set) }
+    set
+}
+priv fn has_kana(text: str) -> bool {
+    for c in text.chars() { if c >= 0x3040 && c < 0x3100 { return true } }
+    false
+}

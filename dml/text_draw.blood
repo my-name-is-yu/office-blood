@@ -1,0 +1,159 @@
+namespace office.dml
+
+/// Draws the text into `box`, insets included, anchored as its frame says. `box` need not have the size it was set for.
+pub fn TextLayout.draw(l: TextLayout, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, box: office.base.Rect) {
+    if l.lines.is_empty() { return }
+    let f = l.frame
+    let inner = office.base.Rect {
+        x: box.x + f.left, y: box.y + f.top, w: box.w - f.left - f.right, h: box.h - f.top - f.bottom,
+    }
+    let turned = f.flow.is_vertical()
+    let (along, across) = if turned { (inner.h, inner.w) } else { (inner.w, inner.h) }
+    let down = match f.anchor { .Top => 0.0, .Middle => (across - l.depth) / 2.0, .Bottom => across - l.depth }
+    let right = if f.centered { (along - l.to_edge + l.from_edge) / 2.0 - l.from_edge } else { 0.0 }
+    if f.clip { page.push_clip_rect(box) }
+    page.save()
+    match f.flow {
+        .Horizontal => page.translate(inner.x, inner.y),
+        .Turned => page.concat(.{ a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: inner.right(), f: inner.y }),
+        .TurnedBack => page.concat(.{ a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: inner.x, f: inner.bottom() }),
+        .EastAsian | .StackedRightToLeft => page.translate(inner.right(), inner.y),
+        .Mongolian | .Stacked => page.translate(inner.x, inner.y),
+    }
+    let column_width = if f.columns > 1 { (l.along - f.column_gap * (f.columns - 1).to_f64()) / f.columns.to_f64() } else { 0.0 }
+    for line in l.lines {
+        let column = if f.right_to_left_columns { f.columns - 1 - line.column.to_u64() } else { line.column.to_u64() }
+        let x = line.x + column.to_f64() * (column_width + f.column_gap) + (if f.centered { right } else { (along - l.along) * line.share })
+        l.draw_line(mut kit, mut page, part, line, x, down)
+    }
+    page.restore()
+    if f.clip { page.pop_clip() }
+}
+
+/// Where a line goes: the start of its baseline, or in vertical text the top of the centre line of the column. The page
+/// has been moved to the first corner of the text.
+priv fn TextLayout.line_origin(l: TextLayout, line: SetLine, x: f64, down: f64) -> office.base.Point {
+    let middle = down + line.y - (line.ascent - line.descent) / 2.0
+    match l.frame.flow {
+        .Horizontal | .Turned | .TurnedBack => .{ x, y: down + line.y },
+        .EastAsian | .StackedRightToLeft => .{ x: -middle, y: x },
+        .Mongolian | .Stacked => .{ x: middle, y: x },
+    }
+}
+
+priv fn TextLayout.draw_line(
+    l: TextLayout, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, line: SetLine, x: f64, down: f64,
+) {
+    let p = l.paragraphs[line.paragraph.to_u64()]
+    let at = l.line_origin(line, x, down)
+    let vertical = p.shaped.vertical
+    if line.first && p.bullet.is_some() {
+        if p.bullet is .Some(b) {
+            // The bullet stands as far before the text as they were set apart.
+            let by = x - line.x
+            let start = b.left() + by
+            match b {
+                .Text { shaped, run, .. } => {
+                    let width = b.width()
+                    let start = l.line_origin(line, start, down)
+                    let paint = run.paint(mut page, .{ x: start.x, y: start.y - line.ascent, w: width, h: line.ascent + line.descent })
+                    shaped.draw(mut page, 0, shaped.len(), start, .{}, [paint])
+                },
+                .Picture { picture, w, h, .. } => {
+                    let start = l.line_origin(line, start, down)
+                    let box = office.base.Rect { x: start.x, y: start.y - h, w, h }
+                    let path = office.base.Path.new()
+                    path.rect(box)
+                    kit.fill_with_picture(mut page, part, picture, .{}, path, .NonZero, box, 0.0)
+                },
+            }
+        }
+    }
+    if line.to <= line.from { return }
+    let up = line.ascent
+    let area = if vertical {
+        office.base.Rect { x: at.x - line.height / 2.0, y: at.y, w: line.height, h: line.width }
+    } else { office.base.Rect { x: at.x, y: at.y - up, w: line.width, h: up + line.descent } }
+    let paints: Vec<office.text.RunPaint> = Vec.with_capacity(p.runs.len())
+    let marks: Vec<office.text.RunMarks> = Vec.with_capacity(p.runs.len())
+    let (first, last) = p.runs_of(line.from, line.to)
+    let effects = false
+    for i in 0..last + 1 {
+        // Runs before the line are not drawn: their paints only hold their places.
+        if i < first { paints.push(.{ paint: .None }); marks.push(.{}); continue }
+        let r = p.runs[i]
+        let paint = r.paint(mut page, area)
+        paints.push(paint)
+        marks.push(r.marks(paint.paint))
+        if r.effects != (Effects {}) { effects = true }
+        if r.fill is .Picture(_) { kit.warnings.add(.TextEffect, "text filled with a picture") }
+    }
+    let (above, below) = if vertical { (line.height / 2.0, line.height / 2.0) } else { (up, line.descent) }
+    p.shaped.draw_highlights(mut page, line.from, line.to, at, line.gaps, marks, above, below)
+    if effects && !p.shaped.mixed { p.draw_with_effects(mut page, line, at, area, paints) } else {
+        p.shaped.draw(mut page, line.from, line.to, at, line.gaps, paints)
+    }
+    p.shaped.draw_lines(mut page, part.fonts, line.from, line.to, at, line.gaps, marks)
+    if !l.links.is_empty() { l.add_links(mut page, p, line, at, above, below) }
+}
+/// The first and the last run with clusters in `from..to`.
+priv fn SetParagraph.runs_of(p: SetParagraph, from: u64, to: u64) -> (u64, u64) {
+    let last = p.runs.len() - 1
+    let a = p.shaped.pieces[p.shaped.clusters[from].piece.to_u64()].run.to_u64()
+    let b = p.shaped.pieces[p.shaped.clusters[to - 1].piece.to_u64()].run.to_u64()
+    (std.num.min(a, last), std.num.min(b, last))
+}
+/// Draws the runs of a line one by one, each inside the layer of its effects.
+priv fn SetParagraph.draw_with_effects(
+    p: SetParagraph, mut page: office.scene.PageBuilder, line: SetLine, at: office.base.Point, area: office.base.Rect, paints: [office.text.RunPaint],
+) {
+    let i = line.from
+    while i < line.to {
+        let run = p.shaped.pieces[p.shaped.clusters[i].piece.to_u64()].run.to_u64()
+        let end = i + 1
+        while end < line.to && p.shaped.pieces[p.shaped.clusters[end].piece.to_u64()].run.to_u64() == run { end += 1 }
+        let ahead = p.shaped.offset(line.from, line.to, i, line.gaps)
+        let start = if p.shaped.vertical { office.base.Point { x: at.x, y: at.y + ahead } } else { office.base.Point { x: at.x + ahead, y: at.y } }
+        let m = page.transform()
+        let layer = p.runs[std.num.min(run, p.runs.len() - 1)].effects.layer(m.apply_rect(area), m.b.atan2(m.a) / office.base.RADIANS, m.mean_scale())
+        if layer is .Some(e) { page.push_layer(e) }
+        p.shaped.draw(mut page, i, end, start, line.gaps, paints)
+        if layer.is_some() { page.pop_layer() }
+        i = end
+    }
+}
+priv fn SetRun.paint(r: SetRun, mut page: office.scene.PageBuilder, area: office.base.Rect) -> office.text.RunPaint {
+    let out = office.text.RunPaint { paint: r.fill.paint(mut page, area, 0.0), raise: r.raise }
+    if r.outline is .Some(line) {
+        if line.is_visible() {
+            let fill = if line.fill is .Some(f) { f.paint(mut page, area, 0.0) } else { office.scene.Paint.None }
+            out.outline = .Some(.{ style: page.add_stroke(line.stroke()), paint: fill })
+        }
+    }
+    out
+}
+priv fn SetRun.marks(r: SetRun, paint: office.scene.Paint) -> office.text.RunMarks {
+    .{
+        highlight: if r.highlight is .Some(c) { .Solid(c) } else { .None }, underline: r.underline,
+        underline_paint: if r.underline_color is .Some(c) { .Solid(c) } else { paint }, strike: r.strike, strike_paint: paint, raise: r.raise,
+    }
+}
+priv fn TextLayout.add_links(l: TextLayout, mut page: office.scene.PageBuilder, p: SetParagraph, line: SetLine, at: office.base.Point, above: f64, below: f64) {
+    let linked = false
+    for r in p.runs { if r.link != 0 { linked = true } }
+    if !linked { return }
+    let spans: Vec<office.text.Span> = []
+    p.shaped.spans(line.from, line.to, line.gaps, mut spans)
+    let i: u64 = 0
+    while i < spans.len() {
+        let link = p.runs[std.num.min(spans[i].run.to_u64(), p.runs.len() - 1)].link
+        let (start, end) = (spans[i].at, spans[i].at + spans[i].width)
+        i += 1
+        if link == 0 { continue }
+        while i < spans.len() && p.runs[std.num.min(spans[i].run.to_u64(), p.runs.len() - 1)].link == link { end = spans[i].at + spans[i].width; i += 1 }
+        let to = l.links[link.to_u64() - 1]
+        let box = if p.shaped.vertical { office.base.Rect { x: at.x - below, y: at.y + start, w: above + below, h: end - start } }
+            else { office.base.Rect { x: at.x + start, y: at.y - above, w: end - start, h: above + below } }
+        page.link(box, to.target.clone(), to.tooltip)
+    }
+}

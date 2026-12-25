@@ -1,0 +1,10 @@
+namespace office.dml
+
+/// Draws text bent into the shape that `frame.warp` names.
+fn draw_warped(
+    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, body: office.opc.Node, style: TextStyle, frame: TextFrame,
+    box: office.base.Rect,
+) fails { office.base.Error } {
+    kit.warnings.add(.TextWarp, frame.warp)
+    layout_text(mut kit, part, body, style, frame, box.w, box.h)?.draw(mut kit, mut page, part, box)
+}

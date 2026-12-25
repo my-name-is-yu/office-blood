@@ -1,0 +1,160 @@
+namespace office.dml
+
+/// A paragraph as read, before it is set: its text and the look of its parts. Sizes are still those of the file.
+struct ParagraphText {
+    look: ParagraphLook
+    level: u64
+    text: str
+    /// In order, covering the text.
+    runs: Vec<TextRun>
+    /// The label of an automatic number.
+    label: str
+}
+struct TextRun {
+    end: u64
+    look: RunLook
+    /// 1 more than its place in `TextLinks`, or 0.
+    link: u32
+}
+struct TextLink { target: office.scene.LinkTarget, tooltip: str }
+
+/// Reads the `a:p` children of a text body.
+fn read_paragraphs(
+    mut kit: DrawingKit, part: DrawingPart, body: office.opc.Node, style: TextStyle, mut links: Vec<TextLink>,
+) -> Vec<ParagraphText> fails { office.base.Error } {
+    let t = part.tree
+    let own = style.clone()
+    own.push_list(.{ part, node: t.child(body, "a:lstStyle") })
+    // Most bodies use one or two of the levels.
+    let levels: Vec<Option<ParagraphLook>> = []
+    for _i in 0..9u64 { levels.push(.None) }
+    let out: Vec<ParagraphText> = []
+    for p in t.each(body, "a:p") {
+        if out.len() % 64 == 0 { part.options.limits.check_time()? }
+        let properties = t.child(p, "a:pPr")
+        let level = t.attr_i64(properties, "lvl") ?? 0
+        // Values out of range count as the first level.
+        let level: u64 = if level >= 0 && level <= 8 { level.to_u64() } else { 0 }
+        if levels[level].is_none() { levels[level] = .Some(own.resolve(level, part.palette, mut kit.warnings)) }
+        let look = if levels[level] is .Some(l) { l.clone() } else { ParagraphLook {} }
+        look.apply(part, properties, part.palette, mut kit.warnings)
+        let read = ParagraphText { look: move look, level, text: "", runs: [], label: "" }
+        read.read_content(mut kit, part, p, mut links)
+        if read.text.is_empty() { read.look.run.apply(part, t.child(p, "a:endParaRPr"), part.palette, mut kit.warnings) }
+        out.push(move read)
+    }
+    number_paragraphs(mut out)
+    out
+}
+priv fn ParagraphText.read_content(
+    mut p: ParagraphText, mut kit: DrawingKit, part: DrawingPart, node: office.opc.Node, mut links: Vec<TextLink>,
+) {
+    let t = part.tree
+    for r in t.children(node) {
+        let said: str = match t.name(r) {
+            "a:r" => run_text(t.text(t.child(r, "a:t"))),
+            "a:br" => "\n",
+            "a:fld" => field_text(kit, part, r, p.look.run.language),
+            "a:pPr" | "a:endParaRPr" => continue,
+            "a14:m" | "m:oMath" | "m:oMathPara" => { kit.warnings.add(.Math, "in text"); continue },
+            name => { kit.warnings.add(.UnknownElement, name.to_owned()); continue },
+        }
+        if said.is_empty() { continue }
+        let look = p.look.run.clone()
+        if t.is(r, "a:fld") { look.apply(part, t.child(t.child(r, "a:pPr"), "a:defRPr"), part.palette, mut kit.warnings) }
+        let own = t.child(r, "a:rPr")
+        look.apply(part, own, part.palette, mut kit.warnings)
+        let link: u32 = 0
+        let click = t.child(own, "a:hlinkClick")
+        if click.exists() {
+            if link_target(kit, part, click) is .Some(target) {
+                links.push(.{ target: move target, tooltip: (t.attr(click, "tooltip") ?? "").to_owned() })
+                link = links.len().to_u32()
+                if look.underline.is_none() && t.attr(own, "u").is_none() { look.underline = .Some(.{}) }
+                if !keeps_text_color(t, click) { look.fill = .Solid(part.palette.scheme("hlink") ?? office.base.BLACK) }
+            }
+        }
+        p.push(said, look, link)
+    }
+}
+/// Adds a run, with its private characters (U+F000 to U+F0FF) in the symbol font of the look.
+priv fn ParagraphText.push(mut p: ParagraphText, said: str, look: RunLook, link: u32) {
+    let at = p.text.len()
+    p.text.push(said)
+    if look.symbol.is_empty() || !has_private(said) {
+        p.runs.push(.{ end: p.text.len(), look: look.clone(), link })
+        return
+    }
+    let i: u64 = 0
+    let private = false
+    let symbols = look.clone()
+    symbols.latin = look.symbol.clone()
+    symbols.east_asian = look.symbol.clone()
+    symbols.complex = look.symbol.clone()
+    while i < said.len() {
+        let d = std.text.decode_char(said, i)
+        let now = is_private(d.c)
+        if now != private && i > 0 { p.runs.push(.{ end: at + i, look: if private { symbols.clone() } else { look.clone() }, link }) }
+        private = now
+        i += std.num.max(d.len, 1)
+    }
+    p.runs.push(.{ end: p.text.len(), look: if private { symbols.clone() } else { look.clone() }, link })
+}
+priv fn is_private(cp: u32) -> bool { cp >= 0xF000 && cp <= 0xF0FF }
+priv fn has_private(s: str) -> bool {
+    for c in s.chars() { if is_private(c) { return true } }
+    false
+}
+/// The text of an `a:t`: line ends count as spaces, and `_x000B_` is how a line break is written inside a title.
+fn run_text(s: view str) -> str {
+    let out = s.to_owned()
+    if out.contains("_x000") {
+        for (code, means) in [("_x000B_", "\n"), ("_x000D_", ""), ("_x000A_", "\n"), ("_x0009_", "\t")] {
+            if out.contains(code) { out = out.replace(code, means) }
+        }
+        return out
+    }
+    if out.contains("\r") { out = out.replace("\r\n", " ").replace("\r", " ") }
+    if out.contains("\n") { out = out.replace("\n", " ") }
+    if out.contains("\u{B}") { out = out.replace("\u{B}", "\n") }
+    out
+}
+/// `ahyp:hlinkClr` with `tx`: the link looks like other text.
+priv fn keeps_text_color(t: office.opc.Tree, click: office.opc.Node) -> bool {
+    for ext in t.each(t.child(click, "a:extLst"), "a:ext") {
+        for c in t.children(ext) { if local_name(t.name(c)) == "hlinkClr" && (t.attr(c, "val") ?? "") == "tx" { return true } }
+    }
+    false
+}
+/// What an `a:fld` shows.
+priv fn field_text(kit: DrawingKit, part: DrawingPart, node: office.opc.Node, language: str) -> str {
+    let t = part.tree
+    let stored = run_text(t.text(t.child(node, "a:t")))
+    let kind = t.attr(node, "type") ?? ""
+    match kind {
+        "slidenum" => if kit.slide_number is .Some(n) { "$n" } else { stored },
+        "slidecount" => if kit.slide_count is .Some(n) { "$n" } else { stored },
+        _ => {
+            if !kind.starts_with("datetime") || part.options.now == 0 { return stored }
+            let own = t.attr(t.child(node, "a:rPr"), "lang") ?? language
+            date_text(kind[8..], part.options.now, own) ?? stored
+        },
+    }
+}
+
+/// Gives automatic numbers to the paragraphs that have them. A list goes on over paragraphs of deeper levels and over
+/// empty ones; another kind of bullet or a paragraph of a higher level ends it.
+priv fn number_paragraphs(mut paragraphs: Vec<ParagraphText>) {
+    let running: Vec<Option<(str, i64, i64)>> = []
+    for _i in 0..9u64 { running.push(.None) }
+    for p in mut paragraphs {
+        if p.text.is_empty() { continue }
+        for deeper in p.level + 1..9 { running[deeper] = .None }
+        if p.look.bullet is .Number { scheme, start } {
+            let next = start
+            if running[p.level] is .Some(last) { if last.0 == scheme && last.1 == start { next = last.2 + 1 } }
+            p.label = number_label(scheme, next)
+            running[p.level] = .Some((scheme.clone(), start, next))
+        } else { running[p.level] = .None }
+    }
+}

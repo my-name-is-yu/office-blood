@@ -1,0 +1,80 @@
+namespace office.dml
+
+/// The moment `now`, in seconds since 1970, as a `datetime` field of the format `number` shows it (`1` to `13`, or
+/// `FigureOut`). `.None` where the language's own forms are not known: the text in the file stands then.
+fn date_text(number: view str, now: i64, language: view str) -> Option<str> {
+    let d = CivilTime.from_seconds(now)
+    let format: u64 = if number.is_empty() || number == "FigureOut" { 1 } else { (try std.num.parse_u64(number)).ok() ?? { return .None } }
+    let time = match format {
+        10 => return .Some("${pad2(d.hour)}:${pad2(d.minute)}"),
+        11 => return .Some("${pad2(d.hour)}:${pad2(d.minute)}:${pad2(d.second)}"),
+        8 | 12 => "${d.hour12()}:${pad2(d.minute)} ${d.half()}",
+        9 | 13 => "${d.hour12()}:${pad2(d.minute)}:${pad2(d.second)} ${d.half()}",
+        _ => "",
+    }
+    if format == 12 || format == 13 { return .Some(time) }
+    if language.starts_with("ja") {
+        return .Some(match format {
+            1 => "${d.year}/${d.month}/${d.day}",
+            2 => "${d.year}年${d.month}月${d.day}日${JAPANESE_DAYS[d.weekday]}曜日",
+            8 | 9 => "${d.year}/${d.month}/${d.day} ${pad2(d.hour)}:${pad2(d.minute)}${if format == 9 { ":${pad2(d.second)}" } else { "" }}",
+            3 | 4 => "${d.year}年${d.month}月${d.day}日",
+            _ => return .None,
+        })
+    }
+    let short = match language {
+        "en-US" | "" | "en" => "${d.month}/${d.day}/${d.year}",
+        "de-DE" | "de" | "ru-RU" | "pl-PL" | "cs-CZ" | "tr-TR" | "nb-NO" | "fi-FI" | "de-AT" | "de-CH" => "${pad2(d.day)}.${pad2(d.month)}.${d.year}",
+        "zh-CN" => "${d.year}/${d.month}/${d.day}",
+        "ko-KR" | "hu-HU" => return .None,
+        "sv-SE" | "lt-LT" | "fr-CA" | "en-CA" => "${d.year}-${pad2(d.month)}-${pad2(d.day)}",
+        "nl-NL" | "da-DK" => "${d.day}-${d.month}-${d.year}",
+        _ => if language.starts_with("en") || language.starts_with("fr") || language.starts_with("es") || language.starts_with("it")
+            || language.starts_with("pt") { "${pad2(d.day)}/${pad2(d.month)}/${d.year}" } else { return .None },
+    }
+    match format {
+        1 => return .Some(short),
+        8 | 9 => return .Some("$short $time"),
+        _ => {},
+    }
+    if !language.starts_with("en") && !language.is_empty() { return .None }
+    let month = MONTHS[d.month - 1]
+    let year = pad2(d.year % 100)
+    .Some(match format {
+        2 => "${DAYS[d.weekday]}, $month ${d.day}, ${d.year}",
+        3 => "${d.day} $month ${d.year}",
+        4 => "$month ${d.day}, ${d.year}",
+        5 => "${d.day}-${month[0..3]}-$year",
+        6 => "$month $year",
+        7 => "${month[0..3]}-$year",
+        _ => return .None,
+    })
+}
+priv const MONTHS: [str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+]
+priv const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+priv const JAPANESE_DAYS: [str; 7] = ["日", "月", "火", "水", "木", "金", "土"]
+priv fn pad2(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+@derive(Copy, Eq, Show)
+struct CivilTime { year: u64, month: u64, day: u64, hour: u64, minute: u64, second: u64, weekday: u64 }
+/// Times before 1970 count as its start, and the last is in the year 9999.
+fn CivilTime.from_seconds(now: i64) -> CivilTime {
+    let s = std.num.clamp(now, 0, 253_402_300_799).to_u64()
+    let days = s / 86_400
+    // Counted in years that start in March, from the year 0.
+    let z = days + 719_468
+    let era = z / 146_097
+    let doe = z % 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    .{
+        year: yoe + era * 400 + (if month <= 2 { 1u64 } else { 0u64 }), month, day: doy - (153 * mp + 2) / 5 + 1,
+        hour: s % 86_400 / 3600, minute: s % 3600 / 60, second: s % 60, weekday: (days + 4) % 7,
+    }
+}
+priv fn CivilTime.hour12(t: CivilTime) -> u64 { if t.hour % 12 == 0 { 12 } else { t.hour % 12 } }
+priv fn CivilTime.half(t: CivilTime) -> str { if t.hour < 12 { "AM" } else { "PM" } }

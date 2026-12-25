@@ -1,0 +1,380 @@
+namespace office.dml
+
+/// Text set into lines, ready to be drawn any number of times.
+pub struct TextLayout {
+    /// The size of the text as it stands on the page, without the insets.
+    pub width: f64
+    pub height: f64
+    /// The room it was set for, along and across the lines.
+    along: f64
+    across: f64
+    /// How far the lines reach.
+    from_edge: f64
+    to_edge: f64
+    depth: f64
+    frame: TextFrame
+    paragraphs: Vec<SetParagraph>
+    lines: Vec<SetLine>
+    links: Vec<TextLink>
+}
+struct SetParagraph {
+    shaped: office.text.Shaped
+    runs: Vec<SetRun>
+    bullet: Option<SetBullet>
+}
+/// The look of a run when it is drawn; the glyphs know the rest.
+struct SetRun {
+    fill: Fill
+    underline: Option<office.text.Underline>
+    underline_color: Option<office.base.Color>
+    strike: office.text.Strike
+    highlight: Option<office.base.Color>
+    outline: Option<LineStyle>
+    effects: Effects
+    raise: f64
+    link: u32
+}
+enum SetBullet {
+    Text { shaped: office.text.Shaped, run: SetRun, x: f64 }
+    Picture { picture: Picture, x: f64, w: f64, h: f64 }
+}
+/// A line, or the part of one between two tabs. `x` and `y` are along and across the lines, from the start of the column.
+@derive(Copy)
+struct SetLine {
+    paragraph: u32
+    column: u32
+    from: u64
+    to: u64
+    x: f64
+    /// Of the baseline.
+    y: f64
+    top: f64
+    height: f64
+    ascent: f64
+    descent: f64
+    width: f64
+    gaps: office.text.Gaps
+    /// What part of extra room goes before it: 0 for left, 1 for right.
+    share: f64
+    /// The bullet goes before it.
+    first: bool
+}
+
+/// Sets a `p:txBody`, `a:txBody`, `c:rich` or another element with `a:p` children in an area of `w` by `h` points, insets
+/// included. Its own `a:lstStyle` goes on top of `style`; its `a:bodyPr` is not looked at: the caller puts it into
+/// `frame`. With `frame.wrap` off, `w` only matters for the alignment.
+pub fn layout_text(
+    mut kit: DrawingKit, part: DrawingPart, body: office.opc.Node, style: TextStyle, frame: TextFrame, w: f64, h: f64,
+) -> TextLayout fails { office.base.Error } {
+    let links: Vec<TextLink> = []
+    let paragraphs = read_paragraphs(mut kit, part, body, style, mut links)?
+    set_paragraphs(mut kit, part, paragraphs, frame, w, h, move links)?
+}
+/// The same for plain text in the look of the first level, a paragraph to a line.
+pub fn layout_string(
+    mut kit: DrawingKit, part: DrawingPart, text: str, style: TextStyle, frame: TextFrame, w: f64, h: f64,
+) -> TextLayout fails { office.base.Error } {
+    let look = style.resolve(0, part.palette, mut kit.warnings)
+    let paragraphs: Vec<ParagraphText> = []
+    for line in std.text.split_views(text, "\n") {
+        paragraphs.push(.{ look: look.clone(), level: 0, text: line.to_owned(), runs: [.{ end: line.len(), look: look.run.clone(), link: 0 }], label: "" })
+    }
+    set_paragraphs(mut kit, part, paragraphs, frame, w, h, [])?
+}
+
+/// How much text shrinks: its sizes, and its line and paragraph spacing.
+@derive(Copy)
+priv struct TextScale { size: f64 = 1.0, spacing: f64 = 1.0 }
+/// The steps that PowerPoint goes through until the text fits; the first is full size.
+priv const SHRINK_STEPS: [(f64, f64); 13] = [
+    (1.0, 1.0), (1.0, 0.9), (0.925, 0.9), (0.85, 0.9), (0.85, 0.8), (0.775, 0.8), (0.7, 0.8), (0.625, 0.8), (0.55, 0.8), (0.475, 0.8),
+    (0.4, 0.8), (0.325, 0.8), (0.25, 0.8),
+]
+/// The size of shrunk text, which is a whole number of points.
+priv fn TextScale.apply(s: TextScale, size: f64) -> f64 { if s.size == 1.0 { size } else { ((size + 0.5).floor() * s.size + 0.5).floor().max(1.0) } }
+
+fn set_paragraphs(
+    mut kit: DrawingKit, part: DrawingPart, paragraphs: [ParagraphText], frame: TextFrame, w: f64, h: f64, move links: Vec<TextLink>,
+) -> TextLayout fails { office.base.Error } {
+    let (inner_w, inner_h) = ((w - frame.left - frame.right).max(0.0), (h - frame.top - frame.bottom).max(0.0))
+    let turned = frame.flow.is_vertical()
+    let (along, across) = if turned { (inner_h, inner_w) } else { (inner_w, inner_h) }
+    let out = TextLayout {
+        width: 0.0, height: 0.0, along, across, from_edge: 0.0, to_edge: 0.0, depth: 0.0, frame: frame.clone(), paragraphs: [],
+        lines: [], links: move links,
+    }
+    match frame.autofit {
+        .Shrink { scale: .Some(size), cut } => out.set(mut kit, part, paragraphs, .{ size, spacing: 1.0 - cut })?,
+        .Shrink { .. } if across > 0.0 => {
+            for (size, spacing) in SHRINK_STEPS {
+                part.options.limits.check_time()?
+                out.set(mut kit, part, paragraphs, .{ size, spacing })?
+                if out.fitted_depth(paragraphs) <= across + 0.01 { break }
+            }
+        },
+        _ => out.set(mut kit, part, paragraphs, .{})?,
+    }
+    let (extent, depth) = ((out.to_edge - out.from_edge).max(0.0), out.depth)
+    out.width = if turned { depth } else { extent }
+    out.height = if turned { extent } else { depth }
+    out
+}
+/// The depth that counts for shrinking: empty paragraphs at the end do not.
+priv fn TextLayout.fitted_depth(l: TextLayout, paragraphs: [ParagraphText]) -> f64 {
+    if l.frame.columns > 1 { return l.depth }
+    let depth: f64 = 0.0
+    for line in l.lines { if !paragraphs[line.paragraph.to_u64()].text.is_empty() { depth = line.top + line.height } }
+    depth
+}
+
+/// The state of setting one text at one scale.
+priv struct TextSetter { width: f64, limit: f64, column: u32, y: f64, scale: TextScale }
+
+priv fn TextLayout.set(
+    mut l: TextLayout, mut kit: DrawingKit, part: DrawingPart, paragraphs: [ParagraphText], scale: TextScale,
+) fails { office.base.Error } {
+    l.lines.clear()
+    l.paragraphs.clear()
+    let columns = l.frame.columns
+    let width = if columns > 1 { ((l.along - l.frame.column_gap * (columns - 1).to_f64()) / columns.to_f64()).max(1.0) } else { l.along }
+    let s = TextSetter { width, limit: l.across, column: 0, y: 0.0, scale }
+    l.depth = 0.0
+    for i in 0..paragraphs.len() {
+        if i % 16 == 0 { part.options.limits.check_time()? }
+        let p = paragraphs[i]
+        let size = scale.apply(if p.runs.is_empty() { p.look.run.size } else { p.largest_size() })
+        if i > 0 || l.frame.outer_space { s.y += spacing_points(p.look.before, size) * scale.spacing }
+        l.set_paragraph(mut kit, part, p, i, mut s)?
+        if i + 1 < paragraphs.len() || l.frame.outer_space { s.y += spacing_points(p.look.after, size) * scale.spacing }
+        if l.frame.outer_space { l.depth = l.depth.max(s.y) }
+    }
+    l.from_edge = std.f64.INFINITY
+    l.to_edge = -std.f64.INFINITY
+    for line in l.lines {
+        l.depth = l.depth.max(line.top + line.height)
+        let shift = line.column.to_f64() * (width + l.frame.column_gap)
+        l.from_edge = l.from_edge.min(line.x + shift)
+        l.to_edge = l.to_edge.max(line.x + line.width + shift)
+    }
+    if l.lines.is_empty() { l.from_edge = 0.0; l.to_edge = 0.0 }
+}
+priv fn ParagraphText.largest_size(p: ParagraphText) -> f64 {
+    let size: f64 = 0.0
+    for r in p.runs { size = size.max(r.look.size) }
+    size
+}
+priv fn spacing_points(s: TextSpacing, size: f64) -> f64 { match s { .Points(points) => points, .Lines(part) => part * size } }
+
+/// What a paragraph's lines have in common while they are set.
+priv struct LineSetter {
+    paragraph: u32
+    look: view ParagraphLook
+    /// Where lines start and end.
+    start: f64
+    end: f64
+    share: f64
+}
+
+priv fn TextLayout.set_paragraph(
+    mut l: TextLayout, mut kit: DrawingKit, part: DrawingPart, p: ParagraphText, index: u64, mut s: TextSetter,
+) fails { office.base.Error } {
+    let flow = l.frame.flow
+    let vertical = match flow { .EastAsian | .Mongolian | .Stacked | .StackedRightToLeft => true, _ => false }
+    let options = office.text.ShapeOptions {
+        vertical, stacked: flow == .Stacked || flow == .StackedRightToLeft, right_to_left: p.look.right_to_left,
+        kinsoku: .{
+            enabled: p.look.east_asian_breaks, language: office.font.HanStyle.from_tag(p.look.run.language), break_words: p.look.break_words,
+        },
+        hanging_punctuation: p.look.hanging_punctuation,
+    }
+    let set = SetParagraph { shaped: .new(), runs: [], bullet: .None }
+    let runs: Vec<office.text.Run> = []
+    for r in p.runs {
+        runs.push(.{ end: r.end, style: kit.run_style(part, r.look, s.scale.apply(r.look.size), p.text) })
+        set.runs.push(SetRun.of(r.look, r.link, s.scale.apply(r.look.size)))
+    }
+    if runs.is_empty() {
+        // An empty paragraph is as high as its text would be.
+        let style = kit.run_style(part, p.look.run, s.scale.apply(p.look.run.size), "")
+        let m = style.latin.line
+        let size = style.size
+        l.paragraphs.push(move set)
+        l.place_line(mut s, p.look, .{ ascent: m.ascent * size, descent: m.descent * size, line_gap: m.line_gap * size }, SetLine {
+            paragraph: index.to_u32(), column: 0, from: 0, to: 0, x: 0.0, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
+            width: 0.0, gaps: .{}, share: 0.0, first: false,
+        }, 1)
+        return
+    }
+    kit.shaper.shape(part.fonts, p.text, runs, options, mut set.shaped, mut kit.warnings)
+    // The side a line starts from is the right one for text from right to left.
+    let backwards = p.look.right_to_left
+    let (left, right) = if backwards { (p.look.right, p.look.left) } else { (p.look.left, p.look.right) }
+    let first = left + p.look.indent
+    if p.look.bullet != .None {
+        let hang = p.look.indent.abs()
+        let at = left.min(first).max(0.0)
+        set.bullet = make_bullet(mut kit, part, p, s.scale.apply(p.runs[0].look.size), options, at)
+        left = at + hang
+        first = left
+        if set.bullet is .Some(b) {
+            // A label that does not fit before the text pushes the first line on.
+            let end = at + b.width()
+            if end > first { first = end }
+        }
+    }
+    let end = (s.width - right).max(left + 1.0)
+    let share: f64 = match p.look.align {
+        .Center => 0.5, .Left => if backwards { 1.0 } else { 0.0 }, .Right => if backwards { 0.0 } else { 1.0 }, _ => 0.0,
+    }
+    let setter = LineSetter { paragraph: index.to_u32(), look: p.look, start: left, end, share }
+    l.break_lines(setter, set.shaped, first, part.options.limits, mut s)?
+    if backwards { l.mirror(index.to_u32(), s.width, mut set) }
+    l.paragraphs.push(move set)
+}
+
+/// Sets the lines of a shaped paragraph one after another.
+priv fn TextLayout.break_lines(
+    mut l: TextLayout, p: LineSetter, shaped: office.text.Shaped, first: f64, limits: office.base.Limits, mut s: TextSetter,
+) fails { office.base.Error } {
+    let wrap = l.frame.wrap
+    let from: u64 = 0
+    let begin = first
+    let first_line = true
+    let count: u64 = 0
+    loop {
+        count += 1
+        if count % 256 == 0 { limits.check_time()? }
+        // The parts of the line between tabs.
+        let at = l.lines.len()
+        let line_start = from
+        let pen = begin
+        let reason = office.text.FitReason.End
+        let visible_end = from
+        let align_tab: Option<TextTab> = .None
+        loop {
+            let room = if wrap { (p.end - pen).max(0.0) } else { std.f64.INFINITY }
+            let fit = shaped.fit(from, room, l.lines.len() == at)
+            if fit.reason == .Full && fit.end == from && l.lines.len() > at { reason = .Full; break }
+            let gaps = office.text.Gaps { squeeze: fit.squeeze }
+            let x = pen
+            if align_tab is .Some(tab) {
+                let ahead = match tab.align { .Right => fit.width, .Center => fit.width / 2.0, .Decimal => decimal_offset(shaped, from, fit.visible_end), .Left => 0.0 }
+                x = (tab.at - ahead).max(pen_before(l.lines, at, begin))
+            }
+            let justify: Option<office.text.Justify> = match p.look.align {
+                .Justify => if fit.reason == .Full { .Some(.Full) } else { .None },
+                .Distribute => .Some(.Distributed),
+                _ => .None,
+            }
+            if wrap && justify is .Some(how) { gaps = shaped.justify(from, fit, p.end - x, how) }
+            let width = if wrap && justify.is_some() { shaped.width(from, fit.visible_end, gaps) } else { fit.width }
+            l.lines.push(.{
+                paragraph: p.paragraph, column: 0, from, to: fit.visible_end, x, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
+                width, gaps, share: 0.0, first: first_line && l.lines.len() == at,
+            })
+            visible_end = fit.visible_end
+            reason = fit.reason
+            from = fit.end
+            if reason != .Tab { break }
+            let tab = next_tab(p.look, x + width, p.end, wrap)
+            if tab.at >= p.end && wrap && x + width >= p.end { reason = .Full; from += 1; break }
+            align_tab = .Some(tab)
+            pen = tab.at
+            from += 1
+        }
+        // Hanging blanks do not count: the line is as wide as what is seen.
+        let last = l.lines[l.lines.len() - 1]
+        let shift = (p.end - last.x - last.width) * p.share
+        for k in at..l.lines.len() { l.lines[k].x += shift; l.lines[k].share = p.share }
+        let metrics = shaped.line_metrics(line_start, std.num.max(visible_end, line_start))
+        let parts = l.lines.len() - at
+        l.settle_lines(mut s, p.look, metrics, parts)
+        first_line = false
+        begin = p.start
+        if from >= shaped.len() {
+            if reason != .Newline { break }
+            // Text that ends with a line break has one more, empty line.
+            l.place_line(mut s, p.look, shaped.line_metrics(shaped.len(), shaped.len()), SetLine {
+                paragraph: p.paragraph, column: 0, from, to: from, x: p.start, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
+                width: 0.0, gaps: .{}, share: p.share, first: false,
+            }, 1)
+            break
+        }
+    }
+}
+priv fn pen_before(lines: [SetLine], from: u64, begin: f64) -> f64 { if lines.len() > from { let l = lines[lines.len() - 1]; l.x + l.width } else { begin } }
+/// The width of a number up to its decimal sign.
+priv fn decimal_offset(shaped: office.text.Shaped, from: u64, to: u64) -> f64 {
+    for i in from..to {
+        let c = shaped.clusters[i].text.to_u64()
+        if c < shaped.text.len() { let b = shaped.text.byte(c); if b == '.' || b == ',' { return shaped.width(from, i, .{}) } }
+    }
+    shaped.width(from, to, .{})
+}
+/// The stop a tab at `pen` goes to: one of the paragraph's own, or else the next multiple of the default distance.
+priv fn next_tab(look: ParagraphLook, pen: f64, end: f64, wrap: bool) -> TextTab {
+    for t in look.tabs { if t.at > pen + 0.01 { return t } }
+    // The start of the lines after a hanging first line is a stop too.
+    let step = if look.default_tab > 1.0 { look.default_tab } else { 72.0 }
+    let at = ((pen + 0.01) / step).floor() * step + step
+    if look.left > pen + 0.01 && look.left < at { return .{ at: look.left, align: .Left } }
+    .{ at: if wrap { at.min(end.max(pen)) } else { at }, align: .Left }
+}
+priv fn TextLayout.place_line(mut l: TextLayout, mut s: TextSetter, look: ParagraphLook, m: office.font.LineMetrics, line: SetLine, parts: u64) {
+    l.lines.push(line)
+    l.settle_lines(mut s, look, m, parts)
+}
+/// Gives the last `parts` entries, which make up one line, their height and place, in the next column when this one is full.
+priv fn TextLayout.settle_lines(mut l: TextLayout, mut s: TextSetter, look: ParagraphLook, m: office.font.LineMetrics, parts: u64) {
+    let natural = m.height()
+    let ascent = m.ascent
+    let height = natural
+    match look.line {
+        .Lines(part) => {
+            let part = part * s.scale.spacing
+            height = natural * part
+            if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
+        },
+        .Points(points) => {
+            height = points * s.scale.spacing
+            ascent += height - natural
+        },
+    }
+    if l.frame.columns > 1 && s.y > 0.0 && s.y + height > s.limit + 0.01 && s.column.to_u64() + 1 < l.frame.columns {
+        s.column += 1
+        s.y = 0.0
+    }
+    let n = l.lines.len()
+    for k in n - parts..n {
+        l.lines[k].top = s.y
+        l.lines[k].height = height
+        l.lines[k].y = s.y + ascent
+        l.lines[k].ascent = m.ascent
+        l.lines[k].descent = m.descent
+        l.lines[k].column = s.column
+    }
+    s.y += height
+}
+/// Turns a paragraph around that was set from left to right though it runs the other way.
+priv fn TextLayout.mirror(mut l: TextLayout, paragraph: u32, width: f64, mut set: SetParagraph) {
+    let i = l.lines.len()
+    while i > 0 && l.lines[i - 1].paragraph == paragraph {
+        i -= 1
+        l.lines[i].x = width - l.lines[i].x - l.lines[i].width
+        l.lines[i].share = 1.0 - l.lines[i].share
+    }
+    if set.bullet is .Some(b) {
+        let x = width - b.left() - b.width()
+        set.bullet = .Some(match b {
+            .Text { shaped, run, .. } => .Text { shaped: shaped.clone(), run: run.clone(), x },
+            .Picture { picture, w, h, .. } => .Picture { picture, x, w, h },
+        })
+    }
+}
+
+fn SetRun.of(look: RunLook, link: u32, size: f64) -> SetRun {
+    .{
+        fill: look.fill.clone(), underline: look.underline, underline_color: look.underline_color, strike: look.strike, highlight: look.highlight,
+        outline: look.outline.clone(), effects: look.effects, raise: look.baseline * size, link,
+    }
+}

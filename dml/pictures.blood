@@ -1,8 +1,8 @@
 namespace office.dml
 
 /// Pictures by part name, so that each is read and stored once.
-struct PictureCache { found: Map<str, Option<Picture>> }
-fn PictureCache.new() -> PictureCache { PictureCache { found: Map.new() } }
+struct PictureCache { found: Map<str, Option<Picture>>, metafiles: Vec<Metafile> }
+fn PictureCache.new() -> PictureCache { PictureCache { found: Map.new(), metafiles: [] } }
 
 /// A picture ready to draw.
 @derive(Copy)
@@ -10,4 +10,105 @@ pub enum Picture {
     Image { id: office.base.ImageId }
     /// An EMF or WMF file, by its number among those of the kit.
     Metafile { index: u32 }
+}
+struct Metafile { bytes: Vec<u8>, width: f64, height: f64, drawn: Option<office.scene.Page> }
+
+/// The picture that `part` embeds under a relationship id. `.None` for an empty id and for one that cannot be shown,
+/// which gives a warning.
+pub fn DrawingKit.embedded(mut kit: DrawingKit, part: DrawingPart, id: view str) -> Option<Picture> {
+    if id.is_empty() { return .None }
+    let rel = part.rels.by_id(id) ?? { kit.warnings.add(.ImageMissing, "no relationship $id"); return .None }
+    if rel.external { kit.warnings.add(.ExternalContent, "picture"); return .None }
+    kit.picture_part(part.package, rel.target)
+}
+/// The same for a picture that is named in another part, such as the bullet of a master.
+fn DrawingKit.picture(mut kit: DrawingKit, part: DrawingPart, source: str, id: view str) -> Option<Picture> {
+    if source == part.name { return kit.embedded(part, id) }
+    if id.is_empty() { return .None }
+    let rels = part.package.rels_or_empty(source, mut kit.warnings)
+    let rel = rels.by_id(id) ?? { return .None }
+    if rel.external { kit.warnings.add(.ExternalContent, "picture"); return .None }
+    kit.picture_part(part.package, rel.target)
+}
+/// The picture in the part `name`.
+pub fn DrawingKit.picture_part(mut kit: DrawingKit, package: office.opc.Package, name: view str) -> Option<Picture> {
+    if kit.pictures.found.get_view(name.to_owned()) is .Some(have) { return have.to_owned() }
+    let found = kit.open_picture(package, name)
+    kit.pictures.found.insert(name.to_owned(), found)
+    found
+}
+priv fn DrawingKit.open_picture(mut kit: DrawingKit, package: office.opc.Package, name: view str) -> Option<Picture> {
+    let bytes = try { package.read(name)? } catch { _ => {
+        kit.warnings.add(.ImageMissing, name.to_owned())
+        return .None
+    } }
+    if office.emf.is_metafile(bytes) {
+        let (width, height) = office.emf.metafile_size(bytes) ?? (0.0, 0.0)
+        kit.pictures.metafiles.push(.{ bytes: move bytes, width, height, drawn: .None })
+        return .Some(.Metafile((kit.pictures.metafiles.len() - 1).to_u32()))
+    }
+    if is_svg(bytes) { kit.warnings.add(.SvgImage, name.to_owned()); return .None }
+    if bytes.is_empty() { kit.warnings.add(.ImageMalformed, "${name}: empty"); return .None }
+    let start = if bytes.len() < 4 { bytes.len() } else { 4u64 }
+    let known = start == 4 && (bytes[0] == 0xFF && bytes[1] == 0xD8 || bytes[0] == 0x89 && bytes[1] == 'P' || bytes[0] == 'G' && bytes[1] == 'I')
+    let id = kit.images.add(move bytes) ?? {
+        kit.warnings.add(if known { .ImageMalformed } else { .ImageFormat }, name.to_owned())
+        return .None
+    }
+    .Some(.Image(id))
+}
+priv fn is_svg(bytes: [u8]) -> bool {
+    let head = bytes[0..std.num.min(bytes.len(), 1024)]
+    std.bytes.find(head, 0, head.len(), b"<svg") < head.len()
+}
+/// The size of a picture in points, as the file gives it.
+pub fn DrawingKit.picture_size(kit: DrawingKit, picture: Picture) -> (f64, f64) {
+    match picture {
+        .Image(id) => {
+            let i = kit.images.get(id)
+            (i.width.to_f64() * 72.0 / i.dpi_x, i.height.to_f64() * 72.0 / i.dpi_y)
+        },
+        .Metafile(index) => { let m = kit.pictures.metafiles[index.to_u64()]; (m.width, m.height) },
+    }
+}
+/// Fills `path` with a picture placed as `fill` says. `box` is the box of the shape and `turn` how far it is turned on the
+/// page, as in `Fill.paint`.
+pub fn DrawingKit.fill_with_picture(
+    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, picture: Picture, fill: PictureFill,
+    path: office.base.Path, rule: office.scene.FillRule, box: office.base.Rect, turn: f64,
+) {
+    match picture {
+        .Image(id) => fill.draw(mut page, path, rule, box, turn, kit.images, id),
+        .Metafile(index) => {
+            if box.is_empty() || fill.opacity <= 0.0 { return }
+            let to = match fill.mode { .Stretch(to) => to.apply(box), .Tile(_) => { kit.warnings.add(.ImageEffect, "tiled metafile"); box } }
+            if !fill.recolor.is_identity() { kit.warnings.add(.ImageEffect, "recoloured metafile") }
+            let (cw, ch) = (1.0 - fill.crop.left - fill.crop.right, 1.0 - fill.crop.top - fill.crop.bottom)
+            if !(cw > 0.0001 && ch > 0.0001) || to.is_empty() { return }
+            // The whole picture, of which the box shows a part.
+            let (w, h) = (to.w / cw, to.h / ch)
+            page.push_clip(path, rule)
+            if fill.opacity < 1.0 { page.push_layer(.{ opacity: fill.opacity }) }
+            page.save()
+            page.translate(to.x - fill.crop.left * w, to.y - fill.crop.top * h)
+            kit.append_metafile(mut page, part, index.to_u64(), w, h)
+            page.restore()
+            if fill.opacity < 1.0 { page.pop_layer() }
+            page.pop_clip()
+        },
+    }
+}
+priv fn DrawingKit.append_metafile(mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, index: u64, w: f64, h: f64) {
+    // Drawn once at the first size it has, and stretched where it stands later: a logo comes back on every page.
+    if kit.pictures.metafiles[index].drawn is .Some(p) {
+        page.save()
+        page.concat(office.base.Matrix.scaling(w / p.width, h / p.height))
+        page.append(p)
+        page.restore()
+        return
+    }
+    let bytes = std.mem.take(mut kit.pictures.metafiles[index].bytes)
+    let drawn = office.emf.render(bytes, w, h, part.fonts, mut kit.images, part.options.limits, mut kit.warnings)
+    if drawn is .Some(p) { page.append(p) }
+    kit.pictures.metafiles[index].drawn = drawn.clone()
 }

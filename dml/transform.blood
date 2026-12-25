@@ -39,3 +39,45 @@ pub fn child_space(t: office.opc.Tree, xfrm: office.opc.Node, box: office.base.R
         w: emu_attr(t, ext, "cx", 0.0), h: emu_attr(t, ext, "cy", 0.0),
     }
 }
+
+/// The space inside a group: where its children go on the page.
+@derive(Copy)
+struct GroupSpace {
+    /// Of the group on the page.
+    placement: Placement = Placement {}
+    /// What the children count in.
+    inner: office.base.Rect = office.base.Rect {}
+    scale_x: f64 = 1.0
+    scale_y: f64 = 1.0
+}
+fn GroupSpace.new(placement: Placement, inner: office.base.Rect) -> GroupSpace {
+    GroupSpace {
+        placement, inner,
+        scale_x: if inner.w > 0.0 { placement.box.w / inner.w } else { 1.0 },
+        scale_y: if inner.h > 0.0 { placement.box.h / inner.h } else { 1.0 },
+    }
+}
+/// A child of the group as it stands on the page. Shapes keep their right angles: a group that is stretched changes the
+/// sides of a turned shape and not its form, and one that is flipped turns it the other way.
+fn GroupSpace.place(g: GroupSpace, p: Placement) -> Placement {
+    let c = p.box.center()
+    let across = is_on_side(p.turn)
+    let w = p.box.w * (if across { g.scale_y } else { g.scale_x })
+    let h = p.box.h * (if across { g.scale_x } else { g.scale_y })
+    let at = g.placement.matrix().apply(.{ x: (c.x - g.inner.x) * g.scale_x, y: (c.y - g.inner.y) * g.scale_y })
+    let turn = if g.placement.flip_x != g.placement.flip_y { -p.turn } else { p.turn }
+    Placement {
+        box: .{ x: at.x - w / 2.0, y: at.y - h / 2.0, w, h }, turn: turn + g.placement.turn,
+        flip_x: p.flip_x != g.placement.flip_x, flip_y: p.flip_y != g.placement.flip_y,
+    }
+}
+/// Whether a turn, in degrees, is nearer to a quarter than to none or a half.
+fn is_on_side(turn: f64) -> bool {
+    let rest = turn - (turn / 180.0).floor() * 180.0
+    rest >= 45.0 && rest < 135.0
+}
+/// `box` with its sides exchanged about its centre.
+fn on_side(box: office.base.Rect) -> office.base.Rect {
+    let c = box.center()
+    .{ x: c.x - box.h / 2.0, y: c.y - box.w / 2.0, w: box.h, h: box.w }
+}

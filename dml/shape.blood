@@ -5,11 +5,237 @@ namespace office.dml
 pub fn draw_tree<H: DrawingHost>(
     mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, tree: office.opc.Node,
 ) fails { office.base.Error } {
+    for c in part.tree.children(tree) { draw_object(mut kit, mut host, mut page, part, c, .None)? }
 }
-/// Draws one `sp`, `pic`, `cxnSp`, `grpSp` or `graphicFrame` of any of the prefixes. `place` replaces its own position,
-/// size and turn, for objects that an anchor or a text line places.
+/// Draws one `sp`, `pic`, `cxnSp`, `grpSp` or `graphicFrame` of any of the prefixes; other elements draw nothing. `place`
+/// replaces its own position, size and turn, for objects that an anchor or a text line places.
 pub fn draw_object<H: DrawingHost>(
     mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
     place: Option<Placement>,
 ) fails { office.base.Error } {
+    draw_in(mut kit, mut host, mut page, part, node, place, Surroundings {})?
+}
+
+/// What a shape has around it.
+@derive(Copy)
+priv struct Surroundings { space: Option<GroupSpace> = .None, fill: office.scene.Paint = .None, depth: u64 = 0 }
+
+priv fn draw_in<H: DrawingHost>(
+    mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
+    place: Option<Placement>, around: Surroundings,
+) fails { office.base.Error } {
+    part.options.limits.check_time()?
+    part.options.limits.check_depth(around.depth)?
+    let t = part.tree
+    let kind = local_name(t.name(node))
+    match kind {
+        "sp" | "cxnSp" | "pic" | "wsp" | "grpSp" | "wgp" | "wpc" | "graphicFrame" => {},
+        "contentPart" => { kit.warnings.add(.Ink, "ink without a picture"); return },
+        _ => return,
+    }
+    let named = non_visual(t, node)
+    if t.attr_bool(named, "hidden") ?? false { return }
+    let bases = host.bases(part, node)
+    let own = place ?? own_placement(t, node, bases) ?? { return }
+    if place.is_none() { if around.space is .Some(g) { own = g.place(own) } }
+    if !own.matrix().is_finite() { return }
+    match kind {
+        "grpSp" | "wgp" | "wpc" => draw_group(mut kit, mut host, mut page, part, node, own, around)?,
+        "graphicFrame" => {
+            page.save()
+            page.concat(own.matrix())
+            // Frames are never turned, but groups around them can be.
+            host.frame(mut kit, mut page, part, node, .{ w: own.box.w, h: own.box.h })?
+            page.restore()
+        },
+        _ => draw_shape(mut kit, mut host, mut page, part, node, own, bases, around)?,
+    }
+    let click = t.child(named, "a:hlinkClick")
+    if click.exists() {
+        if link_target(kit, part, click) is .Some(target) {
+            page.link(own.matrix().apply_rect(.{ w: own.box.w, h: own.box.h }), move target, (t.attr(click, "tooltip") ?? "").to_owned())
+        }
+    }
+}
+/// The `cNvPr` of a shape: its name, whether it is hidden, and its link.
+pub fn non_visual(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {
+    for c in t.children(node) {
+        let name = local_name(t.name(c))
+        if name == "cNvPr" { return c }
+        if name.starts_with("nv") { for d in t.children(c) { if local_name(t.name(d)) == "cNvPr" { return d } } }
+    }
+    office.opc.NIL
+}
+/// The first child with this name, whatever its prefix.
+pub fn child_named(t: office.opc.Tree, node: office.opc.Node, name: str) -> office.opc.Node {
+    for c in t.children(node) { if local_name(t.name(c)) == name { return c } }
+    office.opc.NIL
+}
+/// The properties of a shape or group: `spPr` or `grpSpPr`.
+priv fn properties_of(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {
+    let own = child_named(t, node, "spPr")
+    if own.exists() { own } else { child_named(t, node, "grpSpPr") }
+}
+priv fn own_placement(t: office.opc.Tree, node: office.opc.Node, bases: [Element]) -> Option<Placement> {
+    let frame = child_named(t, node, "xfrm")
+    let xfrm = if frame.exists() { frame } else { t.child(properties_of(t, node), "a:xfrm") }
+    if Placement.read(t, xfrm) is .Some(p) { return .Some(p) }
+    let i = bases.len()
+    while i > 0 {
+        i -= 1
+        let b = bases[i]
+        if Placement.read(b.part.tree, t_child(b.part.tree, b.node)) is .Some(p) { return .Some(p) }
+    }
+    // Drawings of Word leave out the place of the one shape they hold.
+    if local_name(t.name(node)) == "wgp" || local_name(t.name(node)) == "wpc" { .Some(.{}) } else { .None }
+}
+priv fn t_child(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {
+    let frame = child_named(t, node, "xfrm")
+    if frame.exists() { frame } else { t.child(properties_of(t, node), "a:xfrm") }
+}
+
+priv fn draw_group<H: DrawingHost>(
+    mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node, own: Placement,
+    around: Surroundings,
+) fails { office.base.Error } {
+    let t = part.tree
+    let properties = properties_of(t, node)
+    let xfrm = t.child(properties, "a:xfrm")
+    let inside = Surroundings { depth: around.depth + 1, space: .Some(GroupSpace.new(own, child_space(t, xfrm, own.box))), fill: around.fill }
+    if read_fill(t, properties, part.palette, mut kit.warnings) is .Some(fill) {
+        if fill is .Picture(_) { kit.warnings.add(.ShapeEffect, "picture over a group") }
+        if fill != .Group {
+            page.save()
+            page.concat(own.matrix())
+            inside.fill = fill.paint(mut page, .{ w: own.box.w, h: own.box.h }, own.turn)
+            page.restore()
+        }
+    }
+    let effects = read_effects(t, properties, part.palette, mut kit.warnings) ?? Effects {}
+    let layer = effects.layer(page.transform().apply_rect(own.box), own.turn, page.transform().mean_scale())
+    if layer is .Some(l) { page.push_layer(l) }
+    for c in t.children(node) { draw_in(mut kit, mut host, mut page, part, c, .None, inside)? }
+    if layer.is_some() { page.pop_layer() }
+}
+
+/// The look of a shape with the part that a picture fill was read from.
+priv struct SourcedLook { look: Look, source: str }
+
+priv fn has_fill(t: office.opc.Tree, properties: office.opc.Node) -> bool {
+    for c in t.children(properties) {
+        match local_name(t.name(c)) { "noFill" | "solidFill" | "gradFill" | "pattFill" | "blipFill" | "grpFill" => return true, _ => {} }
+    }
+    false
+}
+priv fn look_of(mut kit: DrawingKit, part: DrawingPart, node: office.opc.Node, bases: [Element]) -> SourcedLook {
+    let out = SourcedLook { look: Look.empty(), source: part.name.clone() }
+    for b in bases { out.put(mut kit, part, b) }
+    out.put(mut kit, part, .{ part, node })
+    out
+}
+/// Puts the style and the properties of a shape over the look.
+priv fn SourcedLook.put(mut s: SourcedLook, mut kit: DrawingKit, part: DrawingPart, e: Element) {
+    let t = e.part.tree
+    let style = child_named(t, e.node, "style")
+    if style.exists() {
+        let from = Look.from_style(t, style, part.theme, part.palette, mut kit.warnings)
+        if from.fill.is_some() { s.look.fill = from.fill.clone(); s.source = part.theme.part.clone() }
+        s.look.line = from.line.over(s.look.line)
+        s.look.effects = from.effects
+        if from.text_color.is_some() { s.look.text_color = from.text_color }
+        if from.text_font.is_some() { s.look.text_font = from.text_font }
+    }
+    let properties = child_named(t, e.node, "spPr")
+    if has_fill(t, properties) { s.source = e.part.name.clone() }
+    s.look.apply(t, properties, part.palette, mut kit.warnings)
+}
+
+priv fn draw_shape<H: DrawingHost>(
+    mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node, own: Placement,
+    bases: [Element], around: Surroundings,
+) fails { office.base.Error } {
+    let t = part.tree
+    let (w, h) = (own.box.w, own.box.h)
+    let SourcedLook { look, source } = look_of(mut kit, part, node, bases)
+    let geometry = geometry_of(mut kit, part, node, bases, w, h)
+    let picture = if local_name(t.name(node)) == "pic" { child_named(t, node, "blipFill") } else { office.opc.NIL }
+
+    page.save()
+    page.concat(own.matrix())
+    let seen = picture.exists() || look.line.is_visible() || match look.fill { .None | .Some(.None) => false, .Some(.Solid(c)) => c.a > 0, _ => true }
+    let on_page = page.transform()
+    let bounds = on_page.apply_rect(geometry.bounds() ?? office.base.Rect { w, h })
+    let layer = look.effects.layer(bounds, own.turn, on_page.mean_scale())
+    if seen {
+        if layer is .Some(l) { page.push_layer(l) }
+        let area = Area { box: .{ w, h }, turn: own.turn, group: around.fill }
+        if look.fill is .Some(f) { fill_geometry(mut kit, mut page, part, geometry, f, source, area) }
+        if picture.exists() { draw_picture(mut kit, mut page, part, picture, geometry, area) }
+        stroke_geometry(mut kit, mut page, geometry, look.line, area)
+        if layer.is_some() { page.pop_layer() }
+    }
+    page.restore()
+
+    let body = child_named(t, node, "txBody")
+    let frame = TextFrame.new()
+    for b in bases { frame.apply(b.part.tree, body_properties(b.part.tree, b.node)) }
+    frame.apply(t, body_properties(t, node))
+    // Text without a shape around it casts the shadow itself.
+    let shaded = !seen && layer.is_some()
+    let set = TextPlace.new(t, node, own, geometry.text, frame, around)
+    page.save()
+    page.concat(set.matrix)
+    if shaded { if layer is .Some(l) { page.push_layer(l) } }
+    if !host.text(mut kit, mut page, part, node, frame, set.box)? && body.exists() {
+        let style = host.text_style(part, node)
+        style.push_look(look)
+        if frame.warp.is_empty() {
+            layout_text(mut kit, part, body, style, frame, set.box.w, set.box.h)?.draw(mut kit, mut page, part, set.box)
+        } else { draw_warped(mut kit, mut page, part, body, style, frame, set.box)? }
+    }
+    if shaded { page.pop_layer() }
+    page.restore()
+}
+/// The `bodyPr` of a shape in any of its places.
+pub fn body_properties(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {
+    let direct = child_named(t, node, "bodyPr")
+    if direct.exists() { direct } else { t.child(child_named(t, node, "txBody"), "a:bodyPr") }
+}
+priv fn geometry_of(mut kit: DrawingKit, part: DrawingPart, node: office.opc.Node, bases: [Element], w: f64, h: f64) -> Geometry {
+    if shape_geometry(part.tree, child_named(part.tree, node, "spPr"), w, h, mut kit.warnings) is .Some(g) { return g }
+    let i = bases.len()
+    while i > 0 {
+        i -= 1
+        let b = bases[i]
+        if shape_geometry(b.part.tree, child_named(b.part.tree, b.node, "spPr"), w, h, mut kit.warnings) is .Some(g) { return g }
+    }
+    rect_geometry(w, h)
+}
+
+/// Where the text of a shape goes: a box, and the map from its coordinates to those of the page.
+priv struct TextPlace { box: office.base.Rect, matrix: office.base.Matrix }
+priv fn TextPlace.new(
+    t: office.opc.Tree, node: office.opc.Node, own: Placement, text: office.base.Rect, frame: TextFrame, around: Surroundings,
+) -> TextPlace {
+    let (w, h) = (own.box.w, own.box.h)
+    // The area turns over with the shape, but the text in it does not.
+    let box = office.base.Rect {
+        x: if own.flip_x { w - text.right() } else { text.x }, y: if own.flip_y { h - text.bottom() } else { text.y }, w: text.w, h: text.h,
+    }
+    let turn = own.turn
+    // The drawing of a diagram gives the area of the text by itself.
+    if Placement.read(t, child_named(t, node, "txXfrm")) is .Some(p) {
+        let p = if around.space is .Some(g) { g.place(p) } else { p }
+        return .{ box: .{ w: p.box.w, h: p.box.h }, matrix: Placement { box: p.box, turn: p.turn + frame.turn }.matrix() }
+    }
+    let c = own.box.center()
+    let shape = office.base.Matrix.translation(c.x, c.y).concat(office.base.Matrix.rotation(turn)).concat(office.base.Matrix.translation(-w / 2.0, -h / 2.0))
+    let more = frame.turn + (if own.flip_y { 180.0 } else { 0.0 })
+    let area = box
+    if frame.upright {
+        more = frame.turn - turn
+        if is_on_side(turn) { area = on_side(box) }
+    } else if is_on_side(frame.turn) { area = on_side(box) }
+    if more == 0.0 { return .{ box: area, matrix: shape } }
+    .{ box: area, matrix: shape.concat(office.base.Matrix.rotation_about(more, box.center())) }
 }

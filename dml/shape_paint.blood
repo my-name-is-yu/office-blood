@@ -1,0 +1,72 @@
+namespace office.dml
+
+/// Where a shape is painted: its box in the current coordinates, how far those are turned, and the fill of the group.
+@derive(Copy)
+struct Area { box: office.base.Rect, turn: f64, group: office.scene.Paint }
+
+/// Fills the paths of a shape. `source` is the part that a picture fill was read from.
+fn fill_geometry(
+    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, geometry: Geometry, fill: Fill, source: str, area: Area,
+) {
+    if fill is .None { return }
+    if fill is .Picture(p) {
+        if p.embed.is_empty() && !p.link.is_empty() { kit.warnings.add(.ExternalContent, "picture"); return }
+        let picture = kit.picture(part, source, p.embed) ?? { return }
+        for g in geometry.paths {
+            if g.fill != .None { kit.fill_with_picture(mut page, part, picture, p, g.path, .EvenOdd, area.box, area.turn) }
+        }
+        return
+    }
+    // Most shapes have parts of one shade only.
+    let plain = if fill is .Group { area.group } else { fill.paint(mut page, area.box, area.turn) }
+    for g in geometry.paths {
+        match g.fill {
+            .None => {},
+            .Normal => page.fill(g.path, .EvenOdd, plain),
+            mode => {
+                let paint = if fill is .Group { area.group } else { fill.for_path(mode).paint(mut page, area.box, area.turn) }
+                page.fill(g.path, .EvenOdd, paint)
+            },
+        }
+    }
+}
+/// Draws the picture of a `pic` element inside its geometry.
+fn draw_picture(mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node, geometry: Geometry, area: Area) {
+    let fill = read_picture(part.tree, node, part.palette, mut kit.warnings)
+    // Without a word about it a picture is stretched, unlike a fill.
+    if !child_named(part.tree, node, "tile").exists() && !child_named(part.tree, node, "stretch").exists() { fill.mode = .Stretch(.{}) }
+    if fill.embed.is_empty() {
+        if !fill.link.is_empty() { kit.warnings.add(.ExternalContent, "picture") } else { kit.warnings.add(.ImageMissing, "picture without a file") }
+        return
+    }
+    let picture = kit.embedded(part, fill.embed) ?? { return }
+    for g in geometry.paths {
+        if g.fill != .None { kit.fill_with_picture(mut page, part, picture, fill, g.path, .EvenOdd, area.box, area.turn) }
+    }
+}
+/// Draws the outline of a shape with its line ends.
+fn stroke_geometry(mut kit: DrawingKit, mut page: office.scene.PageBuilder, geometry: Geometry, line: LineStyle, area: Area) {
+    if !line.is_visible() { return }
+    let paint = if line.fill is .Some(f) { if f is .Group { area.group } else { f.paint(mut page, area.box, area.turn) } } else { office.scene.Paint.None }
+    if line.fill is .Some(.Picture(_)) { kit.warnings.add(.LineStyle, "line filled with a picture"); return }
+    let style = line.stroke()
+    let width = style.width
+    let (head, tail) = (line.head ?? LineEnd {}, line.tail ?? LineEnd {})
+    for g in geometry.paths {
+        if !g.stroke { continue }
+        let headed = add_line_ends(g.path, width, head, tail)
+        let kind = line.compound ?? CompoundKind.Single
+        if kind != .Single && width >= 1.5 {
+            for p in compound_line(headed.line, width, kind) { page.stroke(p.path, .{ width: p.width, ..style.clone() }, paint) }
+        } else if (line.inset ?? false) && !geometry_is_line(g.path) {
+            page.push_clip(g.path, .EvenOdd)
+            page.stroke(headed.line, .{ width: width * 2.0, ..style.clone() }, paint)
+            page.pop_clip()
+        } else { page.stroke(headed.line, style, paint) }
+        page.fill(headed.heads, .NonZero, paint)
+    }
+}
+priv fn geometry_is_line(path: office.base.Path) -> bool {
+    for v in path.verbs { if v == .Close { return false } }
+    true
+}

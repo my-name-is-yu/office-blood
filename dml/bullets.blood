@@ -1,0 +1,48 @@
+namespace office.dml
+
+fn SetBullet.left(b: SetBullet) -> f64 { match b { .Text { x, .. } => x, .Picture { x, .. } => x } }
+fn SetBullet.width(b: SetBullet) -> f64 {
+    match b { .Text { shaped, .. } => shaped.width(0, shaped.len(), .{}), .Picture { w, .. } => w }
+}
+
+/// The bullet or number of a paragraph with its left end at `x`. It looks like the first run of the paragraph but for
+/// what the paragraph says about it. `.None` when there is nothing to show.
+fn make_bullet(
+    mut kit: DrawingKit, part: DrawingPart, p: ParagraphText, size: f64, options: office.text.ShapeOptions, x: f64,
+) -> Option<SetBullet> {
+    let look = p.runs[0].look.clone()
+    let full = match p.look.bullet_size { .Part(part) => size * part, .Points(points) => points }
+    let label: str = match p.look.bullet {
+        .None => return .None,
+        .Char(text) => text.clone(),
+        .Number { scheme, .. } => {
+            if !is_number_scheme(scheme) { kit.warnings.add(.NumberingFormat, scheme) }
+            p.label.clone()
+        },
+        .Picture { embed, part: source } => {
+            let picture = kit.picture(part, source, embed)?
+            let (w, h) = kit.picture_size(picture)
+            if !(w > 0.0 && h > 0.0) { return .None }
+            // As high as a capital with some air, whatever the size of the picture.
+            let high = full * 0.8
+            return .Some(.Picture { picture, x, w: (high * w / h).min(high * 8.0), h: high })
+        },
+    }
+    if label.is_empty() { return .None }
+    look.underline = .None
+    look.strike = .None
+    look.highlight = .None
+    look.baseline = 0.0
+    look.spacing = 0.0
+    if p.runs[0].link != 0 { look.fill = p.look.run.fill.clone() }
+    if p.look.bullet_color is .Some(c) { look.fill = .Solid(c) }
+    if !p.look.bullet_font.is_empty() {
+        look.latin = p.look.bullet_font.clone()
+        look.east_asian = p.look.bullet_font.clone()
+        look.complex = p.look.bullet_font.clone()
+    }
+    let shaped = office.text.Shaped.new()
+    let run = office.text.Run { end: label.len(), style: kit.run_style(part, look, full, label) }
+    kit.shaper.shape(part.fonts, label, [move run], options, mut shaped, mut kit.warnings)
+    .Some(.Text { shaped: move shaped, run: SetRun.of(look, 0, full), x })
+}
