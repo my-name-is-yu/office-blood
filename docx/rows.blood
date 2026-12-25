@@ -18,9 +18,7 @@ struct TableRun {
 
 fn Engine.start_table(mut e: Engine, cx: Context, t: Table, left: f64, width: f64) -> TableRun fails { office.base.Error } {
     let grid = e.table_grid(cx, t, width)?
-    let headers: u64 = 0
-    while headers < t.rows.len() && t.rows[headers].header { headers += 1 }
-    if headers >= t.rows.len() { headers = 0 }
+    let headers = header_count(t)
     let own = grid.width()
     // Up to Word 2010 the text of the first column lines up with the margin, later the border does.
     let line = left_line(t)
@@ -33,6 +31,12 @@ fn Engine.start_table(mut e: Engine, cx: Context, t: Table, left: f64, width: f6
         _ => indent - shift,
     }
     TableRun { grid: move grid, x, headers }
+}
+/// How many rows at the start are repeated on every page. A table of nothing but such rows repeats none.
+priv fn header_count(t: Table) -> u64 {
+    let n: u64 = 0
+    while n < t.rows.len() && t.rows[n].header { n += 1 }
+    if n >= t.rows.len() { 0 } else { n }
 }
 /// The width of the line at the left edge of the first row.
 priv fn left_line(t: Table) -> f64 {
@@ -564,6 +568,7 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
     // A table within a cell does not leave it at the top.
     if f.in_cell { rect.y = rect.y.max(0.0) }
     let source = 0x80000000u32 | block.to_u32()
+    if f.body && run.headers > 0 { e.float_grids.insert(source, run.grid.clone()) }
     // On another try at the page it stays where it was.
     if f.is_known(source) is .Some(r) { rect.x = r.x; rect.y = r.y }
     e.settle_table(cx, mut f, .{ kind: .Table, rect, behind: false, order: 0, stories: [move story], source, gap: p.distance, follows: p.vertical.from is .Paragraph | .Line })?
@@ -614,11 +619,12 @@ priv fn Engine.repeat_headers(mut e: Engine, cx: Context, source: u32, page: f64
     let block = (source & 0x7FFFFFFFu32).to_u64()
     if block >= cx.model.body.len() { return }
     let .Table(t) = cx.model.body[block] else { return }
-    let run = e.start_table(cx, t, 0.0, s.width)?
-    if run.headers == 0 { return }
+    let headers = header_count(t)
+    if headers == 0 { return }
     let first = if s.items.len() > 0 && s.items[0].kind is .Row(r) { r.index.to_u64() } else { return }
-    if first < run.headers { return }
-    let rows = e.lay_rows(cx, t, TableGrid { edges: scaled(run.grid, s.width) }, 0, run.headers)?
+    if first < headers { return }
+    let edges = scaled(e.float_grids.lookup(source) ?? { return }, s.width)
+    let rows = e.lay_rows(cx, t, TableGrid { edges }, 0, headers)?
     let sum: f64 = 0.0
     for r in rows { sum += r.height }
     if sum > page * 0.75 { for r in rows { for c in r.cells { e.release_story(c.story) } }; return }

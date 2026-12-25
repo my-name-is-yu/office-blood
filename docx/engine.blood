@@ -64,6 +64,8 @@ struct Engine {
     heights: Map<u64, f64>
     /// What the text has to go around because of them, only for those that have such objects.
     edge_outs: Map<u64, Vec<Exclusion>>
+    /// The columns of floating tables with header rows, by block of the body, for the pages that they go on to.
+    float_grids: Map<u32, TableGrid>
     endnotes_seen: bool = false
     /// The last number given to a line.
     line_number: u32 = 0
@@ -73,6 +75,11 @@ struct Engine {
 struct Scratch {
     text: str = ""
     runs: Vec<office.text.Run> = []
+    /// The looks of the runs of a paragraph, by their numbers; only those of the lines being drawn are filled in.
+    paints: Vec<office.text.RunPaint> = []
+    marks: Vec<office.text.RunMarks> = []
+    /// The same shadow for every run.
+    shadows: Vec<office.text.RunPaint> = []
 }
 /// The size of a page and the room between its margins.
 @derive(Copy)
@@ -108,6 +115,7 @@ fn Engine.new(cx: Context, move media: Media) -> Engine {
         page: PageNow {},
         heights: Map.new(),
         edge_outs: Map.new(),
+        float_grids: Map.new(),
         scratch: Scratch {},
     }
     e.warnings.set_location("word/document.xml")

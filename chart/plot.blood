@@ -75,8 +75,8 @@ fn AxisSet.categories(set: AxisSet, chart: Chart) -> Categories {
 struct Stack { low: Vec<f64>, high: Vec<f64> }
 /// The stacks of a group, a series each. NaN marks a point that is not drawn.
 fn Group.stacks(g: Group, count: u64, blanks: Blanks) -> Vec<Stack> {
-    if g.kind == .Waterfall { return [g.running_totals(count)] }
     let out: Vec<Stack> = []
+    if g.kind == .Waterfall { for s in g.series { out.push(g.running_totals(s, count)) }; return out }
     let stacked = g.is_stacked()
     let (up, down, total): (Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [])
     if stacked {
@@ -121,11 +121,11 @@ fn Group.stacks(g: Group, count: u64, blanks: Blanks) -> Vec<Stack> {
 }
 
 /// The bars of a waterfall: each from the sum before it to the sum with it, and totals from 0.
-priv fn Group.running_totals(g: Group, count: u64) -> Stack {
+priv fn Group.running_totals(g: Group, s: Series, count: u64) -> Stack {
     let out = Stack { low: [], high: [] }
     let sum = 0.0
     for i in 0..count {
-        let v = g.series[0].values.at(i)
+        let v = s.values.at(i)
         if v.is_nan() { out.low.push(v); out.high.push(v); continue }
         if g.split_points.contains(i) { out.low.push(0.0); sum = v } else { out.low.push(sum); sum += v }
         out.high.push(sum)

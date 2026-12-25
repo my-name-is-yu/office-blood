@@ -37,7 +37,7 @@ fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         for _ in 0..3u64 { let _ = roll(mut x, 2) }
         let path = files[if plain { i } else { roll(mut x, files.len()) }]
         let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
-        if !plain && args[0] != "formula" { data = if args[0] == "metafile" { make_metafile(mut x) } else if args[0] == "xml" { damage_xml(data, mut x) } else if args[0] == "document" { damage_package(data, mut x) } else { damage(data, args[0], mut x) } }
+        if !plain && args[0] != "formula" { data = if args[0] == "metafile" { make_metafile(mut x) } else if args[0] == "xml" { damage_xml(data, mut x) } else if args[0] == "document" { damage_package(data, std.sys.Fs.read(files[roll(mut x, files.len())]) ?? [], mut x) } else { damage(data, args[0], mut x) } }
         if save {
             if (try office.cli.write_file(args[4], data)).is_err() { std.sys.Stdio.eprintln("cannot write ${args[4]}") }
             std.sys.Stdio.eprintln(path)
@@ -45,6 +45,7 @@ fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         }
         say("$i\n")
         let _ = (try office.cli.write_file("/proc/self/clear_refs", b"5")).is_ok()
+        let before = peak_kb()
         let start = std.perf.now_ns()
         if one { x = if args[3] == "png" { 0 } else { 1 } }
         made += match args[0] {
@@ -53,14 +54,14 @@ fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
             "image" => fuzz_image(move data, x),
             "emf" | "metafile" => fuzz_emf(data, fonts, x),
             "text" => fuzz_text(fonts, mut shaper, x),
-            "document" => fuzz_document(data, mut fonts),
+            "document" => fuzz_document(data, mut fonts, x),
             "formula" => fuzz_formula(mut x),
             "font" => fuzz_font(move data, x),
             _ => break,
         }
         let took = (std.perf.now_ns() - start) / 1_000_000
         let peak = peak_kb()
-        if one || took > SLOW_MS || peak > LARGE_KB { say("$i ${took} ms ${peak / 1000} MB $path\n") }
+        if one || took > SLOW_MS || peak > LARGE_KB && before < LARGE_KB { say("$i ${took} ms ${peak / 1000} MB $path\n") }
     }
     fonts.close()
     say("done $made\n")
@@ -190,6 +191,16 @@ priv const VALUES: [str; 30] = [
     "4294967296", "9223372036854775807", "-9223372036854775808", "99999999999999999999999", "100%", "auto", "&#0;", "&#x110000;",
     "../../../..", "#", "/", "true", "pin 0 1e30 100000", "*/ 9223372036854775807 9223372036854775807 0",
 ]
+/// Numbers at the ends of what the formats allow, and texts whose characters take several bytes.
+priv const MORE_VALUES: [str; 28] = [
+    "10000", "16384", "1048576", "31680", "-31680", "1000000", "5000000000", "-5000000000", "0.5", "1.5", "A1:XFD1048576", "XFD1048576", "B2:A1", "$$1:$$1048576",
+    "é", "日本語", "1é", "12\u{1F600}", "a\u{301}", "\u{FEFF}", "€€€", "'é'!A1", "@é", "R1C1", "[é]", "100000%", "1e9", "360000000",
+]
+/// One of the values above.
+fn value_for(mut x: u64) -> str {
+    let pick = roll(mut x, 58)
+    if pick < 30 { VALUES[pick].clone() } else { MORE_VALUES[pick - 30].clone() }
+}
 /// Changes attribute values, repeats, moves, nests and removes tags, and sometimes damages single bytes.
 fn damage_xml(source: [u8], mut x: u64) -> Vec<u8> {
     let d = source.to_vec()
@@ -201,8 +212,12 @@ fn damage_xml(source: [u8], mut x: u64) -> Vec<u8> {
             let open = std.bytes.find(d, at, d.len(), b"=\"") + 2
             let close = std.bytes.find(d, std.num.min(open, d.len()), d.len(), b"\"")
             if close >= d.len() { continue }
-            let v: [u8] = VALUES[roll(mut x, 30)]
-            splice(mut d, open, close, v)
+            if roll(mut x, 60) == 0 && close > open {
+                // One character of the value takes three bytes.
+                splice(mut d, open + roll(mut x, close - open), close, "日")
+                continue
+            }
+            splice(mut d, open, close, value_for(mut x))
         } else if kind < 18 {
             let a = std.bytes.find(d, at, d.len(), b"<")
             let b = a

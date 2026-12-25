@@ -1,20 +1,132 @@
 /// Whole packages with a few of their XML parts damaged, and random number formats and formulas.
 namespace office.tools.fuzz
 
-/// The package with one to three of its XML parts damaged, stored without compression.
-fn damage_package(data: [u8], mut x: u64) -> Vec<u8> {
+/// Changes a part so that it stays well formed: whole elements go, come back many times, move, change places, hold themselves many
+/// times over or come from `lender`, and values and texts turn into others.
+priv fn damage_tidily(source: [u8], lender: [u8], mut x: u64) -> Vec<u8> {
+    let d = source.to_vec()
+    let foreign = elements_of(lender)
+    for _ in 0..1 + roll(mut x, 10) {
+        let all = elements_of(d)
+        if all.len() < 2 || d.len() > 4_000_000 { break }
+        let (a, b) = all[1 + roll(mut x, all.len() - 1)]
+        let to = all[1 + roll(mut x, all.len() - 1)]
+        match roll(mut x, 24) {
+            0 => splice(mut d, a, b, []),
+            1 => {
+                let times: u64 = match roll(mut x, 4) { 0 => 2000, 1 => 200, _ => 1 + roll(mut x, 8) }
+                if (b - a) * times < 2_000_000 { splice(mut d, a, a, repeated(d[a..b], times)) }
+            },
+            2 => { let part = d[a..b].to_vec(); splice(mut d, to.0, to.0, part) },
+            3 => { let part = d[a..b].to_vec(); splice(mut d, to.0, to.1, part) },
+            4 => {
+                let open = std.bytes.find(d, a, b, b">") + 1
+                if open >= b { continue }
+                let close = b
+                while close > open && d[close - 1] != '<' { close -= 1 }
+                let (head, tail) = (d[a..open].to_vec(), d[close - 1..b].to_vec())
+                let times: u64 = if roll(mut x, 4) == 0 { 3000 } else { 1 + roll(mut x, 300) }
+                if (head.len() + tail.len()) * times > 2_000_000 { continue }
+                splice(mut d, b, b, repeated(tail, times))
+                splice(mut d, a, a, repeated(head, times))
+            },
+            5 | 6 | 7 | 8 => {
+                if foreign.len() < 2 { continue }
+                let (p, q) = foreign[1 + roll(mut x, foreign.len() - 1)]
+                if q - p < 100_000 { splice(mut d, to.0, if roll(mut x, 2) == 0 { to.0 } else { to.1 }, lender[p..q]) }
+            },
+            9 => {
+                // The text of an element without others in it.
+                let open = std.bytes.find(d, a, b, b">") + 1
+                let close = std.bytes.find(d, std.num.min(open, b), b, b"<")
+                if open < close { splice(mut d, open, close, value_for(mut x)) }
+            },
+            _ => {
+                // A value somewhere in the start tag; most often one that is a number already.
+                let end = std.bytes.find(d, a, b, b">")
+                let open = std.bytes.find(d, a + roll(mut x, end - a), end, b"=\"") + 2
+                let close = std.bytes.find(d, std.num.min(open, end), end, b"\"")
+                if close >= end || in_namespace(d[a..open]) { continue }
+                let digit = open < close && (d[open] == '-' || d[open] >= '0' && d[open] <= '9')
+                let v = if digit { HARD_NUMBERS[roll(mut x, 32)].clone() } else { value_for(mut x) }
+                splice(mut d, open, close, v)
+            },
+        }
+    }
+    d
+}
+priv const HARD_NUMBERS: [str; 32] = [
+    "0", "-1", "1", "2", "3", "7", "100", "0.5", "-0.5", "0.0000001", "1000", "9999", "31680", "-31680", "32767", "65535", "65536", "100000", "-100000", "1048576", "21600000", "-5400000",
+    "360000000", "2147483647", "-2147483648", "4294967295", "9223372036854775807", "-9223372036854775808", "1e308", "-1e308", "NaN", "1e-308",
+]
+/// Whether the start tag up to this value ends with the declaration of a namespace.
+priv fn in_namespace(tag: [u8]) -> bool {
+    let i = tag.len()
+    while i > 0 && tag[i - 1] != ' ' { i -= 1 }
+    i + 5 <= tag.len() && std.slice.eq(tag[i..i + 5], b"xmlns")
+}
+priv fn repeated(part: [u8], times: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(part.len() * times)
+    for _ in 0..times { out.push_bytes(part) }
+    out.into_vec()
+}
+/// Where each element starts and ends, with everything in it, the root first.
+priv fn elements_of(d: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let open: Vec<u64> = []
+    let at = std.bytes.find(d, 0, d.len(), b"<")
+    while at + 1 < d.len() {
+        let c = d[at + 1]
+        let end = if c == '!' && at + 3 < d.len() && d[at + 2] == '-' { std.bytes.find(d, at, d.len(), b"-->") } else { std.bytes.find(d, at, d.len(), b">") }
+        if end >= d.len() { break }
+        if c == '/' { let k = open.pop() ?? break; out[k].1 = end + 1 }
+        else if c != '?' && c != '!' {
+            if d[end - 1] != '/' { open.push(out.len()) }
+            out.push((at, end + 1))
+        }
+        at = std.bytes.find(d, end, d.len(), b"<")
+    }
+    out
+}
+/// A part of the package that is much like the one called `name`: another sheet, slide or chart, or the main part of a file of the format.
+priv fn like_part(p: office.opc.Package, name: str, mut x: u64) -> Vec<u8> {
+    let kind = p.content_type(name).to_owned()
+    let likely: Vec<str> = []
+    let any: Vec<str> = []
+    for n in p.part_names() {
+        if n.ends_with(".rels") || !n.ends_with(".xml") { continue }
+        any.push(n.clone())
+        if p.content_type(n) == kind { likely.push(n.clone()) }
+    }
+    let from = if likely.is_empty() || roll(mut x, 5) == 0 { any } else { likely }
+    if from.is_empty() { return [] }
+    p.read(from[roll(mut x, from.len())]) ?? []
+}
+
+/// The package with one to three of its XML parts damaged, stored without compression. `lender` is another package to take elements from.
+fn damage_package(data: [u8], lender: [u8], mut x: u64) -> Vec<u8> {
+    let other = office.opc.Package.open(lender, .{}) ?? { return data.to_vec() }
     let package = office.opc.Package.open(data, .{}) ?? { return data.to_vec() }
     let names = package.part_names()
     let texts: Vec<str> = []
     for n in names { if n.ends_with(".xml") || n.ends_with(".rels") || n.ends_with(".vml") { texts.push(n.clone()) } }
     if texts.is_empty() { return data.to_vec() }
     let hurt: Vec<str> = []
-    for _ in 0..1 + roll(mut x, 3) { hurt.push(texts[roll(mut x, texts.len())].clone()) }
+    for _ in 0..1 + roll(mut x, 3) {
+        let n = texts[roll(mut x, texts.len())].clone()
+        // Parts that hold no content get their share, but no more.
+        if roll(mut x, 10) != 0 && (n.contains("docProps") || n.contains("customXml") || n.contains(".rels") || n.contains("Content_Types") || n.contains("fontTable") || n.contains("webSettings")) {
+            for c in texts { if roll(mut x, 3) == 0 && (c.ends_with("/document.xml") || c.contains("/slide") || c.contains("/sheet") || c.contains("/chart") || c.contains("/drawing") || c.contains("/header") || c.contains("notes")) && c.ends_with(".xml") { n = c.clone(); break } }
+        }
+        hurt.push(move n)
+    }
     let (out, index) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
     let count: u16 = 0
     for n in names {
         let part = package.read(n) ?? continue
-        if hurt.contains(n) { part = damage_xml(part, mut x) }
+        if hurt.contains(n) {
+            part = if roll(mut x, 8) == 0 { damage_xml(part, mut x) } else { damage_tidily(part, like_part(other, n, mut x), mut x) }
+        }
         let at = out.len().to_u32()
         let crc = std.hash.crc32(part)
         out.push_u32_le(0x04034B50)
@@ -54,10 +166,17 @@ priv fn push_entry(mut b: std.bytes.Bytes, name: str, size: u32, crc: u32) {
     b.push_u16_le(name.len().to_u16())
     b.push_u16_le(0)
 }
-fn fuzz_document(data: [u8], mut fonts: office.font.Db) -> u64 needs { std.tasks.Tasks } {
+/// Converts the package to PDF, or draws two of its pages.
+fn fuzz_document(data: [u8], mut fonts: office.font.Db, x: u64) -> u64 needs { std.tasks.Tasks } {
     let options = office.base.Options { limits: .starting_now(SECONDS) }
     let w = office.base.Warnings.new()
     let document = office.cli.convert(data, mut fonts, options, mut w) ?? { fonts.drop_embedded(); return 0 }
+    if x % 3 == 0 {
+        let pages = document.pages.len()
+        for k in [0u64, pages / 2] { if k < pages { let _ = (try office.raster.render(document, k, fonts, 50.0, options, mut w)).is_ok() } }
+        fonts.drop_embedded()
+        return pages
+    }
     let bytes = office.pdf.write(document, fonts, .{ limits: options.limits }, mut w) ?? []
     fonts.drop_embedded()
     let _ = w.to_json()

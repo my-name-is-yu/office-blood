@@ -173,11 +173,13 @@ pub fn Tree.attr_i64<N: Name>(t: Tree, n: Node, name: N) -> Option<i64> {
     let s = t.attr(n, name)?
     parse_whole(s)
 }
+/// 2^53. Below it callers can add and subtract without a thought to the size of the result.
+priv const PAST_WHOLE: i64 = 9007199254740992
 /// Reads a whole number the way `Tree.attr_i64` does.
 pub fn parse_whole(s: view str) -> Option<i64> {
-    if (try std.num.parse_i64(s)).ok() is .Some(v) { return .Some(v) }
+    if (try std.num.parse_i64(s)).ok() is .Some(v) { return if v > -PAST_WHOLE && v < PAST_WHOLE { .Some(v) } else { .None } }
     let v = (try std.num.parse_f64(s.trim())).ok()?
-    if v.abs() < 9007199254740992.0 { .Some(v.to_i64()) } else { .None }
+    if v.abs() < PAST_WHOLE.to_f64() { .Some(v.to_i64()) } else { .None }
 }
 /// A finite number.
 pub fn Tree.attr_f64<N: Name>(t: Tree, n: Node, name: N) -> Option<f64> {

@@ -166,21 +166,22 @@ priv fn drop_blank_pages(
 ) fails { office.base.Error } {
     if pages.len() < 2 { return }
     let kept: Vec<PagePart> = []
+    let ends = SpillEnds { ends: Map.new() }
     for page in pages {
         limits.check_time()?
         let area = v.grid.area(page.cells)
         let shows = false
         for l in formats.sparklines() { if page.cells.contains(l.row, l.column) { shows = true; break } }
         for o in objects { if o.box.intersect(area).is_some() { shows = true; break } }
-        if shows || v.shows_cells(mut formats, mut writer, mut kit, fonts, page.cells, limits)? { kept.push(page) }
+        if shows || v.shows_cells(mut formats, mut writer, mut ends, mut kit, fonts, page.cells, limits)? { kept.push(page) }
     }
     if kept.is_empty() { kept.push(pages[0]) }
     pages = move kept
 }
 /// Whether any cell of a range has content or a look that shows, or text from the left of it reaches in.
 priv fn SheetView.shows_cells(
-    v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, range: CellRange,
-    limits: office.base.Limits,
+    v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut ends: SpillEnds, mut kit: office.dml.DrawingKit, fonts: office.font.Db,
+    range: CellRange, limits: office.base.Limits,
 ) -> bool fails { office.base.Error } {
     let cells = v.all[v.index]
     let near: Vec<CellRange> = []
@@ -197,7 +198,7 @@ priv fn SheetView.shows_cells(
         while b > 0 && all[b - 1].kind == .Empty { b -= 1 }
         if b > 0 && (all[b - 1].kind == .Shared || all[b - 1].kind == .Inline) && v.grid.height(row.index) > 0.0 {
             limits.check_time()?
-            if v.spill_end(mut formats, mut writer, mut kit, fonts, row.index, all[b - 1], v.grid.x(range.left)) > v.grid.x(range.left) { return true }
+            if ends.reaches(v, mut formats, mut writer, mut kit, fonts, row.index, all[b - 1], v.grid.x(range.left)) { return true }
         }
         while k < all.len() && all[k].column.to_u32() <= range.right {
             let c = all[k]

@@ -27,6 +27,7 @@ fn Engine.break_lines(mut e: Engine, cx: Context, mut b: ParaBox, keep: u64, roo
     }
     b.width = room.width
     b.wrapped = false
+    b.only_breaks = holds_only_breaks(b.lines)
     let base = room.top - top
     let n = b.shaped.len()
     let grid = if e.grid.kind != .None && e.grid.pitch > 0.0 && pp.snap_to_grid && (!e.in_table || cx.model.settings.compat.adjust_line_height_in_table) { e.grid.pitch } else { 0.0 }
@@ -34,6 +35,7 @@ fn Engine.break_lines(mut e: Engine, cx: Context, mut b: ParaBox, keep: u64, roo
         if b.lines.len() % 64 == 63 { cx.options.limits.check_time()? }
         let guess = if b.lines.len() > 0 { b.lines[b.lines.len() - 1].height } else { b.mark_line.height() }
         let line = e.make_line(cx, mut b, pp, from, top, base, guess, room, grid)
+        b.only_breaks = b.only_breaks && holds_only_breaks([line])
         b.lines.push(line)
         top = line.top + line.height
         from = line.to.to_u64()
@@ -51,7 +53,7 @@ priv fn Engine.make_line(
     mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaProps, from: u64, top: f64, base: f64, guess: f64, room: Room, grid: f64,
 ) -> Line {
     // Up to Word 2010, page and column breaks before all text leave the start of the paragraph to the text behind them.
-    let first = b.lines.is_empty() || cx.model.settings.mode < 15 && only_breaks(b)
+    let first = b.lines.is_empty() || cx.model.settings.mode < 15 && b.only_breaks
     let left = b.indent_start + (if first { b.first_line } else { 0.0 })
     let right = room.width - b.indent_end
     // Negative room for text gives one character on each line.
@@ -87,9 +89,9 @@ priv fn Engine.make_line(
     e.size_line(cx, b, pp, from, end, segs, if end >= b.shaped.len() { .Last } else { .Wrap }, at, grid)
 }
 
-/// Whether the lines so far hold nothing but page and column breaks.
-priv fn only_breaks(b: ParaBox) -> bool {
-    for l in b.lines { match l.ends { .PageBreak | .ColumnBreak => if l.to > l.from + 1 { return false }, _ => return false } }
+/// Whether the lines hold nothing but page and column breaks.
+priv fn holds_only_breaks(lines: [Line]) -> bool {
+    for l in lines { match l.ends { .PageBreak | .ColumnBreak => if l.to > l.from + 1 { return false }, _ => return false } }
     true
 }
 /// Fills the free stretches of one line. Returns where the next line starts.

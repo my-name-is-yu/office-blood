@@ -99,7 +99,7 @@ priv fn paper_size(t: office.opc.Tree, setup: office.opc.Node, valid: bool) -> (
 }
 /// An `ST_PositiveUniversalMeasure` such as `210mm`, in points.
 fn paper_length(s: view str) -> Option<f64> {
-    if s.len() < 3 { return .None }
+    if s.len() < 3 || !s.is_char_boundary(s.len() - 2) { return .None }
     let n = std.num.parse_f64(s[..s.len() - 2]) ?? { return .None }
     let points = match s[s.len() - 2..] {
         "mm" => office.base.mm(n), "cm" => office.base.mm(n * 10.0), "in" => office.base.inches(n), "pt" => n, "pc" | "pi" => n * 12.0,

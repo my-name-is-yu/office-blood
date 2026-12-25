@@ -97,3 +97,14 @@ test "a second value axis that was deleted leaves its series to the first" {
     let (own, joined) = (bar_heights(chart_page(xml.replace("DEL", "0"), [])?.0), bar_heights(chart_page(xml.replace("DEL", "1"), [])?.0))
     assert joined[2] < own[2] / 5.0
 }
+test "a cache that claims more points than a sheet has rows is cut, and points on one spot are drawn once" {
+    let cache = CACHE.replace("ptCount val='3'", "ptCount val='2147483647'")
+    let xml = columns_xml(cache).replace("barChart>", "lineChart>").replace("<c:barDir val='col'/>", "<c:marker val='1'/>${series_xml("More", cache)}${series_xml("Yet more", cache)}")
+    let (page, warnings) = chart_page(xml, [])?
+    assert warnings > 0 && page.ops.len() > 100 && page.ops.len() < 300_000
+    // Many series beside a long one are laid out as long as that one.
+    let many = ""
+    for _ in 0..200u64 { many.push(series_xml("Short", CACHE)) }
+    let (bars, cut) = chart_page(columns_xml(cache).replace("<c:axId val='1'/><c:axId val='2'/></c:barChart>", "$many<c:axId val='1'/><c:axId val='2'/></c:barChart>"), [])?
+    assert cut > 0 && bar_heights(bars).len() == 603
+}

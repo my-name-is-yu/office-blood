@@ -42,5 +42,10 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
   runs it, starts it again after a trap, and lists traps, hangs, slow cases and large ones. Run it after a change to a reader.
 - A few bytes of a file can stand for any number of points, pixels or characters. Whatever a file can repeat needs a
   bound on its memory as well as `check_time`.
+- The `document` target works on whole files: it keeps their XML well formed most of the time and borrows elements from the other files of
+  the list, so give it a list of one format, and tens of thousands of cases.
+- `python3 -I tools/hostile/run.py out/office-blood WORK_DIR` converts files made by hand, each with one way of asking for endless work, such
+  as notes higher than a page or formulas over whole sheets. Add a case for every new kind of content. With `--slow 5` it also lists what
+  takes long: time that grows with the square of the content shows there first.
 - `tools/check_images.py` (picture formats, with Pillow) and `tools/check_shapes.py` (preset shapes, with a second
   evaluation of their definitions) work the same way.

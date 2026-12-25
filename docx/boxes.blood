@@ -36,6 +36,8 @@ struct ParaBox {
     width: f64 = 0.0
     /// Something stood in the way of a line, so the lines only hold for that place.
     wrapped: bool = false
+    /// All lines hold page and column breaks and nothing else.
+    only_breaks: bool = true
     right_to_left: bool = false
     /// In use: see `Engine.release`.
     live: bool = false

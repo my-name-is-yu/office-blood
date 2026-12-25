@@ -59,7 +59,7 @@ pub fn Shaped.draw_highlights(
     s: Shaped, mut page: office.scene.PageBuilder, from: u64, to: u64, at: office.base.Point, gaps: Gaps, marks: [RunMarks],
     ascent: f64, descent: f64,
 ) {
-    if !any_mark(marks, { m => !m.highlight.is_invisible() }) { return }
+    if marks.len() <= FEW_RUNS && !any_mark(marks, { m => !m.highlight.is_invisible() }) { return }
     let spans: Vec<Span> = []
     s.spans(from, to, gaps, mut spans)
     let i: u64 = 0
@@ -82,6 +82,8 @@ pub fn Shaped.draw_highlights(
         )
     }
 }
+/// Up to so many runs it is worth looking for one with marks before the runs of the line are known.
+priv const FEW_RUNS: u64 = 64
 priv fn any_mark(marks: [RunMarks], test_mark: RunMarks -> bool) -> bool {
     for m in marks { if test_mark(m) { return true } }
     false
@@ -94,7 +96,7 @@ pub fn Shaped.draw_lines(
     s: Shaped, mut page: office.scene.PageBuilder, fonts: office.font.Db, from: u64, to: u64, at: office.base.Point, gaps: Gaps,
     marks: [RunMarks],
 ) {
-    if !any_mark(marks, { m => m.underline.is_some() || m.strike != .None }) { return }
+    if marks.len() <= FEW_RUNS && !any_mark(marks, { m => m.underline.is_some() || m.strike != .None }) { return }
     let spans: Vec<Span> = []
     s.spans(from, to, gaps, mut spans)
     let i: u64 = 0

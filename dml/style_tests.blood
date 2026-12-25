@@ -16,6 +16,7 @@ test "a theme gives colours, fonts and styles" {
     assert theme.typeface("+mj-lt", "ja-JP") == "Cambria" && theme.typeface("+mj-ea", "ja-JP") == "MS P"
     assert theme.typeface("+mj-ea", "zh-CN") == "SimSun" && theme.typeface("+mj-ea", "en-US") == "" && theme.typeface("+mn-ea", "") == "Meiryo"
     assert theme.typeface("Arial", "") == "Arial" && theme.word_typeface("minorHAnsi", "") == "Calibri"
+    assert theme.typeface("+m\u{65E5}x", "") == "+m\u{65E5}x" && theme.typeface("+mnlt", "") == "+mnlt"
     assert theme.word_typeface("majorEastAsia", "ja-JP") == "MS P" && script_of("zh-Hant-TW") == "Hant"
 
     let t = test_tree("<p:style><lnRef idx='1'><schemeClr val='accent1'/></lnRef><fillRef idx='2'><schemeClr val='accent1'/></fillRef><effectRef idx='1'><schemeClr val='accent1'/></effectRef><fontRef idx='minor'><schemeClr val='lt1'/></fontRef></p:style><p:spPr><ln w='25400'><prstDash val='dash'/></ln></p:spPr><p:off><noFill/><ln><noFill/></ln><effectLst/></p:off>")?

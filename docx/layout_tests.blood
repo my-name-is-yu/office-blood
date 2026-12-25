@@ -546,3 +546,21 @@ test "a page break that ends a section makes one page" {
         assert lay(m)?.pages.len() == 2
     }
 }
+test "a paragraph of many runs and page breaks takes no more time for each page than the page needs" {
+    provide { std.tasks.PoolTasks } {
+        let p = words("", 0)
+        for i in 0..60_000u32 {
+            let breaks = i < 1200 && i % 2 == 1
+            p.text.push(if breaks { "\u{2028}" } else { "a " })
+            p.runs.push(.{ end: p.text.len().to_u32(), props: i % 2, kind: if breaks { .PageBreak } else { .Text } })
+        }
+        let m = sample([.Paragraph(move p)])
+        m.paras[0] = even_lines()
+        m.runs.push(RunProps { shadow: true, highlight: .Some(office.base.BLACK), ..m.runs[0].clone() })
+        let started = std.perf.now_ns()
+        let d = lay(m)?
+        assert d.pages.len() > 600 && page_texts(d.pages[1])[0].0 == "a"
+        // It takes a tenth of this. With work for all runs on every page it was over a minute.
+        assert std.perf.now_ns() - started < 20_000_000_000
+    }
+}

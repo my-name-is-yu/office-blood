@@ -80,6 +80,25 @@ priv fn SheetView.text_edge(
     }
     if edge <= v.grid.x(used.right + 1) { used.right } else { v.grid.column_at(edge - 0.01) }
 }
+/// More than the text of a cell can take in width: no letter is wider than twice its size.
+priv fn SheetView.longest(v: SheetView, look: CellLook, c: Cell) -> f64 {
+    v.all[v.index].strings_of(c, v.workbook).get(c.text_id()).len().to_f64() * look.font.size * 2.0
+}
+/// Where the text of each cell ends that was asked about, for sheets whose text goes over many pages.
+struct SpillEnds { ends: Map<u64, f64> }
+/// Whether the text of a cell goes over the empty cells behind it and beyond `edge`.
+fn SpillEnds.reaches(
+    mut s: SpillEnds, v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, row: u32, c: Cell, edge: f64,
+) -> bool {
+    let key = row.to_u64() << 16 | c.column.to_u64()
+    if s.ends.lookup(key) is .Some(end) { return end > edge }
+    let look = formats.look(formats.cell(v.workbook, v.all, v.index, row, c.column.to_u32(), c.style).look)
+    // Most texts are far too short, and need not be measured.
+    if v.grid.x(c.column.to_u32()) + look.align.indent.to_f64() * 3.0 * v.grid.space + 1.5 + v.longest(look, c) <= edge { return false }
+    let end = v.spill_end(mut formats, mut writer, mut kit, fonts, row, c, 0.0)
+    s.ends.insert(key, end)
+    end > edge
+}
 /// How far from the start of the sheet the text of a cell goes over the empty cells behind it; 0 where it does not go
 /// beyond `edge`.
 fn SheetView.spill_end(
@@ -91,8 +110,7 @@ fn SheetView.spill_end(
     let paint = formats.cell(v.workbook, v.all, v.index, row, column, c.style)
     let look = formats.look(paint.look)
     let left = v.grid.x(column) + look.align.indent.to_f64() * 3.0 * v.grid.space + 1.5
-    // No letter is wider than twice its size.
-    if left + cells.strings_of(c, v.workbook).get(c.text_id()).len().to_f64() * look.font.size * 2.0 <= edge { return 0.0 }
+    if left + v.longest(look, c) <= edge { return 0.0 }
     let a = look.align
     if a.wraps() || a.shrink || a.stacked || a.rotation != 0 { return 0.0 }
     let centered = a.horizontal == .Center

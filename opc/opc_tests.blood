@@ -47,6 +47,7 @@ test "numbers and flags read what writers really write" {
     let b = t.child(t.root(), "a:b")
     assert t.attr_i64(b, "n") == .Some(12700) && t.attr_i64(b, "neg") == .Some(-5)
     assert t.attr_i64(b, "big").is_none() && t.attr_i64(b, "word").is_none()
+    assert parse_whole("9223372036854775807").is_none() && parse_whole("-9223372036854775808").is_none() && parse_whole("9007199254740991").is_some()
     assert t.attr_f64(b, "n") == .Some(12700.0)
     assert t.attr_bool(b, "on") == .Some(true) && t.attr_bool(b, "off") == .Some(false) && t.attr_bool(b, "n").is_none()
     assert t.flag(t.root(), "a:f") == .Some(true) && t.flag(t.root(), "a:none").is_none()

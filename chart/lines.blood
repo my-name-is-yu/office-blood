@@ -1,11 +1,18 @@
 namespace office.chart
 
+/// Lines of more points than this leave out points that stand on the one before, less than `SAME_PLACE` points away.
+priv const CROWDED: u64 = 10_000
+priv const SAME_PLACE: f64 = 0.01
+
 /// The points of a line or an area on the page, in pieces where values are missing.
 priv struct Track {
     /// The index of the point in the series, and its place.
     pieces: Vec<Vec<(u64, office.base.Point)>>
 }
-priv fn track_of(field: Field, count: u64, blanks: Blanks, x_at: u64 -> f64, y_at: u64 -> f64, name_of: u64 -> u64) -> Track {
+/// Points so close to the one before that they change nothing are left out, unless `keep` asks for them by their index.
+priv fn track_of(
+    field: Field, count: u64, blanks: Blanks, x_at: u64 -> f64, y_at: u64 -> f64, name_of: u64 -> u64, keep: u64 -> bool,
+) -> Track {
     let out = Track { pieces: [] }
     let piece: Vec<(u64, office.base.Point)> = []
     for i in 0..count {
@@ -17,6 +24,7 @@ priv fn track_of(field: Field, count: u64, blanks: Blanks, x_at: u64 -> f64, y_a
         }
         // Points far outside keep the direction of the line but stay within numbers that a page can hold.
         let place = field.place(field.x.at(x).max(-50.0).min(50.0), field.y.at(y).max(-50.0).min(50.0))
+        if count > CROWDED && !piece.is_empty() && !keep(name_of(i)) { if piece[piece.len() - 1].1.distance(place) < SAME_PLACE { continue } }
         piece.push((name_of(i), place))
     }
     if !piece.is_empty() { out.pieces.push(move piece) }
@@ -67,8 +75,8 @@ fn draw_areas(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: G
         let s = group.series[k]
         let view = SeriesView.new(own, group, s, mut pen.warnings)
         if count == 0 { continue }
-        let top = track_of(field, count, .Zero, { i => category_place(field.x, categories, order[i]) }, { i => stacks[k].high[order[i]] }, { i => i })
-        let below = track_of(field, count, .Zero, { i => category_place(field.x, categories, order[i]) }, { i => if group.is_stacked() && k > 0 { stacks[k].low[order[i]] } else { base } }, { i => i })
+        let top = track_of(field, count, .Zero, { i => category_place(field.x, categories, order[i]) }, { i => stacks[k].high[order[i]] }, { i => i }, { _ => false })
+        let below = track_of(field, count, .Zero, { i => category_place(field.x, categories, order[i]) }, { i => if group.is_stacked() && k > 0 { stacks[k].low[order[i]] } else { base } }, { i => i }, { _ => false })
         if top.pieces.is_empty() || below.pieces.is_empty() { continue }
         let path = office.base.Path.new()
         add_line(mut path, top.pieces[0], false, true)
@@ -141,8 +149,8 @@ fn draw_lines(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: G
         let view = SeriesView.new(own, group, s, mut pen.warnings)
         let n = if across { s.values.items.len() } else { count }
         let track = if across {
-            track_of(field, n, chart.blanks, { i => s.across_at(i) }, { i => if s.values.at(i).is_nan() && chart.blanks == .Zero { 0.0 } else { s.values.at(i) } }, { i => i })
-        } else { track_of(field, n, chart.blanks, { i => category_place(field.x, categories, order[i]) }, { i => stacks[k].high[order[i]] }, { i => order[i] }) }
+            track_of(field, n, chart.blanks, { i => s.across_at(i) }, { i => if s.values.at(i).is_nan() && chart.blanks == .Zero { 0.0 } else { s.values.at(i) } }, { i => i }, { i => view.has_own(i) })
+        } else { track_of(field, n, chart.blanks, { i => category_place(field.x, categories, order[i]) }, { i => stacks[k].high[order[i]] }, { i => order[i] }, { i => view.has_own(i) }) }
         pen.page.push_clip_rect(field.box.outset(0.01))
         let smooth = s.smooth && group.kind != .Stock
         for piece in track.pieces {
@@ -166,7 +174,11 @@ fn draw_lines(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: G
         }
         pen.page.pop_clip()
         for piece in track.pieces {
-            for p in piece { if field.box.outset(0.5).contains(p.1) { view.draw_marker(mut pen, source, p.0, p.1) } }
+            for i in 0..piece.len() {
+                if i % 64 == 0 { pen.limits.check_time()? }
+                let p = piece[i]
+                if field.box.outset(0.5).contains(p.1) { view.draw_marker(mut pen, source, p.0, p.1) }
+            }
         }
     }
 }

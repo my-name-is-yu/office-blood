@@ -44,6 +44,8 @@ fn read_extended(source: Source, cells: [CellRange], limits: office.base.Limits,
             "clusteredColumn" => .Bar,
             _ => { warnings.add(.ChartExtended, "cx:$layout"); continue },
         }
+        // These show one series. Office marks the others as hidden.
+        if (kind is .Waterfall | .Funnel) && !out.groups.is_empty() && out.groups[0].kind == kind { warnings.add(.ChartExtended, "more series in cx:$layout"); continue }
         let own = ex_data(source, mut data, t.attr(t.child(s, "cx:dataId"), "val") ?? "", mut warnings)?
         let index = if out.groups.is_empty() { 0 } else { out.groups[0].series.len() }
         let name = ex_text(t, t.child(s, "cx:tx"))

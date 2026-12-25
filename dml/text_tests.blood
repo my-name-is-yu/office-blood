@@ -104,6 +104,10 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     let shrunk = TextFrame { autofit: .Shrink { scale: .Some(1.0), cut: 0.2 }, ..plain.clone() }
     let cut = layout_text(mut kit, part, close.tree.first_child(close.tree.root()), TextStyle.empty(), shrunk, 200.0, 50.0)?
     assert (cut.height - 21.6 * 0.7).abs() < 1e-6
+    // A bullet without a character is none.
+    let bare = TestPart.new("<p:txBody><a:p><a:pPr><a:buChar char=''/></a:pPr><a:r><a:t>one</a:t></a:r></a:p></p:txBody>")
+    let part = DrawingPart { tree: bare.tree, ..part }
+    assert layout_text(mut kit, part, bare.tree.first_child(bare.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?.lines.len() == 1
     true
 }
 test "text stands around the middle of insets that cross" {

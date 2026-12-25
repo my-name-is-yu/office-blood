@@ -2,6 +2,8 @@ namespace office.chart
 
 /// The most points one chart may have in all; what comes after is left out with a warning.
 priv const MAX_POINTS: u64 = 4_000_000
+/// The rows of a sheet, and so the most points that one series can have.
+priv const MAX_ROWS: u64 = 1_048_576
 
 /// Reads the data of series. It counts points, as a few bytes can claim any number of them.
 struct DataReader {
@@ -18,7 +20,7 @@ fn DataReader.new(source: Source, cells: [CellRange], date_1904: bool, limits: o
 }
 /// How many of `wanted` points may be read.
 priv fn take_points(mut left: u64, wanted: u64, mut warnings: office.base.Warnings) -> u64 {
-    let n = std.num.min(wanted, left)
+    let n = std.num.min(std.num.min(wanted, left), MAX_ROWS)
     if n < wanted { warnings.add(.LimitReached, "chart points") }
     left -= n
     n
@@ -51,6 +53,23 @@ priv fn point_count(t: office.opc.Tree, cache: office.opc.Node) -> u64 {
     let n: u64 = 0
     for p in t.each(cache, "c:pt") { n = std.num.max(n, std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64() + 1) }
     n
+}
+/// Every series is laid out as long as the longest one, so many short ones beside one long one are cut as well.
+fn Chart.limit_points(mut c: Chart, mut warnings: office.base.Warnings) {
+    let (series, longest): (u64, u64) = (0, 0)
+    for g in c.groups {
+        for s in g.series { series += 1; longest = std.num.max(longest, std.num.max(s.values.items.len(), s.categories.count)) }
+    }
+    let most = MAX_POINTS / std.num.max(series, 1)
+    if longest <= most { return }
+    warnings.add(.LimitReached, "chart points")
+    for g in mut c.groups { for s in mut g.series { s.values.items.truncate(most); s.categories.cut(most) } }
+}
+priv fn Categories.cut(mut c: Categories, count: u64) {
+    c.count = std.num.min(c.count, count)
+    c.texts.truncate(count)
+    c.numbers.truncate(count)
+    for level in mut c.outer { level.retain { l => l.at < count } }
 }
 fn parse_number(s: view str) -> f64 {
     let v = std.num.parse_f64(s.to_owned().trim()) ?? { return std.f64.NAN }

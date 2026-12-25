@@ -182,6 +182,7 @@ test "paper sizes and lengths" {
     let u = office.opc.Tree.parse("$read<pageSetup paperWidth='100mm' paperHeight='5in'/></worksheet>", "s", .{})?
     let q = PageSetup.read(u, u.root(), true)
     assert q.width == 360.0 && (q.height - 283.46).abs() < 0.01
+    assert paper_length("1\u{1F600}").is_none() && paper_length("\u{65E5}").is_none() && paper_length("in").is_none()
     let v = office.opc.Tree.parse("$read<pageSetup paperSize='0'/></worksheet>", "s", .{})?
     assert (PageSetup.read(v, v.root(), false).width - 595.28).abs() < 0.01
 }

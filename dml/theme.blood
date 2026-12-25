@@ -107,12 +107,8 @@ pub fn Theme.source(theme: Theme) -> view office.opc.Tree { theme.tree }
 pub fn Theme.typeface(theme: Theme, name: view str, language: view str) -> str {
     if !name.starts_with("+m") || name.len() != 6 { return name.to_owned() }
     let fonts = theme.fonts(name.starts_with("+mj"))
-    match name[4..] {
-        "lt" => fonts.latin.clone(),
-        "ea" => fonts.pick(fonts.east_asian, language),
-        "cs" => fonts.pick(fonts.complex, language),
-        _ => name.to_owned(),
-    }
+    if name.ends_with("lt") { fonts.latin.clone() } else if name.ends_with("ea") { fonts.pick(fonts.east_asian, language) }
+    else if name.ends_with("cs") { fonts.pick(fonts.complex, language) } else { name.to_owned() }
 }
 /// The font for `w:asciiTheme`, `w:hAnsiTheme`, `w:eastAsiaTheme` or `w:cstheme`, such as `minorEastAsia`.
 pub fn Theme.word_typeface(theme: Theme, name: view str, language: view str) -> str {

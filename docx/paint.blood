@@ -137,14 +137,29 @@ priv fn Engine.draw_box_lines(
     mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, x: f64, y: f64, from: u64, to: u64,
 ) fails { office.base.Error } {
     if from >= b.lines.len() { return }
-    let (run, last_run) = b.runs_of_lines(from, to)
-    let paints: Vec<office.text.RunPaint> = Vec.with_capacity(last_run)
-    let marks: Vec<office.text.RunMarks> = Vec.with_capacity(last_run)
-    for _ in 0..run { paints.push(.{ paint: .None }); marks.push(.{}) }
+    let paints = std.mem.take(mut e.scratch.paints)
+    let marks = std.mem.take(mut e.scratch.marks)
+    let done = try e.draw_looks(cx, mut page, b, x, y, from, to, mut paints, mut marks)
+    e.scratch.paints = move paints
+    e.scratch.marks = move marks
+    if done is .Err(x) { fail x }
+}
+/// `draw_box_lines` with room for the looks of the runs.
+priv fn Engine.draw_looks(
+    mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, x: f64, y: f64, from: u64, to: u64,
+    mut paints: Vec<office.text.RunPaint>, mut marks: Vec<office.text.RunMarks>,
+) fails { office.base.Error } {
     let marked = false
     let linked = false
     let special = false
-    for r in b.runs[run..last_run] {
+    let (first_run, end_run) = b.runs_of_lines(from, to)
+    // Before the first run stands what other paragraphs left behind: nothing on these lines asks for it.
+    marks.truncate(first_run)
+    while marks.len() < first_run { marks.push(.{}) }
+    paints.truncate(first_run)
+    while paints.len() < first_run { paints.push(.{ paint: .None }) }
+    for k in first_run..end_run {
+        let r = b.runs[k]
         let p = cx.run(r.props)
         let m = e.run_marks(p, r.lift)
         marked = marked || m.underline.is_some() || m.strike != .None || !m.highlight.is_invisible()
@@ -335,11 +350,8 @@ priv fn Engine.draw_specials(
         if p.emphasis != .None { e.draw_emphasis(cx, mut page, b, s, span, at, p) }
         if p.shadow || p.emboss || p.imprint {
             let d = p.size / 24.0 * (if p.imprint { -1.0 } else { 1.0 })
-            let paints: Vec<office.text.RunPaint> = []
-            for k in 0..b.runs.len() {
-                paints.push(.{ paint: if k.to_u32() == span.run { .Solid(office.base.Color.rgb(192, 192, 192)) } else { .None } })
-            }
-            b.shaped.draw(mut page, span.from, span.to, .{ x: left + d, y: at.y - r.lift + d }, s.gaps, paints)
+            while e.scratch.shadows.len() < b.runs.len() { e.scratch.shadows.push(.{ paint: .Solid(office.base.Color.rgb(192, 192, 192)) }) }
+            b.shaped.draw(mut page, span.from, span.to, .{ x: left + d, y: at.y - r.lift + d }, s.gaps, e.scratch.shadows)
         }
         i += 1
     }

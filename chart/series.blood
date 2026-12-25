@@ -70,6 +70,8 @@ fn SeriesView.of_point(v: SeriesView, looks: Looks, group: Group, s: Series, i: 
 }
 /// Whether point `i` looks like the rest of the series.
 fn SeriesView.is_plain(v: SeriesView, i: u64) -> bool { !v.varied && !v.points.contains(i) }
+/// Whether the file says something about point `i` alone.
+fn SeriesView.has_own(v: SeriesView, i: u64) -> bool { v.points.contains(i) || v.point_markers.contains(i) }
 /// A copy of the marker of point `i`.
 fn SeriesView.marker_of(v: SeriesView, i: u64) -> Option<Marker> {
     if v.point_markers.get_view(i) is .Some(own) { return own.to_owned() }

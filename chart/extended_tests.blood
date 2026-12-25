@@ -51,3 +51,13 @@ test "type sizes come from the style part" {
     let t = office.opc.Tree.parse("<cs:chartStyle xmlns:cs='http://schemas.microsoft.com/office/drawing/2012/chartStyle'><cs:categoryAxis><cs:defRPr sz='1197'/></cs:categoryAxis><cs:title><cs:defRPr sz='1862'/></cs:title></cs:chartStyle>", "style1.xml", .{})?
     assert TextSizes.read(t) == TextSizes { title: 18.62, axis_title: 9.0, other: 11.97 }
 }
+test "a second waterfall is left out with a warning" {
+    let ns = "xmlns:cx='http://schemas.microsoft.com/office/drawing/2014/chartex' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'"
+    let data = "<cx:chartData><cx:data id='0'><cx:numDim type='val'><cx:lvl ptCount='3'><cx:pt idx='0'>1</cx:pt><cx:pt idx='1'>-2</cx:pt><cx:pt idx='2'>5</cx:pt></cx:lvl></cx:numDim></cx:data></cx:chartData>"
+    let one = "<cx:series layoutId='waterfall'><cx:dataLabels><cx:visibility value='1'/></cx:dataLabels><cx:dataId val='0'/></cx:series>"
+    let axes = "<cx:axis id='0'><cx:catScaling/></cx:axis><cx:axis id='1'><cx:valScaling/></cx:axis>"
+    let xml = "<cx:chartSpace $ns>$data<cx:chart><cx:plotArea><cx:plotAreaRegion>$one</cx:plotAreaRegion>$axes</cx:plotArea></cx:chart></cx:chartSpace>"
+    let (single, none) = chart_page(xml, [])?
+    let (double, warned) = chart_page(xml.replace(one, "$one$one"), [])?
+    assert none == 0 && warned == 1 && single.ops.len() == double.ops.len()
+}
