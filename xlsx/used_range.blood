@@ -55,9 +55,8 @@ priv fn extended(used: Option<CellRange>, row: u32, column: u32) -> CellRange {
 /// Whether an empty cell with this look leaves a mark.
 fn CellLook.is_visible(l: CellLook) -> bool {
     let b = l.borders
-    // White cells look like the paper: Excel does not add pages for them.
-    let filled = match l.fill { .None => false, .Solid(c) => c != office.base.WHITE, _ => true }
-    filled || b.left.kind != .None || b.right.kind != .None || b.top.kind != .None || b.bottom.kind != .None
+    // White fills count as well: the scales that Excel stores for sheets fitted to a page allow for them.
+    l.fill != .None || b.left.kind != .None || b.right.kind != .None || b.top.kind != .None || b.bottom.kind != .None
         || b.diagonal.kind != .None && (b.diagonal_up || b.diagonal_down)
 }
 /// The last column that text spilling out of the last cell of a row reaches.

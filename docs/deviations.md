@@ -27,7 +27,6 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - XLSX tables: the table style is drawn (header, stripes, totals); the LibreOffice of the references shows only the cell formats.
 - PPTX insets of vertical text belong to the sides of the shape, as the widths of boxes that PowerPoint saved show; LibreOffice turns them with the text.
 - XLSX numbers that do not fit fill the cell with `#`; LibreOffice prints three.
-- XLSX white cell fills do not make a page print; empty pages with them are left out.
 - Charts, scatter axes: the horizontal axis starts at 0 by the same rule as value axes; LibreOffice starts near the first value.
 - Charts, plain area series: later series stand in front; LibreOffice draws the first one in front.
 - Charts, up/down bars, drop lines, high-low lines, display units, series lines and stock charts with volumes are drawn; LibreOffice drops them.
@@ -49,3 +48,5 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX odd and even page sections: the page numbers skip one, and no blank page is put out, as in LibreOffice; printing from Word would leave the sheet blank.
 - Gradients: colours change in linear light and slowly near each stop, as in the slide pictures that PowerPoint saved; LibreOffice changes them evenly in sRGB.
 - Path gradients without `fillToRect` start in the middle; LibreOffice starts them elsewhere.
+- XLSX print range: cells with any fill, white too, count up to the last one, as the scale that Excel saved for a fitted sheet shows; LibreOffice leaves out more than 84 equal rows at the end.
+- XLSX rows without a stored height: rows of the standard font have the default height of the sheet, and others the heights that Excel gives its fonts on the screen; LibreOffice measures them on the printer.

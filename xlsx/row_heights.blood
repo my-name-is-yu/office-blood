@@ -3,10 +3,11 @@ namespace office.xlsx
 /// The height in points of a row with one line of a font.
 fn row_height_for(line: office.font.LineMetrics, size: f64) -> f64 { row_height_of((size * 96.0 / 72.0).round() * line.height(), line.height()) }
 /// The same for a line as high as so many pixels on the screen, `ratio` times its type size. Excel leaves some room
-/// around the line, by a rule of its own; this one gives the heights that Excel stores for rows of Calibri, Arial, MS Gothic
-/// and Yu Gothic in common sizes, but for a pixel here and there.
+/// around the line, by a rule of its own; this one gives the heights that Excel stores for rows of Calibri, Arial, Times New
+/// Roman, MS Gothic and Yu Gothic in common sizes, but for a pixel here and there.
 priv fn row_height_of(pixels: f64, ratio: f64) -> f64 {
-    let whole = if ratio >= 1.5 { (pixels - 0.1).ceil() } else if ratio <= 1.02 { (pixels * 1.11 + 1.7).floor() } else { (pixels * 1.055 + 1.0).floor() }
+    let whole = if ratio >= 1.5 { (pixels - 0.1).ceil() } else if ratio <= 1.02 { (pixels * 1.11 + 1.7).floor() }
+        else if ratio <= 1.17 { (pixels * 1.07 + 1.25).floor() } else { (pixels * 1.055 + 1.0).floor() }
     whole.max(1.0) * 0.75
 }
 /// A height from the file. Excel shows rows in whole pixels and cuts off what is left; `whole` says that Excel wrote it.
@@ -19,6 +20,10 @@ fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db, w
     let format = sheet.element("x:sheetFormatPr")
     if sheet.tree.attr_bool(format, "zeroHeight") ?? false { return 0.0 }
     if sheet.tree.attr_f64(format, "defaultRowHeight") is .Some(h) { if h > 0.0 { return stored_height(h, whole) } }
+    normal_row_height(workbook, fonts)
+}
+/// The height of a row with one line in the standard font.
+priv fn normal_row_height(workbook: Workbook, fonts: office.font.Db) -> f64 {
     let font = workbook.styles.normal_font
     row_height_for(fonts.find_latin(font.name, .new(font.bold, font.italic)).line, font.size)
 }
@@ -33,6 +38,9 @@ fn stored_row_heights(
     let out = Vec.with_capacity<f64>(cells.rows.len())
     // By look: the height of one line, measured once.
     let single: Map<u32, f64> = Map.new()
+    // A machine with other pixels gives rows of the standard font another height than the rule here does: then the usual
+    // height of the sheet stands for them.
+    let normal = normal_row_height(v.workbook, fonts)
     for row in cells.rows {
         if row.hidden { out.push(0.0); continue }
         if row.height >= 0.0 { out.push(stored_height(row.height.to_f64(), whole)); continue }
@@ -53,12 +61,13 @@ fn stored_row_heights(
                     single.insert(paint.look, h)
                     h
                 }
-                height = height.max(one)
+                if one > normal { height = height.max(one) }
                 continue
             }
             if v.merges.at(row.index, column).is_some() { continue }
             if !writer.load(mut kit, fonts, v.workbook, cells, c, paint.look, look, 11, v.setup.errors, .None) { continue }
-            height = height.max(writer.wanted_height(look.align, v.grid.width(column), v.grid.space))
+            let wanted = writer.wanted_height(look.align, v.grid.width(column), v.grid.space)
+            if wanted > normal { height = height.max(wanted) }
         }
         out.push(height.min(409.5))
     }

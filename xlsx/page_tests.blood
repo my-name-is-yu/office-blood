@@ -135,6 +135,14 @@ test "sheets from right to left stand at the right margin" {
     }
 }
 
+test "rows of the standard font keep the usual height of the sheet" {
+    provide { std.tasks.PoolTasks } {
+        let d = pages_of("<sheetFormatPr defaultRowHeight='14.25'/><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c></row><row r='2'><c r='A2' t='str'><v>b</v></c></row></sheetData>$A4", "")?
+        let runs = d.pages[0].runs
+        assert (runs[1].matrix.f - runs[0].matrix.f - 14.25).abs() < 0.0001
+    }
+}
+
 test "paper sizes and lengths" {
     let read = "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'>"
     let t = office.opc.Tree.parse("$read<pageSetup paperSize='8' orientation='landscape' scale='400'/></worksheet>", "s", .{})?
@@ -165,6 +173,8 @@ priv fn heights_of(ascent: f64, descent: f64, gap: f64, sizes: [f64]) -> str {
 }
 test "rows are as high as Excel makes them" {
     assert heights_of(0.952, 0.269, 0.0, [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0]) == "11.25 12.0 12.75 15.0 15.75 18.75 23.25 31.5 "
+    assert heights_of(0.905, 0.212, 0.033, [9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 20.0]) == "12.0 12.75 14.25 15.0 18.0 20.25 25.5 "
+    assert heights_of(0.891, 0.216, 0.042, [10.0, 20.0]) == "12.75 25.5 "
     assert heights_of(0.859, 0.141, 0.0, [9.0, 11.0, 12.0, 18.0]) == "11.25 13.5 14.25 21.0 "
     assert heights_of(1.205, 0.445, 0.0, [11.0, 14.0]) == "18.75 24.0 "
 }
