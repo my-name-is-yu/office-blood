@@ -69,7 +69,8 @@ def pdf_date(text):
 
 
 def origin(document):
-    """{"class", "ext"}: `office` for Windows, `mac` for Quartz, `acrobat` for PDFMaker, None for everything else."""
+    """{"class", "ext"}: `office` for Windows, `mac` for Quartz, `acrobat` for PDFMaker, `print` for the PDF printer of Windows, which does
+    not tell the program, None for everything else."""
     info = document.get_metadata_dict()
     creator, producer = info.get("Creator", ""), info.get("Producer", "")
     both = (creator + " " + producer).lower()
@@ -79,7 +80,9 @@ def origin(document):
         kind = "mac"
     elif "pdfmaker" in both:
         kind = "acrobat"
-    elif re.match(r"\W*microsoft", producer, re.I) and "print to" not in both:
+    elif "microsoft: print to pdf" in both:
+        return {"class": "print", "ext": None, "creator": creator[:80], "producer": producer[:80]}
+    elif re.match(r"\W*microsoft", producer, re.I):
         kind = "office"
     return {"class": kind if ext else None, "ext": ext, "creator": creator[:80], "producer": producer[:80]}
 

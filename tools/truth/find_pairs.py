@@ -4,6 +4,7 @@
     find_pairs.py repos WORK QUERIES     searches GitHub for repositories instead: many more, with fewer hits
     find_pairs.py trees WORK             lists the files of what was found, and the names that exist in both forms; runs until stopped
     find_pairs.py collect WORK PAIRS     fetches, checks and keeps pairs in PAIRS/dev and PAIRS/private; runs until stopped
+    find_pairs.py tidy PAIRS             takes out files that were found twice; run it when nothing else runs
     find_pairs.py sources PAIRS          writes tools/truth/pairs.jsonl from PAIRS/dev, with the licences
 
 All steps go on where they were stopped, and may run at the same time. Everything fetched is untrusted. A repository belongs to
@@ -29,7 +30,8 @@ import pairs  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KEPT, TRIED = 3, 10             # files of a format from one repository
-CLASSES = {"office": "", "mac": "-mac", "acrobat": "-acrobat"}
+CLASSES = {"office": "", "mac": "-mac", "acrobat": "-acrobat", "print": "-print"}
+FOLDERS = [half + end for half in ("dev", "private") for end in CLASSES.values()]
 LICENCES = (("GNU AFFERO", "AGPL"), ("GNU LESSER", "LGPL"), ("GNU GENERAL PUBLIC", "GPL"), ("Apache License", "Apache-2.0"),
             ("Mozilla Public", "MPL-2.0"), ("Permission is hereby granted, free of charge", "MIT"), ("unlicense", "Unlicense"),
             ("Redistribution and use in source", "BSD"), ("CC0", "CC0"), ("Attribution-NonCommercial-ShareAlike", "CC-BY-NC-SA"),
@@ -203,7 +205,7 @@ def keep(out, repo, commit, ext, names, room):
     if not pairs.download(repo, commit, pdf_path, pdf):
         return "not fetched"
     made = names_office(pdf) and check("origin", pdf)
-    if not made or not made["class"] or made["ext"] != ext:
+    if not made or not made["class"] or (made["ext"] or "xlsx") != ext:
         return "PDF of another program"
     if not pairs.download(repo, commit, path, source):
         return "not fetched"
@@ -224,15 +226,32 @@ def keep(out, repo, commit, ext, names, room):
     return "kept"
 
 
+def tidy(out):
+    """Keeps one entry for each pair, and one pair for each source and each PDF, whatever half or class they are in."""
+    used, dropped = set(), 0
+    for folder in FOLDERS:
+        entries = {e["id"]: e for e in read(os.path.join(out, folder, "sources.jsonl"))}
+        kept = []
+        for e in entries.values():
+            marks = {e["source_sha256"], e["pdf_sha256"]}
+            if marks & used:
+                dropped += 1
+                for end in ("", ".pdf"):
+                    os.remove(os.path.join(out, folder, e["id"] + "." + e["ext"] + end))
+            else:
+                used |= marks
+                kept.append(e)
+        if entries:
+            with open(os.path.join(out, folder, "sources.jsonl"), "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(e) + "\n" for e in kept)
+    print("%d pairs taken out" % dropped)
+
+
 def collect(work, out, most):
-    folders = [h + c for h in ("dev", "private") for c in CLASSES.values()]
-    used = set()
-    for folder in folders:
+    for folder in FOLDERS:
         os.makedirs(os.path.join(out, folder), exist_ok=True)
         if folder.startswith("private"):
             open(os.path.join(out, folder, "PRIVATE"), "w").close()
-        for r in read(os.path.join(out, folder, "sources.jsonl")):
-            used.update((r["source_sha256"], r["pdf_sha256"]))
     log = os.path.join(work, "collected.jsonl")
     done = {(r["repo"], r["ext"]) for r in read(log)}
     todo, have, tried = queue.PriorityQueue(), collections.Counter(), set()
@@ -265,7 +284,7 @@ def collect(work, out, most):
                     done.add((t["repo"], ext))
                     n += 1
                     todo.put((ext != "xlsx", n, t["repo"], t["commit"], ext, some))
-        counts = collections.Counter((f, r["ext"]) for f in folders for r in read(os.path.join(out, f, "sources.jsonl")))
+        counts = collections.Counter((f, r["ext"]) for f in FOLDERS for r in read(os.path.join(out, f, "sources.jsonl")))
         for ext in pairs.FORMATS:
             have[ext] = counts["dev", ext] + counts["private", ext]
         print("%d to look at; " % todo.qsize() + ", ".join("%s %s %d" % (*k, v) for k, v in sorted(counts.items())), flush=True)
@@ -314,6 +333,8 @@ def main():
         trees(folder)
     elif command == "collect" and more[0]:
         collect(folder, more[0], int(more[1]) if len(more) > 1 else 400)
+    elif command == "tidy" and folder:
+        tidy(folder)
     elif command == "sources" and folder:
         sources(folder)
     else:

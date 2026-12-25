@@ -186,12 +186,25 @@ def used_widths(pdf):
     return out
 
 
+def nameless(widths):
+    """A name for a font that the PDF printer of Windows called `CIDFont+F1`: that of the font here with all of its widths, if there is one."""
+    for base in sorted(set(STAND_INS) - {"times", "courier", "helvetica"}):
+        for style in ("", "-Bold", "-Italic", "-BoldItalic"):
+            if all(abs((_advance(base + style, char) or 0) - width) <= 2.5 for char, width in widths):
+                return base + style
+    return None
+
+
 def other_widths(pdf):
     """The share of the characters of a PDF that are of another width here, and the fonts they are of."""
     used = {k: n for k, n in used_widths(pdf).items() if family(k[0])[0] not in BULLETS and k[2]}
+    names = {}
+    for name in {k[0] for k in used}:
+        found = nameless([k[1:] for k in used if k[0] == name]) if name.startswith("CIDFont+") else None
+        names[name] = found or name
     off = collections.Counter()
     for (name, char, width), n in used.items():
-        here = _advance(name, char)
+        here = _advance(names[name], char)
         if here is None or abs(here - width) > 2.5:
             off[family(name)[0]] += n
     return sum(off.values()) / max(1, sum(used.values())), [name for name, n in off.most_common() if n >= 5]
