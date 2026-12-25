@@ -17,12 +17,19 @@ fn Diagram.adjust_of(d: Diagram, s: DiagramSource, i: u32) -> Vec<Adjust> {
         if index == 1 { out.push(.{ name: "adj", value }) }
         out.push(.{ name: "adj$index", value })
     }
+    if kind == "nonIsoscelesTrapezoid" { if n.stated("slant") is .Some(v) { out = [.{ name: "adj1", value: v * 100000.0 }, .{ name: "adj2", value: 0.0 }] } }
     if kind == "trapezoid" {
         let slant = n.stated("pyramid")
         if slant.is_none() { slant = d.nodes[n.parent.to_u64()].stated("pyramid") }
         if slant is .Some(v) { out = [.{ name: "adj", value: v * 100000.0 }] }
     }
     out
+}
+
+/// Whether the definition lays the shape on its side: the size it states is then that of the room it takes on the page.
+fn Diagram.on_side(d: Diagram, s: DiagramSource, i: u32) -> bool {
+    let turn = ((s.layout.attr_f64(d.nodes[i.to_u64()].shape, "rot") ?? 0.0) % 180.0).abs()
+    turn > 45.0 && turn < 135.0
 }
 
 /// Which colour of a list the shape number `index` of `count` takes.
@@ -136,15 +143,26 @@ priv fn Diagram.push_shape(
     push_escaped(shown.id, mut out)
     out.push_str("'><dsp:spPr>")
     let (x, y, w, h, turn) = (at.x, at.y, n.w, n.h, n.turn)
+    if !n.route.is_empty() {
+        let (first, last) = (n.route[0], n.route[n.route.len() - 1])
+        let r = office.base.Rect.from_corners(first, last)
+        x += r.x; y += r.y; w = r.w; h = r.h
+    }
     let (sx, sy) = (share(s.data, set, "custScaleX", 1.0), share(s.data, set, "custScaleY", 1.0))
     let (dx, dy) = (
         share(s.data, set, "custLinFactNeighborX", 0.0) + share(s.data, set, "custLinFactX", 0.0),
         share(s.data, set, "custLinFactNeighborY", 0.0) + share(s.data, set, "custLinFactY", 0.0),
     )
+    if d.on_side(s, i) { x += (w - h) / 2.0; y -= (w - h) / 2.0; let keep = w; w = h; h = keep }
     x += w * (1.0 - sx) / 2.0 + w * dx
     y += h * (1.0 - sy) / 2.0 + h * dy
     w *= sx
     h *= sy
+    if dx != 0.0 || dy != 0.0 {
+        // What is moved by hand stays inside the frame.
+        x = x.min(d.nodes[0].w - w).max(0.0)
+        y = y.min(d.nodes[0].h - h).max(0.0)
+    }
     turn += (s.data.attr_f64(set, "custAng") ?? 0.0) / 60000.0
     if s.data.has(own, "a:xfrm") && s.data.has(s.data.child(own, "a:xfrm"), "a:ext") {
         // Moved and sized by hand.
@@ -157,7 +175,7 @@ priv fn Diagram.push_shape(
         for g in ["a:prstGeom", "a:custGeom"] { push_xml(s.data, s.data.child(own, g), mut out, 0) }
     } else {
         let kind = s.layout.attr(n.shape, "type") ?? "rect"
-        if n.algorithm == "conn" { kind = if line { "line" } else { "rightArrow" } }
+        if kind == "conn" { kind = if line { "line" } else { "rightArrow" } }
         if kind == "none" || kind.is_empty() { kind = "rect" }
         out.push_str("<a:prstGeom prst='$kind'><a:avLst>")
         for a in d.adjust_of(s, i) { out.push_str("<a:gd name='${a.name}' fmla='val ${a.value.round().to_i64()}'/>") }
@@ -185,10 +203,13 @@ priv fn share(t: office.opc.Tree, set: office.opc.Node, name: str, usual: f64) -
 }
 /// A line through the points as a custom shape without a size of its own.
 priv fn push_route(route: [office.base.Point], mut out: std.bytes.Bytes) {
-    out.push_str("<a:custGeom><a:avLst/><a:pathLst><a:path fill='none'>")
+    let r = office.base.Rect.from_corners(route[0], route[route.len() - 1])
+    // A path of no width has no scale: leave the size out then, which means points as they are.
+    let size = if r.w > 0.01 && r.h > 0.01 { " w='${emu_text(r.w)}' h='${emu_text(r.h)}'" } else { "" }
+    out.push_str("<a:custGeom><a:avLst/><a:pathLst><a:path$size fill='none'>")
     for i in 0..route.len() {
         let name = if i == 0 { "moveTo" } else { "lnTo" }
-        out.push_str("<a:$name><a:pt x='${emu_text(route[i].x)}' y='${emu_text(route[i].y)}'/></a:$name>")
+        out.push_str("<a:$name><a:pt x='${emu_text(route[i].x - r.x)}' y='${emu_text(route[i].y - r.y)}'/></a:$name>")
     }
     out.push_str("</a:path></a:pathLst></a:custGeom>")
 }

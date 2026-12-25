@@ -122,7 +122,7 @@ priv fn Diagram.row_of_trees(mut d: Diagram, i: u32, items: [(u32, Branch)]) -> 
     let level = direction == "fromL" || direction == "fromR"
     let backwards = direction == "fromR" || direction == "fromB"
     let second = d.nodes[at].param("secLinDir", "none")
-    if second != "none" && !second.is_empty() { return d.pairs_of_trees(i, items, gap, d.nodes[at].stated("secSibSp") ?? gap) }
+    if second != "none" && !second.is_empty() { return d.pairs_of_trees(items, gap, d.nodes[at].stated("secSibSp") ?? gap, !level) }
     let cross: f64 = 0.0
     for (_, b) in items { cross = cross.max(if level { b.h } else { b.w }) }
     let align = d.nodes[at].param("chAlign", if level { "t" } else { "l" })
@@ -142,7 +142,15 @@ priv fn Diagram.row_of_trees(mut d: Diagram, i: u32, items: [(u32, Branch)]) -> 
     if level { .{ w: pen, h: cross, anchor: (first + last) / 2.0 } } else { .{ w: cross, h: pen, anchor: (first + last) / 2.0 } }
 }
 /// Trees hanging on both sides of a stem, two and two.
-priv fn Diagram.pairs_of_trees(mut d: Diagram, i: u32, items: [(u32, Branch)], gap: f64, leading: f64) -> Branch {
+priv fn Diagram.pairs_of_trees(mut d: Diagram, items: [(u32, Branch)], gap: f64, leading: f64, sideways: bool) -> Branch {
+    if sideways {
+        // The same with the page turned over its diagonal.
+        let turned: Vec<(u32, Branch)> = []
+        for (c, b) in items { turned.push((c, .{ w: b.h, h: b.w, anchor: b.anchor })) }
+        let r = d.pairs_of_trees(turned, gap, leading, false)
+        for (c, _) in items { let k = c.to_u64(); let keep = d.nodes[k].x; d.nodes[k].x = d.nodes[k].y; d.nodes[k].y = keep }
+        return .{ w: r.h, h: r.w, anchor: r.anchor }
+    }
     let (left, right): (f64, f64) = (0.0, 0.0)
     for q in 0..items.len() { if q % 2 == 0 { left = left.max(items[q].1.w) } else { right = right.max(items[q].1.w) } }
     let y: f64 = 0.0

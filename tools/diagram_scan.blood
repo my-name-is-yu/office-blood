@@ -1,0 +1,47 @@
+/// Development tool: works out every SmartArt diagram on the slides of a presentation, whether or not the file has a saved
+/// drawing, and prints each as the drawing part that PowerPoint would save, after a line with the number of its data part.
+/// `tools/check_diagrams.py` compares them with the saved ones.
+///
+///     blood build --release office.tools.diagram_scan.main -o out/diagram_scan
+///     ./out/diagram_scan FILE.pptx
+namespace office.tools.diagram_scan
+
+priv fn scan(data: [u8], fonts: office.font.Db, mut out: str) fails { office.base.Error } {
+    let options = office.base.Options { limits: office.base.Limits.starting_now(30) }
+    let package = office.opc.Package.open(data, options.limits)?
+    let kit = office.dml.DrawingKit.new()
+    let theme = office.dml.Theme.standard()
+    let names = package.part_names()
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        if !name.starts_with("ppt/slides/slide") { continue }
+        let tree = package.tree_or_empty(name, mut kit.warnings)
+        let rels = package.rels_or_empty(name, mut kit.warnings)
+        let part = office.dml.DrawingPart {
+            package, tree, name, rels, theme, palette: theme.palette(office.dml.ColorMap.standard()), fonts, options,
+        }
+        for frame in tree.descendants(tree.root(), "p:graphicFrame") {
+            let size = tree.child(tree.child(frame, "p:xfrm"), "a:ext")
+            let (w, h) = (office.base.emu(tree.attr_i64(size, "cx") ?? 0), office.base.emu(tree.attr_i64(size, "cy") ?? 0))
+            for ids in tree.descendants(frame, "dgm:relIds") {
+                let source = if rels.by_id(tree.attr(ids, "r:dm") ?? "") is .Some(r) { r.target.clone() } else { "" }
+                out.push("=== $source $w $h\n")
+                out.push(office.dml.lay_out_diagram(mut kit, part, ids, w, h)?)
+                out.push("\n")
+            }
+        }
+    }
+    for x in kit.warnings.items { out.push("--- ${x.kind.name()}: ${x.detail}\n") }
+}
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 { std.sys.Stdio.eprintln("usage: diagram_scan FILE.pptx"); return 2 }
+    let data = std.sys.Fs.read(args[0]) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 1 } }
+    let fonts = office.font.Db.scan(office.font.system_dirs(""))
+    let out = ""
+    let status: u8 = 0
+    try { scan(data, fonts, mut out)? } catch { e => { std.sys.Stdio.eprintln(e.message()); status = 1 } }
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(out))
+    fonts.close()
+    status
+}

@@ -23,6 +23,10 @@ fn Diagram.place(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, 
             }
         },
     }
+    // Trying scales changed what the constraints see as its size.
+    let k = i.to_u64()
+    d.nodes[k].set("w", d.nodes[k].w)
+    d.nodes[k].set("h", d.nodes[k].h)
 }
 /// Takes the size that the constraints gave a node and places what is in it. Text that may grow makes it higher.
 priv fn Diagram.take_size(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, c: u32, depth: u64) fails { office.base.Error } {
@@ -283,23 +287,44 @@ priv fn Diagram.place_pyramid(mut d: Diagram, mut kit: DrawingKit, s: DiagramSou
     let n = d.nodes[at].clone()
     if n.children.is_empty() { return }
     d.evaluate(i, w, h)
+    // From the bottom means that the point is at the top.
     let down = n.param("linDir", "fromT") == "fromT"
     let count = n.children.len().to_f64()
     let level = h / count
+    // Notes beside the levels take a part of the width.
+    let beside = w * (n.stated("pyraAcctRatio") ?? 0.0).max(0.0).min(0.9) / MM
+    let left = if n.param("pyraAcctPos", "aft") == "bef" { beside } else { 0.0 }
+    let base = w - beside
     for q in 0..n.children.len() {
         let c = n.children[q].to_u64()
         // Counted from the point of the pyramid.
-        let place = if down { q.to_f64() } else { count - 1.0 - q.to_f64() }
-        let wide = w * (place + 1.0) / count
+        let place = if down { count - 1.0 - q.to_f64() } else { q.to_f64() }
+        let wide = base * (place + 1.0) / count
         d.nodes[c].w = wide
         d.nodes[c].h = level
         d.nodes[c].set("w", wide)
         d.nodes[c].set("h", level)
         // How far the slanting sides come in, against the shorter side of the level.
-        d.nodes[c].set("pyramid", w / count / 2.0 / wide.min(level).max(0.001))
-        d.nodes[c].set("pyramidTop", if place == 0.0 { 1.0 } else { 0.0 })
+        d.nodes[c].set("pyramid", base / count / 2.0 / wide.min(level).max(0.001))
         d.place(mut kit, s, n.children[q], depth + 1)?
-        d.nodes[c].x = (w - wide) / 2.0
+        d.nodes[c].x = left + (base - wide) / 2.0
         d.nodes[c].y = q.to_f64() * level
+        // The parts of a level: its shape, the text over it, and the notes from its edge outwards.
+        let own = d.nodes[c].children.clone()
+        let shape_width: f64 = 0.0
+        for e in own { if d.nodes[e.to_u64()].name == n.param("pyraLvlNode", "level") { shape_width = d.value(e, "w") ?? 0.0 } }
+        for e in own {
+            let k = e.to_u64()
+            let name = d.nodes[k].name.clone()
+            let note = name == n.param("pyraAcctBkgdNode", "acctBkgd") || name == n.param("pyraAcctTxNode", "acctTx")
+            let part = if note || shape_width <= 0.0 { 1.0 } else { ((d.value(e, "w") ?? 0.0) / shape_width).min(1.0) }
+            let across = if note { beside + (base - wide) / 2.0 + base / count / 2.0 } else { wide * part }
+            d.nodes[k].w = across
+            d.nodes[k].h = level
+            d.nodes[k].x = if !note { (wide - across) / 2.0 } else if left > 0.0 { -d.nodes[c].x } else { wide - base / count / 2.0 }
+            d.nodes[k].y = 0.0
+            if note { d.nodes[k].set("slant", base / count / 2.0 / across.min(level).max(0.001)) }
+            d.place(mut kit, s, e, depth + 2)?
+        }
     }
 }

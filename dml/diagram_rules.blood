@@ -1,7 +1,7 @@
 namespace office.dml
 
 /// Values of constraints are points; `mm` in the file.
-priv const MM: f64 = 72.0 / 25.4
+const MM: f64 = 72.0 / 25.4
 
 fn DiagramNode.set(mut n: DiagramNode, kind: str, value: f64) {
     let v = if value.is_finite() { value.max(-1e6).min(1e6) } else { 0.0 }
@@ -62,6 +62,8 @@ priv fn is_font_kind(kind: str) -> bool { kind == "primFontSz" || kind == "secFo
 fn Diagram.apply(mut d: Diagram, i: u32, at: u64, fonts: bool) {
     let c = d.nodes[i.to_u64()].constraints[at].clone()
     if is_font_kind(c.kind) != fonts { return }
+    // `equ` without a size only says that all of them are alike.
+    if c.ref_kind.is_empty() && c.value == 0.0 && c.operator == "equ" { return }
     let value = c.value
     if !c.ref_kind.is_empty() {
         let from = d.meant(i, c.ref_scope, c.ref_name, c.ref_points, true)
@@ -70,7 +72,16 @@ fn Diagram.apply(mut d: Diagram, i: u32, at: u64, fonts: bool) {
     } else if !fonts && !c.kind.ends_with("Marg") && c.kind != "alignOff" { value *= MM }
     let key = match c.operator { "lte" => "${c.kind}<", "gte" => "${c.kind}>", _ => c.kind.clone() }
     // A connection may be as wide as it needs to be: 0 does not take its width away.
-    for k in d.meant(i, c.scope, c.name, c.points, false) { d.nodes[k.to_u64()].set(key, value) }
+    for k in d.meant(i, c.scope, c.name, c.points, false) {
+        let v = value
+        if c.operator == "equ" && c.ref_name == c.name && c.ref_scope == c.scope && c.factor > 0.0 && (c.kind == "w" || c.kind == "h") && c.kind != c.ref_kind {
+            // Sides tied to each other shrink together when one of them has no room.
+            let above = d.nodes[k.to_u64()].parent
+            let room = d.value(above, c.kind) ?? v
+            if v > room && k != 0 && d.nodes[above.to_u64()].algorithm == "composite" { v = room; d.nodes[k.to_u64()].set(c.ref_kind, v / c.factor) }
+        }
+        d.nodes[k.to_u64()].set(key, v)
+    }
 }
 /// The largest font of every node, before it is fitted.
 fn Diagram.start_fonts(mut d: Diagram) {

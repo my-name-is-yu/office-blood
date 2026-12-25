@@ -41,6 +41,7 @@ priv fn point_has_text(t: office.opc.Tree, point: DiagramPoint) -> bool {
 }
 /// Whether node `i` shows text.
 fn Diagram.has_text(d: Diagram, s: DiagramSource, i: u32) -> bool {
+    if d.nodes[i.to_u64()].algorithm != "tx" { return false }
     for p in d.nodes[i.to_u64()].texts { if point_has_text(s.data, d.model.points[p.to_u64()]) { return true } }
     false
 }
@@ -125,9 +126,11 @@ fn Diagram.text_height(d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32
 /// The room for text in node `i`, margins taken off.
 priv fn Diagram.text_room(d: Diagram, s: DiagramSource, i: u32) -> (f64, f64) {
     let n = d.nodes[i.to_u64()]
-    let (w, h) = (n.w, n.h)
+    let (w, h) = if d.on_side(s, i) { (n.h, n.w) } else { (n.w, n.h) }
     let shape = s.layout.attr(n.shape, "type") ?? ""
-    if preset_geometry(shape, n.w, n.h, d.adjust_of(s, i)) is .Some(g) { w = g.text.w; h = g.text.h }
+    if preset_geometry(shape, w, h, d.adjust_of(s, i)) is .Some(g) { w = g.text.w; h = g.text.h }
+    // Upright text in a shape on its side has the sides of its area swapped.
+    if d.on_side(s, i) && n.param("autoTxRot", "upr") == "upr" { let keep = w; w = h; h = keep }
     (w - (n.stated("lMarg") ?? 0.0) - (n.stated("rMarg") ?? 0.0), h - (n.stated("tMarg") ?? 0.0) - (n.stated("bMarg") ?? 0.0))
 }
 /// The largest whole font size up to the present one that lets the text of node `i` fit.
@@ -156,7 +159,7 @@ fn Diagram.settle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, w: f64,
     if d.nodes.is_empty() { return }
     d.start_fonts()
     let groups = d.font_groups()
-    for round in 0..5u64 {
+    for round in 0..10u64 {
         for i in 0..d.nodes.len() { d.nodes[i].turn = (s.layout.attr_f64(d.nodes[i].shape, "rot") ?? 0.0) }
         d.nodes[0].w = w
         d.nodes[0].h = h
@@ -183,8 +186,8 @@ fn Diagram.settle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, w: f64,
         // What grew past the room asks for smaller text.
         let end: f64 = 0.0
         for c in d.nodes[0].children { end = end.max(d.nodes[c.to_u64()].y + d.nodes[c.to_u64()].h) }
-        if end > h * 1.01 && round < 4 {
-            for i in 0..d.nodes.len() { d.nodes[i].font = (d.nodes[i].font * (h / end).max(0.5)).floor().max(5.0) }
+        if end > h * 1.01 && round < 9 {
+            for i in 0..d.nodes.len() { d.nodes[i].font = (d.nodes[i].font * (h / end).sqrt().max(0.5)).floor().max(5.0) }
             changed = true
         }
         if !changed { break }
