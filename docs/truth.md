@@ -9,6 +9,7 @@ It stands in for Office PDFs, which do not exist yet.
     python3 -I tools/truth/truth.py                          # every check, two conversions at once
     python3 -I tools/truth/truth.py --ext docx --id tdf1610  # some files
     python3 -I tools/truth/truth.py --saved --fails pages    # list where ours differ, from the run before
+    python3 -I tools/truth/test_truth.py
 
 **Which files count.** Those of the development set whose properties name the Office program of the format, and which nobody
 has packed again since: Office dates every entry of the package 1980-01-01 and puts `[Content_Types].xml` first. Files that
