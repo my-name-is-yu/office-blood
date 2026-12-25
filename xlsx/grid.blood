@@ -35,7 +35,7 @@ pub fn Grid.new(sheet: Sheet, default_height: f64, m: Measures) -> Grid {
             let c = sheet.columns[next]
             width = if c.hidden { 0.0 } else { c.width ?? usual }
         }
-        x += (width * m.digit / DOT).round() * DOT
+        x += m.printed_width(width)
     }
     lefts.push(x)
     Grid { lefts: move lefts, rows: [], row_height: m.printed_height(default_height), digit: m.digit, indent: m.indent, widening: m.widening(), heightening: m.rows, pixel: m.pixel, mirrored: sheet_is_mirrored(sheet) }
@@ -76,8 +76,12 @@ pub fn Grid.y(g: Grid, row: u32) -> f64 {
     if r.index == row { r.top } else { r.top + r.height + (row - r.index - 1).to_f64() * g.row_height }
 }
 pub fn Grid.height(g: Grid, row: u32) -> f64 { g.y(row + 1) - g.y(row) }
-/// The height on the screen of what is so high in print.
-pub fn Grid.screen_height(g: Grid, printed: f64) -> f64 { if printed <= 0.0 { 0.0 } else { (printed + DOT / 2.0) / g.heightening } }
+/// The height on the screen of what is so high in print: whole pixels where that can be, else to within a dot.
+pub fn Grid.screen_height(g: Grid, printed: f64) -> f64 {
+    if printed <= 0.0 { return 0.0 }
+    let whole = (printed / g.heightening / g.pixel - 1e-6).ceil() * g.pixel
+    if whole < (printed + DOT) / g.heightening { whole } else { (printed + DOT / 2.0) / g.heightening }
+}
 /// The place of the edge of a column on the sheet: the left one, or in mirrored sheets the right one.
 @inline
 pub fn Grid.edge(g: Grid, col: u32) -> f64 { if g.mirrored { -g.x(col) } else { g.x(col) } }

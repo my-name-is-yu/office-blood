@@ -82,14 +82,17 @@ pub fn Paging.fit_scale(p: Paging, grid: Grid, areas: [CellRange], across: u32, 
     let (low, high): (u32, u32) = (10, 100)
     while low < high {
         let mid = (low + high + 1) / 2
-        let fits = true
-        for a in areas {
-            let (rows, columns) = p.pieces(grid, a, mid.to_f64() / 100.0, false)
-            if across > 0 && columns.len() > across.to_u64() || down > 0 && rows.len() > down.to_u64() { fits = false }
-        }
-        if fits { low = mid } else { high = mid - 1 }
+        if p.fits(grid, areas, across, down, mid.to_f64() / 100.0) { low = mid } else { high = mid - 1 }
     }
     low.to_f64() / 100.0
+}
+/// Whether every area takes no more pages than allowed at `scale`.
+fn Paging.fits(p: Paging, grid: Grid, areas: [CellRange], across: u32, down: u32, scale: f64) -> bool {
+    for a in areas {
+        let (rows, columns) = p.pieces(grid, a, scale, false)
+        if across > 0 && columns.len() > across.to_u64() || down > 0 && rows.len() > down.to_u64() { return false }
+    }
+    true
 }
 /// The pages of an area in the order in which they are printed.
 pub fn Paging.pages(p: Paging, grid: Grid, area: CellRange, scale: f64, manual: bool, mut out: Vec<PagePart>) {

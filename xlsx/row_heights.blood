@@ -65,15 +65,15 @@ fn stored_row_heights(
             }
             if v.merges.at(row.index, column).is_some() { continue }
             if !writer.load(mut kit, fonts, v.workbook, cells, c, id, look, 11, v.setup.errors, .None) { continue }
-            let wanted = writer.wanted_height(m.pixel, look.align, v.grid.width(column) / v.grid.widening, v.grid.indent / v.grid.widening)
+            let wanted = writer.wanted_height(m.pixel, look.align, v.grid.width(column), v.grid.indent)
             if wanted > normal { height = height.max(wanted) }
         }
         out.push(height.min(HIGHEST))
     }
     out
 }
-/// The height on the screen of a row that shows the loaded text in full; `width` is that of the cell there, and `step` that
-/// of an indent.
+/// The height on the screen of a row that shows the loaded text in full; `width` is that of the cell and `step` that
+/// of an indent, in print: letters are as much narrower on the screen as columns are.
 fn CellWriter.wanted_height(mut w: CellWriter, pixel: f64, a: Alignment, width: f64, step: f64) -> f64 {
     let upright = a.stacked || a.rotation == 90 || a.rotation == -90
     let room = (width - 3.0 - a.indent.to_f64() * step).max(1.0)

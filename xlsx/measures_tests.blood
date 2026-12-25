@@ -11,6 +11,10 @@ test "columns and rows are printed as in the PDFs of Excel" {
     for (zoom, height) in [(1.0f64, 15.0f64), (1.25, 14.4), (1.5, 14.5), (2.0, 14.25)] { assert near(calibri(zoom).printed_height(height), 14.52) }
     assert near(calibri(1.0).printed_height(12.75), 12.24) && near(arial(10.0).printed_height(15.0), 14.52)
     assert calibri(1.0).printed_height(0.0) == 0.0
+    // Whole dots on pages of 55%: 67 of them.
+    assert near(Measures { scale: 0.55, ..calibri(1.0) }.printed_height(15.0) * 0.55, 8.04)
+    // Low and high lines, as of MS Gothic and Yu Gothic.
+    assert near(Measures.of(0.5, 1.0, 11.0, 1.0).printed_height(13.5), 12.96) && near(Measures.of(0.555, 1.65, 11.0, 1.0).printed_height(18.75), 18.0)
 }
 
 priv fn sheet_of(columns: str, usual: str) -> Sheet fails { office.base.Error } {

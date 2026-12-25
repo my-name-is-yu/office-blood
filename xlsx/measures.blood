@@ -14,6 +14,8 @@ pub struct Measures {
     pub pixel: f64
     /// How many times as high rows are in print as on the screen.
     pub rows: f64
+    /// Of the pages: cells are then again cut to whole dots.
+    pub scale: f64 = 1.0
 }
 
 /// The points in a dot of the printer.
@@ -47,10 +49,10 @@ fn Measures.of(advance: f64, line: f64, size: f64, zoom: f64) -> Measures {
 /// Letters of the screen are fitted to its pixels; without rounding the size first this gives the 7, 9, 11 and 15 pixels of
 /// Calibri 11 at 100, 125, 150 and 200%.
 priv fn digit_on_screen(advance: f64, size: f64, zoom: f64) -> f64 { (advance * size * zoom / 0.75).round().max(1.0) }
-/// The height that the printer gives a row with a line of a font. Measured for Calibri and Arial of 10 and 11 points; what
-/// Excel does with fonts of much higher lines is not known, and they keep the height of the screen.
+/// The height that the printer gives a row with a line of a font. Measured for Calibri and Arial of 10 and 11 points. For
+/// fonts of much lower or higher lines, such as MS Gothic and Yu Gothic, the 4% that rows lose with those is a guess.
 fn printed_row(line: f64, size: f64) -> f64 {
-    if line >= 1.5 { return row_height_for(line, size, 0.75) }
+    if line <= 1.02 || line >= 1.5 { return row_height_for(line, size, 0.75) * 0.96 }
     ((size / DOT).round() * line * 1.07 + 1.25).floor() * DOT
 }
 
@@ -91,5 +93,9 @@ pub fn default_column_width(sheet: Sheet, m: Measures) -> f64 {
 }
 /// How many times as wide columns are in print as on the screen.
 pub fn Measures.widening(m: Measures) -> f64 { m.digit / (m.digit_pixels * m.pixel) }
-/// The height in print, in whole dots, of a row by its height on the screen.
-pub fn Measures.printed_height(m: Measures, height: f64) -> f64 { (height * m.rows / DOT + 1e-6).floor() * DOT }
+/// The width in print, before scaling, of a column by its width in characters.
+pub fn Measures.printed_width(m: Measures, width: f64) -> f64 { m.scaled((width * m.digit / DOT).round()) }
+/// The height in print, before scaling, of a row by its height on the screen.
+pub fn Measures.printed_height(m: Measures, height: f64) -> f64 { m.scaled((height * m.rows / DOT + 1e-6).floor()) }
+/// So many dots in points, such that they are whole dots again on the scaled page.
+priv fn Measures.scaled(m: Measures, dots: f64) -> f64 { (dots * m.scale).round() / m.scale * DOT }

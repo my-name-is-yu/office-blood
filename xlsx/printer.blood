@@ -69,6 +69,23 @@ priv fn Printer.plan_chart(mut p: Printer, s: Source, index: u64) -> Option<Shee
         objects: [], heading: (0.0, 0.0), scale: 1.0, pages: [], extra: [page.finish()], links: [],
     })
 }
+/// Draws what floats over the cells of a sheet, each object where the grid of the view puts it.
+priv fn Printer.draw_objects(mut p: Printer, v: SheetView, s: Source, rels: office.opc.Rels, notes: Notes) -> Vec<Floating> fails { office.base.Error } {
+    let objects: Vec<Floating> = []
+    if v.setup.draft { return objects }
+    let drawing = (v.sheet.tree.attr(v.sheet.element("x:drawing"), "r:id") ?? "").to_owned()
+    let legacy = (v.sheet.tree.attr(v.sheet.element("x:legacyDrawing"), "r:id") ?? "").to_owned()
+    if rels.by_id(drawing) is .Some(rel) {
+        draw_drawing(mut p.kit, s.package, rel.target, s.workbook, s.all, v.grid, s.fonts, s.options, mut objects)?
+    }
+    let c = ControlContext { package: s.package, v, fonts: s.fonts, options: s.options }
+    if rels.by_id(legacy) is .Some(rel) {
+        draw_controls(c, rel.target, mut p.drawer.writer, mut p.kit, mut objects)?
+        if c.v.setup.comments == .InPlace { draw_visible_notes(c, rel.target, notes, mut p.drawer.writer, mut p.kit, mut objects)? }
+    } else { draw_previews(c, rels, mut p.kit, mut objects)? }
+    place_cell_pictures(c, c.v.merges, s.rich_values.view_of(), mut p.kit, mut objects)?
+    objects
+}
 /// Decides the pages of a sheet. `.None` when it has nothing to print.
 fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails { office.base.Error } {
     if s.workbook.sheets[index].kind == .Chartsheet { p.kit.warnings.set_location(s.sheets[index].part); return p.plan_chart(s, index)? }
@@ -89,28 +106,17 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     p.drawer.begin_sheet(0.0)
     let usual = default_row_height(sheet, s.workbook, s.fonts, p.measures.pixel)
     let merges = Merges.new(sheet.merges)
-    let grid = Grid.new(sheet, usual, p.measures)
+    let measures = Measures { scale: setup.scale, ..p.measures }
+    let grid = Grid.new(sheet, usual, measures)
     let heights = {
         let v = s.view_of(index, grid, merges, setup)
         stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, p.measures, limits)?
     }
-    grid.set_heights(cells, heights, p.measures)
+    grid.set_heights(cells, heights, measures)
 
-    let objects: Vec<Floating> = []
     let rels = s.package.rels_or_empty(sheet.part, mut p.kit.warnings)
     let notes = if setup.comments == .None { Notes { items: [], strings: Strings.new() } } else { Notes.read(s.package, rels, s.workbook, limits, mut p.kit.warnings)? }
-    if !setup.draft {
-        if rels.by_id(t.attr(sheet.element("x:drawing"), "r:id") ?? "") is .Some(rel) {
-            draw_drawing(mut p.kit, s.package, rel.target, s.workbook, s.all, grid, s.fonts, s.options, mut objects)?
-        }
-        let v = s.view_of(index, grid, merges, setup)
-        let c = ControlContext { package: s.package, v, fonts: s.fonts, options: s.options }
-        if rels.by_id(t.attr(sheet.element("x:legacyDrawing"), "r:id") ?? "") is .Some(rel) {
-            draw_controls(c, rel.target, mut p.drawer.writer, mut p.kit, mut objects)?
-            if setup.comments == .InPlace { draw_visible_notes(c, rel.target, notes, mut p.drawer.writer, mut p.kit, mut objects)? }
-        } else { draw_previews(c, rels, mut p.kit, mut objects)? }
-        place_cell_pictures(c, merges, s.rich_values.view_of(), mut p.kit, mut objects)?
-    }
+    let objects = p.draw_objects(s.view_of(index, grid, merges, setup), s, rels, notes)?
 
     let areas = s.workbook.built_in(index, "_xlnm.Print_Area")
     let whole = areas.is_empty()
@@ -147,6 +153,17 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
         scale = paging.fit_scale(grid, areas, across, down)
         // Excel stores the scale it came to. Where it is about the same, the difference is one of fonts.
         if setup.scale < scale && setup.scale >= scale * 0.93 { scale = setup.scale }
+        if scale != measures.scale {
+            // Cells cut to whole dots can take a little more room than allowed.
+            loop {
+                measures.scale = scale
+                grid = Grid.new(sheet, usual, measures)
+                grid.set_heights(cells, heights, measures)
+                if scale < 0.105 || paging.fits(grid, areas, across, down, scale) { break }
+                scale = (scale * 100.0 - 1.0).round() / 100.0
+            }
+            if !objects.is_empty() { objects = p.draw_objects(s.view_of(index, grid, merges, setup), s, rels, notes)? }
+        }
     }
     let pages: Vec<PagePart> = []
     for a in areas { paging.pages(grid, a, scale, setup.fit.is_none(), mut pages) }

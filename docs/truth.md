@@ -196,7 +196,7 @@ make of the rest. LibreOffice has no column of its own here.
   the places of borders and text; `xlsx/measures.blood`). The widest digit of the standard font at `round(size * 600 / 72)` pixels per em, rounded to whole dots, is what widths count:
   47 dots for Calibri 11, 46 for Arial 10, 51 for Arial 11. All rows shrink or grow by one factor, custom heights too: the height of a row of the
   standard font on the printer (121 dots for Calibri 11, 103 for Arial 10) over that on the screen, cut to whole dots. So the same workbook gives rows of 14.52 pt
-  whether the screen made them 15, 14.4 or 14.5 pt. The scale of the sheet multiplies both afterwards. PDFs made through a printer driver of 300 or 1200 dots differ by up to a percent.
+  whether the screen made them 15, 14.4 or 14.5 pt. No exported PDF with MS Gothic, Yu Gothic or another font of much lower or higher lines was at hand: 0.96 is a guess for them. The scale of the sheet multiplies the dots of a row afterwards, rounded again: 121 dots at 55% are 67. PDFs made through a printer driver of 300 or 1200 dots differ by up to a percent.
 - Text is set in sizes of whole dots at the scale of the sheet: 11 pt is 11.04, and 9.96 at 90%.
 - Baselines: 11.57 pt below the top of the cell for Calibri 11 at the top, 3.3 pt above the bottom at the bottom.
 - **Sheets fitted to pages** are drawn at whole percents (30 sheets of 13 workbooks). Excel for Windows draws the scale that it saves, to the percent, in 8 of 14 such

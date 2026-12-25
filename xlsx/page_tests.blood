@@ -70,8 +70,8 @@ test "fitting takes the largest whole percent" {
     let sheet = "<sheetPr><pageSetUpPr fitToPage='1'/></sheetPr><sheetFormatPr defaultRowHeight='20'/>${rows_of(60)}<pageMargins left='1' right='1' top='1' bottom='1' header='0' footer='0'/><pageSetup paperSize='9' fitToHeight='1'/>"
     let d = pages_of(sheet, "")?
     assert d.pages.len() == 1
-    // 697.9 points hold 1200 at 58%.
-    assert (d.pages[0].runs[0].matrix.a - 0.58).abs() < 0.0001
+    // 697.9 points hold 1200 at 58%, but not when each row is cut to whole dots.
+    assert (d.pages[0].runs[0].matrix.a - 0.57).abs() < 0.0001
 }
 
 test "text spills over empty cells only, and numbers that do not fit show as hashes" {
