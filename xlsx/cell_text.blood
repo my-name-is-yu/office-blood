@@ -74,10 +74,10 @@ priv fn first_characters(text: str, count: u64) -> str {
     }
     text.clone()
 }
-/// Shapes the text of a cell. False when it shows nothing. `room` is the width that numbers without a format are cut to; `ink` replaces every colour.
+/// Shapes the text of a cell. False when it shows nothing. Numbers without a format are cut to a width of `pixels`; `ink` replaces every colour.
 fn CellWriter.load(
     mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, workbook: Workbook, cells: Cells, cell: Cell, look_id: u32,
-    look: CellLook, room: Option<f64>, errors: ErrorMode, ink: Option<office.base.Color>,
+    look: CellLook, pixels: Option<f64>, errors: ErrorMode, ink: Option<office.base.Color>,
 ) -> bool {
     if cell.kind == .Empty { return false }
     w.font = w.shelf.of_look(fonts, look_id, look.font, mut kit.warnings)
@@ -96,7 +96,7 @@ fn CellWriter.load(
     // Turned text starts or ends where it touches the edge of the cell.
     let turn = look.align.rotation
     if turn != 0 && !look.align.stacked { w.usual = if turn > 0 && turn < 90 || turn == -90 { .Left } else { .Right } }
-    let shown = show_cell(workbook, cells, cell, look, if room is .Some(width) { w.digits_in(fonts, width, cell.value) } else { 11 })
+    let shown = show_cell(workbook, cells, cell, look, if pixels is .Some(width) { w.digits_in(fonts, width, cell.value) } else { 11 })
     w.color = ink ?? (shown.color ?? (w.shelf.fonts[w.font].color ?? office.base.BLACK))
     if cell.kind == .Error && errors != .Displayed {
         shown.text = match errors { .Dash => "--", .NotAvailable => "#N/A", _ => "" }
@@ -185,18 +185,17 @@ priv fn CellWriter.char_width(w: CellWriter, fonts: office.font.Db, ch: u32) -> 
     let m = if ch < 0x2E80 { s.latin } else { s.east_asian }
     m.advance(fonts.face(m.id), ch) * s.size
 }
-/// How many digits, with the point counted as one and a sign as another, Excel gives a number without a format in a cell so wide. In three
-/// workbooks that Excel exported a digit more is shown when it leaves 6.4 pt of the cell, and is not when it leaves 5.4 pt. The digits before the
-/// point are not cut that early: they show as long as those of other formats do.
-priv fn CellWriter.digits_in(w: CellWriter, fonts: office.font.Db, width: f64, value: f64) -> u64 {
-    let (digit, stretch) = (w.char_width(fonts, '0'), w.shelf.fonts[w.font].stretch)
+/// How many digits, with the point counted as one and a sign as another, Excel gives a number without a format in a cell so many pixels wide:
+/// as many digits of its font, in whole pixels, as fit beside the five pixels of padding. This holds in print as well, for all 70 such
+/// numbers in six workbooks that Excel exported. The digits before the point show as long as those of other formats do.
+priv fn CellWriter.digits_in(w: CellWriter, fonts: office.font.Db, pixels: f64, value: f64) -> u64 {
+    let digit = w.char_width(fonts, '0') / w.shelf.fonts[w.font].stretch / PIXEL
     if digit <= 0.0 { return 11 }
-    let sign = if value < 0.0 { w.char_width(fonts, '-') } else { 0.0 }
-    let cut = ((width - GENERAL_REST) * stretch - sign - w.char_width(fonts, '.')) / digit + 1.0
-    let whole = (((width - NUMBER_REST) * stretch - sign) / digit).min("${value.abs().min(1e15).round().to_u64()}".len().to_f64())
-    (cut.max(whole) + 0.01).max(0.0).min(255.0).to_u64() + (if value < 0.0 { 1 } else { 0 })
+    let whole = ((pixels - NUMBER_REST / PIXEL) / digit).min("${value.abs().min(1e15).round().to_u64()}".len().to_f64())
+    (((pixels - 5.0) / digit.round().max(1.0)).max(whole) + 0.001).max(0.0).min(255.0).to_u64() + (if value < 0.0 { 1 } else { 0 })
 }
-priv const GENERAL_REST: f64 = 5.9
+/// Of a screen, in points.
+const PIXEL: f64 = 0.75
 /// A number that leaves less of the cell than this is shown as `#` signs.
 priv const NUMBER_REST: f64 = 1.0
 /// Replaces a number that does not fit by `#` signs, as many as fit into `room`.

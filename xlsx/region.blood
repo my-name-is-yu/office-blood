@@ -386,7 +386,7 @@ priv fn RegionDrawer.draw_text(
     }
     let .Some(c) = cell else { return }
     if paint.hide_value || c.kind == .Empty { return }
-    if !d.writer.load(mut kit, fonts, v.workbook, v.all[v.index], c, paint.look, look, .Some(area.w), v.setup.errors, v.ink) { return }
+    if !d.writer.load(mut kit, fonts, v.workbook, v.all[v.index], c, paint.look, look, .Some(area.w / v.grid.widening / PIXEL), v.setup.errors, v.ink) { return }
     let reach = Reach { left: 0.0, right: 0.0 }
     if !merged && !d.writer.is_number && !look.align.wraps() && !look.align.shrink && look.align.horizontal != .Fill {
         if look.align.horizontal == .CenterContinuous { area = v.grid.area(.{ right: v.centered_end(range) - 1, ..range }) }

@@ -255,7 +255,8 @@ make of the rest. LibreOffice has no column of its own here.
 - Baselines: 11.57 pt below the top of the cell for Calibri 11 at the top, 3.3 pt above the bottom at the bottom.
 - **Wrapped lines** (8 workbooks): a word stays on its line when 4.4 pt of the column remain, and moves on at 4.2 pt. This holds at 56, 75 and 100% alike when
   letters are measured at their natural widths; by the widths in print, which are rounded to dots, the two sides overlap. With an indent of 1 the limit lies between 6.4 and 9.7 pt (one workbook, 13 cells).
-- **Numbers without a format** are cut to the width of the cell in its own font: one more digit is shown when it leaves 6.4 pt, and is not when it leaves 5.4 pt (59 numbers in 4 workbooks). The point counts with its own width.
+- **Numbers without a format** show as many digits in print as on the screen: the width of the column in pixels less 5, over the width of a digit in whole pixels. The point counts as a digit and a sign does not
+  (70 numbers in 6 workbooks; by the widths in print no limit fits them all). All of them are in 11 pt or 10 pt; that the font of the cell counts, and not the standard one, is a guess.
 - **The country of the author** shows in separators and dates of 13 exported workbooks: 15,00,000 and 17-09-2025 (India), 21,11111 and 16.03.2012 (Germany). Of the files, the heading of the sheets in
   `docProps/app.xml`, the name of the normal style, and the formats 5 to 8 and 41 to 44, which Excel saves with the currency of its country, tell it. Four workbooks of an Indian author with nothing but the format 14 do not.
 - **Superscripts** stand 0.48 to 0.53 sizes above the line and push down the text of cells aligned at the top.

@@ -130,12 +130,12 @@ test "natural widths decide where lines end, and the room of a cell how many dig
     let shown: Vec<str> = []
     for value in [1.23456789012f64, -1.23456789012] {
         let c = Cell { value, style: 0, column: 0, kind: .Number }
-        assert w.load(mut kit, fonts, book, cells, c, 0, book.styles.cell(0), .Some(7.5 * letter + 5.9), .Displayed, .None)
+        assert w.load(mut kit, fonts, book, cells, c, 0, book.styles.cell(0), .Some(7.5 * (letter / PIXEL).round() + 5.0), .Displayed, .None)
         shown.push(w.shaped.text.clone())
     }
     fonts.close()
     assert one == 1 && two == 2 && printed > 9.0 * letter + 0.1
-    assert shown[0] == "1.23457" && shown[1] == "-1.2346"
+    assert shown[0] == "1.23457" && shown[1] == "-1.23457"
 }
 
 test "subtotals leave out other subtotals and hidden rows, and functions unknown to the version that saved are computed" {
