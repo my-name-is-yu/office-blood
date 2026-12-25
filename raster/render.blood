@@ -20,21 +20,39 @@ pub fn render(
     dpi: f64,
     options: office.base.Options,
     mut warnings: office.base.Warnings,
+) -> image.Image fails { office.base.Error } { render_with(document, page, fonts, dpi, options, [], mut warnings)? }
+
+priv fn render_with(
+    document: office.scene.Document,
+    page: u64,
+    fonts: office.font.Db,
+    dpi: f64,
+    options: office.base.Options,
+    placed: [PlacedImage],
+    mut warnings: office.base.Warnings,
 ) -> image.Image fails { office.base.Error } {
     if page >= document.pages.len() { fail .Unsupported("page ${page + 1} of ${document.pages.len()}") }
     let p = document.pages[page]
+    let Sheet { area, scale_x, scale_y } = Sheet.of(p, dpi)?
+    let canvas = Canvas.new(area, 255, scale_x, scale_y)
+    canvas.draw(.{ page: p, images: document.images, placed }, fonts, 0, p.ops.len(), options.limits, mut warnings)?
+    let Canvas { surface, .. } = move canvas
+    let Surface { pixels, .. } = move surface
+    .{ w: area.width().to_u32(), h: area.height().to_u32(), pixels: move pixels }
+}
+/// The pixels of a page and how many there are to a point.
+@derive(Copy)
+priv struct Sheet { area: Area, scale_x: f64, scale_y: f64 }
+priv fn Sheet.of(p: office.scene.Page, dpi: f64) -> Sheet fails { office.base.Error } {
     if !(dpi > 0.0) || !dpi.is_finite() { fail .Unsupported("a resolution of $dpi") }
     let (w, h) = (raster_side(p.width, dpi), raster_side(p.height, dpi))
     if w > MAX_SIDE || h > MAX_SIDE || w * h > office.scene.MAX_IMAGE_PIXELS.to_f64() { fail .LimitExceeded(.Memory) }
-    let area = Area { x0: 0, y0: 0, x1: w.to_i64(), y1: h.to_i64() }
-    // A page without size has nothing to stretch.
-    let scale_x = if p.width > 0.0 { w / p.width } else { dpi / 72.0 }
-    let scale_y = if p.height > 0.0 { h / p.height } else { dpi / 72.0 }
-    let canvas = Canvas.new(area, 255, scale_x, scale_y)
-    canvas.draw(.{ page: p, images: document.images }, fonts, 0, p.ops.len(), options.limits, mut warnings)?
-    let Canvas { surface, .. } = move canvas
-    let Surface { pixels, .. } = move surface
-    .{ w: w.to_u32(), h: h.to_u32(), pixels: move pixels }
+    .{
+        area: .{ x0: 0, y0: 0, x1: w.to_i64(), y1: h.to_i64() },
+        // A page without size has nothing to stretch.
+        scale_x: if p.width > 0.0 { w / p.width } else { dpi / 72.0 },
+        scale_y: if p.height > 0.0 { h / p.height } else { dpi / 72.0 },
+    }
 }
 priv fn raster_side(points: f64, dpi: f64) -> f64 {
     let v = (points * dpi / 72.0).round()
@@ -54,10 +72,11 @@ pub fn render_pngs(
 ) -> Vec<Vec<u8>> needs { std.tasks.Tasks } fails { office.base.Error } {
     let pages: Vec<u64> = [i for i in first..std.num.min(end, document.pages.len())]
     let place = warnings.location()
+    let placed = place_shared(document, pages, dpi)
     let drawn = std.tasks.par_map_dynamic(pages, 1) { i =>
         let own = office.base.Warnings.new()
         own.set_location(place)
-        let png = try raster_page_png(document, i, fonts, dpi, options, mut own)
+        let png = try raster_page_png(document, i, fonts, dpi, options, placed, mut own)
         RasterPage { png: move png, warnings: move own }
     }
     let out: Vec<Vec<u8>> = Vec.with_capacity(drawn.len())
@@ -75,8 +94,50 @@ priv fn raster_page_png(
     fonts: office.font.Db,
     dpi: f64,
     options: office.base.Options,
+    placed: [PlacedImage],
     mut warnings: office.base.Warnings,
-) -> Vec<u8> fails { office.base.Error } { encode_png(render(document, page, fonts, dpi, options, mut warnings)?, dpi)? }
+) -> Vec<u8> fails { office.base.Error } { encode_png(render_with(document, page, fonts, dpi, options, placed, mut warnings)?, dpi)? }
+
+/// The most pictures and pixels prepared for several pages at once.
+priv const MAX_PLACED: u64 = 16
+priv const MAX_PLACED_PIXELS: u64 = 32_000_000
+
+/// The images that more than one of the pages shows in the same place, such as the background of a master:
+/// decoded and scaled once instead of for every page.
+priv fn place_shared(document: office.scene.Document, pages: [u64], dpi: f64) -> Vec<PlacedImage> needs { std.tasks.Tasks } {
+    let seen: Vec<SeenDraw> = []
+    for i in pages {
+        let p = document.pages[i]
+        let .Some(sheet) = (try Sheet.of(p, dpi)).ok() else { continue }
+        for d in p.images {
+            let known = seen.find_index { s => s.draw == d && s.sheet.scale_x == sheet.scale_x && s.sheet.scale_y == sheet.scale_y }
+            if known is .Some(k) {
+                if seen[k].last != i { seen[k].pages += 1; seen[k].last = i }
+                // The area must do for the larger page.
+                let (a, b) = (seen[k].sheet.area, sheet.area)
+                seen[k].sheet.area = .{ x0: 0, y0: 0, x1: std.num.max(a.x1, b.x1), y1: std.num.max(a.y1, b.y1) }
+            } else if seen.len() < 256 { seen.push(.{ draw: d, sheet, pages: 1, last: i }) }
+        }
+    }
+    let wanted: Vec<SeenDraw> = []
+    let pixels: u64 = 0
+    for s in seen {
+        if s.pages < 2 || wanted.len() == MAX_PLACED { continue }
+        let m = office.base.Matrix.scaling(s.sheet.scale_x, s.sheet.scale_y).concat(s.draw.matrix)
+        let area = Area.around(m.apply_rect(.{ x: 0.0, y: 0.0, w: 1.0, h: 1.0 })).intersect(s.sheet.area)
+        if area.is_empty() || pixels + area.width() * area.height() > MAX_PLACED_PIXELS { continue }
+        pixels += area.width() * area.height()
+        wanted.push(s)
+    }
+    let made = std.tasks.par_map_dynamic(wanted, 1) { s =>
+        PlacedImage.make(document.images, s.draw, s.sheet.scale_x, s.sheet.scale_y, s.sheet.area)
+    }
+    let out: Vec<PlacedImage> = []
+    for m in move made { if move m is .Some(p) { out.push(move p) } }
+    out
+}
+@derive(Copy)
+priv struct SeenDraw { draw: office.scene.ImageDraw, sheet: Sheet, pages: u64, last: u64 }
 
 /// The picture as a PNG file that states its resolution. Opaque pictures are stored without alpha.
 pub fn encode_png(picture: image.Image, dpi: f64) -> Vec<u8> fails { office.base.Error } {
@@ -151,7 +212,7 @@ pub fn effect_mask(
     let scale = if largest > MAX_EFFECT_PIXELS { scale * (MAX_EFFECT_PIXELS / largest).sqrt() } else { scale }
     let m = office.base.Matrix.scaling(scale, scale)
     let canvas = Canvas.new(Area.around(m.apply_rect(source).outset(2.0)), 0, scale, scale)
-    canvas.draw(.{ page, images: document.images }, fonts, from, end, options.limits, mut warnings)?
+    canvas.draw(.{ page, images: document.images, placed: [] }, fonts, from, end, options.limits, mut warnings)?
     let alpha = Mask.of_surface(canvas.surface)
     let within = Area.around(m.apply_rect(result))
     let mask = match effect {

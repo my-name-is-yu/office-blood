@@ -73,6 +73,12 @@ priv fn Ramp.fill(r: Ramp, x: i64, y: i64, mut out: [u8], mut scratch: Vec<f32>)
             if square > 0.0 {
                 let first = ((p.x - from.x) * d.x + (p.y - from.y) * d.y) / square
                 let step = (dx * d.x + dy * d.y) / square
+                if step == 0.0 {
+                    // The colour changes from row to row only.
+                    let c = r.colors[ramp_place(r.spread, first.to_f32())]
+                    for i in 0..n { std.bytes.store_u32_le_slice(mut out, i * 4, c) }
+                    return
+                }
                 fill_linear(mut t, first, step)
             } else { std.slice.fill(mut t, 1.0f32) }
         },
@@ -81,33 +87,29 @@ priv fn Ramp.fill(r: Ramp, x: i64, y: i64, mut out: [u8], mut scratch: Vec<f32>)
     }
     let colors = r.colors.view_of()
     if colors.len() < RAMP { return }
-    let top = (RAMP - 1).to_f32()
     match r.spread {
-        .Pad => {
-            for i in 0..n {
-                let k = (t[i].max(0.0f32).min(1.0f32) * top + 0.5f32).to_u32().to_u64() & (RAMP - 1)
-                std.bytes.store_u32_le_slice(mut out, i * 4, colors[k])
-            }
-        },
-        .Repeat => {
-            for i in 0..n {
-                let k = ((t[i] - t[i].floor()) * top + 0.5f32).to_u32().to_u64() & (RAMP - 1)
-                std.bytes.store_u32_le_slice(mut out, i * 4, colors[k])
-            }
-        },
+        // The usual case in a loop of its own.
+        .Pad => { for i in 0..n { std.bytes.store_u32_le_slice(mut out, i * 4, colors[ramp_index(t[i])]) } },
+        _ => { for i in 0..n { std.bytes.store_u32_le_slice(mut out, i * 4, colors[ramp_place(r.spread, t[i])]) } },
+    }
+}
+/// Where the colour of an offset lies in a ramp.
+priv fn ramp_place(s: office.scene.Spread, t: f32) -> u64 {
+    match s {
+        .Pad => ramp_index(t),
+        .Repeat => ramp_index(t - t.floor()),
         .Reflect => {
-            for i in 0..n {
-                let u = t[i] * 0.5f32
-                let v = (u - u.floor()) * 2.0f32
-                let k = ((if v > 1.0f32 { 2.0f32 - v } else { v }) * top + 0.5f32).to_u32().to_u64() & (RAMP - 1)
-                std.bytes.store_u32_le_slice(mut out, i * 4, colors[k])
-            }
+            let u = (t * 0.5f32 - (t * 0.5f32).floor()) * 2.0f32
+            ramp_index(if u > 1.0f32 { 2.0f32 - u } else { u })
         },
     }
 }
+@inline(always)
+priv fn ramp_index(t: f32) -> u64 {
+    (t.max(0.0f32).min(1.0f32) * (RAMP - 1).to_f32() + 0.5f32).to_u32().to_u64() & (RAMP - 1)
+}
 priv fn fill_linear(mut t: [f32], first: f64, step: f64) {
     let n = t.len()
-    if step == 0.0 { std.slice.fill(mut t, first.to_f32()); return }
     for i in 0..n { t[i] = (first + step * i.to_f64()).to_f32() }
 }
 /// The larger offset at which a circle between the two passes through each point. Points no circle reaches take

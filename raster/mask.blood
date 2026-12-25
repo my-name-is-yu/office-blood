@@ -53,6 +53,7 @@ fn Mask.transformed(src: Mask, m: office.base.Matrix, within: Area) -> Mask {
     let out = Mask.zeroed(area)
     let (w, h) = (src.area.width().to_i64(), src.area.height().to_i64())
     let width = area.width()
+    if back.b == 0.0 && back.c == 0.0 { src.fill_upright(back, mut out); return move out }
     for y in 0..area.height() {
         let row = out.data.slice_mut(y * width, (y + 1) * width)
         let p = back.apply(.{ x: area.x0.to_f64() + 0.5, y: area.y0.to_f64() + y.to_f64() + 0.5 })
@@ -69,6 +70,41 @@ fn Mask.transformed(src: Mask, m: office.base.Matrix, within: Area) -> Mask {
         }
     }
     out
+}
+/// `transformed` without a turn: each row is mixed from two source rows first, then along itself.
+priv fn Mask.fill_upright(src: Mask, back: office.base.Matrix, mut out: Mask) {
+    let (w, h) = (src.area.width(), src.area.height())
+    let area = out.area
+    let width = area.width()
+    // One pixel of nothing on both sides, and one more to read past the last.
+    let line: Vec<u32> = Vec.filled(w + 3, 0)
+    // In 1/65536 pixels from the middle of that first pixel.
+    let first = ((back.a * (area.x0.to_f64() + 0.5) + back.e - src.area.x0.to_f64() + 0.5) * 65536.0).max(-1e15).min(1e15).to_i64()
+    let step = (back.a * 65536.0).round().max(-1e9).min(1e9).to_i64()
+    let end = (w + 1).to_i64() << 16
+    for y in 0..area.height() {
+        let v = ((back.d * (area.y0.to_f64() + y.to_f64() + 0.5) + back.f - src.area.y0.to_f64() + 0.5) * 256.0).floor()
+        if v < 0.0 || v >= ((h + 1) << 8).to_f64() { continue }
+        let (sy, ky) = (v.to_u64() >> 8, (v.to_u64() & 255).to_u32())
+        std.slice.fill(mut line, 0u32)
+        // Row `sy` counts the row of nothing above the mask as 0.
+        if sy > 0 { add_weighted(mut line.slice_mut(1, w + 1), src.data[(sy - 1) * w..sy * w], 256 - ky) }
+        if sy < h { add_weighted(mut line.slice_mut(1, w + 1), src.data[sy * w..(sy + 1) * w], ky) }
+        fill_line(mut out.data.slice_mut(y * width, (y + 1) * width), line, first, step, end)
+    }
+}
+@overflow(wrap)
+priv fn fill_line(mut out: [u8], line: [u32], first: i64, step: i64, end: i64) {
+    let u = first
+    let n = line.len()
+    for i in 0..out.len() {
+        if u >= 0 && u < end {
+            let x = (u >> 16).to_u64()
+            let k = (u >> 8 & 255).to_u32()
+            if x + 1 < n { out[i] = ((line[x] * (256 - k) + line[x + 1] * k + 32768) >> 16).to_u8() }
+        }
+        u += step
+    }
 }
 @inline
 priv fn Mask.pick(m: Mask, x: i64, y: i64, w: i64, h: i64) -> u32 {

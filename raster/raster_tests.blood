@@ -348,3 +348,28 @@ test "pages come out as PNG in order, with their resolution and warnings" {
         }
     }
 }
+test "an image that several pages share looks the same as on one page alone" {
+    provide { std.tasks.PoolTasks } {
+        let images = office.scene.ImageStore.new()
+        let id = quarters(mut images)
+        let document = office.scene.Document.new()
+        document.images = move images
+        for i in 0u64..3 {
+            let b = office.scene.PageBuilder.new(50.0, 40.0)
+            b.image_in(id, .{ x: 3.3, y: 4.7, w: 60.0, h: 30.0 })
+            b.fill_rect(.{ x: i.to_f64() * 9.0, y: 0.0, w: 5.0, h: 40.0 }, .Solid(RED))
+            document.pages.push(b.finish())
+        }
+        let fonts = office.font.Db.empty()
+        let w = office.base.Warnings.new()
+        let files = render_pngs(document, 0, 3, fonts, 96.0, .{}, mut w) ?? []
+        let same: u64 = 0
+        for i in 0..files.len() {
+            let alone = render(document, i, fonts, 96.0, .{}, mut w) ?? image.Image { w: 0, h: 0, pixels: [] }
+            let p = image.decode(files[i], .{}) ?? image.Image { w: 0, h: 0, pixels: [] }
+            if std.slice.eq(p.pixels.view_of(), alone.pixels.view_of()) { same += 1 }
+        }
+        fonts.close()
+        assert same == 3
+    }
+}

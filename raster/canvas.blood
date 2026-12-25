@@ -40,7 +40,14 @@ priv const FILL_TOLERANCE: f64 = 0.1
 
 /// What a page is drawn from.
 @derive(Copy)
-struct Source { page: view office.scene.Page, images: view office.scene.ImageStore }
+struct Source {
+    page: view office.scene.Page
+    images: view office.scene.ImageStore
+    /// Pictures that several pages show in the same place, ready to paint.
+    placed: [PlacedImage]
+}
+/// The pixels of an image as a page with these scales shows it.
+struct PlacedImage { draw: office.scene.ImageDraw, scale_x: f64, scale_y: f64, area: Area, texture: Texture }
 
 fn Canvas.new(area: Area, fill: u8, scale_x: f64, scale_y: f64) -> Canvas {
     Canvas {
@@ -482,11 +489,7 @@ priv fn Canvas.texture(mut c: Canvas, source: Source, id: office.base.ImageId, r
     for i in 0..c.textures.len() {
         if c.textures[i].image == id && c.textures[i].recolor == recolor { return i }
     }
-    let texture: Option<Texture> = if source.images.decode(id) is .Some(p) {
-        let image.Image { w, h, pixels } = move p
-        recolor.apply(mut pixels)
-        Texture.from_straight(w.to_u64(), h.to_u64(), move pixels)
-    } else { .None }
+    let texture = decode_texture(source.images, id, recolor)
     if texture.is_none() { warnings.add(.ImageMalformed, "an image could not be decoded") }
     c.textures.push(.{ image: id, recolor, texture: move texture })
     c.textures.len() - 1
@@ -494,6 +497,12 @@ priv fn Canvas.texture(mut c: Canvas, source: Source, id: office.base.ImageId, r
 priv fn Canvas.draw_image(mut c: Canvas, source: Source, d: office.scene.ImageDraw, mut warnings: office.base.Warnings) {
     let m = c.device().concat(d.matrix)
     if Area.around(m.apply_rect(.{ x: 0.0, y: 0.0, w: 1.0, h: 1.0 })).intersect(c.clip().area).is_empty() { return }
+    for p in source.placed {
+        if p.scale_x == c.scale_x && p.scale_y == c.scale_y && p.draw == d {
+            c.paint_pixels(p.texture.pixels, p.area, office.base.unit_to_byte(d.opacity).to_u32())
+            return
+        }
+    }
     let at = c.texture(source, d.image, d.recolor, mut warnings)
     let kept = std.mem.replace(mut c.textures[at].texture, .None)
     if kept is .Some(t) { c.draw_texture(t, m, d.crop, d.opacity) }
@@ -509,28 +518,61 @@ priv fn Canvas.draw_texture(mut c: Canvas, t: Texture, m: office.base.Matrix, cr
     let .Some(shown) = crop.intersect(whole) else { return }
     let k = office.base.unit_to_byte(opacity).to_u32()
     if k == 0 { return }
-    // From fractions of the texture to pixels.
-    let m = m.concat(office.base.Matrix.rect_to_rect(crop, whole))
-    if m.b.abs() + m.c.abs() < 1e-6 * (m.a.abs() + m.d.abs()) { c.draw_upright(t, m, shown, k); return }
-    if m.a.abs() + m.d.abs() < 1e-6 * (m.b.abs() + m.c.abs()) {
-        let turned = t.transpose()
-        c.draw_upright(turned, .{ a: m.c, b: 0.0, c: 0.0, d: m.b, e: m.e, f: m.f }, .{ x: shown.y, y: shown.x, w: shown.h, h: shown.w }, k)
-        return
-    }
-    c.draw_turned(t, m, shown, k)
+    let m = m.concat(uncrop(crop))
+    if t.placed(m, shown, c.clip().area) is .Some(p) {
+        let (area, pixels) = move p
+        c.paint_pixels(pixels.pixels, area, k)
+    } else { c.draw_turned(t, m, shown, k) }
 }
-priv fn Canvas.draw_upright(mut c: Canvas, t: Texture, m: office.base.Matrix, shown: office.base.Rect, k: u32) {
+/// From fractions of the texture to fractions of the part that is shown.
+priv fn uncrop(crop: office.base.Rect) -> office.base.Matrix {
+    office.base.Matrix.rect_to_rect(crop, .{ x: 0.0, y: 0.0, w: 1.0, h: 1.0 })
+}
+/// Prepares a picture for every page with these scales, as far as it lies in `within`. `.None` when it is turned
+/// or cannot be decoded.
+fn PlacedImage.make(images: office.scene.ImageStore, d: office.scene.ImageDraw, scale_x: f64, scale_y: f64, within: Area) -> Option<PlacedImage> {
+    let m = office.base.Matrix.scaling(scale_x, scale_y).concat(d.matrix)
+    let .Some(shown) = d.crop.intersect(.{ x: 0.0, y: 0.0, w: 1.0, h: 1.0 }) else { return .None }
+    if upright_turn(m).is_none() { return .None }
+    let .Some(t) = decode_texture(images, d.image, d.recolor) else { return .None }
+    let .Some(p) = t.placed(m.concat(uncrop(d.crop)), shown, within) else { return .None }
+    let (area, texture) = move p
+    .Some(.{ draw: d, scale_x, scale_y, area, texture: move texture })
+}
+fn decode_texture(images: office.scene.ImageStore, id: office.base.ImageId, recolor: office.scene.Recolor) -> Option<Texture> {
+    let .Some(p) = images.decode(id) else { return .None }
+    let image.Image { w, h, pixels } = move p
+    recolor.apply(mut pixels)
+    Texture.from_straight(w.to_u64(), h.to_u64(), move pixels)
+}
+/// Whether rectangles stay upright under `m`, give or take rounding, and whether by a quarter turn.
+fn upright_turn(m: office.base.Matrix) -> Option<bool> {
+    let (straight, turned) = (m.a.abs() + m.d.abs(), m.b.abs() + m.c.abs())
+    if turned < 1e-6 * straight { return .Some(false) }
+    if straight < 1e-6 * turned { return .Some(true) }
+    .None
+}
+/// The part `shown` of the texture as `m` puts it onto the pixels of `within`, and the area it takes. `.None` when
+/// it is turned by anything but quarters.
+fn Texture.placed(t: Texture, m: office.base.Matrix, shown: office.base.Rect, within: Area) -> Option<(Area, Texture)> {
+    let .Some(turned) = upright_turn(m) else { return .None }
+    if turned {
+        let m = office.base.Matrix { a: m.c, b: 0.0, c: 0.0, d: m.b, e: m.e, f: m.f }
+        return .Some(t.transpose().placed_upright(m, .{ x: shown.y, y: shown.x, w: shown.h, h: shown.w }, within))
+    }
+    .Some(t.placed_upright(m, shown, within))
+}
+priv fn Texture.placed_upright(t: Texture, m: office.base.Matrix, shown: office.base.Rect, within: Area) -> (Area, Texture) {
     let (w, h) = (t.width.to_f64(), t.height.to_f64())
-    let box = m.apply_rect(shown)
-    let area = Area.around(box)
+    let area = Area.around(m.apply_rect(shown))
     // Even the thinnest picture shows.
     if area.x1 <= area.x0 { area.x1 = area.x0 + 1 }
     if area.y1 <= area.y0 { area.y1 = area.y0 + 1 }
-    let clip = c.clip()
-    let area = area.intersect(clip.area)
-    if area.is_empty() || m.a == 0.0 || m.d == 0.0 { return }
-    let (width, height) = (area.width(), area.height())
-    let row = t.resample(width, height, .{
+    let area = area.intersect(within)
+    if area.is_empty() || m.a == 0.0 || m.d == 0.0 {
+        return (.{ x0: 0, y0: 0, x1: 0, y1: 0 }, .{ width: 0, height: 0, pixels: [], opaque: false })
+    }
+    (area, t.resample(area.width(), area.height(), .{
         x: (area.x0.to_f64() + 0.5 - m.e) / m.a * w,
         y: (area.y0.to_f64() + 0.5 - m.f) / m.d * h,
         step_x: w / m.a,
@@ -539,8 +581,7 @@ priv fn Canvas.draw_upright(mut c: Canvas, t: Texture, m: office.base.Matrix, sh
         top: (shown.y * h + 0.001).floor().max(0.0).to_u64(),
         right: std.num.min((shown.right() * w - 0.001).ceil().max(1.0).to_u64(), t.width),
         bottom: std.num.min((shown.bottom() * h - 0.001).ceil().max(1.0).to_u64(), t.height),
-    })
-    c.paint_pixels(row.pixels, area, k)
+    }))
 }
 /// Paints premultiplied pixels that hold `area`, times `k / 255`.
 priv fn Canvas.paint_pixels(mut c: Canvas, pixels: [u8], area: Area, k: u32) {
