@@ -122,6 +122,12 @@ fn Evaluator.conditional<S: Source>(mut e: Evaluator<S>, name: str, args: [Value
         let count = if e.counts.spots(places[k], wanted) is .Some(s) { s.count } else { 0 }
         if count < fewest { lead = k; key = .Some(move wanted); fewest = count }
     }
+    if counts && tests.len() == 1 && key.is_none() {
+        let op = tests[0].op
+        if tests[0].value is .Number(limit) && (op == .Less || op == .LessEqual || op == .Greater || op == .GreaterEqual) {
+            if e.index_area(base)? { return .Number(e.counts.beyond(base, op, limit).to_f64()) }
+        }
+    }
     if key.is_some() && counts && tests.len() == 1 { return .Number(fewest.to_f64()) }
     let empties = tests[0].takes_empty()
     let at = Cursor {}
@@ -176,7 +182,13 @@ fn Evaluator.conditional<S: Source>(mut e: Evaluator<S>, name: str, args: [Value
 /// Where each value stands in an area, for areas that formulas ask about again and again.
 pub struct CountCache { priv areas: Map<Area, AreaIndex>, priv size: u64 = 0 }
 /// `dated` is set when values in the area depend on the date.
-priv struct AreaIndex { spots: Map<str, Spots>, places: Vec<CellSpot>, dated: bool }
+priv struct AreaIndex {
+    spots: Map<str, Spots>
+    places: Vec<CellSpot>
+    /// All numbers by size.
+    sorted: Vec<f64>
+    dated: bool
+}
 /// The places with one value: `count` of them, from `first` on through `CellSpot.next`.
 @derive(Copy)
 priv struct Spots { first: u32, last: u32, count: u32 }
@@ -199,14 +211,14 @@ priv fn Evaluator.index_area<S: Source>(mut e: Evaluator<S>, area: Area) -> bool
     if area.rows().to_u64() * area.columns().to_u64() < COUNTED_CELLS { return false }
     if !e.counts.areas.contains(area) {
         if e.counts.areas.len() >= COUNTED_AREAS || e.counts.size >= COUNTED_PLACES { return false }
-        let index = AreaIndex { spots: Map.new(), places: [], dated: false }
+        let index = AreaIndex { spots: Map.new(), places: [], sorted: [], dated: false }
         let earlier = std.mem.replace(mut e.dated, false)
         let at = Cursor {}
         loop {
             let .Some(x) = e.next(area, mut at)? else { break }
             let (row, column) = (x.row - area.top, x.column - area.left)
             match x.value {
-                .Number(v) => index.add("n$v", row, column),
+                .Number(v) => { index.add("n$v", row, column); index.sorted.push(v) },
                 .Text(t) => {
                     index.add("t${t.lower()}", row, column)
                     if parse_number(t) is .Some(v) { index.add("n$v", row, column) }
@@ -214,6 +226,7 @@ priv fn Evaluator.index_area<S: Source>(mut e: Evaluator<S>, area: Area) -> bool
                 _ => {},
             }
         }
+        index.sorted.sort_by { a, b => order(a, b) }
         index.dated = e.dated
         e.dated = e.dated || earlier
         // While cells wait for others, some values are not there yet.
@@ -233,6 +246,19 @@ priv fn AreaIndex.add(mut a: AreaIndex, move key: str, row: u32, column: u32) {
 }
 priv fn CountCache.spots(c: CountCache, area: Area, key: str) -> Option<Spots> {
     if c.areas.get_view(area) is .Some(known) { known.spots.lookup_str(key) } else { .None }
+}
+/// How many numbers of an area that has an index lie on the side of another one that `op` asks for.
+priv fn CountCache.beyond(c: CountCache, area: Area, op: Operator, limit: f64) -> u64 {
+    let .Some(known) = c.areas.get_view(area) else { return 0 }
+    // Those before the limit, with the ones that equal it for `<=` and `>`.
+    let with_equal = op == .LessEqual || op == .Greater
+    let (low, high) = (0u64, known.sorted.len())
+    while low < high {
+        let mid = (low + high) / 2
+        let o = compare(.Number(known.sorted[mid]), .Number(limit))
+        if o == .Less || with_equal && o == .Equal { low = mid + 1 } else { high = mid }
+    }
+    if op == .Less || op == .LessEqual { low } else { known.sorted.len() - low }
 }
 /// The places of the cells with a value in an area that has an index, by rising row.
 priv fn CountCache.push_places(c: CountCache, area: Area, key: str, mut out: Vec<(u32, u32)>) {

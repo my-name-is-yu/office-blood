@@ -104,6 +104,12 @@ pub fn SheetFormats.cell(mut f: SheetFormats, workbook: Workbook, sheets: [Cells
     paint.look = if key.len() == 1 { f.plain_look(workbook, style) } else { f.mixed_look(workbook, move key, region_end) }
     paint
 }
+/// The first place in `flat_regions` of a row or one after it.
+priv fn SheetFormats.flat_from(f: SheetFormats, row: u32) -> u64 {
+    let (low, high) = (0u64, f.flat_regions.len())
+    while low < high { let mid = (low + high) / 2; if f.flat_regions[mid].0 < row { low = mid + 1 } else { high = mid } }
+    low
+}
 priv fn SheetFormats.enter_row(mut f: SheetFormats, row: u32) {
     f.row = .Some(row)
     f.row_rules.clear()
@@ -111,9 +117,8 @@ priv fn SheetFormats.enter_row(mut f: SheetFormats, row: u32) {
     f.row_regions.clear()
     for i in 0..f.rules.len() { let b = f.rules[i].box; if row >= b.top && row <= b.bottom { f.row_rules.push(i.to_u32()); f.row_answers.push(.None) } }
     for i in f.tall_regions { let b = f.regions[i.to_u64()].range; if row >= b.top && row <= b.bottom { f.row_regions.push(i) } }
-    let (low, high) = (0u64, f.flat_regions.len())
-    while low < high { let mid = (low + high) / 2; if f.flat_regions[mid].0 < row { low = mid + 1 } else { high = mid } }
-    while low < f.flat_regions.len() && f.flat_regions[low].0 == row { f.row_regions.push(f.flat_regions[low].1); low += 1 }
+    let i = f.flat_from(row)
+    while i < f.flat_regions.len() && f.flat_regions[i].0 == row { f.row_regions.push(f.flat_regions[i].1); i += 1 }
     // Later ones lie over earlier ones.
     f.row_regions.sort()
 }
@@ -211,7 +216,12 @@ pub fn SheetFormats.look(f: SheetFormats, look: u32) -> view CellLook { f.looks[
 pub fn SheetFormats.touches(f: SheetFormats, first_row: u32, last_row: u32, first_column: u32, last_column: u32) -> bool {
     let range = CellRange { top: first_row, left: first_column, bottom: last_row, right: last_column }
     for r in f.rules { if r.box.intersect(range).is_some() { return true } }
-    for r in f.regions { if r.range.intersect(range).is_some() { return true } }
+    for i in f.tall_regions { if f.regions[i.to_u64()].range.intersect(range).is_some() { return true } }
+    let i = f.flat_from(first_row)
+    while i < f.flat_regions.len() && f.flat_regions[i].0 <= last_row {
+        if f.regions[f.flat_regions[i].1.to_u64()].range.intersect(range).is_some() { return true }
+        i += 1
+    }
     false
 }
 
