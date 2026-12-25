@@ -25,3 +25,11 @@ LibreOffice files consulted, by module.
 - `oox/source/drawingml/color.cxx`: names and order of colour transforms. Its arithmetic for tint and shade is not used
 - `oox/source/drawingml/fillproperties.cxx`: defaults of gradients and picture fills
 - `oox/source/drawingml/effectproperties.cxx`: shadow direction and size
+
+## font
+
+- `officecfg/registry/data/org/openoffice/VCL.xcu` and `unotools/source/misc/fontdefs.cxx`: stand-ins for missing
+  families and English names of localised ones, compiled into `font/substitutes_data.blood` by `tools/gen_font_data.py`
+- `unotools/source/misc/fontcvt.cxx`: codes of Symbol, Wingdings and similar fonts in OpenSymbol, compiled into
+  `font/symbols_data.blood` by the same script
+- `vcl/source/font/fontmetric.cxx`: which of the line metrics in a font to trust

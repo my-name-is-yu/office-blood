@@ -1,0 +1,155 @@
+namespace office.font
+
+/// A colour picture of a glyph (`CBDT` or `sbix`): `Face.data_at` gives its PNG file.
+@derive(Copy, Eq, Show)
+pub struct GlyphBitmap {
+    pub at: u64
+    pub end: u64
+    /// The box to draw it in, from the glyph origin, as parts of the font size and y up.
+    pub left: f64
+    pub top: f64
+    pub width: f64
+    pub height: f64
+}
+/// The picture best for `ppem` pixels per em: the smallest that is large enough, or else the largest.
+pub fn Face.bitmap(f: Face, gid: u16, ppem: f64) -> Option<GlyphBitmap> {
+    let t = f.info.tables
+    let d = f.data
+    let g = gid.to_u64()
+    let best: Option<GlyphBitmap> = .None
+    let size: f64 = 0.0
+    let sbix = t.sbix.is_some()
+    let count: u64 = if sbix { u32_at(d, t.sbix.at + 4) } else if t.cblc.is_some() && t.cbdt.is_some() { u32_at(d, t.cblc.at + 4) } else { 0 }
+    for i in 0..std.num.min(count, 64) {
+        let strike = if sbix { t.sbix.at + u32_at(d, t.sbix.at + 8 + 4 * i) } else { t.cblc.at + 8 + 48 * i }
+        let have = if sbix { u16_at(d, strike).to_f64() } else { u8_at(d, strike + 45).to_f64() }
+        if have < 1.0 { continue }
+        let better = if size == 0.0 { true } else if size < ppem { have > size } else { have >= ppem && have < size }
+        if !better { continue }
+        let found = if sbix { sbix_glyph(d, t, strike, g) } else { cbdt_glyph(d, t, strike, g) }
+        if found.is_some() { best = found; size = have }
+    }
+    best
+}
+
+priv const TAG_PNG: u64 = 0x706e6720
+priv const TAG_DUPE: u64 = 0x64757065
+
+priv fn sbix_glyph(d: [u8], t: Tables, strike: u64, gid: u64) -> Option<GlyphBitmap> {
+    let g = gid
+    for turn in 0..2u64 {
+        if g >= t.glyphs { return .None }
+        let a = strike + u32_at(d, strike + 4 + 4 * g)
+        let b = std.num.min(strike + u32_at(d, strike + 8 + 4 * g), t.sbix.end)
+        if a + 8 >= b { return .None }
+        let kind = u32_at(d, a + 4)
+        if kind == TAG_DUPE { g = u16_at(d, a + 8); continue }
+        if kind != TAG_PNG || b - a < 40 { return .None }
+        let ppem = u16_at(d, strike).to_f64()
+        let height = u32_at(d, a + 28).to_f64() / ppem
+        return .Some(.{
+            at: a + 8, end: b, left: i16_at(d, a) / ppem, top: i16_at(d, a + 2) / ppem + height,
+            width: u32_at(d, a + 24).to_f64() / ppem, height,
+        })
+    }
+    .None
+}
+
+priv fn cbdt_glyph(d: [u8], t: Tables, strike: u64, gid: u64) -> Option<GlyphBitmap> {
+    if gid < u16_at(d, strike + 40) || gid > u16_at(d, strike + 42) { return .None }
+    let list = t.cblc.at + u32_at(d, strike)
+    for i in 0..std.num.min(u32_at(d, strike + 8), 65536) {
+        let r = list + 8 * i
+        if r + 8 > t.cblc.end { return .None }
+        let first = u16_at(d, r)
+        if gid < first || gid > u16_at(d, r + 2) { continue }
+        let s = list + u32_at(d, r + 4)
+        let images = t.cbdt.at + u32_at(d, s + 4)
+        let n = gid - first
+        let from: u64 = 0
+        let metrics: u64 = 0
+        match u16_at(d, s) {
+            1 => {
+                from = u32_at(d, s + 8 + 4 * n)
+                if u32_at(d, s + 12 + 4 * n) <= from { return .None }
+            }
+            2 => { from = u32_at(d, s + 8) * n; metrics = s + 12 }
+            3 => {
+                from = u16_at(d, s + 8 + 2 * n)
+                if u16_at(d, s + 10 + 2 * n) <= from { return .None }
+            }
+            4 | 5 => {
+                let wide = u16_at(d, s) == 4
+                let ids = if wide { s + 12 } else { s + 24 }
+                let step: u64 = if wide { 4 } else { 2 }
+                let lo: u64 = 0
+                let hi = std.num.min(if wide { u32_at(d, s + 8) } else { u32_at(d, s + 20) }, 65536)
+                while lo < hi {
+                    let mid = (lo + hi) / 2
+                    if u16_at(d, ids + step * mid) < gid { lo = mid + 1 } else { hi = mid }
+                }
+                if u16_at(d, ids + step * lo) != gid { continue }
+                if wide { from = u16_at(d, ids + step * lo + 2) } else { from = u32_at(d, s + 8) * lo; metrics = s + 12 }
+            }
+            _ => continue,
+        }
+        let at = images + from
+        let data = match u16_at(d, s + 2) {
+            17 => { metrics = at; at + 5 }
+            18 => { metrics = at; at + 8 }
+            19 => at,
+            _ => return .None,
+        }
+        let end = data + 4 + u32_at(d, data)
+        if metrics == 0 || end > d.len() || end <= data + 4 { return .None }
+        let x = std.num.max(u8_at(d, strike + 44), 1).to_f64()
+        let y = std.num.max(u8_at(d, strike + 45), 1).to_f64()
+        return .Some(.{
+            at: data + 4, end, left: i8_at(d, metrics + 2) / x, top: i8_at(d, metrics + 3) / y,
+            width: u8_at(d, metrics + 1).to_f64() / x, height: u8_at(d, metrics).to_f64() / y,
+        })
+    }
+    .None
+}
+
+/// One of the outlines that make up a coloured glyph, from the bottom up.
+@derive(Copy, Eq, Show)
+pub struct ColorLayer {
+    pub gid: u16
+    /// `.None` for the colour of the text.
+    pub color: Option<office.base.Color>
+}
+/// Fills `out` with the layers of a coloured glyph (`COLR` version 0, first palette). False when it has none:
+/// draw its outline in the colour of the text.
+pub fn Face.color_layers(f: Face, gid: u16, mut out: Vec<ColorLayer>) -> bool {
+    out.clear()
+    let d = f.data
+    let t = f.info.tables
+    if !t.colr.is_some() || !t.cpal.is_some() { return false }
+    let bases = t.colr.at + u32_at(d, t.colr.at + 4)
+    let layers = t.colr.at + u32_at(d, t.colr.at + 8)
+    let colors = t.cpal.at + u32_at(d, t.cpal.at + 8) + 4 * u16_at(d, t.cpal.at + 12)
+    let lo: u64 = 0
+    let hi = u16_at(d, t.colr.at + 2)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let r = bases + 6 * mid
+        let g = u16_at(d, r)
+        if g < gid.to_u64() { lo = mid + 1; continue }
+        if g > gid.to_u64() { hi = mid; continue }
+        let first = u16_at(d, r + 2)
+        for i in 0..u16_at(d, r + 4) {
+            if first + i >= u16_at(d, t.colr.at + 12) { break }
+            let l = layers + 4 * (first + i)
+            let entry = u16_at(d, l + 2)
+            let c = colors + 4 * entry
+            let own = entry == 0xFFFF || entry >= u16_at(d, t.cpal.at + 2) || c + 4 > d.len()
+            out.push(.{
+                gid: u16_at(d, l).to_u16(),
+                color: if own { .None } else { .Some(office.base.Color.rgba(d[c + 2], d[c + 1], d[c], d[c + 3])) },
+            })
+        }
+        return out.len() > 0
+    }
+    false
+}

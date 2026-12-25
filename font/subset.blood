@@ -1,0 +1,207 @@
+namespace office.font
+
+@derive(Copy, Eq, Show)
+pub enum SubsetFormat {
+    /// A TrueType file, for `FontFile2` with an identity `CIDToGIDMap`.
+    TrueType
+    /// A bare CID-keyed CFF table, for `FontFile3` of subtype `CIDFontType0C`.
+    Cff
+}
+/// A font program that holds only some glyphs. They are renumbered: glyph and CID `i` is `glyphs[i]` of the face.
+pub struct Subset { pub format: SubsetFormat, pub data: Vec<u8>, pub glyphs: Vec<u16> }
+
+/// Cuts the face down to `gids` and the glyphs they are built from. `glyphs[0]` is always 0; `gids` keep their
+/// order after it, without repeats. Fails for a face without usable outlines.
+pub fn Face.subset(f: Face, gids: [u16]) -> Subset fails { office.base.Error } {
+    let glyphs: Vec<u16> = [0]
+    let numbers: Map<u16, u16> = Map.new()
+    numbers.insert(0, 0)
+    for g in gids {
+        if g.to_u64() >= f.info.tables.glyphs || numbers.contains(g) { continue }
+        numbers.insert(g, glyphs.len().to_u16())
+        glyphs.push(g)
+    }
+    if f.info.cff is .Some(c) {
+        let data = cff_subset(f, c, glyphs)
+        return Subset { format: .Cff, data: move data, glyphs: move glyphs }
+    }
+    if !f.info.tables.glyf.is_some() || !f.info.tables.loca.is_some() {
+        fail .Unsupported("the font ${f.info.names.family} has no outlines")
+    }
+    let data = glyf_subset(f, mut glyphs, mut numbers)
+    Subset { format: .TrueType, data: move data, glyphs: move glyphs }
+}
+
+/// Puts tables together to a font file. `head` comes with its checksum field set to 0.
+priv fn sfnt_build(tables: [(u64, std.bytes.Bytes)]) -> Vec<u8> {
+    let size = 12 + 16 * tables.len()
+    let total = size
+    for t in tables { total += (t.1.len() + 3) / 4 * 4 }
+    let out = std.bytes.Bytes.with_capacity(total)
+    let n = tables.len()
+    let power: u64 = 1
+    let log: u64 = 0
+    while power * 2 <= n { power *= 2; log += 1 }
+    out.push_u32_be(0x00010000)
+    out.push_u16_be(n.to_u16())
+    out.push_u16_be((power * 16).to_u16())
+    out.push_u16_be(log.to_u16())
+    out.push_u16_be((n * 16 - power * 16).to_u16())
+    let at = size
+    let head: Option<u64> = .None
+    for t in tables {
+        out.push_u32_be(t.0.to_u32())
+        out.push_u32_be(sfnt_checksum(t.1))
+        out.push_u32_be(at.to_u32())
+        out.push_u32_be(t.1.len().to_u32())
+        if t.0 == 0x68656164 { head = .Some(at) }
+        at += (t.1.len() + 3) / 4 * 4
+    }
+    for t in tables {
+        out.push_bytes(t.1)
+        while out.len() % 4 != 0 { out.push_byte(0) }
+    }
+    let sum = sfnt_checksum(out)
+    let data = std.bytes.Bytes.into_vec(move out)
+    if head is .Some(h) {
+        let fix = 0xB1B0AFBAu32.wrapping_sub(sum)
+        for i in 0..4u64 { data[h + 8 + i] = ((fix >> (24 - 8 * i.to_u32())) & 0xFF).to_u8() }
+    }
+    move data
+}
+priv fn sfnt_checksum(d: [u8]) -> u32 {
+    let sum: u32 = 0
+    let i: u64 = 0
+    while i + 4 <= d.len() { sum = sum.wrapping_add(std.bytes.load_u32_be(d, i)); i += 4 }
+    let shift: u32 = 24
+    while i < d.len() { sum = sum.wrapping_add(d[i].to_u32() << shift); i += 1; if shift > 0 { shift -= 8 } }
+    sum
+}
+
+/// Fonts whose instructions put the parts of characters in place, so that they must stay.
+priv const NEED_INSTRUCTIONS: [str; 9] = ["dfkaisb", "dfkaishosb", "mingliu", "pmingliu", "mingliuhkscs", "mingli43", "dlcliming", "dlchayming", "cpop"]
+
+priv fn glyf_subset(f: Face, mut glyphs: Vec<u16>, mut numbers: Map<u16, u16>) -> Vec<u8> {
+    let d = f.data
+    let t = f.info.tables
+    let key = name_key(f.info.names.family)
+    let hints = false
+    for w in NEED_INSTRUCTIONS { if key == w { hints = true } }
+    let glyf = std.bytes.Bytes.new()
+    let offsets: Vec<u64> = []
+    let i: u64 = 0
+    // `glyphs` grows with the parts of composites while it is walked.
+    while i < glyphs.len() {
+        offsets.push(glyf.len())
+        let s = glyf_span(d, t, glyphs[i].to_u64())
+        i += 1
+        if !s.is_some() { continue }
+        if i16_at(d, s.at) < 0.0 { glyf_put_composite(d, t, s, hints, mut glyf, mut glyphs, mut numbers) }
+        else { glyf_put_simple(d, s, hints, mut glyf) }
+        while glyf.len() % 4 != 0 { glyf.push_byte(0) }
+    }
+    offsets.push(glyf.len())
+    let short = glyf.len() < 131_072
+    let n = glyphs.len()
+
+    let loca = std.bytes.Bytes.with_capacity(4 * n + 4)
+    for o in offsets { if short { loca.push_u16_be((o / 2).to_u16()) } else { loca.push_u32_be(o.to_u32()) } }
+
+    // Glyphs at the end with the same advance share it.
+    let advances: Vec<u64> = []
+    for g in glyphs {
+        advances.push(if t.h_metrics == 0 { 0 } else { u16_at(d, t.hmtx.at + 4 * std.num.min(g.to_u64(), t.h_metrics - 1)) })
+    }
+    let long = n
+    while long > 1 && advances[long - 2] == advances[n - 1] { long -= 1 }
+    let hmtx = std.bytes.Bytes.with_capacity(4 * n)
+    for k in 0..n {
+        if k < long { hmtx.push_u16_be(advances[k].to_u16()) }
+        let b = if t.h_metrics == 0 { 0.0 } else { hmtx_bearing(d, t.hmtx, t.h_metrics, glyphs[k].to_u64()) }
+        hmtx.push_u16_be(b.to_i16().to_u16())
+    }
+
+    let head = subset_table(d, t.head, 54)
+    subset_put_u16(mut head, 8, 0)
+    subset_put_u16(mut head, 10, 0)
+    subset_put_u16(mut head, 50, if short { 0 } else { 1 })
+    let hhea = subset_table(d, t.hhea, 36)
+    subset_put_u16(mut hhea, 34, long)
+    let maxp = subset_table(d, t.maxp, 32)
+    subset_put_u16(mut maxp, 4, n)
+    if !hints {
+        // Neither storage, functions nor stack are used.
+        subset_put_u16(mut maxp, 14, 2)
+        for at in [16u64, 18, 20, 22, 24, 26] { subset_put_u16(mut maxp, at, 0) }
+    }
+    let tables: Vec<(u64, std.bytes.Bytes)> = []
+    if hints && t.cvt.is_some() { tables.push((0x63767420, subset_table(d, t.cvt, t.cvt.len()))) }
+    if hints && t.fpgm.is_some() { tables.push((0x6670676d, subset_table(d, t.fpgm, t.fpgm.len()))) }
+    tables.push((0x676c7966, move glyf))
+    tables.push((0x68656164, move head))
+    tables.push((0x68686561, move hhea))
+    tables.push((0x686d7478, move hmtx))
+    tables.push((0x6c6f6361, move loca))
+    tables.push((0x6d617870, move maxp))
+    if hints && t.prep.is_some() { tables.push((0x70726570, subset_table(d, t.prep, t.prep.len()))) }
+    sfnt_build(tables)
+}
+/// The first `size` bytes of a table, with zeros for what is missing.
+priv fn subset_table(d: [u8], t: Span, size: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(size)
+    if t.is_some() { out.push_bytes(d[t.at..std.num.min(t.end, t.at + size)]) }
+    while out.len() < size { out.push_byte(0) }
+    out
+}
+priv fn subset_put_u16(mut b: std.bytes.Bytes, at: u64, v: u64) {
+    let s = b.slice_mut(at, at + 2)
+    s[0] = ((v >> 8) & 0xFF).to_u8()
+    s[1] = (v & 0xFF).to_u8()
+}
+
+priv fn glyf_put_simple(d: [u8], s: Span, hints: bool, mut out: std.bytes.Bytes) {
+    let contours = i16_at(d, s.at).to_u64()
+    let code = s.at + 10 + 2 * contours
+    if code + 2 > s.end { return }
+    let after = code + 2 + u16_at(d, code)
+    if hints || after > s.end || after == code + 2 { out.push_bytes(d[s.at..s.end]); return }
+    out.push_bytes(d[s.at..code])
+    out.push_u16_be(0)
+    out.push_bytes(d[after..s.end])
+}
+priv fn glyf_put_composite(
+    d: [u8], t: Tables, s: Span, hints: bool, mut out: std.bytes.Bytes, mut glyphs: Vec<u16>, mut numbers: Map<u16, u16>,
+) {
+    let start = out.len()
+    let it = GlyfParts.new(s)
+    let from = s.at
+    let flags_at: Vec<u64> = []
+    let parts: u64 = 0
+    while parts < 256 && it.next(d) {
+        parts += 1
+        let g = it.gid.to_u16()
+        if it.gid >= t.glyphs { break }
+        let number: u16 = 0
+        if numbers.get_view(g) is .Some(v) { number = v.to_owned() } else {
+            if glyphs.len() >= 65535 { break }
+            number = glyphs.len().to_u16()
+            numbers.insert(g, number)
+            glyphs.push(g)
+        }
+        out.push_bytes(d[from..it.index_at])
+        flags_at.push(out.len() - 2)
+        out.push_u16_be(number)
+        out.push_bytes(d[it.index_at + 2..it.at])
+        from = it.at
+    }
+    if flags_at.len() == 0 { out.truncate(start); return }
+    // Whatever stopped the walk, the last part written says that none follows.
+    let last = flags_at[flags_at.len() - 1]
+    let keep = hints && it.instructions && !it.more
+    for at in flags_at {
+        let b = out.slice_mut(at, at + 2)
+        if at == last { b[1] = b[1] & 0xDF }
+        if !keep { b[0] = b[0] & 0xFE }
+    }
+    if keep && from + 2 <= s.end { out.push_bytes(d[from..std.num.min(from + 2 + u16_at(d, from), s.end)]) }
+}

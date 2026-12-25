@@ -1,0 +1,396 @@
+namespace office.font
+
+/// The substitutions to make on a run of glyphs. `ccmp`, `locl` and `rlig` are always made.
+@derive(Copy, Eq, Show)
+pub struct Features {
+    /// `liga`, `clig`.
+    pub ligatures: bool = false
+    /// `calt`, `rclt`.
+    pub contextual: bool = false
+    /// `vert`, or `vrt2` in a font without it.
+    pub vertical: bool = false
+    /// `palt`, `vpal`: proportional widths for full-width glyphs, through `Face.proportional`.
+    pub proportional: bool = false
+    pub small_caps: bool = false
+    pub old_style_figures: bool = false
+    pub tabular_figures: bool = false
+    /// The language whose Han shapes `locl` picks in a font made for several.
+    pub han: Option<HanStyle> = .None
+}
+/// A glyph and the byte offset in the text of the first character it stands for.
+@derive(Copy, Eq, Show)
+pub struct GlyphRef { pub gid: u16, pub cluster: u32 }
+
+priv const GSUB_DEPTH: u64 = 6
+/// The parts of a ligature or context that are compared; longer rules do not apply.
+priv const GSUB_MATCH: u64 = 64
+
+/// One call of `Face.substitute`.
+priv struct GsubRun {
+    table: Span
+    classes: u64 = 0
+    attach: u64 = 0
+    sets: u64 = 0
+    /// What is left of the work a run may take, so that a hostile font ends too.
+    budget: u64
+    most: u64
+}
+
+/// Applies the `GSUB` features in place. A ligature takes the smallest cluster of its parts.
+/// `script` is an OpenType tag such as `latn` or `kana`.
+pub fn Face.substitute(f: Face, features: Features, script: str, mut glyphs: Vec<GlyphRef>) {
+    let d = f.data
+    let t = f.info.tables
+    if !t.gsub.is_some() || glyphs.len() == 0 { return }
+    let tag: u64 = 0
+    for i in 0..4u64 { tag = (tag << 8) | if i < script.len() { script.byte(i).to_u64() } else { 32u64 } }
+    let language: u64 = match features.han {
+        .Some(h) => match h { .Japanese => 0x4a414e20, .Korean => 0x4b4f5220, .Simplified => 0x5a485320, .Traditional => 0x5a485420 },
+        .None => 0,
+    }
+    let l = layout_language(d, t.gsub, tag, language)
+    if l == 0 { l = layout_language(d, t.gsub, TAG_DFLT, language) }
+    if l == 0 { l = layout_language(d, t.gsub, TAG_LATN, language) }
+    if l == 0 { return }
+    let lookups: Vec<u64> = []
+    let required = u16_at(d, l + 2)
+    if required != 0xFFFF {
+        let list = t.gsub.at + u16_at(d, t.gsub.at + 6)
+        if required < u16_at(d, list) { layout_feature_lookups(d, list + u16_at(d, list + 2 + 6 * required + 4), mut lookups) }
+    }
+    layout_feature(d, t.gsub, l, 0x63636d70, mut lookups)
+    layout_feature(d, t.gsub, l, 0x6c6f636c, mut lookups)
+    layout_feature(d, t.gsub, l, 0x726c6967, mut lookups)
+    if features.ligatures {
+        layout_feature(d, t.gsub, l, 0x6c696761, mut lookups)
+        layout_feature(d, t.gsub, l, 0x636c6967, mut lookups)
+    }
+    if features.contextual {
+        layout_feature(d, t.gsub, l, 0x63616c74, mut lookups)
+        layout_feature(d, t.gsub, l, 0x72636c74, mut lookups)
+    }
+    if features.vertical && !layout_feature(d, t.gsub, l, 0x76657274, mut lookups) {
+        layout_feature(d, t.gsub, l, 0x76727432, mut lookups)
+    }
+    if features.small_caps { layout_feature(d, t.gsub, l, 0x736d6370, mut lookups) }
+    if features.old_style_figures { layout_feature(d, t.gsub, l, 0x6f6e756d, mut lookups) }
+    if features.tabular_figures { layout_feature(d, t.gsub, l, 0x746e756d, mut lookups) }
+    if lookups.len() == 0 { return }
+    lookups.sort()
+
+    let run = GsubRun { table: t.gsub, budget: 100_000 + 4096 * std.num.min(glyphs.len(), 1_000_000), most: 1024 + 32 * glyphs.len() }
+    if t.gdef.is_some() {
+        let g = t.gdef.at
+        if u16_at(d, g + 4) != 0 { run.classes = g + u16_at(d, g + 4) }
+        if u16_at(d, g + 10) != 0 { run.attach = g + u16_at(d, g + 10) }
+        if u16_at(d, g + 2) >= 2 && u16_at(d, g + 12) != 0 { run.sets = g + u16_at(d, g + 12) }
+    }
+    let last = std.u64.MAX
+    for k in lookups {
+        if k == last { continue }
+        last = k
+        let look = Lookup.at(d, t.gsub, k, 7)
+        if look.count == 0 { continue }
+        if look.subtable(d, 0).kind == 8 {
+            let i = glyphs.len()
+            while i > 0 {
+                i -= 1
+                let _ = gsub_apply(d, mut run, look, mut glyphs, i, 0)
+            }
+            continue
+        }
+        let i: u64 = 0
+        while i < glyphs.len() {
+            i = gsub_apply(d, mut run, look, mut glyphs, i, 0) ?? i + 1
+        }
+    }
+}
+
+/// Whether a lookup passes over a glyph.
+priv fn gsub_skips(d: [u8], r: GsubRun, l: Lookup, gid: u16) -> bool {
+    if (l.flags & 0xFF1E) == 0 || r.classes == 0 { return false }
+    let g = gid.to_u64()
+    match glyph_class(d, r.classes, g) {
+        1 => (l.flags & 2) != 0,
+        2 => (l.flags & 4) != 0,
+        3 => {
+            if (l.flags & 8) != 0 { return true }
+            if (l.flags & 0x10) != 0 {
+                let i = l.marks - 1
+                if r.sets == 0 || i >= u16_at(d, r.sets + 2) { return true }
+                return coverage(d, r.sets + u32_at(d, r.sets + 4 + 4 * i), g).is_none()
+            }
+            let class = l.flags >> 8
+            class != 0 && (r.attach == 0 || glyph_class(d, r.attach, g) != class)
+        }
+        _ => false,
+    }
+}
+priv fn gsub_next(d: [u8], r: GsubRun, l: Lookup, glyphs: [GlyphRef], from: u64) -> Option<u64> {
+    let i = from + 1
+    while i < glyphs.len() {
+        if !gsub_skips(d, r, l, glyphs[i].gid) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+priv fn gsub_before(d: [u8], r: GsubRun, l: Lookup, glyphs: [GlyphRef], from: u64) -> Option<u64> {
+    let i = from
+    while i > 0 {
+        i -= 1
+        if !gsub_skips(d, r, l, glyphs[i].gid) { return .Some(i) }
+    }
+    .None
+}
+
+/// Applies the first subtable that matches at `i`, and gives the place to go on from.
+priv fn gsub_apply(d: [u8], mut r: GsubRun, l: Lookup, mut glyphs: Vec<GlyphRef>, i: u64, depth: u64) -> Option<u64> {
+    if i >= glyphs.len() || gsub_skips(d, r, l, glyphs[i].gid) { return .None }
+    for k in 0..l.count {
+        if r.budget == 0 { return .None }
+        r.budget -= 1
+        let s = l.subtable(d, k)
+        let done = match s.kind {
+            1 => gsub_single(d, s.at, mut glyphs, i),
+            2 => gsub_multiple(d, r, s.at, mut glyphs, i),
+            3 => gsub_alternate(d, s.at, mut glyphs, i),
+            4 => gsub_ligature(d, mut r, l, s.at, mut glyphs, i),
+            5 => gsub_context(d, mut r, l, s.at, false, mut glyphs, i, depth),
+            6 => gsub_context(d, mut r, l, s.at, true, mut glyphs, i, depth),
+            8 => gsub_reverse(d, mut r, l, s.at, mut glyphs, i),
+            _ => Option<u64>.None,
+        }
+        if done.is_some() { return done }
+    }
+    .None
+}
+priv fn gsub_put(mut glyphs: Vec<GlyphRef>, i: u64, gid: u64) {
+    glyphs[i] = GlyphRef { gid: gid.to_u16(), cluster: glyphs[i].cluster }
+}
+
+priv fn gsub_single(d: [u8], s: u64, mut glyphs: Vec<GlyphRef>, i: u64) -> Option<u64> {
+    let g = glyphs[i].gid.to_u64()
+    let .Some(c) = coverage(d, s + u16_at(d, s + 2), g) else { return .None }
+    match u16_at(d, s) {
+        1 => gsub_put(mut glyphs, i, (g + u16_at(d, s + 4)) & 0xFFFF),
+        2 => {
+            if c >= u16_at(d, s + 4) { return .None }
+            gsub_put(mut glyphs, i, u16_at(d, s + 6 + 2 * c))
+        }
+        _ => return .None,
+    }
+    .Some(i + 1)
+}
+priv fn gsub_multiple(d: [u8], r: GsubRun, s: u64, mut glyphs: Vec<GlyphRef>, i: u64) -> Option<u64> {
+    let .Some(c) = coverage(d, s + u16_at(d, s + 2), glyphs[i].gid.to_u64()) else { return .None }
+    if c >= u16_at(d, s + 4) { return .None }
+    let q = s + u16_at(d, s + 6 + 2 * c)
+    let n = u16_at(d, q)
+    if glyphs.len() + n > r.most { return .None }
+    if n == 0 { gsub_remove(mut glyphs, i, 1); return .Some(i) }
+    gsub_put(mut glyphs, i, u16_at(d, q + 2))
+    if n > 1 {
+        // Room for the others: shift the tail.
+        let cluster = glyphs[i].cluster
+        let old = glyphs.len()
+        for k in 1..n { glyphs.push(.{ gid: 0, cluster }) }
+        let j = old
+        while j > i + 1 { j -= 1; let g = glyphs[j]; glyphs[j + n - 1] = g }
+        for k in 1..n { glyphs[i + k] = GlyphRef { gid: u16_at(d, q + 2 + 2 * k).to_u16(), cluster } }
+    }
+    .Some(i + n)
+}
+priv fn gsub_remove(mut glyphs: Vec<GlyphRef>, at: u64, n: u64) {
+    let i = at
+    while i + n < glyphs.len() { let g = glyphs[i + n]; glyphs[i] = g; i += 1 }
+    let left = glyphs.len() - n
+    glyphs.truncate(left)
+}
+priv fn gsub_alternate(d: [u8], s: u64, mut glyphs: Vec<GlyphRef>, i: u64) -> Option<u64> {
+    let .Some(c) = coverage(d, s + u16_at(d, s + 2), glyphs[i].gid.to_u64()) else { return .None }
+    if c >= u16_at(d, s + 4) { return .None }
+    let q = s + u16_at(d, s + 6 + 2 * c)
+    if u16_at(d, q) == 0 { return .None }
+    gsub_put(mut glyphs, i, u16_at(d, q + 2))
+    .Some(i + 1)
+}
+priv fn gsub_ligature(d: [u8], mut r: GsubRun, l: Lookup, s: u64, mut glyphs: Vec<GlyphRef>, i: u64) -> Option<u64> {
+    let .Some(c) = coverage(d, s + u16_at(d, s + 2), glyphs[i].gid.to_u64()) else { return .None }
+    if c >= u16_at(d, s + 4) { return .None }
+    let set = s + u16_at(d, s + 6 + 2 * c)
+    for k in 0..u16_at(d, set) {
+        if r.budget == 0 { return .None }
+        r.budget -= 1
+        let q = set + u16_at(d, set + 2 + 2 * k)
+        let n = u16_at(d, q + 2)
+        if n == 0 || n > GSUB_MATCH { continue }
+        let at: [u64; 64] = [0; 64]
+        at[0] = i
+        let ok = true
+        for m in 1..n {
+            let next = gsub_next(d, r, l, glyphs, at[m - 1])
+            if next is .Some(j) {
+                if glyphs[j].gid.to_u64() == u16_at(d, q + 4 + 2 * (m - 1)) { at[m] = j; continue }
+            }
+            ok = false
+            break
+        }
+        if !ok { continue }
+        let cluster = glyphs[i].cluster
+        for m in 1..n { cluster = std.num.min(cluster, glyphs[at[m]].cluster) }
+        glyphs[i] = GlyphRef { gid: u16_at(d, q).to_u16(), cluster }
+        let m = n
+        while m > 1 { m -= 1; gsub_remove(mut glyphs, at[m], 1) }
+        return .Some(i + 1)
+    }
+    .None
+}
+priv fn gsub_reverse(d: [u8], mut r: GsubRun, l: Lookup, s: u64, mut glyphs: Vec<GlyphRef>, i: u64) -> Option<u64> {
+    let .Some(c) = coverage(d, s + u16_at(d, s + 2), glyphs[i].gid.to_u64()) else { return .None }
+    let back = u16_at(d, s + 4)
+    let ahead = s + 6 + 2 * back
+    let n = u16_at(d, ahead)
+    let at = i
+    for k in 0..back {
+        let .Some(j) = gsub_before(d, r, l, glyphs, at) else { return .None }
+        if coverage(d, s + u16_at(d, s + 6 + 2 * k), glyphs[j].gid.to_u64()).is_none() { return .None }
+        at = j
+    }
+    at = i
+    for k in 0..n {
+        let .Some(j) = gsub_next(d, r, l, glyphs, at) else { return .None }
+        if coverage(d, s + u16_at(d, ahead + 2 + 2 * k), glyphs[j].gid.to_u64()).is_none() { return .None }
+        at = j
+    }
+    let out = ahead + 2 + 2 * n
+    if c >= u16_at(d, out) { return .None }
+    gsub_put(mut glyphs, i, u16_at(d, out + 2 + 2 * c))
+    .Some(i + 1)
+}
+
+/// How the numbers of a context rule name glyphs.
+@derive(Copy)
+priv struct RuleKind {
+    /// 1 glyphs, 2 classes, 3 coverage tables counted from `base`.
+    format: u64
+    base: u64
+}
+priv fn RuleKind.fits(k: RuleKind, d: [u8], value: u64, classes: u64, gid: u16) -> bool {
+    match k.format {
+        1 => gid.to_u64() == value,
+        2 => glyph_class(d, classes, gid.to_u64()) == value,
+        _ => coverage(d, k.base + value, gid.to_u64()).is_some(),
+    }
+}
+
+/// Contextual and chained contextual substitution in the three formats.
+priv fn gsub_context(
+    d: [u8], mut r: GsubRun, l: Lookup, s: u64, chained: bool, mut glyphs: Vec<GlyphRef>, i: u64, depth: u64,
+) -> Option<u64> {
+    if depth >= GSUB_DEPTH { return .None }
+    let format = u16_at(d, s)
+    let kind = RuleKind { format, base: s }
+    if format == 3 {
+        return if chained { gsub_rule(d, mut r, l, kind, [0; 3], s + 2, true, true, mut glyphs, i, depth) }
+            else { gsub_rule(d, mut r, l, kind, [0; 3], s + 2, false, true, mut glyphs, i, depth) }
+    }
+    if format != 1 && format != 2 { return .None }
+    let g = glyphs[i].gid.to_u64()
+    let .Some(c) = coverage(d, s + u16_at(d, s + 2), g) else { return .None }
+    let classes: [u64; 3] = [0; 3]
+    let list = s + 4
+    let row = c
+    if format == 2 {
+        let own = if chained { s + u16_at(d, s + 6) } else { s + u16_at(d, s + 4) }
+        classes = [if chained { s + u16_at(d, s + 4) } else { own }, own, if chained { s + u16_at(d, s + 8) } else { own }]
+        list = if chained { s + 10 } else { s + 6 }
+        row = glyph_class(d, own, g)
+    }
+    if row >= u16_at(d, list) { return .None }
+    let offset = u16_at(d, list + 2 + 2 * row)
+    if offset == 0 { return .None }
+    let set = s + offset
+    for k in 0..u16_at(d, set) {
+        let rule = set + u16_at(d, set + 2 + 2 * k)
+        let done = gsub_rule(d, mut r, l, kind, classes, rule, chained, false, mut glyphs, i, depth)
+        if done.is_some() { return done }
+    }
+    .None
+}
+
+/// Tries one rule at `i` and makes its nested substitutions. `whole` rules list the first glyph too.
+priv fn gsub_rule(
+    d: [u8], mut r: GsubRun, l: Lookup, kind: RuleKind, classes: [u64; 3], rule: u64, chained: bool, whole: bool,
+    mut glyphs: Vec<GlyphRef>, i: u64, depth: u64,
+) -> Option<u64> {
+    if r.budget == 0 { return .None }
+    r.budget -= 1
+    let p = rule
+    let back: u64 = 0
+    let back_at: u64 = 0
+    if chained {
+        back = u16_at(d, p)
+        back_at = p + 2
+        p += 2 + 2 * back
+    }
+    let n = u16_at(d, p)
+    p += 2
+    let actions: u64 = 0
+    if !chained { actions = u16_at(d, p); p += 2 }
+    if n == 0 || n > GSUB_MATCH { return .None }
+    let at: [u64; 64] = [0; 64]
+    at[0] = i
+    if whole {
+        if !kind.fits(d, u16_at(d, p), 0, glyphs[i].gid) { return .None }
+        p += 2
+    }
+    for m in 1..n {
+        let .Some(j) = gsub_next(d, r, l, glyphs, at[m - 1]) else { return .None }
+        if !kind.fits(d, u16_at(d, p), classes[1], glyphs[j].gid) { return .None }
+        at[m] = j
+        p += 2
+    }
+    if chained {
+        let k = i
+        for m in 0..back {
+            let .Some(j) = gsub_before(d, r, l, glyphs, k) else { return .None }
+            if !kind.fits(d, u16_at(d, back_at + 2 * m), classes[0], glyphs[j].gid) { return .None }
+            k = j
+        }
+        let ahead = u16_at(d, p)
+        p += 2
+        k = at[n - 1]
+        for m in 0..ahead {
+            let .Some(j) = gsub_next(d, r, l, glyphs, k) else { return .None }
+            if !kind.fits(d, u16_at(d, p), classes[2], glyphs[j].gid) { return .None }
+            k = j
+            p += 2
+        }
+        actions = u16_at(d, p)
+        p += 2
+    }
+    let count = n
+    let end = at[n - 1] + 1
+    for a in 0..actions {
+        let which = u16_at(d, p + 4 * a)
+        if which >= count { continue }
+        let nested = Lookup.at(d, r.table, u16_at(d, p + 4 * a + 2), 7)
+        let before = glyphs.len()
+        if gsub_apply(d, mut r, nested, mut glyphs, at[which], depth + 1).is_none() { continue }
+        let after = glyphs.len()
+        if after == before { continue }
+        // Later places move with the text; those of glyphs that went into a ligature are gone.
+        if after > before {
+            let more = after - before
+            end += more
+            for m in which + 1..count { at[m] = at[m] + more }
+        } else {
+            let gone = before - after
+            end = if end > gone + i { end - gone } else { i + 1 }
+            let keep = which + 1
+            for m in which + 1 + gone..count { at[keep] = at[m] - gone; keep += 1 }
+            count = std.num.min(keep, count)
+        }
+    }
+    .Some(std.num.max(end, i + 1))
+}

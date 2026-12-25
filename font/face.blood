@@ -161,9 +161,6 @@ pub fn Face.vertical_origin(f: Face, gid: u16) -> office.base.Point {
     let m = f.info.metrics.typo
     .{ x, y: 0.5 + (m.ascent - m.descent) / 2.0 }
 }
-/// What to add to the advance of `left` before `right` (`GPOS` pairs, else `kern`), as a part of the font size.
-pub fn Face.kern(f: Face, left: u16, right: u16) -> f64 { 0.0 }
-
 /// Adds the outline of a glyph to `out`, mapped by `m` from a square of one em with y up. False when the glyph
 /// has no outline, as a space or a colour bitmap.
 pub fn Face.outline(f: Face, gid: u16, m: office.base.Matrix, mut out: office.base.Path) -> bool {
@@ -171,63 +168,26 @@ pub fn Face.outline(f: Face, gid: u16, m: office.base.Matrix, mut out: office.ba
     glyf_outline(f.data, f.info.tables, gid.to_u64(), m, mut out)
 }
 
-/// A colour picture of a glyph (`CBDT`): `Face.data_at` gives its PNG file.
-@derive(Copy, Eq, Show)
-pub struct GlyphBitmap {
-    pub at: u64
-    pub end: u64
-    /// The box to draw it in, from the glyph origin, as parts of the font size and y up.
-    pub left: f64
-    pub top: f64
-    pub width: f64
-    pub height: f64
-}
-/// The picture best for `ppem` pixels per em.
-pub fn Face.bitmap(f: Face, gid: u16, ppem: f64) -> Option<GlyphBitmap> { .None }
 /// Bytes of the font file, from a range a `Face` function gave.
 pub fn Face.data_at(f: Face, at: u64, end: u64) -> [u8] {
     let b = std.num.min(end, f.data.len())
     f.data[std.num.min(at, b)..b]
 }
 
-/// The substitutions to make on a run of glyphs.
-@derive(Copy, Eq, Show)
-pub struct Features {
-    /// `liga`, `clig`.
-    pub ligatures: bool = false
-    /// `calt`.
-    pub contextual: bool = false
-    /// `vert`, `vrt2`.
-    pub vertical: bool = false
-    /// `palt`, `vpal`: proportional widths for full-width glyphs, through `Face.proportional`.
-    pub proportional: bool = false
-    pub small_caps: bool = false
-    pub old_style_figures: bool = false
-    pub tabular_figures: bool = false
+/// The glyph of the vertical presentation form of a character, or 0. For vertical text in a font without the `vert`
+/// feature: use it when `substitute` leaves the glyph as it was.
+pub fn Face.vertical_form(f: Face, cp: u32) -> u16 {
+    let v: u32 = match cp {
+        0x2013 => 0xFE32, 0x2014 => 0xFE31, 0x2025 => 0xFE30, 0x2026 => 0xFE19, 0x3001 => 0xFE11, 0x3002 => 0xFE12,
+        0x3008 => 0xFE3F, 0x3009 => 0xFE40, 0x300A => 0xFE3D, 0x300B => 0xFE3E, 0x300C => 0xFE41, 0x300D => 0xFE42,
+        0x300E => 0xFE43, 0x300F => 0xFE44, 0x3010 => 0xFE3B, 0x3011 => 0xFE3C, 0x3014 => 0xFE39, 0x3015 => 0xFE3A,
+        0x3016 => 0xFE17, 0x3017 => 0xFE18, 0xFE4F => 0xFE34, 0xFF01 => 0xFE15, 0xFF08 => 0xFE35, 0xFF09 => 0xFE36,
+        0xFF0C => 0xFE10, 0xFF1A => 0xFE13, 0xFF1B => 0xFE14, 0xFF1F => 0xFE16, 0xFF3B => 0xFE47, 0xFF3D => 0xFE48,
+        0xFF3F => 0xFE33, 0xFF5B => 0xFE37, 0xFF5D => 0xFE38,
+        _ => return 0,
+    }
+    f.glyph(v)
 }
-/// A glyph and the byte offset in the text of the first character it stands for.
-@derive(Copy, Eq, Show)
-pub struct GlyphRef { pub gid: u16, pub cluster: u32 }
-/// Applies the `GSUB` features in place. A ligature takes the smallest cluster of its parts.
-/// `script` is an OpenType tag such as `latn` or `kana`.
-pub fn Face.substitute(f: Face, features: Features, script: str, mut glyphs: Vec<GlyphRef>) {}
-/// The change to the origin and to the advance of a glyph under `palt` or `vpal`, as parts of the font size.
-pub fn Face.proportional(f: Face, gid: u16, vertical: bool) -> (f64, f64) { (0.0, 0.0) }
 
 /// Whether the licence bits allow the face in a PDF. A writer may still draw its outlines as paths.
 pub fn Face.can_embed(f: Face) -> bool { f.info.embeddable }
-
-@derive(Copy, Eq, Show)
-pub enum SubsetFormat {
-    /// A TrueType file, for `FontFile2` with an identity `CIDToGIDMap`.
-    TrueType
-    /// A bare CID-keyed CFF table, for `FontFile3` of subtype `CIDFontType0C`.
-    Cff
-}
-/// A font program that holds only some glyphs. They are renumbered: glyph and CID `i` is `glyphs[i]` of the face.
-pub struct Subset { pub format: SubsetFormat, pub data: Vec<u8>, pub glyphs: Vec<u16> }
-/// Cuts the face down to `gids` and the glyphs they are built from. `glyphs[0]` is always 0; `gids` keep their
-/// order after it, without repeats. Fails for a face without usable outlines.
-pub fn Face.subset(f: Face, gids: [u16]) -> Subset fails { office.base.Error } {
-    fail .Unsupported("font subsetting is not written yet")
-}

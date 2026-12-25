@@ -1,0 +1,300 @@
+namespace office.font
+
+/// Writes a CID-keyed CFF table with the glyphs in the order given. Subroutines are written out in place, which
+/// compresses about as well and leaves nothing unused behind.
+fn cff_subset(f: Face, c: CffFont, glyphs: [u16]) -> Vec<u8> {
+    let d = f.data
+    // The font dictionaries in use, in order of first use.
+    let used: Vec<u64> = []
+    let select: Vec<u64> = []
+    let codes: Vec<std.bytes.Bytes> = []
+    for g in glyphs {
+        let p = if c.cff2 { 0 } else { c.private_of(d, g.to_u64()) }
+        let k = used.find_index({ x => x == p }) ?? used.len()
+        if k == used.len() { used.push(p) }
+        select.push(k)
+        let code = std.bytes.Bytes.new()
+        if c.cff2 || !cff_flatten(d, c, g.to_u64(), c.privates[p], mut code) {
+            code.clear()
+            cff_encode_outline(f, c, g, if c.cff2 { 0.0 } else { c.privates[p].nominal_width }, mut code)
+        }
+        codes.push(move code)
+    }
+
+    let names = std.bytes.Bytes.new()
+    for i in 0..f.info.names.postscript.len() {
+        let b = f.info.names.postscript.byte(i)
+        if (b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-') && names.len() < 60 { names.push_byte(b) }
+    }
+    if names.is_empty() { names.push_str("Font") }
+
+    let charstrings = std.bytes.Bytes.new()
+    cff_put_index(codes, mut charstrings)
+    let choice = std.bytes.Bytes.new()
+    choice.push_byte(3)
+    let ranges = std.bytes.Bytes.new()
+    let count: u64 = 0
+    for i in 0..select.len() {
+        if i > 0 && select[i] == select[i - 1] { continue }
+        ranges.push_u16_be(i.to_u16())
+        ranges.push_byte(select[i].to_u8())
+        count += 1
+    }
+    choice.push_u16_be(count.to_u16())
+    choice.push_bytes(ranges)
+    choice.push_u16_be(glyphs.len().to_u16())
+    let charset = std.bytes.Bytes.new()
+    charset.push_byte(2)
+    if glyphs.len() > 1 {
+        charset.push_u16_be(1)
+        charset.push_u16_be((glyphs.len() - 2).to_u16())
+    }
+    let privates: Vec<std.bytes.Bytes> = []
+    for p in used {
+        let b = std.bytes.Bytes.new()
+        if !c.cff2 { cff_copy_private(d, c.privates[p].dict, mut b) }
+        privates.push(move b)
+    }
+
+    // Offsets take five bytes each, so the sizes are known before the values.
+    let top = cff_top(f, c, glyphs.len(), 0, 0, 0, 0)
+    let start = std.bytes.Bytes.new()
+    start.push_bytes([1u8, 0, 4, 4])
+    cff_put_index([names], mut start)
+    let strings = std.bytes.Bytes.new()
+    // An index with the strings `Adobe` and `Identity`.
+    strings.push_bytes([0u8, 2, 1, 1, 6, 14])
+    strings.push_str("AdobeIdentity")
+    strings.push_u16_be(0)
+    let charset_at = start.len() + 11 + top.len() + strings.len()
+    let choice_at = charset_at + charset.len()
+    let glyphs_at = choice_at + choice.len()
+    let list_at = glyphs_at + charstrings.len()
+    let dicts: Vec<std.bytes.Bytes> = []
+    // Each dictionary has 11 bytes: two numbers of five and the operator.
+    let private_at = list_at + 7 + 4 * used.len() + 11 * used.len()
+    for p in privates {
+        let b = std.bytes.Bytes.new()
+        cff_put_offset(p.len(), mut b)
+        cff_put_offset(private_at, mut b)
+        b.push_byte(18)
+        private_at += p.len()
+        dicts.push(move b)
+    }
+
+    let out = std.bytes.Bytes.with_capacity(private_at)
+    out.push_bytes(start)
+    // An index of one item with offsets of four bytes, whatever its size.
+    out.push_u16_be(1)
+    out.push_byte(4)
+    out.push_u32_be(1)
+    let real = cff_top(f, c, glyphs.len(), charset_at, choice_at, glyphs_at, list_at)
+    out.push_u32_be((real.len() + 1).to_u32())
+    out.push_bytes(real)
+    out.push_bytes(strings)
+    out.push_bytes(charset)
+    out.push_bytes(choice)
+    out.push_bytes(charstrings)
+    out.push_u16_be(used.len().to_u16())
+    out.push_byte(4)
+    for i in 0..used.len() + 1 { out.push_u32_be((1 + 11 * i).to_u32()) }
+    for b in dicts { out.push_bytes(b) }
+    for p in privates { out.push_bytes(p) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn cff_top(f: Face, c: CffFont, count: u64, charset: u64, choice: u64, glyphs: u64, list: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    // The two strings of the file: Adobe, Identity, 0.
+    cff_put_number(391.0, mut b)
+    cff_put_number(392.0, mut b)
+    cff_put_number(0.0, mut b)
+    b.push_bytes([12u8, 30])
+    let m = c.matrix
+    if (m.a - 0.001).abs() > 1e-9 || (m.d - 0.001).abs() > 1e-9 || m.b != 0.0 || m.c != 0.0 {
+        for v in [m.a, m.b, m.c, m.d, 0.0f64, 0.0] { cff_put_real(v, mut b) }
+        b.push_bytes([12u8, 7])
+    }
+    for i in 0..4u64 { cff_put_number(i16_at(f.data, f.info.tables.head.at + 36 + 2 * i), mut b) }
+    b.push_byte(5)
+    cff_put_number(count.to_f64(), mut b)
+    b.push_bytes([12u8, 34])
+    cff_put_offset(charset, mut b)
+    b.push_byte(15)
+    cff_put_offset(choice, mut b)
+    b.push_bytes([12u8, 37])
+    cff_put_offset(glyphs, mut b)
+    b.push_byte(17)
+    cff_put_offset(list, mut b)
+    b.push_bytes([12u8, 36])
+    b
+}
+priv fn cff_put_offset(v: u64, mut out: std.bytes.Bytes) {
+    out.push_byte(29)
+    out.push_u32_be(v.to_u32())
+}
+priv fn cff_put_index(items: [std.bytes.Bytes], mut out: std.bytes.Bytes) {
+    out.push_u16_be(items.len().to_u16())
+    if items.len() == 0 { return }
+    let total: u64 = 1
+    for x in items { total += x.len() }
+    let size: u64 = if total < 0x100 { 1 } else if total < 0x10000 { 2 } else if total < 0x1000000 { 3 } else { 4 }
+    out.push_byte(size.to_u8())
+    let at: u64 = 1
+    for i in 0..items.len() + 1 {
+        let k = size
+        while k > 0 { k -= 1; out.push_byte(((at >> (8 * k)) & 0xFF).to_u8()) }
+        if i < items.len() { at += items[i].len() }
+    }
+    for x in items { out.push_bytes(x) }
+}
+/// A number of a charstring or a dictionary; fractions only fit a charstring.
+priv fn cff_put_number(v: f64, mut out: std.bytes.Bytes) {
+    let n = v.round()
+    if (v - n).abs() < 1.0 / 131072.0 && n.abs() < 32768.0 {
+        let i = n.to_i64()
+        if i >= -107 && i <= 107 { out.push_byte((i + 139).to_u8()) }
+        else if i >= 108 && i <= 1131 { let k = i - 108; out.push_byte((247 + k / 256).to_u8()); out.push_byte((k % 256).to_u8()) }
+        else if i >= -1131 && i <= -108 { let k = -i - 108; out.push_byte((251 + k / 256).to_u8()); out.push_byte((k % 256).to_u8()) }
+        else { out.push_byte(28); out.push_u16_be(i.to_i16().to_u16()) }
+    } else {
+        out.push_byte(255)
+        out.push_u32_be((std.num.clamp(v, -32768.0, 32767.99) * 65536.0).round().to_i32().to_u32())
+    }
+}
+/// A packed decimal with 10 digits after the point, enough for a font matrix.
+priv fn cff_put_real(v: f64, mut out: std.bytes.Bytes) {
+    out.push_byte(30)
+    let nibbles: Vec<u8> = []
+    if v < 0.0 { nibbles.push(14) }
+    let n = (std.num.min(v.abs(), 100.0) * 1e10).round().to_u64()
+    for b in std.bytes.of_str(std.text.show(n / 10_000_000_000)) { nibbles.push(b - 48) }
+    nibbles.push(10)
+    let rest = n % 10_000_000_000
+    let unit: u64 = 1_000_000_000
+    while unit > 0 && rest > 0 { nibbles.push((rest / unit).to_u8()); rest = rest % unit; unit = unit / 10 }
+    nibbles.push(15)
+    if nibbles.len() % 2 == 1 { nibbles.push(15) }
+    for i in 0..nibbles.len() / 2 { out.push_byte((nibbles[2 * i] << 4) | nibbles[2 * i + 1]) }
+}
+
+/// Copies a private dictionary without the offset of its subroutines.
+priv fn cff_copy_private(d: [u8], s: Span, mut out: std.bytes.Bytes) {
+    let at = s.at
+    let from = at
+    while at < s.end {
+        let b = u8_at(d, at)
+        at += 1
+        if b == 28 { at += 2 } else if b == 29 { at += 4 } else if b == 30 {
+            while at < s.end && (u8_at(d, at) & 15) != 15 && (u8_at(d, at) >> 4) != 15 { at += 1 }
+            at += 1
+        } else if b >= 247 && b <= 254 { at += 1 } else if b <= 21 {
+            if b == 12 { at += 1 }
+            if at <= s.end && b != 19 { out.push_bytes(d[from..at]) }
+            from = at
+        }
+    }
+}
+
+priv struct CffFlat { starts: Vec<u64> = [], stems: u64 = 0, done: bool = false, steps: u64 = 0 }
+
+/// Copies a charstring with its subroutines written out. False when it holds something that cannot be copied:
+/// arithmetic, or an accented letter that names its parts.
+priv fn cff_flatten(d: [u8], c: CffFont, gid: u64, p: CffPrivate, mut out: std.bytes.Bytes) -> bool {
+    let code = c.glyphs.get(d, gid)
+    if !code.is_some() { return false }
+    let run = CffFlat {}
+    if !cff_flatten_into(d, c, p, code, 0, mut run, mut out) { return false }
+    if !run.done { out.push_byte(14) }
+    out.len() < 65536
+}
+priv fn cff_flatten_into(d: [u8], c: CffFont, p: CffPrivate, code: Span, depth: u64, mut r: CffFlat, mut out: std.bytes.Bytes) -> bool {
+    if depth > 12 { return false }
+    let at = code.at
+    while at < code.end && !r.done {
+        r.steps += 1
+        if r.steps > 500_000 || out.len() > 65536 { return false }
+        let b = d[at].to_u64()
+        let from = at
+        at += 1
+        if b >= 32 || b == 28 {
+            at += if b == 28 { 2u64 } else if b <= 246 { 0u64 } else if b <= 254 { 1u64 } else { 4u64 }
+            if at > code.end { return false }
+            r.starts.push(out.len())
+            out.push_bytes(d[from..at])
+            continue
+        }
+        let n = r.starts.len()
+        match b {
+            10 | 29 => {
+                if n == 0 { return false }
+                let start = r.starts[n - 1]
+                r.starts.truncate(n - 1)
+                let .Some(v) = cff_whole_number(out.view_of()[start..out.len()]) else { return false }
+                out.truncate(start)
+                let list = if b == 10 { p.subrs } else { c.subrs }
+                let i = v + cff_bias(list.count)
+                if i < 0 || i.to_u64() >= list.count { return false }
+                if !cff_flatten_into(d, c, p, list.get(d, i.to_u64()), depth + 1, mut r, mut out) { return false }
+                continue
+            }
+            11 => return true,
+            14 => {
+                if n >= 4 { return false }
+                r.done = true
+            }
+            1 | 3 | 18 | 23 => { r.stems += n / 2 }
+            19 | 20 => {
+                r.stems += n / 2
+                at += (r.stems + 7) / 8
+                if at > code.end { return false }
+            }
+            4 | 5 | 6 | 7 | 8 | 21 | 22 | 24 | 25 | 26 | 27 | 30 | 31 => {}
+            12 => {
+                let e = u8_at(d, at)
+                at += 1
+                if at > code.end || e < 34 || e > 37 { return false }
+            }
+            _ => return false,
+        }
+        out.push_bytes(d[from..at])
+        r.starts.clear()
+    }
+    true
+}
+priv fn cff_whole_number(b: [u8]) -> Option<i64> {
+    let k = u8_at(b, 0).to_i64()
+    let next = u8_at(b, 1).to_i64()
+    if k == 28 { return .Some(i16_at(b, 1).to_i64()) }
+    if k <= 246 { return .Some(k - 139) }
+    if k <= 250 { return .Some((k - 247) * 256 + next + 108) }
+    if k <= 254 { return .Some((251 - k) * 256 - next - 108) }
+    let v = u32_at(b, 1).to_u32().to_i32().to_i64()
+    if v % 65536 == 0 { .Some(v / 65536) } else { .None }
+}
+
+/// Writes a glyph anew from its outline. An empty or damaged glyph keeps its width.
+priv fn cff_encode_outline(f: Face, c: CffFont, gid: u16, nominal: f64, mut out: std.bytes.Bytes) {
+    cff_put_number(f.advance(gid) * f.info.tables.upem - nominal, mut out)
+    let path = office.base.Path.new()
+    if c.matrix.invert() is .Some(back) { let _ = f.outline(gid, back, mut path) }
+    // Steps are counted from the rounded place, so that errors do not add up.
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let next: u64 = 0
+    for v in path.verbs {
+        let n = v.point_count()
+        for i in 0..n {
+            let p = path.points[next + i].to_point()
+            let nx = (p.x * 64.0).round() / 64.0
+            let ny = (p.y * 64.0).round() / 64.0
+            cff_put_number(nx - x, mut out)
+            cff_put_number(ny - y, mut out)
+            x = nx
+            y = ny
+        }
+        next += n
+        match v { .Move => out.push_byte(21), .Line => out.push_byte(5), .Cubic => out.push_byte(8), .Quad | .Close => {} }
+    }
+    out.push_byte(14)
+}

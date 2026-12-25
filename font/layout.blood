@@ -1,3 +1,353 @@
 namespace office.font
-struct LayoutInfo {}
-fn LayoutInfo.read(d: [u8], t: Tables) -> LayoutInfo { LayoutInfo {} }
+
+/// A `GPOS` subtable, with extensions already followed.
+@derive(Copy)
+struct PositionTable { lookup: u64, kind: u64, at: u64 }
+
+/// The `GPOS` subtables that `Face` functions read, found once per face.
+struct LayoutInfo {
+    /// Pair adjustments of Latin text come first, then those only other scripts name.
+    pairs: Vec<PositionTable> = []
+    latin_pairs: u64 = 0
+    marks: Vec<PositionTable> = []
+    palt: Vec<PositionTable> = []
+    vpal: Vec<PositionTable> = []
+}
+
+const TAG_DFLT: u64 = 0x44464c54
+const TAG_LATN: u64 = 0x6c61746e
+priv const TAG_KERN_FEATURE: u64 = 0x6b65726e
+priv const TAG_MARK: u64 = 0x6d61726b
+priv const TAG_MKMK: u64 = 0x6d6b6d6b
+priv const TAG_PALT: u64 = 0x70616c74
+priv const TAG_VPAL: u64 = 0x7670616c
+priv const LAYOUT_LOOKUPS: u64 = 4096
+priv const LAYOUT_TABLES: u64 = 8192
+
+fn LayoutInfo.read(d: [u8], t: Tables) -> LayoutInfo {
+    let out = LayoutInfo {}
+    if !t.gpos.is_some() { return out }
+    let main = layout_language(d, t.gpos, TAG_LATN, 0)
+    if main == 0 { main = layout_language(d, t.gpos, TAG_DFLT, 0) }
+    layout_positions(d, t.gpos, main, TAG_KERN_FEATURE, mut out.pairs)
+    out.latin_pairs = out.pairs.len()
+    let scripts = t.gpos.at + u16_at(d, t.gpos.at + 4)
+    for i in 0..std.num.min(u16_at(d, scripts), 128) {
+        let s = scripts + u16_at(d, scripts + 2 + 6 * i + 4)
+        let l = u16_at(d, s)
+        if l == 0 && u16_at(d, s + 2) > 0 { l = u16_at(d, s + 8) }
+        if l == 0 { continue }
+        if s + l != main { layout_positions(d, t.gpos, s + l, TAG_KERN_FEATURE, mut out.pairs) }
+        layout_positions(d, t.gpos, s + l, TAG_MARK, mut out.marks)
+        layout_positions(d, t.gpos, s + l, TAG_MKMK, mut out.marks)
+        layout_positions(d, t.gpos, s + l, TAG_PALT, mut out.palt)
+        layout_positions(d, t.gpos, s + l, TAG_VPAL, mut out.vpal)
+    }
+    out
+}
+/// Adds the subtables of the lookups of a feature that are not in `out` yet.
+priv fn layout_positions(d: [u8], table: Span, language: u64, feature: u64, mut out: Vec<PositionTable>) {
+    if language == 0 { return }
+    let lookups: Vec<u64> = []
+    layout_feature(d, table, language, feature, mut lookups)
+    lookups.sort()
+    for l in lookups {
+        let seen = false
+        for t in out { if t.lookup == l { seen = true } }
+        if seen { continue }
+        let look = Lookup.at(d, table, l, 9)
+        for i in 0..look.count {
+            if out.len() >= LAYOUT_TABLES { return }
+            let s = look.subtable(d, i)
+            if s.at != 0 { out.push(.{ lookup: l, kind: s.kind, at: s.at }) }
+        }
+    }
+}
+
+/// The LangSys table of a script and language, the default one of the script, or 0 when the script is not there.
+fn layout_language(d: [u8], table: Span, script: u64, language: u64) -> u64 {
+    let scripts = table.at + u16_at(d, table.at + 4)
+    for i in 0..std.num.min(u16_at(d, scripts), 256) {
+        let r = scripts + 2 + 6 * i
+        if u32_at(d, r) != script { continue }
+        let s = scripts + u16_at(d, r + 4)
+        if language != 0 {
+            for k in 0..std.num.min(u16_at(d, s + 2), 512) {
+                if u32_at(d, s + 4 + 6 * k) == language { return s + u16_at(d, s + 4 + 6 * k + 4) }
+            }
+        }
+        let own = u16_at(d, s)
+        return if own == 0 { 0 } else { s + own }
+    }
+    0
+}
+/// Adds the lookup numbers of a feature. False when the language does not have it.
+fn layout_feature(d: [u8], table: Span, language: u64, tag: u64, mut out: Vec<u64>) -> bool {
+    let features = table.at + u16_at(d, table.at + 6)
+    let all = u16_at(d, features)
+    let found = false
+    for i in 0..std.num.min(u16_at(d, language + 4), 1024) {
+        let k = u16_at(d, language + 6 + 2 * i)
+        if k >= all { continue }
+        let r = features + 2 + 6 * k
+        if u32_at(d, r) != tag { continue }
+        found = true
+        layout_feature_lookups(d, features + u16_at(d, r + 4), mut out)
+    }
+    found
+}
+fn layout_feature_lookups(d: [u8], f: u64, mut out: Vec<u64>) {
+    for i in 0..u16_at(d, f + 2) {
+        if out.len() >= LAYOUT_LOOKUPS { return }
+        out.push(u16_at(d, f + 4 + 2 * i))
+    }
+}
+
+@derive(Copy)
+struct Lookup { at: u64 = 0, kind: u64 = 0, flags: u64 = 0, count: u64 = 0, extension: u64, marks: u64 = 0 }
+@derive(Copy)
+struct Subtable { kind: u64, at: u64 }
+/// Lookup number `i`; `extension` is the lookup type that only points to others.
+fn Lookup.at(d: [u8], table: Span, i: u64, extension: u64) -> Lookup {
+    let list = table.at + u16_at(d, table.at + 8)
+    if i >= u16_at(d, list) { return Lookup { extension } }
+    let at = list + u16_at(d, list + 2 + 2 * i)
+    let l = Lookup { at, kind: u16_at(d, at), flags: u16_at(d, at + 2), count: u16_at(d, at + 4), extension }
+    if (l.flags & 0x10) != 0 { l.marks = u16_at(d, at + 6 + 2 * l.count) + 1 }
+    l
+}
+@inline
+fn Lookup.subtable(l: Lookup, d: [u8], i: u64) -> Subtable {
+    let at = l.at + u16_at(d, l.at + 6 + 2 * i)
+    if l.kind != l.extension { return Subtable { kind: l.kind, at } }
+    let kind = u16_at(d, at + 2)
+    if kind == l.extension { return Subtable { kind: 0, at: 0 } }
+    Subtable { kind, at: at + u32_at(d, at + 4) }
+}
+
+/// The place of a glyph in a coverage table.
+fn coverage(d: [u8], at: u64, gid: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = u16_at(d, at + 2)
+    match u16_at(d, at) {
+        1 => while lo < hi {
+            let mid = (lo + hi) / 2
+            let g = u16_at(d, at + 4 + 2 * mid)
+            if g == gid { return .Some(mid) }
+            if g < gid { lo = mid + 1 } else { hi = mid }
+        },
+        2 => while lo < hi {
+            let mid = (lo + hi) / 2
+            let r = at + 4 + 6 * mid
+            if gid > u16_at(d, r + 2) { lo = mid + 1; continue }
+            let first = u16_at(d, r)
+            if gid < first { hi = mid; continue }
+            return .Some(u16_at(d, r + 4) + gid - first)
+        },
+        _ => {}
+    }
+    .None
+}
+fn glyph_class(d: [u8], at: u64, gid: u64) -> u64 {
+    match u16_at(d, at) {
+        1 => {
+            let first = u16_at(d, at + 2)
+            if gid >= first && gid - first < u16_at(d, at + 4) { u16_at(d, at + 6 + 2 * (gid - first)) } else { 0 }
+        }
+        2 => {
+            let lo: u64 = 0
+            let hi = u16_at(d, at + 2)
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let r = at + 4 + 6 * mid
+                if gid > u16_at(d, r + 2) { lo = mid + 1 } else if gid < u16_at(d, r) { hi = mid } else { return u16_at(d, r + 4) }
+            }
+            0
+        }
+        _ => 0,
+    }
+}
+
+/// The length of a value record, and the place in it of the field `bit`.
+priv fn value_size(format: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..8u64 { if (format >> i) & 1 != 0 { n += 2 } }
+    n
+}
+priv fn value_field(d: [u8], at: u64, format: u64, bit: u64) -> f64 {
+    if (format & bit) == 0 { 0.0 } else { i16_at(d, at + value_size(format & (bit - 1))) }
+}
+
+/// The advance change of a pair in one subtable; `.None` when the subtable does not list the pair.
+priv fn pair_adjustment(d: [u8], s: u64, left: u64, right: u64) -> Option<f64> {
+    let .Some(row) = coverage(d, s + u16_at(d, s + 2), left) else { return .None }
+    let f1 = u16_at(d, s + 4)
+    let f2 = u16_at(d, s + 6)
+    let size = value_size(f1) + value_size(f2)
+    match u16_at(d, s) {
+        1 => {
+            if row >= u16_at(d, s + 8) { return .None }
+            let set = s + u16_at(d, s + 10 + 2 * row)
+            let lo: u64 = 0
+            let hi = u16_at(d, set)
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let r = set + 2 + (2 + size) * mid
+                let g = u16_at(d, r)
+                if g == right { return .Some(value_field(d, r + 2, f1, 4)) }
+                if g < right { lo = mid + 1 } else { hi = mid }
+            }
+            .None
+        }
+        2 => {
+            let c1 = glyph_class(d, s + u16_at(d, s + 8), left)
+            let c2 = glyph_class(d, s + u16_at(d, s + 10), right)
+            let n2 = u16_at(d, s + 14)
+            // A right glyph without a class leaves the pair to the next subtable, as HarfBuzz does.
+            if c1 >= u16_at(d, s + 12) || c2 == 0 || c2 >= n2 { return .None }
+            .Some(value_field(d, s + 16 + size * (c1 * n2 + c2), f1, 4))
+        }
+        _ => .None,
+    }
+}
+
+/// What to add to the advance of `left` before `right` (`GPOS` pairs, else `kern`), as a part of the font size.
+pub fn Face.kern(f: Face, left: u16, right: u16) -> f64 {
+    let d = f.data
+    let info = f.info.layout
+    let l = left.to_u64()
+    let r = right.to_u64()
+    if info.pairs.len() == 0 {
+        let k = f.info.tables.kern
+        return if k.is_some() { kern_table(d, k, l, r) / f.info.tables.upem } else { 0.0 }
+    }
+    let sum: f64 = 0.0
+    let hit = false
+    let done = std.u64.MAX
+    for i in 0..info.pairs.len() {
+        // Lookups that only other scripts name count only for pairs that Latin text does not have.
+        if i == info.latin_pairs && hit { break }
+        let t = info.pairs[i]
+        if t.kind != 2 || t.lookup == done { continue }
+        if pair_adjustment(d, t.at, l, r) is .Some(v) {
+            sum += v
+            done = t.lookup
+            hit = true
+            if i >= info.latin_pairs { break }
+        }
+    }
+    sum / f.info.tables.upem
+}
+
+priv fn kern_table(d: [u8], t: Span, left: u64, right: u64) -> f64 {
+    let apple = u16_at(d, t.at) == 1
+    let count = if apple { u32_at(d, t.at + 4) } else { u16_at(d, t.at + 2) }
+    let at = t.at + if apple { 8u64 } else { 4u64 }
+    let sum: f64 = 0.0
+    for i in 0..std.num.min(count, 64) {
+        if at + 8 > t.end { break }
+        let head: u64 = if apple { 8 } else { 6 }
+        let len = if apple { u32_at(d, at) } else { u16_at(d, at + 2) }
+        let cover = u16_at(d, at + 4)
+        let format = if apple { cover & 0xFF } else { cover >> 8 }
+        // Horizontal, neither minimum values nor across the line.
+        let use_it = if apple { (cover & 0xE000) == 0 } else { (cover & 7) == 1 }
+        let s = at + head
+        if use_it && format == 0 {
+            let want = (left << 16) | right
+            let lo: u64 = 0
+            let hi = std.num.min(u16_at(d, s), (t.end - at) / 6)
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let r = s + 8 + 6 * mid
+                let key = u32_at(d, r)
+                if key == want {
+                    let v = i16_at(d, r + 4)
+                    sum = if !apple && (cover & 8) != 0 { v } else { sum + v }
+                    break
+                }
+                if key < want { lo = mid + 1 } else { hi = mid }
+            }
+        } else if use_it && format == 2 {
+            let row = kern_class(d, at + u16_at(d, s + 2), left)
+            let column = kern_class(d, at + u16_at(d, s + 4), right)
+            let cell = row + column
+            if row != 0 && cell >= u16_at(d, s + 6) { sum += i16_at(d, at + cell) }
+        }
+        // The length of a big table does not fit its field; such a table is the last one.
+        if len < head || format == 0 && len < 14 + 6 * u16_at(d, s) { break }
+        at += len
+    }
+    sum
+}
+priv fn kern_class(d: [u8], at: u64, gid: u64) -> u64 {
+    let first = u16_at(d, at)
+    if gid >= first && gid - first < u16_at(d, at + 2) { u16_at(d, at + 4 + 2 * (gid - first)) } else { 0 }
+}
+
+/// Where to put the origin of a combining mark, from the origin of the glyph before it that it sits on, as parts
+/// of the font size with y up. `.None` when the font does not say: leave the mark where its advance puts it.
+/// `base` may be a letter, a ligature (the mark goes to its last part) or another mark.
+pub fn Face.mark_offset(f: Face, base: u16, mark: u16) -> Option<office.base.Point> {
+    let d = f.data
+    for t in f.info.layout.marks {
+        if t.kind < 4 || t.kind > 6 { continue }
+        let s = t.at
+        let .Some(m) = coverage(d, s + u16_at(d, s + 2), mark.to_u64()) else { continue }
+        let .Some(b) = coverage(d, s + u16_at(d, s + 4), base.to_u64()) else { continue }
+        let classes = u16_at(d, s + 6)
+        let marks = s + u16_at(d, s + 8)
+        let class = u16_at(d, marks + 2 + 4 * m)
+        if m >= u16_at(d, marks) || class >= classes { continue }
+        let from = marks + u16_at(d, marks + 2 + 4 * m + 2)
+        let bases = s + u16_at(d, s + 10)
+        if b >= u16_at(d, bases) { continue }
+        let to: u64 = 0
+        if t.kind == 5 {
+            let ligature = bases + u16_at(d, bases + 2 + 2 * b)
+            let parts = u16_at(d, ligature)
+            while parts > 0 && to == 0 {
+                parts -= 1
+                let a = u16_at(d, ligature + 2 + 2 * (parts * classes + class))
+                if a != 0 { to = ligature + a }
+            }
+        } else {
+            let a = u16_at(d, bases + 2 + 2 * (b * classes + class))
+            if a != 0 { to = bases + a }
+        }
+        if to == 0 { continue }
+        let em = f.info.tables.upem
+        return .Some(.{
+            x: (i16_at(d, to + 2) - i16_at(d, from + 2)) / em, y: (i16_at(d, to + 4) - i16_at(d, from + 4)) / em,
+        })
+    }
+    .None
+}
+/// Whether the font calls the glyph a combining mark.
+pub fn Face.is_mark(f: Face, gid: u16) -> bool {
+    let g = f.info.tables.gdef
+    if !g.is_some() { return false }
+    let classes = u16_at(f.data, g.at + 4)
+    classes != 0 && glyph_class(f.data, g.at + classes, gid.to_u64()) == 3
+}
+
+/// The change to the origin and to the advance of a glyph under `palt` or `vpal`, as parts of the font size. For
+/// vertical text the first counts upwards.
+pub fn Face.proportional(f: Face, gid: u16, vertical: bool) -> (f64, f64) {
+    let d = f.data
+    let list = if vertical { f.info.layout.vpal.view_of() } else { f.info.layout.palt.view_of() }
+    let place: u64 = if vertical { 2 } else { 1 }
+    for t in list {
+        if t.kind != 1 { continue }
+        let .Some(i) = coverage(d, t.at + u16_at(d, t.at + 2), gid.to_u64()) else { continue }
+        let format = u16_at(d, t.at + 4)
+        let r = t.at + 6
+        if u16_at(d, t.at) == 2 {
+            if i >= u16_at(d, t.at + 6) { continue }
+            r = t.at + 8 + value_size(format) * i
+        }
+        let em = f.info.tables.upem
+        return (value_field(d, r, format, place) / em, value_field(d, r, format, 4 * place) / em)
+    }
+    (0.0, 0.0)
+}

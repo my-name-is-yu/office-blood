@@ -5,14 +5,18 @@
 ///     ./font_scan list DIR...
 ///     ./font_scan find FAMILY DIR...
 ///     ./font_scan dump FILE OUT
+///     ./font_scan shape FILE TEXT OUT
+///     ./font_scan subset FILE FACE GLYPHS OUT
 ///
 /// OUT has a line for each glyph (`g` face glyph advance vertical-advance left top right bottom area mx my) and for
-/// each character (`c` face code glyph).
+/// each character (`c` face code glyph). TEXT has lines of a script tag, `h` or `v`, and a string; the answer has a
+/// line for each with glyph:cluster:kerning for the first face. GLYPHS are numbers with commas between them; the
+/// numbers of the glyphs in the subset go to the standard output.
 namespace office.tools.font_scan
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() < 2 { std.sys.Stdio.eprintln("usage: font_scan list DIR... | find FAMILY DIR... | dump FILE OUT"); return 2 }
+    if args.len() < 2 { std.sys.Stdio.eprintln("usage: font_scan list DIR... | find FAMILY DIR... | dump FILE OUT | shape FILE TEXT OUT | subset FILE FACE GLYPHS OUT"); return 2 }
     let out = std.bytes.Bytes.new()
     match args[0] {
         "list" => list(args.view_of()[1..args.len()], mut out),
@@ -24,6 +28,32 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
             db.close()
             std.sys.Fs.write(args[2], out.into_vec()) catch { _ => return 1 }
             return 0
+        }
+        "shape" => {
+            let db = office.font.Db.empty()
+            let data = std.sys.Fs.read(args[1]) catch { _ => { db.close(); return 1 } }
+            let text = std.sys.Fs.read_text(args[2]) catch { _ => { db.close(); return 1 } }
+            let ids = db.add(move data)
+            if ids.len() > 0 { for line in text.lines() { shape(db.face(ids[0]), line, mut out) } }
+            db.close()
+            std.sys.Fs.write(args[3], out.into_vec()) catch { _ => return 1 }
+            return 0
+        }
+        "subset" => {
+            let db = office.font.Db.empty()
+            let data = std.sys.Fs.read(args[1]) catch { _ => { db.close(); return 1 } }
+            let ids = db.add(move data)
+            let gids: Vec<u16> = []
+            for g in std.text.split_views(args[3], ",") { gids.push((std.num.parse_u64(g) ?? 0).to_u16()) }
+            let start = std.perf.now_ns()
+            let s = try { db.face(ids[std.num.parse_u64(args[2]) ?? 0]).subset(gids)? } catch {
+                e => { std.sys.Stdio.eprintln(e.message()); db.close(); return 1 }
+            }
+            let took = std.perf.now_ns() - start
+            db.close()
+            out.push_str("${s.format} ${took / 1000}")
+            for g in s.glyphs { out.push_str(" ${g.to_u64()}") }
+            std.sys.Fs.write(args[4], s.data) catch { _ => return 1 }
         }
         _ => return 2,
     }
@@ -56,6 +86,26 @@ fn find(family: str, dirs: [str], mut out: std.bytes.Bytes) needs { std.sys.Fs }
         }
     }
     db.close()
+}
+
+fn shape(f: office.font.Face, line: str, mut out: std.bytes.Bytes) {
+    if line.len() < 7 { return }
+    let vertical = line.byte(5) == 'v'
+    let glyphs: Vec<office.font.GlyphRef> = []
+    let at: u64 = 7
+    while at < line.len() {
+        let c = std.text.decode_char(line, at)
+        glyphs.push(.{ gid: f.glyph(c.c), cluster: (at - 7).to_u32() })
+        at += c.len
+    }
+    let features = office.font.Features { ligatures: !vertical, contextual: !vertical, vertical }
+    f.substitute(features, line[0..4], mut glyphs)
+    let em = f.metrics().units_per_em
+    for i in 0..glyphs.len() {
+        let k: f64 = if vertical || i + 1 == glyphs.len() { 0.0 } else { f.kern(glyphs[i].gid, glyphs[i + 1].gid) * em }
+        out.push_str("${glyphs[i].gid.to_u64()}:${glyphs[i].cluster.to_u64()}:$k ")
+    }
+    out.push_str("\n")
 }
 
 fn dump(f: office.font.Face, mut out: std.bytes.Bytes) {

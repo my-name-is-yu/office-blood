@@ -174,7 +174,7 @@ fn GlyfParts.next(mut p: GlyfParts, d: [u8]) -> bool {
     p.at <= p.span.end
 }
 @inline
-priv fn i8_at(d: [u8], at: u64) -> f64 {
+fn i8_at(d: [u8], at: u64) -> f64 {
     let b = u8_at(d, at)
     if b >= 128 { b.to_f64() - 256.0 } else { b.to_f64() }
 }
