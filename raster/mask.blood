@@ -292,12 +292,22 @@ fn Mask.padded(m: Mask, by: i64, within: Area) -> Mask {
     out
 }
 
+/// The outline of content that can be seen through: the mask scaled until its strongest pixel is solid.
+priv fn Mask.strengthened(m: Mask) -> Mask {
+    let most = 0u8
+    for v in m.data { most = std.num.max(most, v) }
+    let out = m.clone()
+    if most == 0 || most == 255 { return out }
+    for v in mut out.data { v = (v.to_u32() * 255 / most.to_u32()).to_u8() }
+    out
+}
 /// From this radius on, glows and soft edges are worked out at a lower resolution, where they look the same.
 priv const WIDE_RADIUS: f64 = 64.0
 
 /// The silhouette of a glow: solid up to half its radius around the content and gone at the whole of it.
-fn Mask.glow(m: Mask, radius: f64, within: Area) -> Mask {
-    if m.area.is_empty() { return Mask.empty() }
+fn Mask.glow(content: Mask, radius: f64, within: Area) -> Mask {
+    if content.area.is_empty() { return Mask.empty() }
+    let m = content.strengthened()
     if radius < WIDE_RADIUS {
         return m.padded(radius.ceil().to_i64() + 1, within.outset(radius.ceil().to_i64())).grown(radius / 2.0).blurred(radius / 4.0, within)
     }
@@ -308,8 +318,9 @@ fn Mask.glow(m: Mask, radius: f64, within: Area) -> Mask {
     small.padded(r.ceil().to_i64() + 1, room).grown(r / 2.0).blurred(r / 4.0, room).enlarged(f, m.area, m.area.outset(radius.ceil().to_i64()).intersect(within))
 }
 /// What is left of the content under a soft edge: nothing at its outline and all of it `radius` inside.
-fn Mask.softened(m: Mask, radius: f64) -> Mask {
-    if m.area.is_empty() { return Mask.empty() }
+fn Mask.softened(content: Mask, radius: f64) -> Mask {
+    if content.area.is_empty() { return Mask.empty() }
+    let m = content.strengthened()
     if radius < WIDE_RADIUS { return m.padded(1, m.area.outset(1)).grown(-radius / 2.0).blurred(radius / 4.0, m.area) }
     let f = (radius / 32.0).to_u64()
     let small = m.reduced(f)

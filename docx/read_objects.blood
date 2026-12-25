@@ -15,6 +15,7 @@ fn DocReader.push_drawing(mut r: DocReader, s: StoryPart, node: office.opc.Node,
     }
     if floating {
         let a = read_anchor(t, node)
+        a.turn_outline(own_turn(t, frame_content(t, node), .{ box: .{ w: d.width, h: d.height } }), d.width, d.height)
         // From Word 2013 on, only an object that text runs over can lie behind it.
         if r.model.settings.mode >= 15 && a.wrap != .None && a.wrap != .Through { a.behind = false }
         d.anchor = .Some(move a)

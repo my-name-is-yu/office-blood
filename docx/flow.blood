@@ -366,8 +366,8 @@ priv fn Engine.place_anchors(
         size.1 = height
         let rect = office.base.Rect.new(frames.place_x(anchor.horizontal, size.0), frames.place_y(anchor.vertical, size.1), size.0, size.1)
         if known is .Some(r) { rect = .{ x: r.x, y: r.y, ..rect } } else {
-            // Up to Word 2010, objects at the edge of the text keep their distance to it.
-            if cx.model.settings.mode < 15 && anchor.wrap != .None && anchor.wrap != .TopAndBottom && anchor.horizontal.from is .Margin | .Column {
+            // Up to Word 2010, objects at the edge of the column keep their distance to it.
+            if cx.model.settings.mode < 15 && anchor.wrap != .None && anchor.wrap != .TopAndBottom && anchor.horizontal.from == .Column {
                 rect.x += match anchor.horizontal.at {
                     .Low => anchor.distance.left,
                     .High => -anchor.distance.right,

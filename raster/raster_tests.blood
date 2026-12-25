@@ -285,6 +285,14 @@ test "a glow surrounds the shape and a soft edge eats into it" {
     let p = drawn(move b, 72.0)
     assert at(p, 50, 50) == BLUE && at(p, 31, 50).r > 225 && at(p, 43, 50).r < 20 && at(p, 25, 50) == office.base.WHITE
 }
+test "a shape that can be seen through glows as strongly as a solid one" {
+    let b = office.scene.PageBuilder.new(100.0, 100.0)
+    b.push_layer(.{ glow: .Some(.{ radius: 10.0, color: BLUE }) })
+    b.fill_rect(.{ x: 30.0, y: 30.0, w: 40.0, h: 40.0 }, .Solid(.{ a: 60, ..RED }))
+    b.pop_layer()
+    let p = drawn(move b, 72.0)
+    assert at(p, 72, 50).r < 60 && at(p, 85, 50) == office.base.WHITE
+}
 test "a wide blur keeps the weight of the mask" {
     let m = Mask.zeroed(.{ x0: 0, y0: 0, x1: 40, y1: 30 })
     std.slice.fill(mut m.data, 255u8)

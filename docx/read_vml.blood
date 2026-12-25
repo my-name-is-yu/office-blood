@@ -54,6 +54,13 @@ priv fn DocReader.push_shape(
     let limit = 20_000.0
     box = .{ x: box.x.max(-limit).min(limit), y: box.y.max(-limit).min(limit), w: box.w.max(0.0).min(limit), h: box.h.max(0.0).min(limit) }
     let d = Drawing { width: box.w, height: box.h, anchor: if rule { .None } else { vml_anchor(t, node, style, box) } }
+    if d.anchor is .Some(_) {
+        let flip = style.get("flip") ?? ""
+        let own = office.dml.Placement { box, turn: vml_angle(style.get("rotation") ?? "0") ?? 0.0, flip_x: flip.contains("x"), flip_y: flip.contains("y") }
+        let .Some(a) = std.mem.take(mut d.anchor) else { return }
+        a.turn_outline(own, box.w, box.h)
+        d.anchor = .Some(move a)
+    }
     if t.attr(node, "href") is .Some(url) && !url.is_empty() {
         d.link = .Some(r.add_link(if url.starts_with("#") { .Named(url[1..].clone()) } else { .Uri(url.to_owned()) }, t.attr(node, "title") ?? ""))
     }

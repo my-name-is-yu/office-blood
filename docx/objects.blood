@@ -31,35 +31,50 @@ fn Engine.object_stories(mut e: Engine, cx: Context, d: Drawing, size: (f64, f64
 /// The part of the text of a chain that stands in one of its boxes. The boxes may come in any order, so each one goes through the text from
 /// its start; a chain has few of them.
 priv fn Engine.chained_story(mut e: Engine, cx: Context, at: TextChain, width: f64) -> Story fails { office.base.Error } {
-    let boxes: Vec<(u32, f64)> = []
-    let story = Story.empty()
-    for d in cx.model.drawings {
-        for p in d.parts {
-            let .Text { frame, width: w, height: h, .. } = p else { continue }
+    let boxes: Vec<ChainBox> = []
+    let first: Option<(u64, u64)> = .None
+    for i in 0..cx.model.drawings.len() {
+        let parts = cx.model.drawings[i].parts
+        for k in 0..parts.len() {
+            let .Text { frame, width: w, height: h, .. } = parts[k] else { continue }
             let .Some(c) = frame.chain else { continue }
             if c.id != at.id { continue }
+            if c.sequence == 0 && first.is_none() { first = .Some((i, k)) }
             let m = frame.margins
-            let turned = frame.direction != .Horizontal
-            boxes.push((c.sequence, if turned { w - m.left - m.right } else { h - m.top - m.bottom }))
-            if c.sequence == 0 && story.items.is_empty() { story = e.turned_story(cx, frame.blocks, .{ width, height: h }, frame.direction)? }
+            let (across, down) = (w - m.left - m.right, h - m.top - m.bottom)
+            boxes.push(if frame.direction == .Horizontal { .{ sequence: c.sequence, width: across, height: down } } else { .{ sequence: c.sequence, width: down, height: across } })
         }
     }
-    for k in 0..=at.sequence {
-        let room: Option<f64> = .None
+    let .Some((i, k)) = first else { return Story.empty() }
+    let .Text { frame, .. } = cx.model.drawings[i].parts[k] else { return Story.empty() }
+    e.depth += 1
+    if e.depth > MAX_NESTING { e.depth -= 1; return Story.empty() }
+    let (was, grid, held) = (e.vertical, e.grid, e.held)
+    e.vertical = frame.direction == .Vertical || frame.direction == .VerticalLeft
+    let pos = Pos {}
+    let story = Story.empty()
+    for n in 0..=at.sequence {
+        let here: Option<ChainBox> = .None
         let last = true
-        for b in boxes { if b.0 == k { room = .Some(b.1) } else if b.0 > k { last = false } }
-        let .Some(height) = room else { continue }
+        for b in boxes { if b.sequence == n { here = .Some(b) } else if b.sequence > n { last = false } }
+        let .Some(b) = here else { continue }
+        let f = Flow.box(if n == at.sequence { width } else { b.width.max(1.0) }, b.height)
         // The last box keeps what does not fit.
-        let rest: Option<Story> = if last || story.height <= height + 0.1 { .None } else { e.split_story(cx, mut story, height) }
-        if k == at.sequence {
-            if move rest is .Some(r) { e.release_story(r) }
-            break
-        }
+        if !last { f.bottom = b.height }
+        loop { match e.fill(cx, mut f, frame.blocks, mut pos, frame.blocks.len())? { .End | .Full => break, _ => {} } }
+        e.held = pos.para
         e.release_story(story)
-        story = if move rest is .Some(r) { r } else { Story.empty() }
+        story = .{ items: std.mem.take(mut f.items), floats: std.mem.take(mut f.floats), width: f.width, height: f.y }
     }
+    e.held = held
+    e.grid = grid
+    e.vertical = was
+    e.depth -= 1
     story
 }
+/// The room for text in one box of a chain.
+@derive(Copy)
+priv struct ChainBox { sequence: u32, width: f64, height: f64 }
 priv fn part_scale(now: f64, stored: f64) -> f64 { if stored > 0.0 { now / stored } else { 1.0 } }
 /// The width of text that must not wrap.
 const WIDE: f64 = 100000.0
@@ -230,6 +245,16 @@ fn Frames.size_of(f: Frames, d: Drawing, a: Anchor) -> (f64, f64) {
         }
     } else { d.height }
     (w.max(0.0), h.max(0.0))
+}
+
+/// Turns and mirrors the outline that text follows with its object, `w` by `h`: files give it for the object before that.
+fn Anchor.turn_outline(mut a: Anchor, own: office.dml.Placement, w: f64, h: f64) {
+    if own.turn == 0.0 && !own.flip_x && !own.flip_y || !(w > 0.0 && h > 0.0) { return }
+    let m = office.dml.Placement { box: .{ w, h }, turn: own.turn, flip_x: own.flip_x, flip_y: own.flip_y }.matrix()
+    for p in mut a.polygon {
+        let at = m.apply(.{ x: p.x * w, y: p.y * h })
+        p = .{ x: at.x / w, y: at.y / h }
+    }
 }
 
 /// What text has to go around for an object at `r`; `.None` when it does not.
