@@ -241,3 +241,12 @@ test "columns without a width give way before the ones that have one" {
     let seen = page_texts(lay(m)?.pages[0])
     assert (seen[seen.len() - 1].1 - seen[0].1 - 40.0).abs() < 0.1
 }
+test "tables many levels deep are measured in steps that grow slowly" {
+    let blocks: Vec<Block> = [.Paragraph(words("inner", 0))]
+    for _ in 0..30u64 {
+        let cells: Vec<Cell> = [Cell { width: .Points(60.0), blocks: move blocks }, Cell { width: .Points(60.0), blocks: lines(1, 0) }]
+        blocks = [.Table(Table { grid: [60.0, 60.0], width: .Points(120.0), rows: [.{ cells: move cells }] })]
+    }
+    // Doubling with every level would take hours.
+    assert lay(sample(move blocks))?.pages.len() > 0
+}

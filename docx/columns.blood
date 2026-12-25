@@ -20,8 +20,9 @@ const MAX_COLUMNS: u64 = 512
 @derive(Copy)
 priv struct Wish { least: f64 = 0.0, best: f64 = 0.0, wanted: f64 = 0.0 }
 
-/// Finds the widths of the columns in `room`, the width of the container.
-fn Engine.table_grid(mut e: Engine, cx: Context, t: Table, room: f64) -> TableGrid fails { office.base.Error } {
+/// Finds the widths of the columns in `room`, the width of the container. `measured` stands for a table in a cell that is being measured: its
+/// words are not searched then, as every level of nesting would double the work.
+fn Engine.table_grid(mut e: Engine, cx: Context, t: Table, room: f64, measured: bool) -> TableGrid fails { office.base.Error } {
     let count: u64 = t.grid.len()
     for r in t.rows {
         let n = r.before.to_u64() + r.after.to_u64()
@@ -40,7 +41,7 @@ fn Engine.table_grid(mut e: Engine, cx: Context, t: Table, room: f64) -> TableGr
     let by_content = !t.fixed && (!from_grid || needs_content(t))
     if !by_content {
         fixed_widths(t, room, target, mut widths)
-        by_content = !t.fixed && e.breaks_words(cx, t, room, widths)?
+        by_content = !t.fixed && !measured && e.breaks_words(cx, t, room, widths)?
     }
     if by_content { e.auto_widths(cx, t, room, target, mut widths)? }
     let edges: Vec<f64> = Vec.with_capacity(count + 1)
@@ -308,7 +309,7 @@ fn Engine.block_widths(mut e: Engine, cx: Context, blocks: [Block], room: f64) -
                 e.release(id)
             },
             .Table(t) => {
-                let g = e.table_grid(cx, t, room)?
+                let g = e.table_grid(cx, t, room, true)?
                 least = least.max(g.width())
                 best = best.max(g.width())
             },

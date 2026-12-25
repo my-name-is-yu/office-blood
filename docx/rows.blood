@@ -17,7 +17,7 @@ struct TableRun {
 }
 
 fn Engine.start_table(mut e: Engine, cx: Context, t: Table, left: f64, width: f64) -> TableRun fails { office.base.Error } {
-    let grid = e.table_grid(cx, t, width)?
+    let grid = e.table_grid(cx, t, width, false)?
     let headers = header_count(t)
     let own = grid.width()
     // Up to Word 2010 the text of the first column lines up with the margin, later the border does.
