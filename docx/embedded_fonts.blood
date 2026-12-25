@@ -19,6 +19,30 @@ fn add_embedded_fonts(package: office.opc.Package, table: view str, mut fonts: o
         }
     }
 }
+/// Puts the font that the document names as an alternative (`w:altName`) in the place of one that nobody knows here. Word writes down what it
+/// took itself where the font was missing.
+fn take_other_names(package: office.opc.Package, table: view str, fonts: office.font.Db, mut runs: Vec<RunProps>, mut warnings: office.base.Warnings) {
+    let t = package.tree_or_empty(table, mut warnings)
+    let other: Map<str, str> = Map.new()
+    for font in t.each(t.root(), "w:font") {
+        let name = t.attr(font, "w:name") ?? ""
+        let list = (t.attr(t.child(font, "w:altName"), "w:val") ?? "").to_owned()
+        for alternative in std.text.split_views(list, ",") {
+            let known = alternative.trim_view()
+            if name.is_empty() || known.is_empty() || !fonts.knows(known) || fonts.knows(name) || other.len() >= 1000 { continue }
+            other.insert(name.to_owned(), known.to_owned())
+            warnings.add(.FontSubstituted, "$name: $known")
+            break
+        }
+    }
+    if other.is_empty() { return }
+    for r in mut runs {
+        r.fonts.latin = other.get(r.fonts.latin) ?? r.fonts.latin
+        r.fonts.east_asian = other.get(r.fonts.east_asian) ?? r.fonts.east_asian
+        r.fonts.complex = other.get(r.fonts.complex) ?? r.fonts.complex
+        r.fonts.high_ansi = other.get(r.fonts.high_ansi) ?? r.fonts.high_ansi
+    }
+}
 /// The first 32 bytes of an `.odttf` file are mixed with the 16 bytes of its key, whose digits run backwards.
 fn unscramble_font(mut data: Vec<u8>, key: view str) {
     let digits: Vec<u8> = []

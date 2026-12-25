@@ -63,6 +63,7 @@ pub fn read_model(
     if blocks.is_empty() { blocks.push(.Paragraph(r.empty_paragraph(0))) }
     r.read_section(story, last_section(tree, body), blocks.len())?
     r.model.body = move blocks
+    if rels.by_kind("fontTable") is .Some(rel) && package.has(rel.target) { take_other_names(package, rel.target, fonts, mut r.model.runs, mut r.warnings) }
     r.media.fill(index, move tree, move rels)
     warnings.merge(r.warnings)
     let DocReader { model, media, themed, .. } = move r

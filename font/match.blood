@@ -29,6 +29,8 @@ priv fn Db.find_line(db: Db, family: view str, style: Style, latin: bool) -> Mat
     }
     m
 }
+/// Whether a family is there or has a stand-in that was chosen for it, and not only guessed from its name.
+pub fn Db.knows(db: Db, family: view str) -> bool { db.has(family) || known_font(english_key(name_key(family))).is_some() }
 
 priv fn Db.find_use(db: Db, family: view str, style: Style, latin: bool) -> Match {
     let key = name_key(family)
