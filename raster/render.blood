@@ -59,6 +59,9 @@ priv fn raster_side(points: f64, dpi: f64) -> f64 {
     if v >= 1.0 { v } else { 1.0 }
 }
 
+/// The most pixels of pages that are drawn at the same time.
+priv const MAX_PARALLEL_PIXELS: f64 = 64e6
+
 /// Pages `first` up to `end` as PNG files, drawn in parallel and returned in order. All of them are in memory at
 /// the end, so callers with many pages ask for a few at a time. Warnings come in page order.
 pub fn render_pngs(
@@ -71,19 +74,32 @@ pub fn render_pngs(
     mut warnings: office.base.Warnings,
 ) -> Vec<Vec<u8>> needs { std.tasks.Tasks } fails { office.base.Error } {
     let pages: Vec<u64> = [i for i in first..std.num.min(end, document.pages.len())]
-    let place = warnings.location()
+    let place = warnings.location().to_owned()
     let placed = place_shared(document, pages, dpi)
-    let drawn = std.tasks.par_map_dynamic(pages, 1) { i =>
-        let own = office.base.Warnings.new()
-        own.set_location(place)
-        let png = try raster_page_png(document, i, fonts, dpi, options, placed, mut own)
-        RasterPage { png: move png, warnings: move own }
-    }
-    let out: Vec<Vec<u8>> = Vec.with_capacity(drawn.len())
-    for d in move drawn {
-        let RasterPage { png, warnings: found } = move d
-        warnings.merge(found)
-        out.push(move png?)
+    let out: Vec<Vec<u8>> = Vec.with_capacity(pages.len())
+    let from: u64 = 0
+    while from < pages.len() {
+        // Large pages are drawn a few at a time, or their pictures would fill the memory.
+        let end = from
+        let pixels: f64 = 0.0
+        while end < pages.len() {
+            let p = document.pages[pages[end]]
+            pixels += raster_side(p.width, dpi) * raster_side(p.height, dpi)
+            if end > from && pixels > MAX_PARALLEL_PIXELS { break }
+            end += 1
+        }
+        let drawn = std.tasks.par_map_dynamic(pages[from..end], 1) { i =>
+            let own = office.base.Warnings.new()
+            own.set_location(place)
+            let png = try raster_page_png(document, i, fonts, dpi, options, placed, mut own)
+            RasterPage { png: move png, warnings: move own }
+        }
+        for d in move drawn {
+            let RasterPage { png, warnings: found } = move d
+            warnings.merge(found)
+            out.push(move png?)
+        }
+        from = end
     }
     out
 }

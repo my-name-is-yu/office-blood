@@ -6,8 +6,8 @@
 ///     ./out/fuzz TARGET LIST 0 plain              every file of the list as it is
 ///     ./out/fuzz TARGET LIST NUMBER pdf|png       one file of the list as it is, with its time and memory
 ///
-/// TARGET is `opc`, `xml`, `image`, `emf`, `metafile` or `font`, and LIST a file with a path on each line. `metafile` makes
-/// its files up and does not look at them. A case number always gives the same bytes. A trap ends the program: `tools/fuzz.py` starts it again after the case and collects traps, slow
+/// TARGET is `opc`, `xml`, `image`, `emf`, `metafile`, `text` or `font`, and LIST a file with a path on each line. `metafile` and
+/// `text` make their input up and do not look at them. A case number always gives the same bytes. A trap ends the program: `tools/fuzz.py` starts it again after the case and collects traps, slow
 /// cases and large ones.
 namespace office.tools.fuzz
 
@@ -29,8 +29,9 @@ fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let plain = args[3] == "plain" || one
     let save = args[3] == "save"
     let count = if one { 1u64 } else if plain { files.len() - std.num.min(first, files.len()) } else if save { 1u64 } else { std.num.parse_u64(args[3]) ?? 0 }
-    let fonts = if args[0] == "emf" || args[0] == "metafile" { office.font.Db.scan(office.font.system_dirs("")) } else { office.font.Db.empty() }
+    let fonts = if args[0] == "emf" || args[0] == "metafile" || args[0] == "text" { office.font.Db.scan(office.font.system_dirs("")) } else { office.font.Db.empty() }
     let made: u64 = 0
+    let shaper = office.text.Shaper.new()
     for i in first..first + count {
         let x = i.wrapping_mul(0x9E3779B97F4A7C15) ^ 0xD1B54A32D192ED03
         for _ in 0..3u64 { let _ = roll(mut x, 2) }
@@ -51,6 +52,7 @@ fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
             "xml" => fuzz_xml(data, path, x),
             "image" => fuzz_image(move data, x),
             "emf" | "metafile" => fuzz_emf(data, fonts, x),
+            "text" => fuzz_text(fonts, mut shaper, x),
             "font" => fuzz_font(move data, x),
             _ => break,
         }
@@ -82,6 +84,11 @@ fn roll(mut x: u64, n: u64) -> u64 {
 priv const NUMBERS: [u64; 16] = [
     0, 1, 2, 0x7F, 0x80, 0xFF, 0x7FFF, 0x8000, 0xFFFF, 0x10000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFFFFFE, 0x40000000, 0x3FFFFFFF,
 ]
+/// 32767, 1E300 in a dictionary, products, calls, returns, storage, hints, flex and moves.
+priv const CFF_TOKENS: [str; 12] = [
+    "\u{1C}\u{7F}\u{7F}\u{1C}\u{7F}\u{7F}", "\u{1E}\u{1B}0\u{F}", "\u{C}\u{18}\u{C}\u{18}\u{C}\u{18}", "\u{A}", "\u{1D}", "\u{B}",
+    "\u{C}\u{14}\u{C}\u{15}", "\u{13}", "\u{C}\u{23}", "\u{15}", "\u{C}\u{1E}", "\u{10}",
+]
 /// Between one and eight changes: bytes, numbers of 16 and 32 bits, cuts, repeats and copies.
 fn damage(source: [u8], target: str, mut x: u64) -> Vec<u8> {
     let d = source.to_vec()
@@ -89,6 +96,12 @@ fn damage(source: [u8], target: str, mut x: u64) -> Vec<u8> {
     for _ in 0..changes {
         if d.is_empty() { break }
         let at = std.num.min(place(d, target, mut x), d.len() - 1)
+        if target == "font" && roll(mut x, 6) == 0 {
+            // Numbers and operators that only a CFF table makes sense of.
+            let token = CFF_TOKENS[roll(mut x, 12)]
+            for i in 0..token.len() { if at + i < d.len() { d[at + i] = token.byte(i) } }
+            continue
+        }
         match roll(mut x, 16) {
             0 => d.truncate(at),
             1 => { let n = std.num.min(1 + roll(mut x, 300), d.len() - at); splice(mut d, at, at + n, []) },

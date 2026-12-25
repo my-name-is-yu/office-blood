@@ -1,0 +1,88 @@
+/// Random paragraphs: characters of every kind in runs of every style, broken into lines and drawn.
+namespace office.tools.fuzz
+
+/// First and last characters of blocks that ask for something of their own.
+priv const BLOCKS: [(u32, u32); 24] = [
+    (0x20, 0x7E), (0x20, 0x7E), (0x09, 0x0D), (0xA0, 0xFF), (0x300, 0x36F), (0x590, 0x5F4), (0x600, 0x6FF), (0x900, 0x97F), (0xE00, 0xE5B),
+    (0x1100, 0x11FF), (0x2000, 0x206F), (0x2070, 0x22FF), (0x2500, 0x27BF), (0x3000, 0x30FF), (0x3000, 0x30FF), (0x4E00, 0x4EFF), (0xAC00, 0xACFF),
+    (0xE000, 0xF0FF), (0xFB00, 0xFB4F), (0xFE00, 0xFE0F), (0xFF00, 0xFFEF), (0x1F1E6, 0x1F64F), (0x200B, 0x200F), (0x202A, 0x2069),
+]
+fn random_text(mut x: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let count = match roll(mut x, 20) { 0 => 0u64, 1 => 3000, 2 | 3 => 1, _ => 1 + roll(mut x, 120) }
+    let block = BLOCKS[roll(mut x, 24)]
+    for _ in 0..count {
+        if roll(mut x, 5) == 0 { block = BLOCKS[roll(mut x, 24)] }
+        let c = if roll(mut x, 60) == 0 { roll(mut x, 0x110000).to_u32() } else { block.0 + roll(mut x, (block.1 - block.0 + 1).to_u64()).to_u32() }
+        if c >= 0xD800 && c < 0xE000 { continue }
+        office.emf.push_char(mut out, c)
+    }
+    out.to_str() ?? ""
+}
+fn half(mut x: u64) -> bool { roll(mut x, 2) == 0 }
+fn random_style(fonts: office.font.Db, mut x: u64) -> office.text.RunStyle {
+    let families = ["Liberation Serif", "IPAGothic", "DejaVu Sans", "Wingdings", "Yu Gothic", "Symbol", "Noto Color Emoji", "Unifont", "Calibri"]
+    let look = office.font.Style.new(half(mut x), half(mut x))
+    let latin = fonts.find_latin(families[roll(mut x, 9)], look)
+    let sizes = [10.5f64, 12.0, 0.0, 1e-9, 1638.0, 1e30, -5.0]
+    .{
+        latin, east_asian: fonts.find(families[roll(mut x, 9)], look), complex: fonts.find(families[roll(mut x, 9)], look),
+        all_complex: roll(mut x, 8) == 0, style: look, size: sizes[if roll(mut x, 4) == 0 { roll(mut x, 7) } else { roll(mut x, 2) }],
+        letter_spacing: if roll(mut x, 4) == 0 { roll(mut x, 60).to_f64() - 30.0 } else { 0.0 },
+        width_scale: if roll(mut x, 6) == 0 { roll(mut x, 700).to_f64() / 100.0 } else { 1.0 },
+        kern: half(mut x),
+        features: .{ ligatures: half(mut x), contextual: half(mut x), proportional: half(mut x), small_caps: roll(mut x, 8) == 0 },
+        caps: match roll(mut x, 6) { 0 => .All, 1 => .Small, _ => .AsWritten },
+        east_asian_hint: half(mut x),
+    }
+}
+fn fuzz_text(fonts: office.font.Db, mut shaper: office.text.Shaper, seed: u64) -> u64 needs { std.tasks.Tasks } {
+    let x = seed
+    let limits = office.base.Limits.starting_now(SECONDS)
+    let text = random_text(mut x)
+    let runs: Vec<office.text.Run> = []
+    let at: u64 = 0
+    let marks: Vec<office.text.RunMarks> = []
+    let paints: Vec<office.text.RunPaint> = []
+    let ink = office.scene.Paint.Solid(office.base.BLACK)
+    for _ in 0..1 + roll(mut x, 5) {
+        // Ends in any order and inside characters are the caller's mistake, but no reason to trap.
+        at += roll(mut x, 60)
+        runs.push(.{
+            end: at, style: random_style(fonts, mut x), object: if roll(mut x, 12) == 0 { .Some(30.0) } else { .None }, combined: roll(mut x, 8) == 0,
+        })
+        paints.push(.{ paint: ink })
+        let names = ["sng", "wavyDbl", "dotDashHeavy", "words", "none"]
+        marks.push(.{ highlight: ink, underline: office.text.Underline.from_name(names[roll(mut x, 5)]), underline_paint: ink, strike: .Double, strike_paint: ink })
+    }
+    let options = office.text.ShapeOptions {
+        vertical: roll(mut x, 3) == 0, stacked: roll(mut x, 6) == 0, right_to_left: roll(mut x, 4) == 0,
+        kinsoku: .{ enabled: half(mut x), strict: half(mut x), break_words: half(mut x), break_hangul: half(mut x) },
+        space_latin: half(mut x), space_digits: half(mut x), compress_punctuation: half(mut x), hanging_punctuation: half(mut x),
+    }
+    let w = office.base.Warnings.new()
+    let shaped = office.text.Shaped.new()
+    shaper.shape(fonts, text, runs, options, mut shaped, mut w)
+    let widths = [90.0f64, 200.0, 12.0, 0.0, -1.0, 1e300]
+    let width = widths[roll(mut x, 6)]
+    let page = office.scene.PageBuilder.new(400.0, 300.0)
+    let (from, y): (u64, f64) = (0, 20.0)
+    let _ = shaped.content_widths()
+    while from < shaped.len() {
+        let fit = shaped.fit(from, width, true)
+        let next = if fit.reason == .Tab { fit.end + 1 } else { fit.end }
+        assert next > from && fit.end <= shaped.len()
+        let how: office.text.Justify = if roll(mut x, 3) == 0 { .Distributed } else { .Full }
+        let gaps = if half(mut x) { shaped.justify(from, fit, width, how) } else { office.text.Gaps { squeeze: fit.squeeze } }
+        let place = office.base.Point { x: 20.0, y }
+        shaped.draw_highlights(mut page, from, fit.visible_end, place, gaps, marks, 10.0, 3.0)
+        shaped.draw(mut page, from, fit.visible_end, place, gaps, paints)
+        shaped.draw_lines(mut page, fonts, from, fit.visible_end, place, gaps, marks)
+        let _ = shaped.line_metrics(from, fit.end).height() + shaped.width(from, fit.end, gaps)
+        from = next
+        y += 14.0
+    }
+    let document = office.scene.Document.new()
+    document.pages.push(page.finish())
+    finish(document, fonts, limits, half(mut x))
+}
