@@ -177,6 +177,10 @@ fn DocReader.resolve_para(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.
     if r.para_ids.lookup_str(key) is .Some(i) { return i }
     let st = r.styles.tree
     let s = ParaState {}
+    if r.styles.template_defaults {
+        s.props.space_after = 10.0
+        s.props.line = .Multiple(1.15)
+    }
     s.apply(st, r.styles.default_para, r.themed)
     // Some programs write an empty frame there, which is none.
     s.props.frame = .None

@@ -554,9 +554,10 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
     let to = from + 1
     while to < end && frame.drop_cap == .None && frame_of(cx, blocks[to]) == pp.frame { to += 1 }
     let own = f.width
-    // The width that the file gives leaves out the borders, but the height holds them.
+    // The width that the file gives leaves out the distance to the borders, but the height holds them.
     let lines = pp.borders ?? ParaBorders {}
-    let (left, sides) = (border_room(lines.left), border_room(lines.left) + border_room(lines.right))
+    let left = if lines.left is .Some(l) { l.space } else { 0.0 }
+    let sides = left + (if lines.right is .Some(r) { r.space } else { 0.0 })
     let turned = frame.direction != .Horizontal
     let story = e.lay_frame(cx, blocks[from..to], if turned { frame.height ?? f.margin.h } else { frame.width ?? own }, f.margin.h, frame.direction)?
     let w = frame.width ?? own

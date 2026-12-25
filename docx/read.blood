@@ -24,6 +24,7 @@ pub fn read_model(
         complex_language: (settings_tree.attr(language, "w:bidi") ?? "ar-SA").to_owned(),
     }
     let styles = Styles.read(side_part(package, rels, "styles", mut warnings))
+    styles.template_defaults = (settings_tree.flag(settings_root, "w:linkStyles") ?? false) && !settings_tree.has(settings_root, "w:attachedTemplate")
     let numbering = Numbering.read(side_part(package, rels, "numbering", mut warnings), styles)
     styles.claim_levels(numbering)
     let r = DocReader {

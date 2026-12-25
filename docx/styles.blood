@@ -7,6 +7,8 @@ struct Styles {
     by_id: Map<str, u32>
     default_run: office.opc.Node
     default_para: office.opc.Node
+    /// The file takes its styles from a template (`w:linkStyles`) and names none, so Word gives them the defaults of its own.
+    template_defaults: bool = false
     /// The styles for paragraphs, runs and tables that name none, by index in `rows`.
     paragraph: Option<u32> = .None
     character: Option<u32> = .None
