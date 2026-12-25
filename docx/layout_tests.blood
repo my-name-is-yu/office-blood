@@ -327,6 +327,15 @@ test "on a document grid letters may use the last room of a page, and objects ma
     m.drawings = [Drawing { width: 20.0, height: 20.0 }]
     assert lay(m)?.pages.len() == 2
 }
+test "paragraphs that keep off the lines of the grid still take its widths of characters" {
+    let m = sample([.Paragraph(words("one two three four five six", 0))])
+    m.sections[0].grid = .{ kind: .LinesAndChars, pitch: 12.0, char_space: 4.0 }
+    let snapped = page_texts(lay(m)?.pages[0]).len()
+    m.paras[0].snap_to_grid = false
+    assert snapped > 1 && page_texts(lay(m)?.pages[0]).len() == snapped
+    m.runs[0].snap_to_grid = false
+    assert page_texts(lay(m)?.pages[0]).len() < snapped
+}
 test "header rows stay together" {
     let body = lines(5, 0)
     let rows: Vec<Row> = []

@@ -35,7 +35,7 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
             let props = cx.run(r.props)
             b.runs.push(.{ end: r.end, props: r.props, link: r.link, kind: .Text, lift: props.lift() })
             let style = e.style(cx, r.props)
-            if e.grid.kind == .LinesAndChars && pp.snap_to_grid && props.snap_to_grid { style.letter_spacing += e.grid.char_space }
+            if e.grid.kind == .LinesAndChars && props.snap_to_grid { style.letter_spacing += e.grid.char_space }
             runs.push(.{ end: r.end.to_u64(), combined: props.upright, style: move style })
         }
     } else { e.compose_runs(cx, p, within, mut b, mut text, mut runs)? }
@@ -168,7 +168,7 @@ priv fn Engine.compose_runs(
         }
         if text.len() == start { continue }
         let style = e.style(cx, r.props)
-        if e.grid.kind == .LinesAndChars && cx.para(p.props).snap_to_grid && props.snap_to_grid && width.is_none() { style.letter_spacing += e.grid.char_space }
+        if e.grid.kind == .LinesAndChars && props.snap_to_grid && width.is_none() { style.letter_spacing += e.grid.char_space }
         b.runs.push(.{ end: text.len().to_u32(), props: r.props, link: r.link, kind, lift: if width.is_some() { props.raise } else { lift } })
         runs.push(.{ end: text.len(), object: width, combined: props.upright && width.is_none(), style: move style })
     }
