@@ -26,12 +26,11 @@ pub struct Model {
 pub struct HyperLink { pub target: office.scene.LinkTarget, pub tooltip: str = "" }
 pub struct Note { pub blocks: Vec<Block> }
 pub struct NoteSeparators {
-    /// The paragraph of the usual line.
-    pub line: Vec<Block> = []
-    pub footnote: Vec<Block> = []
-    pub footnote_continued: Vec<Block> = []
-    pub endnote: Vec<Block> = []
-    pub endnote_continued: Vec<Block> = []
+    /// What `w:separator` stands in, of footnotes or else of endnotes.
+    pub blocks: Vec<Block> = []
+    /// Whether there is the line itself, and whether there is text to draw too.
+    pub line: bool = true
+    pub text: bool = false
 }
 
 pub enum Block {

@@ -59,14 +59,15 @@ fn Engine.measure_note_rule(mut e: Engine, cx: Context) fails { office.base.Erro
     let s = e.style(cx, cx.model.settings.default_run)
     let plain = s.latin.line.height() * s.size
     e.note_rule = (plain, plain * NOTE_RULE)
-    let separator = cx.model.note_separators.line
-    if separator.is_empty() { return }
     // The line stands in a paragraph of its own, whose format counts.
-    let story = e.lay_story(cx, separator, .{ width: 400.0, height: 700.0, in_note: true })?
+    let story = e.separator_story(cx, 400.0)?
     if story.items.len() > 0 && story.items[0].kind is .Lines { .. } {
         e.note_rule = (story.height.max(1.0), story.items[0].y + story.items[0].height * NOTE_RULE)
     }
     e.release_story(story)
+}
+fn Engine.separator_story(mut e: Engine, cx: Context, width: f64) -> Story fails { office.base.Error } {
+    e.lay_story(cx, cx.model.note_separators.blocks, .{ width, height: 700.0, in_note: true })?
 }
 /// How far down in its line the line above notes stands.
 priv const NOTE_RULE: f64 = 0.59

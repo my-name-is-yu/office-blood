@@ -165,7 +165,7 @@ test "notes are read once and found by their ids" {
     let notes = part("footnotes", "<w:footnote w:type='separator' w:id='-1'>${p("<w:r><w:separator/></w:r>")}</w:footnote><w:footnote w:id='5'>${p("<w:r><w:footnoteRef/></w:r>${run("note")}")}</w:footnote>")
     let (m, _) = read(p("<w:r><w:footnoteReference w:id='5'/></w:r><w:r><w:footnoteReference w:id='5' w:customMarkFollows='1'/><w:t>*</w:t></w:r><w:r><w:footnoteReference w:id='6'/></w:r>"), [("footnotes", notes)])?
     let .Paragraph(q) = m.body[0] else { assert false; return }
-    assert m.footnotes.len() == 1 && m.note_separators.footnote.is_empty() && q.text == "\u{FFFC}*" && q.runs.len() == 2
+    assert m.footnotes.len() == 1 && m.note_separators.line && !m.note_separators.text && q.text == "\u{FFFC}*" && q.runs.len() == 2
     assert q.runs[1].kind is .Footnote { index, custom } && index == 0 && custom
 }
 test "numbered paragraphs get labels and the indents of their level" {

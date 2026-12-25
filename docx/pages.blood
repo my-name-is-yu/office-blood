@@ -451,26 +451,36 @@ priv fn Engine.place_late_notes(mut e: Engine, cx: Context, mut f: Flow) {
     }
 }
 /// Moves the notes of a column to its foot.
-priv fn Engine.place_notes(mut e: Engine, cx: Context, mut f: Flow, bottom: f64) {
+priv fn Engine.place_notes(mut e: Engine, cx: Context, mut f: Flow, bottom: f64) fails { office.base.Error } {
     if f.notes.is_empty() { return }
     let y = (bottom - f.notes_height).max(f.y)
     let c = ColumnNotes { left: f.left, width: f.width, height: f.notes_height, stories: std.mem.take(mut f.notes) }
-    f.add_notes(move c, y, e.note_rule)
+    e.add_notes(cx, mut f, move c, y)?
     f.notes_height = 0.0
 }
-/// Puts notes and the line above them, with the measures of `Engine.note_rule`, at `top`.
-priv fn Flow.add_notes(mut f: Flow, move c: ColumnNotes, top: f64, rule: (f64, f64)) {
-    f.items.push(.{ kind: .Rule { width: c.width.min(144.0) }, x: c.left, y: top + rule.1, height: 0.5 })
-    let y = top + rule.0
+/// Puts notes and what separates them from the text at `top`.
+priv fn Engine.add_notes(mut e: Engine, cx: Context, mut f: Flow, move c: ColumnNotes, top: f64) fails { office.base.Error } {
+    e.add_separator(cx, mut f, c.left, c.width, top)?
+    let y = top + e.note_rule.0
     let left = c.left
     let ColumnNotes { stories, .. } = move c
-    for n in move stories {
-        let h = n.height
-        let Story { items, floats, .. } = move n
-        for i in move items { i.x += left; i.y += y; f.items.push(move i) }
-        for x in move floats { x.rect = x.rect.translate(left, y); f.floats.push(move x) }
-        y += h
+    for n in move stories { y += f.add_story(move n, left, y) }
+}
+priv fn Engine.add_separator(mut e: Engine, cx: Context, mut f: Flow, left: f64, width: f64, top: f64) fails { office.base.Error } {
+    let separators = cx.model.note_separators
+    if separators.line { f.items.push(.{ kind: .Rule { width: width.min(144.0) }, x: left, y: top + e.note_rule.1, height: 0.5 }) }
+    if separators.text {
+        let story = e.separator_story(cx, width)?
+        let _ = f.add_story(move story, left, top)
     }
+}
+/// Puts a story at a place. Returns its height.
+priv fn Flow.add_story(mut f: Flow, move n: Story, left: f64, y: f64) -> f64 {
+    let h = n.height
+    let Story { items, floats, .. } = move n
+    for i in move items { i.x += left; i.y += y; f.items.push(move i) }
+    for x in move floats { x.rect = x.rect.translate(left, y); f.floats.push(move x) }
+    h
 }
 
 /// Draws the page and gives back what goes on over it.
@@ -478,13 +488,13 @@ priv fn Engine.close_page(mut e: Engine, cx: Context, move p: OpenPage, mut out:
     let s = cx.model.sections[p.section]
     let bottom = p.area.text.bottom()
     let text_end = p.f.items.len()
-    e.place_notes(cx, mut p.f, bottom - p.reserved)
+    e.place_notes(cx, mut p.f, bottom - p.reserved)?
     let foot = bottom - p.reserved
     let done = std.mem.take(mut p.done)
     for r in move done {
         foot += r.height
         let NoteRegion { columns, .. } = move r
-        for c in move columns { let y = foot - c.height; p.f.add_notes(move c, y, e.note_rule) }
+        for c in move columns { let y = foot - c.height; e.add_notes(cx, mut p.f, move c, y)? }
     }
     if s.align != .Top && text_end > 0 {
         let end: f64 = p.area.text.y
@@ -559,9 +569,9 @@ priv fn Engine.endnotes(mut e: Engine, cx: Context, move page: OpenPage, section
     let notes = cx.model.endnotes
     if notes.len() > 0 && e.endnotes_seen {
         if page.f.prev is .Some(q) { page.f.y += q.after + q.edge; page.f.prev = .None }
-        let (head, at) = e.note_rule
-        page.f.items.push(.{ kind: .Rule { width: page.f.width.min(144.0) }, x: page.f.left, y: page.f.y + at, height: 0.5 })
-        page.f.y += head
+        let (left, width, top) = (page.f.left, page.f.width, page.f.y)
+        e.add_separator(cx, mut page.f, left, width, top)?
+        page.f.y += e.note_rule.0
         for i in 0..notes.len() {
             e.note_mark = e.note_number(cx, i.to_u32(), true)
             let blocks = notes[i].blocks

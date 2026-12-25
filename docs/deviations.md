@@ -110,3 +110,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX headers: an object placed on the page does not move down with the header it hangs in, so text begins right below both, as in a PDF that Word exported.
 - Round gradients whose centre lies outside the shape, such as `t="-80000"`: around the middle of the shape, as in two PDFs that PowerPoint exported.
 - DOCX automatic hyphenation (`w:autoHyphenation`): words are not divided, for want of dictionaries. Where Word may divide one, there is a warning; LibreOffice without dictionaries divides none either.
+- DOCX footnote separators: the text that a file puts beside or in place of the line is drawn, and the spacing of its paragraph counts; LibreOffice draws a line only.

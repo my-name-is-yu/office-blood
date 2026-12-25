@@ -107,7 +107,11 @@ priv fn fixed_widths(t: Table, room: f64, target: Option<f64>, mut widths: Vec<f
         sum = 0.0
         for w in widths { sum += w }
     }
-    if target is .Some(goal) && sum > 0.0 && (!t.fixed || t.width is .Part { .. }) {
+    // Cells that do not add up to the width of the table give way to a grid that does.
+    let grid: f64 = 0.0
+    for w in t.grid { grid += w }
+    let agreed = if target is .Some(goal) { (grid - goal).abs() < 1.0 && (sum - goal).abs() > 1.0 } else { false }
+    if target is .Some(goal) && sum > 0.0 && (!t.fixed || t.width is .Part { .. } || agreed) {
         for w in mut widths { w *= goal / sum }
     }
 }

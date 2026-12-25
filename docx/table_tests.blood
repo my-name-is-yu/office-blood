@@ -277,3 +277,10 @@ priv fn table_after(style: u32) -> f64 fails { office.base.Error, zip.Error } {
 test "space between paragraphs of one style is also left out before a table" {
     assert (table_after(4)? - table_after(3)? - 10.0).abs() < 0.01
 }
+test "cells of a fixed table that fall short of its width are stretched to the grid that holds it" {
+    let cells: Vec<Cell> = []
+    for _ in 0..2u64 { cells.push(Cell { width: .Points(30.0), blocks: [.Paragraph(words("a", 0))] }) }
+    let m = sample([.Table(Table { grid: [50.0, 50.0], width: .Points(100.0), fixed: true, rows: [.{ cells: move cells }] })])
+    let t = page_texts(lay(m)?.pages[0])
+    assert (t[1].1 - t[0].1 - 50.0).abs() < 0.1
+}

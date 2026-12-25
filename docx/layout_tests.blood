@@ -653,7 +653,7 @@ test "the paragraph of the line above notes counts with its spacing" {
             let m = sample(move body)
             m.paras = [even_lines(), ParaProps { space_after: 15.0, ..even_lines() }]
             m.footnotes = [Note { blocks: [.Paragraph(words("foot", 0))] }]
-            m.note_separators.line = [.Paragraph(Paragraph { props: if spaced { 1 } else { 0 }, mark: 0 })]
+            m.note_separators.blocks = [.Paragraph(Paragraph { props: if spaced { 1 } else { 0 }, mark: 0 })]
             let n: u64 = 0
             for t in page_texts(lay(m)?.pages[0]) { if t.0 != "foot" { n += 1 } }
             assert n == count
@@ -670,5 +670,15 @@ test "a file that asks for automatic hyphenation gets a warning where a long wor
             let _ = lay_warned(m, mut warnings)?
             assert warnings.to_json().contains("not divided") != clean
         }
+    }
+}
+test "text beside the line above notes is drawn" {
+    provide { std.tasks.PoolTasks } {
+        let first = words("n*", 0)
+        first.runs = [.{ end: 1, props: 0 }, .{ end: 2, props: 0, kind: .Footnote { index: 0, custom: false } }]
+        let m = sample([.Paragraph(move first)])
+        m.footnotes = [Note { blocks: [.Paragraph(words("foot", 0))] }]
+        m.note_separators = .{ blocks: [.Paragraph(words("above", 0))], text: true }
+        assert page_texts(lay(m)?.pages[0]).any { t => t.0 == "above" }
     }
 }
