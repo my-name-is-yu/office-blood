@@ -1,0 +1,117 @@
+namespace office.xlsx
+
+/// Where the columns and rows of a sheet are, in points from the top left corner of cell A1, before scaling.
+pub struct Grid {
+    /// The left edge of every column, and the right edge of the last one.
+    priv lefts: Vec<f64>
+    /// For each stored row: its number, its top edge, and its height.
+    priv rows: Vec<GridRow>
+    /// Of rows that are not stored.
+    pub row_height: f64
+    /// The width of a digit and of a space in the default font, in points.
+    pub digit: f64
+    pub space: f64
+}
+@derive(Copy)
+priv struct GridRow { index: u32, top: f64, height: f64 }
+
+/// The widths of the default font, on which column widths depend.
+@derive(Copy)
+pub struct DigitWidth {
+    /// In points, as the font has it: printed columns are this many times wide.
+    pub printed: f64
+    /// In whole pixels at 96 per inch, as on the screen.
+    pub pixels: f64
+    pub space: f64
+}
+/// Measures the digits of the font of the default cell style.
+pub fn DigitWidth.measure(workbook: Workbook, fonts: office.font.Db) -> DigitWidth {
+    let font = workbook.styles.cell(0).font
+    let found = fonts.find_latin(font.name, .new(font.bold, font.italic))
+    let face = fonts.face(found.id)
+    let widest: f64 = 0.0
+    for c in 48u32..58 { widest = widest.max(face.advance(face.glyph(c))) }
+    if widest <= 0.0 { widest = 0.5 }
+    let size = font.size.max(1.0)
+    let scale = found.width_scale
+    DigitWidth {
+        printed: ((widest * scale * size * 20.0).round() / 20.0).max(0.05),
+        pixels: (widest * scale * size * 96.0 / 72.0).round().max(1.0),
+        space: (face.advance(face.glyph(32)) * scale * size).max(0.05),
+    }
+}
+/// The width in characters of a column that no `x:col` describes: `baseColWidth` digits and five pixels, widened to
+/// the next multiple of eight pixels.
+pub fn default_column_width(sheet: Sheet, digit: DigitWidth) -> f64 {
+    let format = sheet.element("x:sheetFormatPr")
+    if sheet.tree.attr_f64(format, "defaultColWidth") is .Some(w) { if w > 0.0 { return w.min(255.0) } }
+    let base = std.num.clamp(sheet.tree.attr_i64(format, "baseColWidth") ?? 8, 0, 255).to_f64()
+    ((base * digit.pixels + 5.0) / 8.0).ceil() * 8.0 / digit.pixels
+}
+
+/// `heights` are those of the stored rows, in the order of `cells.rows`; hidden rows have none.
+pub fn Grid.new(sheet: Sheet, cells: Cells, heights: [f64], default_height: f64, digit: DigitWidth) -> Grid {
+    let usual = default_column_width(sheet, digit)
+    let lefts = Vec.with_capacity<f64>(MAX_COLUMNS.to_u64() + 1)
+    let (x, next): (f64, u64) = (0.0, 0)
+    for col in 0..MAX_COLUMNS {
+        lefts.push(x)
+        while next < sheet.columns.len() && sheet.columns[next].last < col { next += 1 }
+        let width = usual
+        if next < sheet.columns.len() && sheet.columns[next].first <= col {
+            let c = sheet.columns[next]
+            width = if c.hidden { 0.0 } else { c.width ?? usual }
+        }
+        x += (width * digit.printed * 20.0).round() / 20.0
+    }
+    lefts.push(x)
+    let rows = Vec.with_capacity<GridRow>(cells.rows.len())
+    let (y, at): (f64, u32) = (0.0, 0)
+    for i in 0..cells.rows.len() {
+        let index = cells.rows[i].index
+        y += (index - at).to_f64() * default_height
+        rows.push(.{ index, top: y, height: heights[i] })
+        y += heights[i]
+        at = index + 1
+    }
+    Grid { lefts: move lefts, rows: move rows, row_height: default_height, digit: digit.printed, space: digit.space }
+}
+/// The left edge of a column; for one past the last, the right edge of the sheet.
+@inline
+pub fn Grid.x(g: Grid, col: u32) -> f64 { g.lefts[std.num.min(col, MAX_COLUMNS).to_u64()] }
+@inline
+pub fn Grid.width(g: Grid, col: u32) -> f64 { g.x(col + 1) - g.x(col) }
+/// The top edge of a row.
+pub fn Grid.y(g: Grid, row: u32) -> f64 {
+    let (low, high) = (0u64, g.rows.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if g.rows[mid].index <= row { low = mid + 1 } else { high = mid }
+    }
+    if low == 0 { return row.to_f64() * g.row_height }
+    let r = g.rows[low - 1]
+    if r.index == row { r.top } else { r.top + r.height + (row - r.index - 1).to_f64() * g.row_height }
+}
+pub fn Grid.height(g: Grid, row: u32) -> f64 { g.y(row + 1) - g.y(row) }
+/// The area of a range of cells.
+pub fn Grid.area(g: Grid, r: CellRange) -> office.base.Rect {
+    office.base.Rect.from_edges(g.x(r.left), g.y(r.top), g.x(r.right + 1), g.y(r.bottom + 1))
+}
+/// The column at `x`, or the last one for a place beyond them.
+pub fn Grid.column_at(g: Grid, x: f64) -> u32 {
+    let (low, high) = (0u32, MAX_COLUMNS - 1)
+    while low < high {
+        let mid = (low + high) / 2
+        if g.lefts[mid.to_u64() + 1] <= x { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+/// The row at `y`, or the last one for a place beyond them.
+pub fn Grid.row_at(g: Grid, y: f64) -> u32 {
+    let (low, high) = (0u32, MAX_ROWS - 1)
+    while low < high {
+        let mid = (low + high) / 2
+        if g.y(mid + 1) <= y { low = mid + 1 } else { high = mid }
+    }
+    low
+}

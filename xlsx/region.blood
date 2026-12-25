@@ -1,0 +1,375 @@
+namespace office.xlsx
+
+/// A sheet with all that drawing its pages reads.
+struct SheetView {
+    workbook: view Workbook
+    sheet: view Sheet
+    /// The cells of every sheet, and which of them are those of this one.
+    all: [Cells]
+    index: u64
+    grid: view Grid
+    merges: view Merges
+    setup: view PageSetup
+    /// Replaces every colour when the sheet is printed in black and white.
+    ink: Option<office.base.Color>
+}
+/// Memory for drawing one block of cells after the other.
+struct RegionDrawer {
+    writer: CellWriter
+    net: BorderNet
+    /// The columns and rows that show, their edges from the corner of the block, and the row each comes from in the file.
+    columns: Vec<u32>
+    rows: Vec<u32>
+    xs: Vec<f64>
+    ys: Vec<f64>
+    slots: Vec<RegionSlot>
+    merged: Vec<CellRange>
+}
+/// What a place of the block shows. `cell` is its index in `Cells.cells` plus one, or 0; `merge` that in `merged`.
+@derive(Copy)
+struct RegionSlot { paint: CellPaint, cell: u32, merge: u32 }
+
+fn RegionDrawer.new() -> RegionDrawer {
+    RegionDrawer { writer: .new(), net: .new(), columns: [], rows: [], xs: [], ys: [], slots: [], merged: [] }
+}
+
+/// Draws a block of cells with its top left corner at the origin of `page`. Text of cells beside the block reaches into it.
+fn RegionDrawer.draw(
+    mut d: RegionDrawer, v: SheetView, mut formats: SheetFormats, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder,
+    fonts: office.font.Db, range: CellRange, limits: office.base.Limits,
+) fails { office.base.Error } {
+    d.collect(v, mut formats, range, limits)?
+    if d.columns.is_empty() || d.rows.is_empty() { return }
+    let origin = office.base.Point { x: v.grid.x(range.left), y: v.grid.y(range.top) }
+    page.save()
+    page.translate(-origin.x, -origin.y)
+    page.push_clip_rect(v.grid.area(range).outset(1.2))
+    if v.ink.is_none() { d.draw_fills(v, mut formats, mut page) }
+    if v.setup.gridlines { d.draw_gridlines(v, formats, mut page) }
+    page.pop_clip()
+    page.push_clip_rect(v.grid.area(range))
+    for r in 0..d.rows.len() {
+        limits.check_time()?
+        d.draw_row_text(v, mut formats, mut kit, mut page, fonts, range, r)
+    }
+    page.pop_clip()
+    d.collect_borders(v, formats)
+    d.net.draw(mut page, d.xs, d.ys, v.ink)
+    page.restore()
+}
+
+/// Fills `columns`, `rows`, `slots` and `merged` for a block.
+priv fn RegionDrawer.collect(mut d: RegionDrawer, v: SheetView, mut formats: SheetFormats, range: CellRange, limits: office.base.Limits) fails { office.base.Error } {
+    let cells = v.all[v.index]
+    d.columns.clear()
+    d.rows.clear()
+    d.xs.clear()
+    d.ys.clear()
+    d.slots.clear()
+    d.merged.clear()
+    for c in range.left..range.right + 1 {
+        if v.grid.width(c) > 0.0 { d.columns.push(c); d.xs.push(v.grid.x(c)) }
+    }
+    d.xs.push(v.grid.x(range.right + 1))
+    v.merges.inside(range, mut d.merged)
+    let next = first_row_from(cells.rows, range.top)
+    let plain = !formats.touches(range.top, range.bottom, range.left, range.right)
+    let row = range.top
+    while row <= range.bottom {
+        while next < cells.rows.len() && cells.rows[next].index < row { next += 1 }
+        let stored = next < cells.rows.len() && cells.rows[next].index == row
+        let height = v.grid.height(row)
+        if height > 0.0 {
+            limits.check_time()?
+            d.rows.push(row)
+            d.ys.push(v.grid.y(row))
+            let (at, end): (u64, u64) = if stored { (cells.rows[next].first.to_u64(), (cells.rows[next].first + cells.rows[next].count).to_u64()) } else { (0, 0) }
+            let row_style: Option<u32> = if stored { cells.rows[next].style } else { .None }
+            for c in d.columns {
+                while at < end && cells.cells[at].column.to_u32() < c { at += 1 }
+                let slot = RegionSlot { paint: CellPaint { look: 0 }, cell: 0, merge: 0 }
+                let style = if at < end && cells.cells[at].column.to_u32() == c {
+                    slot.cell = at.to_u32() + 1
+                    cells.cells[at].style
+                } else { v.sheet.empty_style(row_style, c) }
+                if slot.cell != 0 || style != 0 || !plain { slot.paint = formats.cell(v.workbook, v.all, v.index, row, c, style) }
+                d.slots.push(slot)
+            }
+        }
+        row += 1
+    }
+    d.ys.push(v.grid.y(range.bottom + 1))
+    let width = d.columns.len()
+    for m in 0..d.merged.len() {
+        let area = d.merged[m]
+        let (first_row, last_row) = (place_from(d.rows, area.top), place_from(d.rows, area.bottom + 1))
+        let (first_col, last_col) = (place_from(d.columns, area.left), place_from(d.columns, area.right + 1))
+        for r in first_row..last_row { for c in first_col..last_col { d.slots[r * width + c].merge = m.to_u32() + 1 } }
+    }
+}
+/// The place of the first number in the rising `list` that is at least `n`.
+priv fn place_from(list: [u32], n: u32) -> u64 {
+    let (low, high) = (0u64, list.len())
+    while low < high { let mid = (low + high) / 2; if list[mid] < n { low = mid + 1 } else { high = mid } }
+    low
+}
+/// The place in `rows` of the first one from `row` on.
+fn first_row_from(rows: [Row], row: u32) -> u64 {
+    let (low, high) = (0u64, rows.len())
+    while low < high { let mid = (low + high) / 2; if rows[mid].index < row { low = mid + 1 } else { high = mid } }
+    low
+}
+
+/// The look of the cell that stands for merged cells, wherever it is.
+priv fn merged_paint(v: SheetView, mut formats: SheetFormats, area: CellRange) -> (CellPaint, Option<Cell>) {
+    let cells = v.all[v.index]
+    let cell = cells.at(area.top, area.left)
+    let style = if cell is .Some(c) { c.style } else {
+        let row_style: Option<u32> = if cells.find_row(area.top) is .Some(i) { cells.rows[i].style } else { .None }
+        v.sheet.empty_style(row_style, area.left)
+    }
+    (formats.cell(v.workbook, v.all, v.index, area.top, area.left, style), cell)
+}
+
+/// A stretch of cells side by side, over one or more rows, in one colour.
+@derive(Copy)
+priv struct FillRun { from: u64, to: u64, top: u64, color: office.base.Color }
+
+priv fn RegionDrawer.draw_fills(d: RegionDrawer, v: SheetView, mut formats: SheetFormats, mut page: office.scene.PageBuilder) {
+    let width = d.columns.len()
+    let open: Vec<FillRun> = []
+    let runs: Vec<FillRun> = []
+    let extra: Vec<(u64, u64)> = []
+    for r in 0..d.rows.len() {
+        runs.clear()
+        for c in 0..width {
+            let s = d.slots[r * width + c]
+            if s.merge != 0 { continue }
+            let color: Option<office.base.Color> = if s.paint.scale.is_some() { s.paint.scale } else {
+                match formats.look(s.paint.look).fill {
+                    .Solid(color) => .Some(color),
+                    .None => .None,
+                    _ => { extra.push((r, c)); .None },
+                }
+            }
+            if s.paint.bar.is_some() { extra.push((r, c)) }
+            let .Some(k) = color else { continue }
+            let n = runs.len()
+            if n > 0 { if runs[n - 1].to == c && runs[n - 1].color == k { runs[n - 1].to = c + 1; continue } }
+            runs.push(.{ from: c, to: c + 1, top: r, color: k })
+        }
+        // Runs that go on from the row above keep their top.
+        let kept: u64 = 0
+        for o in open {
+            while kept < runs.len() && runs[kept].from < o.from { kept += 1 }
+            if kept < runs.len() && runs[kept].from == o.from && runs[kept].to == o.to && runs[kept].color == o.color {
+                runs[kept].top = o.top
+            } else { d.fill_run(mut page, o, r) }
+        }
+        std.mem.swap(mut open, mut runs)
+    }
+    for o in open { d.fill_run(mut page, o, d.rows.len()) }
+    for (r, c) in extra {
+        let s = d.slots[r * width + c]
+        let area = office.base.Rect.from_edges(d.xs[c], d.ys[r], d.xs[c + 1], d.ys[r + 1])
+        if s.paint.scale.is_none() { fill_cell(formats.look(s.paint.look).fill, area, mut page) }
+        if s.paint.bar is .Some(bar) { bar.draw(area.inset(0.75, 0.75, 1.5, 1.5), mut page) }
+    }
+    for m in d.merged {
+        let (paint, _) = merged_paint(v, mut formats, m)
+        let area = v.grid.area(m)
+        if paint.scale is .Some(color) { page.fill_rect(area, .Solid(color)) } else { fill_cell(formats.look(paint.look).fill, area, mut page) }
+        if paint.bar is .Some(bar) { bar.draw(area.inset(0.75, 0.75, 1.5, 1.5), mut page) }
+    }
+}
+priv fn fill_cell(fill: CellFill, area: office.base.Rect, mut page: office.scene.PageBuilder) {
+    let paint = fill.paint(area, mut page)
+    page.fill_rect(area, paint)
+}
+priv fn RegionDrawer.fill_run(d: RegionDrawer, mut page: office.scene.PageBuilder, run: FillRun, bottom: u64) {
+    page.fill_rect(office.base.Rect.from_edges(d.xs[run.from], d.ys[run.top], d.xs[run.to], d.ys[bottom]), .Solid(run.color))
+}
+
+/// Draws the lines between cells without a fill.
+priv fn RegionDrawer.draw_gridlines(d: RegionDrawer, v: SheetView, formats: SheetFormats, mut page: office.scene.PageBuilder) {
+    let (width, height) = (d.columns.len(), d.rows.len())
+    let paint = office.scene.Paint.solid(GRID_COLOR)
+    let half = GRID_WIDTH / 2.0
+    // Whether the edge between two places, of which one may lie outside, is drawn.
+    for r in 0..height + 1 {
+        let start: Option<u64> = .None
+        for c in 0..width + 1 {
+            let shown = c < width && d.edge_shows(formats, if r > 0 { .Some((r - 1) * width + c) } else { .None }, if r < height { .Some(r * width + c) } else { .None })
+            if shown && start.is_none() { start = .Some(c) }
+            if !shown && start is .Some(s) {
+                page.fill_rect(.{ x: d.xs[s], y: d.ys[r] - half, w: d.xs[c] - d.xs[s], h: GRID_WIDTH }, paint)
+                start = .None
+            }
+        }
+    }
+    for c in 0..width + 1 {
+        let start: Option<u64> = .None
+        for r in 0..height + 1 {
+            let shown = r < height && d.edge_shows(formats, if c > 0 { .Some(r * width + c - 1) } else { .None }, if c < width { .Some(r * width + c) } else { .None })
+            if shown && start.is_none() { start = .Some(r) }
+            if !shown && start is .Some(s) {
+                page.fill_rect(.{ x: d.xs[c] - half, y: d.ys[s], w: GRID_WIDTH, h: d.ys[r] - d.ys[s] }, paint)
+                start = .None
+            }
+        }
+    }
+}
+const GRID_COLOR: office.base.Color = office.base.Color { r: 0, g: 0, b: 0, a: 255 }
+const GRID_WIDTH: f64 = 0.25
+priv fn RegionDrawer.edge_shows(d: RegionDrawer, formats: SheetFormats, a: Option<u64>, b: Option<u64>) -> bool {
+    if a is .Some(i) { if b is .Some(k) { if d.slots[i].merge != 0 && d.slots[i].merge == d.slots[k].merge { return false } } }
+    for side in [a, b] {
+        if side is .Some(i) {
+            let s = d.slots[i]
+            if s.paint.scale.is_some() || formats.look(s.paint.look).fill != .None { return false }
+        }
+    }
+    true
+}
+
+/// Gives the net the borders of all places. Lines inside merged cells do not show.
+priv fn RegionDrawer.collect_borders(mut d: RegionDrawer, v: SheetView, formats: SheetFormats) {
+    let (width, height) = (d.columns.len(), d.rows.len())
+    d.net.reset(width, height)
+    for r in 0..height {
+        for c in 0..width {
+            let s = d.slots[r * width + c]
+            let look = formats.look(s.paint.look)
+            let open = (true, true, true, true)
+            if s.merge != 0 {
+                let m = d.merged[s.merge.to_u64() - 1]
+                open = (
+                    c > 0 && d.slots[r * width + c - 1].merge != s.merge || m.left >= d.columns[c],
+                    r > 0 && d.slots[(r - 1) * width + c].merge != s.merge || m.top >= d.rows[r],
+                    c + 1 < width && d.slots[r * width + c + 1].merge != s.merge || m.right <= d.columns[c],
+                    r + 1 < height && d.slots[(r + 1) * width + c].merge != s.merge || m.bottom <= d.rows[r],
+                )
+            }
+            d.net.add(c, r, look.borders, open)
+        }
+    }
+}
+
+/// Draws the text, icons and diagonals of a row.
+priv fn RegionDrawer.draw_row_text(
+    mut d: RegionDrawer, v: SheetView, mut formats: SheetFormats, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder,
+    fonts: office.font.Db, range: CellRange, r: u64,
+) {
+    let cells = v.all[v.index]
+    let row = d.rows[r]
+    let width = d.columns.len()
+    let any = false
+    for c in 0..width {
+        let s = d.slots[r * width + c]
+        if s.cell != 0 && cells.cells[s.cell.to_u64() - 1].kind != .Empty { any = true }
+        if s.merge != 0 {
+            // Drawn where the merged cells first show in the block.
+            let m = d.merged[s.merge.to_u64() - 1]
+            if (c == 0 || d.slots[r * width + c - 1].merge != s.merge) && (r == 0 || d.slots[(r - 1) * width + c].merge != s.merge) {
+                let (paint, cell) = merged_paint(v, mut formats, m)
+                d.draw_text(v, formats, mut kit, mut page, fonts, paint, cell, m, true)
+            }
+            continue
+        }
+        if s.cell == 0 && s.paint.icon.is_none() {
+            let look = formats.look(s.paint.look)
+            if look.borders.diagonal.kind != .None { draw_diagonals(mut page, look.borders, office.base.Rect.from_edges(d.xs[c], d.ys[r], d.xs[c + 1], d.ys[r + 1]), v.ink) }
+            continue
+        }
+        let cell: Option<Cell> = if s.cell != 0 { .Some(cells.cells[s.cell.to_u64() - 1]) } else { .None }
+        d.draw_text(v, formats, mut kit, mut page, fonts, s.paint, cell, CellRange.cell(row, d.columns[c]), false)
+    }
+    // Text from both sides of the block that reaches into it.
+    let all = cells.row(row)
+    if all.is_empty() { return }
+    if range.left > 0 {
+        let i = cells_before(all, range.left)
+        while i > 0 { i -= 1; if all[i].kind != .Empty { d.draw_beside(v, mut formats, mut kit, mut page, fonts, row, all[i], range); break } }
+    }
+    let i = cells_before(all, range.right + 1)
+    while i < all.len() { if all[i].kind != .Empty { d.draw_beside(v, mut formats, mut kit, mut page, fonts, row, all[i], range); break }; i += 1 }
+}
+/// How many of the cells of a row stand before a column.
+priv fn cells_before(cells: [Cell], column: u32) -> u64 {
+    let (low, high) = (0u64, cells.len())
+    while low < high { let mid = (low + high) / 2; if cells[mid].column.to_u32() < column { low = mid + 1 } else { high = mid } }
+    low
+}
+/// Draws the text of a cell outside the block, if any of it can be seen inside.
+priv fn RegionDrawer.draw_beside(
+    mut d: RegionDrawer, v: SheetView, mut formats: SheetFormats, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder,
+    fonts: office.font.Db, row: u32, cell: Cell, range: CellRange,
+) {
+    if cell.kind != .Shared && cell.kind != .Inline { return }
+    let column = cell.column.to_u32()
+    if v.grid.width(column) <= 0.0 || v.merges.at(row, column).is_some() { return }
+    // Far away it would take thousands of letters.
+    let gap = if column < range.left { v.grid.x(range.left) - v.grid.x(column + 1) } else { v.grid.x(column) - v.grid.x(range.right + 1) }
+    let strings = v.all[v.index].strings_of(cell, v.workbook)
+    let paint = formats.cell(v.workbook, v.all, v.index, row, column, cell.style)
+    let look = formats.look(paint.look)
+    if look.align.wraps() || look.align.shrink || look.align.stacked { return }
+    if gap > 0.0 && gap > strings.get(cell.text_id()).len().to_f64() * look.font.size * 1.5 { return }
+    d.draw_text(v, formats, mut kit, mut page, fonts, paint, .Some(cell), CellRange.cell(row, column), false)
+}
+
+/// Draws the icon, the text and the diagonals of one cell or of merged cells.
+priv fn RegionDrawer.draw_text(
+    mut d: RegionDrawer, v: SheetView, formats: SheetFormats, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder,
+    fonts: office.font.Db, paint: CellPaint, cell: Option<Cell>, range: CellRange, merged: bool,
+) {
+    let look = formats.look(paint.look)
+    let area = v.grid.area(range)
+    if look.borders.diagonal.kind != .None { draw_diagonals(mut page, look.borders, area, v.ink) }
+    if paint.icon is .Some(icon) {
+        let side = std.num.clamp(look.font.size, 4.0, 400.0).min(area.h)
+        icon.draw(.{ x: area.x + 1.5, y: match look.align.vertical {
+            .Top => area.y + 0.75, .Bottom => area.bottom() - 0.75 - side, _ => area.y + (area.h - side) / 2.0,
+        }, w: side, h: side }, mut page)
+    }
+    let .Some(c) = cell else { return }
+    if paint.hide_value || c.kind == .Empty { return }
+    let digits = ((area.w - 3.0) / v.grid.digit + 0.05).max(0.0).to_u64()
+    if !d.writer.load(mut kit, fonts, v.workbook, v.all[v.index], c, paint.look, look, digits, v.setup.errors, v.ink) { return }
+    let reach = Reach { left: 0.0, right: 0.0 }
+    if !merged && !d.writer.is_number && !look.align.wraps() && !look.align.shrink && look.align.horizontal != .Fill {
+        if look.align.horizontal == .CenterContinuous { area.w = v.centered_end(formats, range, paint.look) - area.x }
+        d.writer.break_lines(.None)
+        if d.writer.width > area.w - 3.0 || look.align.indent > 0 || look.align.rotation != 0 { reach = v.reach(range.top, range.left) }
+    }
+    d.writer.place(mut kit, mut page, fonts, v.grid, look, area, reach)
+}
+/// How much blank there is beside a cell, up to the next cells with content on both sides.
+priv fn SheetView.reach(v: SheetView, row: u32, column: u32) -> Reach {
+    let all = v.all[v.index].row(row)
+    let i = cells_before(all, column)
+    let (left, right): (u32, u32) = (0, MAX_COLUMNS)
+    let k = i
+    while k > 0 { k -= 1; if all[k].kind != .Empty { left = all[k].column.to_u32() + 1; break } }
+    k = i + 1
+    while k < all.len() { if all[k].kind != .Empty { right = all[k].column.to_u32(); break }; k += 1 }
+    let near: Vec<CellRange> = []
+    v.merges.inside(.{ top: row, left, bottom: row, right: right - 1 }, mut near)
+    for m in near {
+        if m.left > column { right = std.num.min(right, m.left) } else if m.right < column { left = std.num.max(left, m.right + 1) }
+    }
+    .{ left: v.grid.x(column) - v.grid.x(left), right: v.grid.x(right) - v.grid.x(column + 1) }
+}
+/// The right edge of the empty cells after a cell that are centred together with it.
+priv fn SheetView.centered_end(v: SheetView, formats: SheetFormats, range: CellRange, look: u32) -> f64 {
+    let all = v.all[v.index].row(range.top)
+    let i = cells_before(all, range.left) + 1
+    let end = range.left + 1
+    while i < all.len() {
+        let c = all[i]
+        if c.column.to_u32() != end || c.kind != .Empty || v.workbook.styles.cell(c.style).align.horizontal != .CenterContinuous { break }
+        end += 1
+        i += 1
+    }
+    v.grid.x(end)
+}

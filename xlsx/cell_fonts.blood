@@ -1,0 +1,65 @@
+namespace office.xlsx
+
+/// A cell font looked up in the font database, ready for shaping.
+struct ReadyFont {
+    /// One run, whose style holds for all text after its end.
+    runs: Vec<office.text.Run>
+    color: Option<office.base.Color>
+    underline: Underline
+    strike: bool
+    raise: f64
+}
+/// The fonts met so far, so that every one is looked up once in a conversion.
+struct FontShelf {
+    fonts: Vec<ReadyFont>
+    /// By the parts of a font that decide which one it is.
+    known: Map<str, u32>
+    /// Index in `fonts` plus one by look, and by the number of a font in the shared strings.
+    looks: Vec<u32>
+    shared: Vec<u32>
+}
+fn FontShelf.new() -> FontShelf { FontShelf { fonts: [], known: Map.new(), looks: [], shared: [] } }
+/// Forgets the numbers of looks, which belong to one sheet.
+fn FontShelf.begin_sheet(mut s: FontShelf) { s.looks.clear() }
+
+fn FontShelf.of_look(mut s: FontShelf, fonts: office.font.Db, look: u32, font: CellFont, mut warnings: office.base.Warnings) -> u64 {
+    let i = look.to_u64()
+    while s.looks.len() <= i { s.looks.push(0) }
+    if s.looks[i] == 0 { let k = s.of(fonts, font, mut warnings); s.looks[i] = k.to_u32() + 1 }
+    s.looks[i].to_u64() - 1
+}
+fn FontShelf.of_shared(mut s: FontShelf, fonts: office.font.Db, number: u32, font: CellFont, mut warnings: office.base.Warnings) -> u64 {
+    let i = number.to_u64()
+    while s.shared.len() <= i { s.shared.push(0) }
+    if s.shared[i] == 0 { let k = s.of(fonts, font, mut warnings); s.shared[i] = k.to_u32() + 1 }
+    s.shared[i].to_u64() - 1
+}
+fn FontShelf.of(mut s: FontShelf, fonts: office.font.Db, font: CellFont, mut warnings: office.base.Warnings) -> u64 {
+    let key = "$font"
+    if s.known.lookup_str(key) is .Some(i) { return i.to_u64() }
+    // Superscripts and subscripts are two thirds as large.
+    let small = font.script != .Baseline
+    let size = std.num.clamp(font.size, 1.0, 409.0)
+    let style = office.text.RunStyle.new(
+        fonts, .{ latin: font.name.clone(), east_asian: font.name.clone() }, .new(font.bold, font.italic),
+        if small { size * 2.0 / 3.0 } else { size }, mut warnings,
+    )
+    s.fonts.push(.{
+        runs: [.{ end: 0, style: move style }], color: font.color, underline: font.underline, strike: font.strike,
+        raise: match font.script { .Superscript => size * 0.35, .Subscript => size * -0.1, .Baseline => 0.0 },
+    })
+    s.known.insert(move key, (s.fonts.len() - 1).to_u32())
+    s.fonts.len() - 1
+}
+fn ReadyFont.paint(f: ReadyFont, color: office.base.Color) -> office.text.RunPaint { .{ paint: .Solid(color), raise: f.raise } }
+fn ReadyFont.marks(f: ReadyFont, color: office.base.Color) -> office.text.RunMarks {
+    .{
+        underline: match f.underline {
+            .Single => .Some(.{}), .Double => .Some(.{ double: true }), .None | .SingleAccounting | .DoubleAccounting => .None,
+        },
+        underline_paint: .Solid(color),
+        strike: if f.strike { .Single } else { .None },
+        strike_paint: .Solid(color),
+        raise: f.raise,
+    }
+}

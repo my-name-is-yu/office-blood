@@ -1,0 +1,132 @@
+namespace office.xlsx
+
+/// Which of two borders that share an edge shows: the heavier one, and of equal ones the darker.
+fn BorderLine.over(a: BorderLine, b: BorderLine) -> BorderLine {
+    if a.kind != b.kind { return if a.kind > b.kind { a } else { b } }
+    if b.color.luma() < a.color.luma() { b } else { a }
+}
+/// The thickness on the page of all lines of a border together, in points at natural size.
+fn BorderKind.width(k: BorderKind) -> f64 {
+    match k {
+        .None => 0.0,
+        .Hair => 0.25,
+        .Dotted | .DashDotDot | .DashDot | .Dashed | .Thin => 0.75,
+        .MediumDashDotDot | .SlantDashDot | .MediumDashDot | .MediumDashed | .Medium => 1.5,
+        .Thick | .Double => 2.25,
+    }
+}
+/// Dashes and gaps in points; none for a solid line.
+priv fn BorderKind.dashes(k: BorderKind) -> Vec<f64> {
+    let px: Vec<f64> = match k {
+        .Hair => [1.0, 1.0],
+        .Dotted => [2.0, 2.0],
+        .Dashed => [3.0, 1.0],
+        .DashDot | .MediumDashDot => [9.0, 3.0, 3.0, 3.0],
+        .DashDotDot | .MediumDashDotDot => [9.0, 3.0, 3.0, 3.0, 3.0, 3.0],
+        .MediumDashed => [9.0, 3.0],
+        .SlantDashDot => [11.0, 1.0, 5.0, 1.0],
+        _ => [],
+    }
+    for d in mut px { d *= 0.75 }
+    px
+}
+
+/// The borders between the cells of a table of `columns` by `rows` cells, collected before they are drawn, so that a line
+/// shared by many cells is one line.
+struct BorderNet {
+    columns: u64
+    rows: u64
+    /// Row by row: the lines above every row and below the last one.
+    across: Vec<BorderLine>
+    /// Row by row: the lines left of every column and right of the last one.
+    down: Vec<BorderLine>
+    used: bool
+}
+fn BorderNet.new() -> BorderNet { BorderNet { columns: 0, rows: 0, across: [], down: [], used: false } }
+fn BorderNet.reset(mut n: BorderNet, columns: u64, rows: u64) {
+    n.columns = columns
+    n.rows = rows
+    n.used = false
+    n.across = Vec.filled(columns * (rows + 1), BorderLine {})
+    n.down = Vec.filled((columns + 1) * rows, BorderLine {})
+}
+/// Adds the borders of one cell; `open` says at which sides the cell ends: left, top, right and bottom.
+fn BorderNet.add(mut n: BorderNet, column: u64, row: u64, b: Borders, open: (bool, bool, bool, bool)) {
+    if b.left.kind == .None && b.right.kind == .None && b.top.kind == .None && b.bottom.kind == .None { return }
+    n.used = true
+    let w = n.columns
+    if open.0 && b.left.kind != .None { let i = row * (w + 1) + column; n.down[i] = n.down[i].over(b.left) }
+    if open.2 && b.right.kind != .None { let i = row * (w + 1) + column + 1; n.down[i] = n.down[i].over(b.right) }
+    if open.1 && b.top.kind != .None { let i = row * w + column; n.across[i] = n.across[i].over(b.top) }
+    if open.3 && b.bottom.kind != .None { let i = (row + 1) * w + column; n.across[i] = n.across[i].over(b.bottom) }
+}
+/// Draws the net. `xs` and `ys` are the edges of the columns and rows. `ink` replaces every colour.
+fn BorderNet.draw(n: BorderNet, mut page: office.scene.PageBuilder, xs: [f64], ys: [f64], ink: Option<office.base.Color>) {
+    if !n.used { return }
+    for row in 0..n.rows + 1 {
+        let start: u64 = 0
+        while start < n.columns {
+            let line = n.across[row * n.columns + start]
+            let end = start + 1
+            while end < n.columns && n.across[row * n.columns + end] == line { end += 1 }
+            draw_border(mut page, line, .{ x: xs[start], y: ys[row] }, .{ x: xs[end], y: ys[row] }, ink)
+            start = end
+        }
+    }
+    let width = n.columns + 1
+    for column in 0..width {
+        let start: u64 = 0
+        while start < n.rows {
+            let line = n.down[start * width + column]
+            let end = start + 1
+            while end < n.rows && n.down[end * width + column] == line { end += 1 }
+            draw_border(mut page, line, .{ x: xs[column], y: ys[start] }, .{ x: xs[column], y: ys[end] }, ink)
+            start = end
+        }
+    }
+}
+/// Draws a border along a line, a little longer than it, so that borders close at the corners.
+fn draw_border(mut page: office.scene.PageBuilder, line: BorderLine, from: office.base.Point, to: office.base.Point, ink: Option<office.base.Color>) {
+    if line.kind == .None { return }
+    let paint = office.scene.Paint.solid(ink ?? line.color)
+    let width = line.kind.width()
+    let level = from.y == to.y
+    if line.kind == .Double {
+        let (dx, dy): (f64, f64) = if level { (0.0, 0.75) } else { (0.75, 0.0) }
+        for side in [-1.0f64, 1.0] {
+            let shift = office.base.Point { x: dx * side, y: dy * side }
+            draw_solid(mut page, from.add(shift), to.add(shift), 0.75, 1.125, paint)
+        }
+        return
+    }
+    let dash = line.kind.dashes()
+    if dash.is_empty() { return draw_solid(mut page, from, to, width, width / 2.0, paint) }
+    page.line(from, to, .{ width, dash: move dash }, paint)
+}
+/// An upright or level line `width` thick, `more` longer at both ends.
+priv fn draw_solid(mut page: office.scene.PageBuilder, from: office.base.Point, to: office.base.Point, width: f64, more: f64, paint: office.scene.Paint) {
+    let half = width / 2.0
+    page.fill_rect(if from.y == to.y {
+        office.base.Rect.from_edges(from.x - more, from.y - half, to.x + more, from.y + half)
+    } else { office.base.Rect.from_edges(from.x - half, from.y - more, from.x + half, to.y + more) }, paint)
+}
+/// Draws the diagonal borders of a cell.
+fn draw_diagonals(mut page: office.scene.PageBuilder, b: Borders, area: office.base.Rect, ink: Option<office.base.Color>) {
+    if b.diagonal.kind == .None { return }
+    let paint = office.scene.Paint.solid(ink ?? b.diagonal.color)
+    let ends: [(bool, office.base.Point, office.base.Point); 2] = [
+        (b.diagonal_down, area.origin(), .{ x: area.right(), y: area.bottom() }),
+        (b.diagonal_up, .{ x: area.x, y: area.bottom() }, .{ x: area.right(), y: area.y }),
+    ]
+    for (shown, from, to) in ends {
+        if !shown { continue }
+        let double = b.diagonal.kind == .Double
+        let length = from.distance(to).max(0.01)
+        let across = office.base.Point { x: (to.y - from.y) / length * 0.75, y: (from.x - to.x) / length * 0.75 }
+        let style = office.scene.StrokeStyle { width: if double { 0.75 } else { b.diagonal.kind.width() }, dash: b.diagonal.kind.dashes() }
+        if double {
+            page.line(from.add(across), to.add(across), style, paint)
+            page.line(from.sub(across), to.sub(across), style, paint)
+        } else { page.line(from, to, style, paint) }
+    }
+}

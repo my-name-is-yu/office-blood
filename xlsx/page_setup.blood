@@ -1,0 +1,112 @@
+namespace office.xlsx
+
+/// Widths and heights in tenths of a millimetre, upright, by the numbers Windows gives to paper sizes.
+priv const PAPER_SIZES: [(u16, u16); 91] = [
+    (0, 0), (2159, 2794), (2159, 2794), (2794, 4318), (4318, 2794), (2159, 3556), (1397, 2159), (1842, 2667),
+    (2970, 4200), (2100, 2970), (2100, 2970), (1480, 2100), (2570, 3640), (1820, 2570), (2159, 3302), (2150, 2750),
+    (2540, 3556), (2794, 4318), (2159, 2794), (984, 2254), (1048, 2413), (1143, 2635), (1206, 2794), (1270, 2921),
+    (4318, 5588), (5588, 8636), (8636, 11176), (1100, 2200), (1620, 2290), (3240, 4580), (2290, 3240), (1140, 1620),
+    (1140, 2290), (2500, 3530), (1760, 2500), (1760, 1250), (1100, 2300), (984, 1905), (921, 1651), (3778, 2794),
+    (2159, 3048), (2159, 3302), (2500, 3530), (2000, 1480), (2286, 2794), (2540, 2794), (3810, 2794), (2200, 2200),
+    (0, 0), (0, 0), (2413, 3048), (2413, 3810), (2969, 4572), (2350, 3220), (2159, 2794), (2100, 2970), (2413, 3048),
+    (2270, 3560), (3050, 4870), (2159, 3223), (2100, 3300), (1480, 2100), (1820, 2570), (3220, 4450), (1740, 2350),
+    (2010, 2760), (4200, 5940), (2970, 4200), (3220, 4450), (2000, 1480), (1050, 1480), (2400, 3320), (2160, 2770),
+    (1200, 2350), (900, 2050), (2794, 2159), (4200, 2970), (2970, 2100), (2100, 1480), (3640, 2570), (2570, 1820),
+    (1480, 1000), (1480, 2000), (1480, 1050), (0, 0), (0, 0), (0, 0), (0, 0), (1280, 1820), (1820, 1280),
+    (3048, 2794),
+]
+
+/// What the sheet says about printing. Lengths are in points on the page.
+pub struct PageSetup {
+    /// As the page is held: wider than high in landscape.
+    pub width: f64
+    pub height: f64
+    pub left: f64
+    pub right: f64
+    pub top: f64
+    pub bottom: f64
+    pub header: f64
+    pub footer: f64
+    /// 1 is the natural size.
+    pub scale: f64 = 1.0
+    /// The most pages across and down, 0 for any number; they take the place of `scale`.
+    pub fit: Option<(u32, u32)> = .None
+    pub center_x: bool = false
+    pub center_y: bool = false
+    pub gridlines: bool = false
+    pub headings: bool = false
+    pub over_then_down: bool = false
+    pub black_and_white: bool = false
+    pub draft: bool = false
+    pub first_page: Option<i64> = .None
+    pub comments: CommentMode = .None
+    pub errors: ErrorMode = .Displayed
+}
+@derive(Copy, Eq, Show) pub enum CommentMode { None, InPlace, AtEnd }
+/// What to print in place of `#N/A` and the like.
+@derive(Copy, Eq, Show) pub enum ErrorMode { Displayed, Blank, Dash, NotAvailable }
+
+/// Reads the page setup of a worksheet or a chart sheet, whose paper lies on its side unless the file says otherwise.
+pub fn PageSetup.read(t: office.opc.Tree, root: office.opc.Node, chart: bool) -> PageSetup {
+    let margins = t.child(root, "x:pageMargins")
+    let options = t.child(root, "x:printOptions")
+    let setup = t.child(root, "x:pageSetup")
+    // Excel no longer writes this attribute; programs that do mean that the settings do not count.
+    let valid = !(t.attr(setup, "usePrinterDefaults") is .Some("0"))
+    let (short, long) = paper_size(t, setup, valid)
+    let way: Option<view str> = if valid { t.attr(setup, "orientation") } else { .None }
+    let landscape = match way ?? "" { "landscape" => true, "portrait" => false, _ => chart }
+    let (width, height) = if landscape { (long, short) } else { (short, long) }
+    let fits = t.attr_bool(t.child(t.child(root, "x:sheetPr"), "x:pageSetUpPr"), "fitToPage") ?? false
+    let percent = t.attr_i64(setup, "scale") ?? 100
+    let first = t.attr_bool(setup, "useFirstPageNumber") ?? false
+    PageSetup {
+        width, height,
+        left: margin_attr(t, margins, "left", 0.75), right: margin_attr(t, margins, "right", 0.75), top: margin_attr(t, margins, "top", 1.0), bottom: margin_attr(t, margins, "bottom", 1.0),
+        header: margin_attr(t, margins, "header", 0.5), footer: margin_attr(t, margins, "footer", 0.5),
+        scale: if percent <= 0 { 1.0 } else { std.num.clamp(percent, 10, 400).to_f64() / 100.0 },
+        fit: if fits && !chart { .Some((pages_attr(t, setup, "fitToWidth"), pages_attr(t, setup, "fitToHeight"))) } else { .None },
+        center_x: t.attr_bool(options, "horizontalCentered") ?? false,
+        center_y: t.attr_bool(options, "verticalCentered") ?? false,
+        gridlines: !chart && (t.attr_bool(options, "gridLines") ?? false),
+        headings: !chart && (t.attr_bool(options, "headings") ?? false),
+        over_then_down: t.attr(setup, "pageOrder") is .Some("overThenDown"),
+        black_and_white: t.attr_bool(setup, "blackAndWhite") ?? false,
+        draft: t.attr_bool(setup, "draft") ?? false,
+        first_page: if first { .Some(std.num.clamp(t.attr_i64(setup, "firstPageNumber") ?? 1, -32767, 32767)) } else { .None },
+        comments: match t.attr(setup, "cellComments") ?? "" { "asDisplayed" => .InPlace, "atEnd" => .AtEnd, _ => .None },
+        errors: match t.attr(setup, "errors") ?? "" { "blank" => .Blank, "dash" => .Dash, "NA" => .NotAvailable, _ => .Displayed },
+    }
+}
+priv fn margin_attr(t: office.opc.Tree, node: office.opc.Node, name: str, usual: f64) -> f64 {
+    office.base.inches(std.num.clamp(t.attr_f64(node, name) ?? usual, 0.0, 100.0))
+}
+priv fn pages_attr(t: office.opc.Tree, node: office.opc.Node, name: str) -> u32 {
+    std.num.clamp(t.attr_i64(node, name) ?? 1, 0, 32767).to_u32()
+}
+/// The size of the paper held upright, in points. Letter when the file gives none.
+priv fn paper_size(t: office.opc.Tree, setup: office.opc.Node, valid: bool) -> (f64, f64) {
+    if !valid { return (612.0, 792.0) }
+    if paper_length(t.attr(setup, "paperWidth") ?? "") is .Some(w) {
+        if paper_length(t.attr(setup, "paperHeight") ?? "") is .Some(h) { return (w, h) }
+    }
+    let index = t.attr_i64(setup, "paperSize") ?? 1
+    let (w, h) = if index > 0 && index.to_u64() < PAPER_SIZES.len() { PAPER_SIZES[index.to_u64()] } else { (0u16, 0u16) }
+    if w == 0 { return (612.0, 792.0) }
+    (office.base.mm(w.to_f64() / 10.0), office.base.mm(h.to_f64() / 10.0))
+}
+/// An `ST_PositiveUniversalMeasure` such as `210mm`, in points.
+priv fn paper_length(s: view str) -> Option<f64> {
+    if s.len() < 3 { return .None }
+    let n = std.num.parse_f64(s[..s.len() - 2]) ?? { return .None }
+    let points = match s[s.len() - 2..] {
+        "mm" => office.base.mm(n), "cm" => office.base.mm(n * 10.0), "in" => office.base.inches(n), "pt" => n, "pc" | "pi" => n * 12.0,
+        _ => return .None,
+    }
+    if points >= 18.0 && points <= 14400.0 { .Some(points) } else { .None }
+}
+/// The area between the margins, or the whole page when they leave no room.
+pub fn PageSetup.body(p: PageSetup) -> office.base.Rect {
+    let area = office.base.Rect { x: p.left, y: p.top, w: p.width - p.left - p.right, h: p.height - p.top - p.bottom }
+    if area.w >= 9.0 && area.h >= 9.0 { area } else { .{ x: 0.0, y: 0.0, w: p.width, h: p.height } }
+}

@@ -1,0 +1,371 @@
+namespace office.xlsx
+
+/// The blank between the text of a cell and its edges, in points at natural size.
+priv const PAD_X: f64 = 1.5
+priv const PAD_Y: f64 = 0.75
+
+/// Sets the text of cells, one at a time: `load` shapes what a cell shows, `break_lines` cuts it into lines, and `place`
+/// draws it. It keeps its memory from cell to cell.
+struct CellWriter {
+    shelf: FontShelf
+    shaped: office.text.Shaped
+    text: str
+    runs: Vec<office.text.Run>
+    paints: Vec<office.text.RunPaint>
+    marks: Vec<office.text.RunMarks>
+    lines: Vec<TextLine>
+    /// The font of the cell in the shelf, and the colour of its text.
+    font: u64
+    color: office.base.Color
+    /// Where text without an alignment of its own goes.
+    usual: HorizontalAlign
+    /// A number, a date or a truth value: it does not spill into the next cell.
+    is_number: bool
+    /// The cluster before which a character repeats until the cell is full.
+    fill: Option<(u64, u32)>
+    /// The width of all text on one line, and the sums of the lines.
+    width: f64
+    height: f64
+    stacked: bool
+}
+/// `width` and `height` are along and across the line. `end` is where the next line starts.
+@derive(Copy)
+struct TextLine { from: u64, to: u64, end: u64, width: f64, ascent: f64, height: f64, last: bool }
+
+/// How far text may reach beyond the cell to the left and to the right.
+@derive(Copy)
+struct Reach { left: f64, right: f64 }
+
+fn CellWriter.new() -> CellWriter {
+    CellWriter {
+        shelf: .new(), shaped: .new(), text: "", runs: [], paints: [], marks: [], lines: [], font: 0, color: office.base.BLACK,
+        usual: .Left, is_number: false, fill: .None, width: 0.0, height: 0.0, stacked: false,
+    }
+}
+
+/// Shapes the text of a cell. False when it shows nothing. `ink` replaces every colour.
+fn CellWriter.load(
+    mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, workbook: Workbook, cells: Cells, cell: Cell, look_id: u32,
+    look: CellLook, digits: u64, errors: ErrorMode, ink: Option<office.base.Color>,
+) -> bool {
+    if cell.kind == .Empty { return false }
+    w.font = w.shelf.of_look(fonts, look_id, look.font, mut kit.warnings)
+    w.fill = .None
+    w.paints.clear()
+    w.marks.clear()
+    w.stacked = look.align.stacked
+    w.is_number = cell.kind == .Number
+    w.usual = match cell.kind { .Number => .Right, .Bool | .Error => .Center, _ => .Left }
+    let shown = show_cell(workbook, cells, cell, look, digits)
+    w.color = ink ?? (shown.color ?? (w.shelf.fonts[w.font].color ?? office.base.BLACK))
+    if cell.kind == .Error && errors != .Displayed {
+        shown.text = match errors { .Dash => "--", .NotAvailable => "#N/A", _ => "" }
+    }
+    if shown.overflow { shown.text = "#"; w.fill = .Some((0, '#')) }
+    if shown.text.is_empty() && shown.fill.is_none() { return false }
+    let wraps = look.align.wraps()
+    if cell.kind == .Shared || cell.kind == .Inline {
+        let strings = cells.strings_of(cell, workbook)
+        let runs = strings.runs(cell.text_id())
+        if runs.len() > 0 && std.slice.eq(strings.get(cell.text_id()), shown.text) {
+            w.load_runs(mut kit, fonts, strings, runs, shown.text, cell.kind == .Shared, wraps, ink)
+            return true
+        }
+    }
+    let f = w.shelf.fonts[w.font]
+    w.paints.push(f.paint(w.color))
+    w.marks.push(f.marks(w.color))
+    let options = cell_options(look.align)
+    if wraps || !shown.text.contains("\n") {
+        kit.shaper.shape(fonts, shown.text, f.runs, options, mut w.shaped, mut kit.warnings)
+    } else {
+        // Without wrapping, line ends show nothing.
+        kit.shaper.shape(fonts, shown.text.replace("\r", "").replace("\n", ""), f.runs, options, mut w.shaped, mut kit.warnings)
+    }
+    for m in shown.gaps { w.widen_space(fonts, m) }
+    if shown.fill is .Some(m) { w.fill = .Some((w.shaped.cluster_at(m.at), m.ch)) }
+    if w.shaped.level % 2 == 1 && w.usual == .Left { w.usual = .Right }
+    true
+}
+priv fn cell_options(a: Alignment) -> office.text.ShapeOptions {
+    .{ vertical: a.stacked, stacked: a.stacked, right_to_left: a.reading_order == 2 }
+}
+/// Whether the text is cut into lines at the width of the cell.
+fn Alignment.wraps(a: Alignment) -> bool {
+    a.wrap || a.horizontal == .Justify || a.horizontal == .Distributed || a.vertical == .Justify || a.vertical == .Distributed
+}
+
+/// Shapes a text that has runs of its own.
+priv fn CellWriter.load_runs(
+    mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, strings: Strings, runs: [TextRun], text: str, shared: bool,
+    wraps: bool, ink: Option<office.base.Color>,
+) {
+    w.text.clear()
+    w.runs.clear()
+    for r in runs {
+        let i = if r.font is .Some(number) {
+            if shared { w.shelf.of_shared(fonts, number, strings.font(number), mut kit.warnings) } else { w.shelf.of(fonts, strings.font(number), mut kit.warnings) }
+        } else { w.font }
+        let end = std.num.min(r.end.to_u64(), text.len())
+        let part: view str = if r.start.to_u64() < end { text[r.start.to_u64()..end] } else { "" }
+        if wraps { w.text.push(part) } else { for line in part.to_owned().lines() { w.text.push(line) } }
+        let f = w.shelf.fonts[i]
+        let color = ink ?? (if r.font.is_some() { f.color ?? office.base.BLACK } else { w.color })
+        w.paints.push(f.paint(color))
+        w.marks.push(f.marks(color))
+        w.runs.push(.{ end: w.text.len(), style: f.runs[0].style.clone() })
+    }
+    kit.shaper.shape(fonts, w.text, w.runs, .{}, mut w.shaped, mut kit.warnings)
+    if w.shaped.level % 2 == 1 && w.usual == .Left { w.usual = .Right }
+}
+/// Gives the space at a mark the width of the character that the number format names.
+priv fn CellWriter.widen_space(mut w: CellWriter, fonts: office.font.Db, m: office.numfmt.Mark) {
+    let i = w.shaped.cluster_at(m.at)
+    if i >= w.shaped.len() { return }
+    let width = w.char_width(fonts, m.ch).to_f32()
+    let g = w.shaped.clusters[i].glyph.to_u64()
+    w.shaped.clusters[i].advance = width
+    if g < w.shaped.glyphs.len() && w.shaped.clusters[i + 1].glyph.to_u64() == g + 1 { w.shaped.glyphs[g].advance = width }
+}
+/// The width of a character in the font of the cell.
+priv fn CellWriter.char_width(w: CellWriter, fonts: office.font.Db, ch: u32) -> f64 {
+    let s = w.shelf.fonts[w.font].runs[0].style
+    let m = if ch < 0x2E80 { s.latin } else { s.east_asian }
+    let face = fonts.face(m.id)
+    face.advance(face.glyph(ch)) * m.width_scale * s.size
+}
+/// Replaces a number that does not fit by `#` signs, as many as fit into `room`.
+fn CellWriter.load_hashes(mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, room: f64) {
+    let each = w.char_width(fonts, '#').max(0.1)
+    let count = std.num.clamp(room / each + 0.01, 0.0, 1000.0).to_u64()
+    w.fill = .None
+    kit.shaper.shape(fonts, std.text.repeat("#", count), w.shelf.fonts[w.font].runs, .{}, mut w.shaped, mut kit.warnings)
+}
+
+/// Cuts the text into lines of at most `room` points, or only at its line ends when there is none, and measures it.
+fn CellWriter.break_lines(mut w: CellWriter, room: Option<f64>) {
+    w.lines.clear()
+    w.width = 0.0
+    w.height = 0.0
+    let from: u64 = 0
+    let n = w.shaped.len()
+    loop {
+        let fit = w.shaped.fit(from, (room ?? 1e9).max(1.0), true)
+        // A tab is as wide as a space here.
+        let end = if fit.reason == .Tab { fit.end + 1 } else { fit.end }
+        let m = w.shaped.line_metrics(from, fit.visible_end)
+        let line = TextLine {
+            from, to: fit.visible_end, end, width: fit.width - fit.hanging, ascent: m.ascent, height: m.height(),
+            last: end >= n || fit.reason == .Newline,
+        }
+        if w.stacked { line.ascent = line.height / 2.0 }
+        w.lines.push(line)
+        w.width = w.width.max(line.width)
+        w.height += line.height
+        if end >= n || end <= from { return }
+        from = end
+    }
+}
+
+/// Draws the loaded text into the area of a cell. `reach` is where text on one line may go beyond it.
+fn CellWriter.place(
+    mut w: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db, grid: Grid,
+    look: CellLook, area: office.base.Rect, reach: Reach,
+) {
+    let a = look.align
+    let turn = if a.stacked { 0 } else { a.rotation }
+    let upright = turn == 90 || turn == -90
+    let how = if a.horizontal == .General { w.usual } else { a.horizontal }
+    let indent = if how == .Left || how == .Right || how == .Distributed { a.indent.to_f64() * 3.0 * grid.space } else { 0.0 }
+    let (across, down) = ((area.w - 2.0 * PAD_X - indent).max(0.0), (area.h - 2.0 * PAD_Y).max(0.0))
+    // The room along the lines.
+    let along = if a.stacked || upright { down } else { across }
+    let wraps = a.wraps() && (turn == 0 || upright)
+    w.break_lines(if wraps { .Some(along) } else { .None })
+    if w.is_number && turn == 0 && !a.stacked && !a.shrink && w.fill.is_none() && w.lines[0].width > area.w - 1.0 {
+        w.load_hashes(mut kit, fonts, across + PAD_X)
+        w.break_lines(.None)
+    }
+    let scale: f64 = 1.0
+    if a.shrink && !wraps && w.width > along && along > 0.0 { scale = along / w.width }
+    if turn != 0 { return w.place_turned(mut page, fonts, a, how, turn, area, indent, reach, scale) }
+
+    let (width, height) = if a.stacked { (w.height * scale, w.width * scale) } else { (w.width * scale, w.height * scale) }
+    if how == .Fill && w.width > 0.0 && w.fill.is_none() { return w.place_fill(mut page, fonts, a, area) }
+    let clip_box = office.base.Rect.from_edges(area.x - reach.left, area.y, area.right() + reach.right, area.bottom())
+    let clipped = height > area.h || width > (if w.fill.is_some() { area.w } else { across.min(clip_box.w) })
+    if clipped { page.push_clip_rect(clip_box) }
+    let left = area.x + PAD_X + (if how == .Left || how == .Distributed { indent } else { 0.0 })
+    if a.stacked {
+        w.place_stacked(mut page, a, how, area, scale)
+    } else {
+        let y = top_of(a.vertical, area, height)
+        let spread = if (a.vertical == .Distributed || a.vertical == .Justify) && w.lines.len() > 1 { (down - height).max(0.0) / (w.lines.len() - 1).to_f64() } else { 0.0 }
+        let room = if how == .Distributed { (across - indent).max(0.0) } else { across }
+        w.draw_lines(mut page, fonts, a, how, left, y, room, spread, scale)
+    }
+    if clipped { page.pop_clip() }
+}
+/// The top edge of a block of lines `height` high.
+priv fn top_of(v: VerticalAlign, area: office.base.Rect, height: f64) -> f64 {
+    match v {
+        .Top | .Justify => area.y + PAD_Y,
+        .Center | .Distributed => area.y + (area.h - height) / 2.0,
+        .Bottom => area.bottom() - PAD_Y - height,
+    }
+}
+/// Draws the lines between `left` and `left + room`, the first with its top at `y`.
+priv fn CellWriter.draw_lines(
+    w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, a: Alignment, how: HorizontalAlign, left: f64, y: f64,
+    room: f64, spread: f64, scale: f64,
+) {
+    if scale != 1.0 { page.save(); page.concat(.{ a: scale, d: scale, e: left, f: y }) }
+    let (x0, width): (f64, f64) = if scale != 1.0 { (0.0, room / scale) } else { (left, room) }
+    let top = if scale != 1.0 { 0.0 } else { y }
+    for l in w.lines {
+        let gaps = office.text.Gaps {}
+        let x = x0
+        let fit = office.text.Fit { end: l.end, visible_end: l.to, width: l.width, reason: .Full }
+        match how {
+            .Right => { x += width - l.width },
+            .Center | .CenterContinuous => { x += (width - l.width) / 2.0 },
+            .Justify => if !l.last { gaps = w.shaped.justify(l.from, fit, width, .Full) },
+            .Distributed => {
+                gaps = w.shaped.justify(l.from, fit, width, .Distributed)
+                if l.to <= l.from + 1 { x += (width - l.width) / 2.0 }
+            },
+            _ => {},
+        }
+        let at = office.base.Point { x, y: top + l.ascent }
+        if w.fill is .Some((cluster, ch)) { w.draw_filled(mut page, fonts, l, cluster, ch, x0, width, at.y) } else {
+            w.shaped.draw(mut page, l.from, l.to, at, gaps, w.paints)
+            w.shaped.draw_lines(mut page, fonts, l.from, l.to, at, gaps, w.marks)
+        }
+        w.draw_accounting(mut page, x0, width, at.y)
+        top += l.height + spread / scale
+    }
+    if scale != 1.0 { page.restore() }
+}
+/// Draws a line with one character repeated in its middle: `a` at the left, `b` at the right.
+priv fn CellWriter.draw_filled(
+    w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, l: TextLine, cluster: u64, ch: u32, left: f64, width: f64, y: f64,
+) {
+    let k = std.num.clamp(cluster, l.from, l.to)
+    let gaps = office.text.Gaps {}
+    let (first, second) = (w.shaped.width(l.from, k, gaps), w.shaped.width(k, l.to, gaps))
+    w.shaped.draw(mut page, l.from, k, .{ x: left, y }, gaps, w.paints)
+    w.shaped.draw(mut page, k, l.to, .{ x: left + (width - second).max(first), y }, gaps, w.paints)
+    if ch <= ' ' || ch == 0x3000 { return }
+    let s = w.shelf.fonts[w.font].runs[0].style
+    let m = if ch < 0x2E80 { s.latin } else { s.east_asian }
+    let each = w.char_width(fonts, ch)
+    if each < 0.05 { return }
+    let count = std.num.min(((width - first - second) / each + 0.01).max(0.0).to_u64(), 2000)
+    let gid = fonts.face(m.id).glyph(ch)
+    let stretch = if m.width_scale > 0.0 { m.width_scale } else { 1.0 }
+    let glyphs: Vec<office.scene.Glyph> = []
+    let text = ""
+    for i in 0..count {
+        glyphs.push(.{ x: (i.to_f64() * each / stretch).to_f32(), y: 0.0, cluster: text.len().to_u32(), id: gid })
+        text.push_scalar(ch)
+    }
+    page.glyphs(.{
+        matrix: .{ a: stretch, e: left + width - second - count.to_f64() * each, f: y }, synthetic_bold: m.synthetic_bold, synthetic_italic: m.synthetic_italic,
+        ..office.scene.GlyphRun.at(m.id, s.size, .{}, .Solid(w.color))
+    }, glyphs, text)
+}
+/// Draws the underlines of accounting formats, which run from edge to edge.
+priv fn CellWriter.draw_accounting(w: CellWriter, mut page: office.scene.PageBuilder, left: f64, width: f64, baseline: f64) {
+    let f = w.shelf.fonts[w.font]
+    if f.underline != .SingleAccounting && f.underline != .DoubleAccounting { return }
+    let size = f.runs[0].style.size
+    let thick = (size * 0.05).max(0.4)
+    let y = baseline + size * 0.2
+    page.fill_rect(.{ x: left, y, w: width, h: thick }, .Solid(w.color))
+    if f.underline == .DoubleAccounting { page.fill_rect(.{ x: left, y: y + 2.0 * thick, w: width, h: thick }, .Solid(w.color)) }
+}
+/// Repeats the text as often as it fits.
+priv fn CellWriter.place_fill(w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, a: Alignment, area: office.base.Rect) {
+    let room = area.w - 2.0 * PAD_X
+    let count = std.num.clamp(room / w.width + 0.01, 1.0, 1000.0).to_u64()
+    let y = top_of(a.vertical, area, w.height)
+    let clipped = w.width > room || w.height > area.h
+    if clipped { page.push_clip_rect(area) }
+    for i in 0..count {
+        for l in w.lines[0..1] {
+            let at = office.base.Point { x: area.x + PAD_X + i.to_f64() * w.width, y: y + l.ascent }
+            w.shaped.draw(mut page, l.from, l.to, at, .{}, w.paints)
+            w.shaped.draw_lines(mut page, fonts, l.from, l.to, at, .{}, w.marks)
+        }
+    }
+    if clipped { page.pop_clip() }
+}
+/// Draws columns of upright letters, the first at the right.
+priv fn CellWriter.place_stacked(w: CellWriter, mut page: office.scene.PageBuilder, a: Alignment, how: HorizontalAlign, area: office.base.Rect, scale: f64) {
+    let total = w.height * scale
+    let right = match how {
+        .Left => area.x + PAD_X + total,
+        .Right => area.right() - PAD_X,
+        _ => area.x + (area.w + total) / 2.0,
+    }
+    let room = (area.h - 2.0 * PAD_Y).max(0.0)
+    for l in w.lines {
+        let length = l.width * scale
+        let gaps = office.text.Gaps {}
+        let y = top_of(a.vertical, area, length)
+        if a.vertical == .Distributed || a.vertical == .Justify && !l.last {
+            y = area.y + PAD_Y
+            gaps = w.shaped.justify(l.from, .{ end: l.end, visible_end: l.to, width: l.width, reason: .Full }, room / scale, .Distributed)
+        }
+        let x = right - l.height * scale / 2.0
+        if scale != 1.0 {
+            page.save()
+            page.concat(.{ a: scale, d: scale, e: x, f: y })
+            w.shaped.draw(mut page, l.from, l.to, .{}, gaps, w.paints)
+            page.restore()
+        } else { w.shaped.draw(mut page, l.from, l.to, .{ x, y }, gaps, w.paints) }
+        right -= l.height * scale
+    }
+}
+/// Draws lines turned by `turn` degrees, counterclockwise.
+priv fn CellWriter.place_turned(
+    w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, a: Alignment, how: HorizontalAlign, turn: i32,
+    area: office.base.Rect, indent: f64, reach: Reach, scale: f64,
+) {
+    let angle = turn.to_f64() * office.base.RADIANS
+    let (sin, cos) = (angle.sin().abs(), angle.cos().abs())
+    let upright = turn == 90 || turn == -90
+    let (width, height) = (w.width * scale, w.height * scale)
+    // The box around the turned block.
+    let (box_w, box_h) = if upright { (height, width) } else { (width * cos + height * sin, width * sin + height * cos) }
+    let center = match how {
+        .Right => area.right() - PAD_X - indent - box_w / 2.0,
+        .Left | .Fill => area.x + PAD_X + indent + box_w / 2.0,
+        // A slanted text stands in the middle with the end that touches the edge of the cell.
+        _ => {
+            let middle = area.x + area.w / 2.0
+            let slant = width * cos / 2.0
+            if upright || a.vertical == .Center || a.vertical == .Distributed { middle }
+            else if (a.vertical == .Bottom) == (turn > 0) { middle + slant } else { middle - slant }
+        },
+    }
+    let at = office.base.Point { x: center, y: top_of(a.vertical, area, box_h) + box_h / 2.0 }
+    let clipped = box_h > area.h || upright && box_w > area.w
+    if clipped {
+        page.push_clip_rect(if upright { area } else { office.base.Rect.from_edges(area.x - 10000.0, area.y, area.right() + 10000.0, area.bottom()) })
+    }
+    page.save()
+    page.concat(office.base.Matrix.translation(at.x, at.y).concat(office.base.Matrix.rotation(-turn.to_f64())))
+    // Lines start at the edge of the cell that the vertical alignment names.
+    let side: HorizontalAlign = if !upright { .Left } else {
+        match a.vertical {
+            .Center => .Center, .Distributed => .Distributed, .Justify => .Justify,
+            .Bottom => if turn > 0 { .Left } else { .Right },
+            .Top => if turn > 0 { .Right } else { .Left },
+        }
+    }
+    let room = if side == .Distributed || side == .Justify { (area.h - 2.0 * PAD_Y).max(width) } else { width }
+    w.draw_lines(mut page, fonts, a, side, -room / 2.0, -height / 2.0, room, 0.0, scale)
+    page.restore()
+    if clipped { page.pop_clip() }
+}

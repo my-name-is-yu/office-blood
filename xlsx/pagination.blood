@@ -1,0 +1,113 @@
+namespace office.xlsx
+
+/// The cells of one printed page: one of the print areas of a sheet, cut at the page breaks.
+@derive(Copy, Eq, Show)
+pub struct PagePart {
+    pub cells: CellRange
+    /// Rows and columns to repeat above and to the left of the cells.
+    pub title_rows: Option<Span>
+    pub title_columns: Option<Span>
+}
+/// Rows or columns `first..=last`.
+@derive(Copy, Eq, Show)
+pub struct Span { pub first: u32, pub last: u32 }
+
+/// Where to break a sheet, and what repeats.
+pub struct Paging {
+    /// The room for cells on a page, headings already taken off, in points on the page.
+    pub width: f64
+    pub height: f64
+    /// The widths of the headings before scaling.
+    pub heading_width: f64
+    pub heading_height: f64
+    pub title_rows: Option<Span>
+    pub title_columns: Option<Span>
+    /// Numbers of the rows and columns that begin a page by order of the user, rising.
+    pub row_breaks: Vec<u32>
+    pub column_breaks: Vec<u32>
+    pub over_then_down: bool
+}
+
+/// The manual breaks of an `x:rowBreaks` or `x:colBreaks`, rising.
+pub fn read_breaks(t: office.opc.Tree, node: office.opc.Node) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for b in t.each(node, "x:brk") {
+        let id = t.attr_i64(b, "id") ?? 0
+        if id > 0 && id < MAX_ROWS.to_i64() { out.push(id.to_u32()) }
+    }
+    out.sort()
+    out
+}
+
+/// Lengths that differ by rounding only count as equal.
+priv const SLACK: f64 = 0.01
+
+/// Cuts `first..=last` into pieces no longer than `room`. A row or column that is longer gets a piece of its own.
+/// `edge` gives the start of a row or column, and `title` repeats from the piece after it on.
+priv fn cut_span(first: u32, last: u32, room: f64, breaks: [u32], title: Option<Span>, edge: |u32| -> f64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let start = first
+    let next: u64 = 0
+    while start <= last {
+        let taken: f64 = 0.0
+        if title is .Some(t) { if start > t.last { taken = edge(t.last + 1) - edge(t.first) } }
+        let limit = edge(start) + (room - taken).max(0.0) + SLACK
+        while next < breaks.len() && breaks[next] <= start { next += 1 }
+        let stop = if next < breaks.len() { std.num.min(breaks[next] - 1, last) } else { last }
+        // The last one that ends inside the limit.
+        let (low, high) = (start, stop)
+        while low < high {
+            let mid = low + (high - low + 1) / 2
+            if edge(mid + 1) <= limit { low = mid } else { high = mid - 1 }
+        }
+        out.push(.{ first: start, last: low })
+        if out.len() > MAX_PIECES { break }
+        start = low + 1
+    }
+    out
+}
+/// Beyond any number of pages that can be written.
+priv const MAX_PIECES: u64 = 20_000
+
+/// The pieces of rows and of columns of `area` at `scale`.
+priv fn Paging.pieces(p: Paging, grid: Grid, area: CellRange, scale: f64, manual: bool) -> (Vec<Span>, Vec<Span>) {
+    let none: Vec<u32> = []
+    let rows = cut_span(area.top, area.bottom, p.height / scale - p.heading_height, if manual { p.row_breaks } else { none }, p.title_rows) { r => grid.y(r) }
+    let columns = cut_span(area.left, area.right, p.width / scale - p.heading_width, if manual { p.column_breaks } else { none }, p.title_columns) { c => grid.x(c) }
+    (move rows, move columns)
+}
+/// The largest scale in whole percent, at most 100, at which every area takes no more pages than allowed.
+/// Manual breaks do not count then, as in Excel.
+pub fn Paging.fit_scale(p: Paging, grid: Grid, areas: [CellRange], across: u32, down: u32) -> f64 {
+    let (low, high): (u32, u32) = (10, 100)
+    while low < high {
+        let mid = (low + high + 1) / 2
+        let fits = true
+        for a in areas {
+            let (rows, columns) = p.pieces(grid, a, mid.to_f64() / 100.0, false)
+            if across > 0 && columns.len() > across.to_u64() || down > 0 && rows.len() > down.to_u64() { fits = false }
+        }
+        if fits { low = mid } else { high = mid - 1 }
+    }
+    low.to_f64() / 100.0
+}
+/// The pages of an area in the order in which they are printed.
+pub fn Paging.pages(p: Paging, grid: Grid, area: CellRange, scale: f64, manual: bool, mut out: Vec<PagePart>) {
+    let (rows, columns) = p.pieces(grid, area, scale, manual)
+    let (outer, inner) = if p.over_then_down { (rows.len(), columns.len()) } else { (columns.len(), rows.len()) }
+    for i in 0..outer {
+        for j in 0..inner {
+            let (r, c) = if p.over_then_down { (rows[i], columns[j]) } else { (rows[j], columns[i]) }
+            out.push(.{
+                cells: .{ top: r.first, left: c.first, bottom: r.last, right: c.last },
+                title_rows: titles_before(p.title_rows, r.first), title_columns: titles_before(p.title_columns, c.first),
+            })
+        }
+        if out.len() > MAX_PIECES { return }
+    }
+}
+/// The titles of a page that starts at `first`: they repeat only once they have been passed.
+priv fn titles_before(title: Option<Span>, first: u32) -> Option<Span> {
+    let t = title?
+    if first > t.last { .Some(t) } else { .None }
+}

@@ -1,0 +1,38 @@
+namespace office.xlsx
+
+/// The merged cells of a sheet, to ask for by place.
+pub struct Merges {
+    /// By rising top row.
+    ranges: Vec<CellRange>
+    /// The largest bottom row of the ranges up to each place.
+    priv reach: Vec<u32>
+}
+pub fn Merges.new(ranges: [CellRange]) -> Merges {
+    let sorted = ranges.to_vec()
+    sorted.sort_by { a, b => a.top.cmp(b.top) }
+    let reach = Vec.with_capacity<u32>(sorted.len())
+    let bottom: u32 = 0
+    for r in sorted { bottom = std.num.max(bottom, r.bottom); reach.push(bottom) }
+    Merges { ranges: move sorted, reach: move reach }
+}
+/// The places in `ranges` that can hold rows from `top` to `bottom`: the first one, and one past the last.
+priv fn Merges.span(m: Merges, top: u32, bottom: u32) -> (u64, u64) {
+    let (low, high) = (0u64, m.ranges.len())
+    while low < high { let mid = (low + high) / 2; if m.reach[mid] < top { low = mid + 1 } else { high = mid } }
+    let first = low
+    high = m.ranges.len()
+    while low < high { let mid = (low + high) / 2; if m.ranges[mid].top <= bottom { low = mid + 1 } else { high = mid } }
+    (first, low)
+}
+/// Adds the merged cells that share a cell with `range` to `out`.
+pub fn Merges.inside(m: Merges, range: CellRange, mut out: Vec<CellRange>) {
+    let (first, end) = m.span(range.top, range.bottom)
+    for i in first..end { if m.ranges[i].intersect(range).is_some() { out.push(m.ranges[i]) } }
+}
+/// The merged cells that hold a cell.
+pub fn Merges.at(m: Merges, row: u32, col: u32) -> Option<CellRange> {
+    if m.ranges.is_empty() { return .None }
+    let (first, end) = m.span(row, row)
+    for i in first..end { if m.ranges[i].contains(row, col) { return .Some(m.ranges[i]) } }
+    .None
+}

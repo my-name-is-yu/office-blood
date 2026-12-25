@@ -1,0 +1,75 @@
+namespace office.xlsx
+
+/// The height in points of a row with one line of a font: that of the line on the screen, in pixels, with some room.
+/// The rule was found by comparing with the heights Excel gives to rows of common fonts.
+fn row_height_for(line: office.font.LineMetrics, size: f64) -> f64 {
+    row_height_of((size * 96.0 / 72.0).round() * line.height())
+}
+/// The same for a line as high as so many pixels on the screen.
+priv fn row_height_of(pixels: f64) -> f64 {
+    (pixels * 1.055 + 1.0 + 1e-6).floor().max(1.0) * 0.75
+}
+/// The height of rows that say nothing else.
+fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db) -> f64 {
+    let format = sheet.element("x:sheetFormatPr")
+    if sheet.tree.attr_bool(format, "zeroHeight") ?? false { return 0.0 }
+    if sheet.tree.attr_f64(format, "defaultRowHeight") is .Some(h) { if h > 0.0 { return h.min(409.5) } }
+    let font = workbook.styles.cell(0).font
+    row_height_for(fonts.find_latin(font.name, .new(font.bold, font.italic)).line, font.size)
+}
+
+/// The heights of the stored rows, in their order. Rows whose height the file does not give are as high as their content
+/// asks, as when Excel opens the file; merged cells and turned text by an angle do not count.
+fn stored_row_heights(
+    v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db,
+    usual: f64, limits: office.base.Limits,
+) -> Vec<f64> fails { office.base.Error } {
+    let cells = v.all[v.index]
+    let out = Vec.with_capacity<f64>(cells.rows.len())
+    // By look: the height of one line, measured once.
+    let single: Map<u32, f64> = Map.new()
+    for row in cells.rows {
+        if row.hidden { out.push(0.0); continue }
+        if row.height >= 0.0 { out.push(row.height.to_f64().min(409.5)); continue }
+        limits.check_time()?
+        let height = usual
+        for i in row.first.to_u64()..(row.first + row.count).to_u64() {
+            let c = cells.cells[i]
+            if c.kind == .Empty { continue }
+            let column = c.column.to_u32()
+            if v.grid.width(column) <= 0.0 { continue }
+            let paint = formats.cell(v.workbook, v.all, v.index, row.index, column, c.style)
+            let look = formats.look(paint.look)
+            let rich = (c.kind == .Shared || c.kind == .Inline) && cells.strings_of(c, v.workbook).runs(c.text_id()).len() > 0
+            let turned = look.align.rotation != 0 || look.align.stacked
+            if !rich && !turned && !look.align.wraps() {
+                let one = single.lookup(paint.look) ?? {
+                    let h = row_height_for(fonts.find_latin(look.font.name, .new(look.font.bold, look.font.italic)).line, look.font.size)
+                    single.insert(paint.look, h)
+                    h
+                }
+                height = height.max(one)
+                continue
+            }
+            if v.merges.at(row.index, column).is_some() { continue }
+            if !writer.load(mut kit, fonts, v.workbook, cells, c, paint.look, look, 11, v.setup.errors, .None) { continue }
+            height = height.max(writer.wanted_height(look.align, v.grid.width(column), v.grid.space))
+        }
+        out.push(height.min(409.5))
+    }
+    out
+}
+/// The height of a row that shows the loaded text in full.
+fn CellWriter.wanted_height(mut w: CellWriter, a: Alignment, width: f64, space: f64) -> f64 {
+    let upright = a.stacked || a.rotation == 90 || a.rotation == -90
+    let room = (width - 3.0 - a.indent.to_f64() * 3.0 * space).max(1.0)
+    w.break_lines(if a.wraps() && !upright && a.rotation == 0 { .Some(room) } else { .None })
+    if upright { return w.width + 3.0 }
+    if a.rotation != 0 {
+        let angle = a.rotation.to_f64() * office.base.RADIANS
+        return w.width * angle.sin().abs() + w.height * angle.cos().abs() + 3.0
+    }
+    let total: f64 = 0.0
+    for l in w.lines { total += row_height_of(l.height * 96.0 / 72.0) }
+    total
+}
