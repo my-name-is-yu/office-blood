@@ -39,18 +39,20 @@ same widths. The halves were split before anyone looked, and nobody has seen the
 
 | | Files | Pages | Line breaks | Places | Text | Image difference, median |
 |---|---|---|---|---|---|---|
-| **DOCX**, development: ours | 90 | 96.7% | 96.7% | 81.1% | 100% | 0.016 |
-| LibreOffice 24.2 | 90 | 84.4% | 57.8% | 24.4% | 97.8% | 0.164 |
-| **DOCX**, private: ours | 83 | 92.8% | 81.9% | 54.2% | 98.8% | 0.037 |
+| **DOCX**, development: ours | 91 | 98.9% | 96.7% | 85.7% | 100% | 0.015 |
+| LibreOffice 24.2 | 91 | 84.6% | 58.2% | 25.3% | 97.8% | 0.163 |
+| **DOCX**, private: ours | 83 | 91.6% | 81.9% | 59.0% | 98.8% | 0.026 |
 | LibreOffice | 83 | 88.0% | 59.0% | 25.3% | 100% | 0.149 |
-| **PPTX**, development: ours | 31 | 100% | 80.6% | 58.1% | 96.8% | 0.041 |
+| **PPTX**, development: ours | 31 | 100% | 93.5% | 83.9% | 100% | 0.030 |
 | LibreOffice | 31 | 100% | 32.3% | 12.9% | 100% | 0.122 |
-| **PPTX**, private, any fonts: ours | 90 | 100% | 53.3% | 27.8% | 87.8% | 0.076 |
+| **PPTX**, private, any fonts: ours | 90 | 100% | 57.8% | 34.4% | 96.7% | 0.075 |
 | LibreOffice | 90 | 100% | 24.4% | 1.1% | 85.6% | 0.181 |
-| **XLSX**, development, Windows: ours | 25 | 92.0% | 76.0% | 36.0% | 100% | 0.286 |
-| LibreOffice | 25 | 80.0% | 56.0% | 0% | 88.0% | 0.454 |
-| **XLSX**, private, a third of it of Excel for Mac: ours | 31 | 80.6% | 67.7% | 19.4% | 90.3% | 0.614 |
-| LibreOffice | 31 | 80.6% | 61.3% | 0% | 83.9% | 0.587 |
+| **XLSX**, development, Windows: ours | 20 | 80.0% | 85.0% | 35.0% | 95.0% | 0.301 |
+| LibreOffice | 20 | 60.0% | 45.0% | 0% | 85.0% | 0.557 |
+| **XLSX**, private, any fonts: ours | 29 | 75.9% | 79.3% | 24.1% | 96.6% | 0.418 |
+| LibreOffice | 29 | 65.5% | 75.9% | 0% | 96.6% | 0.587 |
+
+Four of the 20 workbooks were printed on Letter although no sheet asks for a paper, and we take A4; the scorer calls three of these lost pictures.
 
 The set holds 361 documents, 197 presentations and 53 workbooks of Office for Windows, from 197, 125 and 35 repositories. Besides there are 26 workbooks that went through the PDF
 printer, and 190 exports of Office for Mac and through Adobe. On the development half the image difference of one document of 121 files is clearly worse than LibreOffice's.
@@ -82,14 +84,14 @@ were edited by hand to reproduce a bug fail this, and their saved values with th
 
 | Check | Files | Values | Ours | LibreOffice |
 |---|---|---|---|---|
-| Word: `one page` | 485 | 485 | 99.8% | 98.1% |
-| Word: `pages` | 103 | 103 | 95.1% | 85.4% |
-| Word: `starts of all pages` | 40 | 40 | 80.0% | 57.5% |
-| Word: `line of page 1`, down | 18 | 263 | 88.2% | 72.6% |
-| PowerPoint: `picture of slide 1` | 227 | 227 | 84.6% | 71.4% |
-| PowerPoint: `line of slide 1`, down | 52 | 115 | 97.4% | 81.7% |
+| Word: `one page` | 461 | 461 | 99.6% | 98.0% |
+| Word: `pages` | 91 | 91 | 97.8% | 84.6% |
+| Word: `starts of all pages` | 35 | 35 | 85.7% | 54.3% |
+| Word: `line of page 1`, down | 18 | 263 | 88.6% | 72.6% |
+| PowerPoint: `picture of slide 1` | 227 | 227 | 89.9% | 71.4% |
+| PowerPoint: `line of slide 1`, down | 51 | 114 | 95.6% | 81.6% |
 | PowerPoint: `height of a box` | 18 | 30 | 86.7% | 50.0% |
-| Excel: `value of a formula` | 47 | 2381 | 88.2% | not measured |
+| Excel: `value of a formula` | 47 | 2407 | 88.3% | not measured |
 | Excel: `default row height` | 211 | 254 | 96.9% | not measured |
 
 Still wrong: shapes and scenes in 3-D, some diagrams without a saved drawing (`smartart-children`, `-multidirectional`, `-rotation`,
@@ -154,6 +156,8 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
 - **Borders** of `w:sz="1"`, which some libraries write, are 0.125 pt wide, though the standard begins at a quarter; rows are lower accordingly.
 - **Widow control** does nothing in the cells of tables up to Word 2010 (compatibility mode 14: rows of two documents end with one line), and holds
   there too from Word 2013 on (rows of two others move for want of a second line).
+  Not settled: in `test_segfault_while_save.docx` (mode 14) a row that begins with a paragraph of two lines was on the next page when Word saved it, where we
+  leave one line behind (3 page starts); two exported documents of 47 and 26 pages say what we do.
 - **The line above notes** stands in the paragraph of `w:separator`, whose spacing counts, 0.59 down its line (7 documents).
 - **The last line of a page** needs no room for what the document grid puts below it.
 - **Theme fonts of Vietnamese** (`w:themeFontLang`) are those that the theme lists for `Viet`, also for Latin letters.
