@@ -38,6 +38,7 @@ fn used_range(
         let c = cells.at(m.top, m.left) ?? continue
         if c.kind != .Empty { used = .Some(extended(used, m.bottom, m.right)) }
     }
+    for s in formats.sparklines() { let at = v.merges.at(s.row, s.column) ?? CellRange.cell(s.row, s.column); used = .Some(extended(used, at.bottom, at.right)) }
     if used is .Some(u) { used = .Some(.{ right: v.text_edge(mut formats, mut writer, mut kit, fonts, u, limits)?, ..u }) }
     for o in objects {
         if !v.grid.mirrored && o.box.x < 0.0 || o.box.y < 0.0 { continue }

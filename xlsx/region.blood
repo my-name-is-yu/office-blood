@@ -52,6 +52,10 @@ fn RegionDrawer.draw(
         limits.check_time()?
         d.draw_row_text(v, mut formats, mut kit, mut page, fonts, range, r)
     }
+    for s in formats.sparklines() {
+        let at = v.merges.at(s.row, s.column) ?? CellRange.cell(s.row, s.column)
+        if at.intersect(range).is_some() { formats.draw_sparkline(s, v.grid.area(at), mut page) }
+    }
     page.pop_clip()
     d.collect_borders(v, formats)
     d.net.draw(mut page, d.xs, d.ys, v.ink)
