@@ -80,13 +80,14 @@ PLACES = {"files": "code", "repos": "repositories", "commits": "commits"}
 
 def ask(path):
     """An answer of the API of GitHub, or None. Waits when there were too many questions."""
-    for wait in (30, 60, 90, 0):
+    for wait in (30, 60, 90, 90, 90, 90, 0):
         done = subprocess.run(["gh", "api", path], capture_output=True, text=True)
         if done.returncode == 0:
             return json.loads(done.stdout)
-        if "rate limit" not in done.stderr.lower() or not wait:
+        if not re.search("rate limit|try again|HTTP 429", done.stderr, re.I) or not wait:
             return None
-        time.sleep(wait)
+        told = re.search(r"try again in ([\d.]+)s", done.stderr)
+        time.sleep(min(90, float(told[1]) + 1) if told else wait)
 
 
 def search(work, listing, kind):
@@ -98,12 +99,13 @@ def search(work, listing, kind):
     for query in queries:
         if kind + query in asked:
             continue
-        before = len(seen)
+        before, answered = len(seen), False
         for page in range(1, 11):
             began = time.monotonic()
             found = ask("search/%s?q=%s&per_page=100&page=%d" % (PLACES[kind], urllib.parse.quote(query), page))
             if not found:
                 break
+            answered = True
             for item in found["items"]:
                 name = (item.get("repository") or item)["full_name"]
                 if name not in seen:
@@ -112,7 +114,8 @@ def search(work, listing, kind):
             time.sleep(max(0, (6.3 if kind == "files" else 2.2) - (time.monotonic() - began)))
             if page * 100 >= found["total_count"]:
                 break
-        append(os.path.join(work, "queries.jsonl"), {"query": kind + query, "new": len(seen) - before})
+        if answered:
+            append(os.path.join(work, "queries.jsonl"), {"query": kind + query, "new": len(seen) - before})
         print(query, len(seen) - before, flush=True)
 
 
