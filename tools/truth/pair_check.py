@@ -188,6 +188,23 @@ def unrelated(package, document):
     return len(drawn) > 20 and known < 0.5 * len(drawn)
 
 
+def markup(package, text):
+    """Whether Word exported comments or deleted text as well: it then makes the page smaller to have room for them."""
+    remarks = []
+    for name, kind in (("word/comments.xml", "comment"), ("word/document.xml", "del")):
+        root = package.tree(name)
+        if root is not None:
+            remarks += [" ".join(t.text or "" for t in e.iter() if local(t) in ("t", "delText")) for e in root.iter() if local(e) == kind]
+    wanted = [r for r in remarks if len(tokens(r, True)) >= 3]
+    # Deleted words often stay in the text elsewhere, so that only most of them together tell.
+    return bool(wanted) and len(wanted) - gone(wanted, text) > 0.6 * len(wanted)
+
+
+def gone(remarks, text):
+    drawn = set(pairs_of(tokens(text, True)))
+    return sum(sum(p in drawn for p in pairs_of(tokens(r, True))) < 0.8 * len(pairs_of(tokens(r, True))) for r in remarks)
+
+
 def match(path, document):
     package = source.Package(path)
     date = pdf_date(document.get_metadata_dict().get("CreationDate"))
@@ -204,6 +221,8 @@ def match(path, document):
     text = pdf_text(document)
     names = package.names
     if "word/document.xml" in names:
+        if markup(package, text):
+            return dict(found, why="markup")
         body = visible_text(package.tree("word/document.xml"))
         around = [visible_text(package.tree(n)) for n in names if re.match(r"word/(header|footer|footnotes|endnotes|comments|charts/chart|diagrams/data)\w*\.xml$", n)]
         numbering = package.tree("word/numbering.xml")

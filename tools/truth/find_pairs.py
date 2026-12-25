@@ -260,10 +260,10 @@ def keep(out, repo, commit, ext, names, room, used, others, texts):
         return found and found["why"] or "unreadable"
     marks = {pairs.file_hash(source), pairs.file_hash(pdf)}
     with lock:
-        if marks & used or any(alike(found["marks"], t) > 0.7 for t in texts):
+        if marks & used or any(alike(found["marks"], t["marks"]) > (0.3 if t.get("repo") == repo else 0.7) for t in texts):
             return "known"
         used.update(marks)
-        texts.append(found["marks"])
+        texts.append({"repo": repo, "marks": found["marks"]})
     folder = os.path.join(out, half(repo) + CLASSES[made["class"]])
     name = hashlib.sha256((repo + "\0" + path).encode("utf-8", "surrogateescape")).hexdigest()[:10]
     entry = {"id": name, "ext": ext, "repo": repo, "commit": commit, "source": path, "pdf": pdf_path, "source_sha256": pairs.file_hash(source),
@@ -276,7 +276,7 @@ def keep(out, repo, commit, ext, names, room, used, others, texts):
     shutil.move(source, target)
     shutil.move(pdf, target + ".pdf")
     append(os.path.join(folder, "sources.jsonl"), entry)
-    append(os.path.join(out, "marks.jsonl"), {"id": name, "marks": found["marks"]})
+    append(os.path.join(out, "marks.jsonl"), {"id": name, "repo": repo, "marks": found["marks"]})
     return "kept"
 
 
@@ -312,7 +312,7 @@ def collect(work, out, most):
     used = listed(os.path.join(work, "hashes.txt")) | {e[k] for f in FOLDERS for e in read(os.path.join(out, f, "sources.jsonl"))
                                                       for k in ("source_sha256", "pdf_sha256")}
 
-    texts = [t["marks"] for t in read(os.path.join(out, "marks.jsonl"))]
+    texts = read(os.path.join(out, "marks.jsonl"))
 
     def one(_, job):
         repo, commit, ext, some = job
