@@ -30,3 +30,4 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
 
 - `blood run office.tools.showcase.main -- OUT.pdf` draws every feature of the display list as a PDF and, by the
   rasteriser, as PNG files beside it. Extend it when the display list grows.
+- `office.tools.emf_scan.main` draws metafiles one on a page, and lists their warnings.

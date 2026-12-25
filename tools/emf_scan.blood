@@ -1,0 +1,37 @@
+/// Development tool: draws metafiles, one on a page and at most 500 by 400 points large, to compare with another
+/// program, and prints `path|width|height|warnings|details` for each.
+///
+///     blood build --release office.tools.emf_scan.main -o out/emf_scan
+///     ./out/emf_scan OUT.pdf FILE...
+namespace office.tools.emf_scan
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 { std.sys.Stdio.eprintln("usage: emf_scan OUT.pdf FILE..."); return 2 }
+    let fonts = office.font.Db.scan(office.font.system_dirs(""))
+    let document = office.scene.Document.new()
+    let ignored = office.base.Warnings.new()
+    for path in args[1..] {
+        let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read $path"); continue } }
+        let (w, h) = office.emf.metafile_size(data) ?? (100.0, 100.0)
+        let k = (500.0 / w.max(0.01)).min(400.0 / h.max(0.01))
+        let warnings = office.base.Warnings.new()
+        let page = office.scene.PageBuilder.new(500.0, 400.0)
+        let limits = office.base.Limits.starting_now(10)
+        if office.emf.render(data, w * k, h * k, fonts, mut document.images, limits, mut warnings) is .Some(picture) { page.append(picture) }
+        document.pages.push(page.finish())
+        let line = "$path|${w * k}|${h * k}|${warnings.items.len()}|"
+        for x in warnings.items { line.push("${x.level.name()}:${x.kind.name()}:${x.detail}(${x.count}); ") }
+        std.sys.Stdio.eprintln(line)
+    }
+    let status: u8 = 0
+    try {
+        let pdf = provide { std.tasks.PoolTasks } { office.pdf.write(document, fonts, .{}, mut ignored)? }
+        office.cli.write_file(args[0], pdf)?
+    } catch {
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot write $path"); status = 1 },
+        e => { std.sys.Stdio.eprintln(e.message()); status = 1 },
+    }
+    fonts.close()
+    status
+}

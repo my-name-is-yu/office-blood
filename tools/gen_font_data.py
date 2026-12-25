@@ -77,7 +77,7 @@ def main():
         for name, source in (
             ("STAR_WINGDINGS", "aWingDingsTab"), ("STAR_WINGDINGS2", "aWingDings2Tab"),
             ("STAR_WINGDINGS3", "aWingDings3Tab"), ("STAR_WEBDINGS", "aWebDingsTab"),
-            ("STAR_SYMBOL", "aAdobeSymbolTab"), ("STAR_SORTS", "aMonotypeSortsTab"), ("STAR_EXTRA", "aMTExtraTab"),
+            ("STAR_SORTS", "aMonotypeSortsTab"), ("STAR_EXTRA", "aMTExtraTab"),
         ):
             values = table(cvt, source)
             f.write(f"/// Codes 32 to 255 as characters of OpenSymbol; 0 where it has none.\nconst {name}: [u16; 224] = [\n")

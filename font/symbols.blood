@@ -6,7 +6,7 @@ namespace office.font
 pub enum SymbolSet {
     /// The characters mean themselves.
     Unicode
-    StarWingdings, StarWingdings2, StarWingdings3, StarWebdings, StarSymbol, StarSorts, StarExtra
+    StarWingdings, StarWingdings2, StarWingdings3, StarWebdings, StarSorts, StarExtra
     Wingdings, Wingdings2, Wingdings3, Webdings, Symbol, Sorts
 }
 
@@ -24,7 +24,6 @@ pub fn SymbolSet.character(s: SymbolSet, cp: u32) -> u32 {
         .StarWingdings2 => STAR_WINGDINGS2[i].to_u32(),
         .StarWingdings3 => STAR_WINGDINGS3[i].to_u32(),
         .StarWebdings => STAR_WEBDINGS[i].to_u32(),
-        .StarSymbol => STAR_SYMBOL[i].to_u32(),
         .StarSorts => STAR_SORTS[i].to_u32(),
         .StarExtra => STAR_EXTRA[i].to_u32(),
         .Wingdings => WINGDINGS[i],
@@ -38,14 +37,15 @@ pub fn SymbolSet.character(s: SymbolSet, cp: u32) -> u32 {
     if star != 0 { star } else { 0x2022 }
 }
 
-/// The set of a missing family when OpenSymbol stands in for it.
+/// The set of a missing family when OpenSymbol stands in for it. All of Symbol is in Unicode, minus sign included, for
+/// which OpenSymbol's own copy has a hyphen.
 fn symbol_set(key: str) -> SymbolSet {
     match key {
         "wingdings" => .StarWingdings,
         "wingdings2" => .StarWingdings2,
         "wingdings3" => .StarWingdings3,
         "webdings" => .StarWebdings,
-        "symbol" | "symbolmt" | "symbolps" | "standardsymbols" | "standardsymbolsl" | "standardsymbolsps" => .StarSymbol,
+        "symbol" | "symbolmt" | "symbolps" | "standardsymbols" | "standardsymbolsl" | "standardsymbolsps" => .Symbol,
         "zapfdingbats" | "itczapfdingbats" | "monotypesorts" | "dingbats" => .StarSorts,
         "mtextra" => .StarExtra,
         _ => .Unicode,
@@ -58,7 +58,7 @@ fn SymbolSet.as_unicode(s: SymbolSet) -> SymbolSet {
         .StarWingdings2 => .Wingdings2,
         .StarWingdings3 => .Wingdings3,
         .StarWebdings => .Webdings,
-        .StarSymbol | .StarExtra => .Symbol,
+        .StarExtra => .Symbol,
         .StarSorts => .Sorts,
         _ => s,
     }
