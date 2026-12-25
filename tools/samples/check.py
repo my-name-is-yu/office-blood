@@ -22,21 +22,20 @@ SLACK = 1.5     # points
 
 
 def lines(page):
-    """[[x, y, text]] of the lines of a page, from the places of their characters."""
-    text, height, out = page.get_textpage(), page.get_height(), []
+    """[[x, y, text]] of the lines of a page, from the places of their characters: what stands on one height is one line."""
+    text, height, rows = page.get_textpage(), page.get_height(), []
     for i in range(text.count_chars()):
         c = chr(raw.FPDFText_GetUnicode(text, i))
-        if c.isspace():
-            continue
-        x, y = ctypes.c_double(), ctypes.c_double()
-        raw.FPDFText_GetCharOrigin(text, i, x, y)
-        at = height - y.value
-        if out and abs(out[-1][1] - at) < 1 and x.value > out[-1][3] - 1:
-            out[-1][2] += c
-            out[-1][3] = x.value
-        else:
-            out.append([x.value, at, c, x.value])
-    return [[round(x, 1), round(y, 1), t] for x, y, t, _ in out]
+        if not c.isspace():
+            x, y = ctypes.c_double(), ctypes.c_double()
+            raw.FPDFText_GetCharOrigin(text, i, x, y)
+            rows.append((height - y.value, x.value, c))
+    out = []
+    for y, x, c in sorted(rows):
+        if not out or y - out[-1][0] > 1:
+            out.append((y, []))
+        out[-1][1].append((x, c))
+    return [[round(min(line)[0], 1), round(y, 1), "".join(c for _, c in sorted(line))] for y, line in out]
 
 
 def convert(binary, name, folder):
