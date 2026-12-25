@@ -298,7 +298,7 @@ priv fn Engine.draw_tab(
     let one: Vec<office.text.Run> = [.{ end: letter.len(), style: style.clone() }]
     e.shaper.shape(cx.fonts, letter, one, .{}, mut unit, mut e.warnings)
     // Leaders of all lines stand under each other: they are placed from the edge of the page, whole dots of the printer apart.
-    unit.snap(DOT)
+    unit.snap(DOT, false)
     let w = unit.width(0, unit.len(), .{})
     if w <= 0.01 { return }
     let line_letter = letter == "_"
@@ -311,7 +311,7 @@ priv fn Engine.draw_tab(
     let all = office.text.Shaped.new()
     let runs: Vec<office.text.Run> = [.{ end: text.len(), style: move style }]
     e.shaper.shape(cx.fonts, text, runs, .{}, mut all, mut e.warnings)
-    all.snap(DOT)
+    all.snap(DOT, false)
     let paints: Vec<office.text.RunPaint> = [.{ paint: .Solid(e.text_color(p)) }]
     if line_letter { page.push_clip_rect(.{ x: left, y: baseline - line.ascent, w: s.width, h: line.ascent + line.descent + p.size }) }
     all.draw(mut page, 0, all.len(), .{ x: first * w, y: baseline }, .{}, paints)
