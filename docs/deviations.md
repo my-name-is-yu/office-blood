@@ -98,6 +98,7 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX spaces beside ideographs, several in a row and before all text are half an ideograph wide in files with `balanceSingleByteDoubleByteWidth`, which East Asian versions of Word write; LibreOffice keeps the space of the font.
 - DOCX document grid: line spacing counts in lines of the grid, but text and pictures higher than one line take whole lines without it; LibreOffice multiplies those too.
 - DOCX punctuation: in files of Word 2013 and later it hangs in the margin and gives way at line ends only in justified lines, as PDFs of Word show; LibreOffice does so in all.
+- DOCX punctuation: closing brackets and question marks hang in the margin like full stops, as in PDFs of Word; LibreOffice lets full stops and commas do so.
 - DOCX character grid: kana of proportional fonts and Latin letters take half of the space that the grid adds to Chinese characters, as in PDFs of Word; LibreOffice leaves the space out.
 - DOCX rows of tables that go on over pages have room for the lines above and below them on each page, as in PDFs of Word; LibreOffice lets the text begin at the edge.
 - DOCX punctuation: two marks that meet close up only in runs with kerning (`w:kern`) and without `noPunctuationKerning`, and a bracket at the start of a line is never squeezed, as PDFs of Word show; LibreOffice closes them up always.

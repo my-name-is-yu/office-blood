@@ -157,9 +157,10 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
     if index + 1 == t.rows.len() { line_below = widest_line(below) }
     let height: f64 = 0.0
     let turned = false
-    // All cells of a row begin and end with its largest margins.
-    let (upper, lower): (f64, f64) = (0.0, 0.0)
+    // All cells of a row begin and end with its largest margins. Below the last row the margin of a cell and its line count together.
+    let (upper, lower, foot): (f64, f64, f64) = (0.0, 0.0, 0.0)
     for c in r.cells {
+        foot = foot.max(c.margins.bottom + extent_of(visible(c.borders.bottom)))
         upper = upper.max(c.margins.top + (if gap > 0.0 { extent_of(c.borders.top) } else { 0.0 }))
         lower = lower.max(c.margins.bottom + (if gap > 0.0 { extent_of(c.borders.bottom) } else { 0.0 }))
     }
@@ -234,7 +235,7 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
     height = if r.exact_height && least > 0.0 { least + lower } else {
         height.max(if least > 0.0 { least + lower + (if line_above > 0.0 { upper } else { 0.0 }) } else { 0.0 }) + line_above
     }
-    height += line_below
+    if line_below > 0.0 { height += (foot - lower).max(0.0) }
     if gap > 0.0 {
         let top = gap + (if index == 0 { extent_of(t.borders.top) } else { 0.0 })
         for c in mut cells { c.y = top; c.margins.top += top }

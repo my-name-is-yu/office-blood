@@ -58,7 +58,7 @@ fn fuzz_text(fonts: office.font.Db, mut shaper: office.text.Shaper, seed: u64) -
     let options = office.text.ShapeOptions {
         vertical: roll(mut x, 3) == 0, stacked: roll(mut x, 6) == 0, right_to_left: roll(mut x, 4) == 0,
         kinsoku: .{ enabled: half(mut x), strict: half(mut x), break_words: half(mut x), break_hangul: half(mut x) },
-        space_latin: half(mut x), space_digits: half(mut x), compress_punctuation: half(mut x), hanging_punctuation: half(mut x),
+        space_latin: half(mut x), space_digits: half(mut x), compress_punctuation: half(mut x), hanging_punctuation: half(mut x), hanging_brackets: half(mut x),
     }
     let w = office.base.Warnings.new()
     let shaped = office.text.Shaped.new()

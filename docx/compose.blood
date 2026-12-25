@@ -109,6 +109,8 @@ priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool, hang: bool, sq
         compress_punctuation: s.compress_punctuation && squeeze,
         kern_punctuation: s.kern_punctuation,
         hanging_punctuation: hang,
+        hanging_questions: hang,
+        hanging_brackets: hang,
     }
 }
 

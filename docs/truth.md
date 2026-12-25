@@ -169,6 +169,8 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
   character before it as long as there is room to squeeze, and else hangs in the margin.
 - **Punctuation at line ends** since Word 2013 (compatibility mode 15) hangs and gives way in justified lines alone: none of some 60 exports with ragged Japanese
   or Chinese lines has a mark in the margin, though many have a line that ends early for one, and those with justified lines do. Up to mode 14 all lines do so (4 documents).
+- **What hangs** besides full stops and commas: closing brackets (some 20 lines of 12 documents in compatibility modes 14 and 15), and question marks and colons (4 lines of 3), never the
+  middle dot.
 - **In the cells of tables** no punctuation hangs in the margin (30 lines of one document in mode 14; LibreOffice has the same rule).
 - **Marks that meet** close up in runs with `w:kern` also in files with `doNotCompress` (5 pairs of marks in 2 documents).
 - **The character grid** (`linesAndChars`) adds `w:charSpace` whole to Chinese characters, and to kana and full-width signs in fonts that have them all equally wide, and half of
