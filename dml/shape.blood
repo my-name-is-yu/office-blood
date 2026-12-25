@@ -112,6 +112,7 @@ priv fn draw_group<H: DrawingHost>(
         }
     }
     let effects = read_effects(t, properties, part.palette, mut kit.warnings) ?? Effects {}
+    if effects.reflection.is_some() { kit.warnings.add(.ShapeEffect, "reflected group") }
     let layer = effects.layer(page.transform().apply_rect(own.box), own.turn, page.transform().mean_scale())
     if layer is .Some(l) { page.push_layer(l) }
     for c in t.children(node) { draw_in(mut kit, mut host, mut page, part, c, .None, inside)? }
@@ -161,7 +162,7 @@ priv fn draw_shape<H: DrawingHost>(
     for b in bases { frame.apply(b.part.tree, body_properties(b.part.tree, b.node)) }
     frame.apply(t, body_properties(t, node))
 
-    let own = given
+    let own = Placement { turn: given.turn + camera_turn(t, child_named(t, node, "spPr")), ..given }
     let geometry = geometry_of(mut kit, part, node, bases, own.box.w, own.box.h)
     let place = TextPlace.new(t, node, own, geometry.text, frame, around)
     let text: Option<TextLayout> = .None
@@ -224,7 +225,42 @@ priv fn draw_outside(
         if layer.is_some() { page.pop_layer() }
     }
     page.restore()
+    if look.effects.reflection is .Some(r) {
+        if has_text(t, child_named(t, node, "txBody")) { kit.warnings.add(.ShapeEffect, "reflected text") }
+        // The shape again, without the rest of its effects, on a page of its own.
+        let alone = office.scene.PageBuilder.new(1.0, 1.0)
+        alone.concat(own.matrix())
+        let area = Area { box: .{ w, h }, turn: own.turn, group: .None }
+        if look.fill is .Some(f) { fill_geometry(mut kit, mut alone, part, geometry, f, source, area) }
+        if picture.exists() { draw_picture(mut kit, mut alone, part, picture, geometry, area) }
+        stroke_geometry(mut kit, mut alone, geometry, look.line, area)
+        draw_reflection(mut page, alone.finish(), own.matrix().apply_rect(geometry.bounds() ?? office.base.Rect { w, h }), r)
+    }
     if seen { .None } else { layer }
+}
+/// How many steps a reflection fades in.
+priv const REFLECTION_STEPS: u64 = 24
+/// Draws `shape`, which fills `box`, upside down below itself, fading away from the edge. Its blur is left out.
+priv fn draw_reflection(mut page: office.scene.PageBuilder, shape: office.scene.Page, box: office.base.Rect, r: ReflectionEffect) {
+    let high = box.h * r.scale_y.abs()
+    let (from, to) = (r.start.max(0.0).min(1.0), r.end.max(0.0).min(1.0))
+    if shape.ops.is_empty() || !(high > 0.0) || to <= from { return }
+    let edge = box.bottom() + r.distance
+    let step = (to - from) / REFLECTION_STEPS.to_f64()
+    for i in 0..REFLECTION_STEPS {
+        let at = from + step * i.to_f64()
+        let part = (i.to_f64() + 0.5) / REFLECTION_STEPS.to_f64()
+        let opacity = r.start_alpha + (r.end_alpha - r.start_alpha) * part
+        if opacity <= 0.004 { continue }
+        page.push_clip_rect(.{ x: box.x - box.w, y: edge + at * high, w: box.w * 3.0, h: step * high })
+        page.push_layer(.{ opacity })
+        page.save()
+        page.concat(.{ a: 1.0, b: 0.0, c: 0.0, d: -r.scale_y.abs(), e: 0.0, f: edge + box.bottom() * r.scale_y.abs() })
+        page.append(shape)
+        page.restore()
+        page.pop_layer()
+        page.pop_clip()
+    }
 }
 /// Shows the background of the page inside the geometry.
 priv fn show_background(kit: DrawingKit, mut page: office.scene.PageBuilder, geometry: Geometry) {

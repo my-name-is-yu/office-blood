@@ -73,3 +73,11 @@ Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. N
 - `chart2/source/view/charttypes/{BarChart,PieChart,VSeriesPlotter}.cxx`: places and widths of data labels
 - `oox/source/drawingml/chart/objectformatter.cxx`: automatic colours, lines and text of the 48 chart styles
 - `oox/source/drawingml/chart/{seriesconverter,typegroupconverter,axisconverter}.cxx`: what missing elements mean
+
+## dml text and shapes, pptx
+
+- `oox/source/drawingml/{textparagraph,textparagraphproperties,textparagraphpropertiescontext,textcharacterproperties,textrun,textfield}.cxx`: order of inheritance, bullets, links, fields
+- `oox/inc/drawingml/textspacing.hxx`: spacing in per cent counts in type sizes
+- `oox/source/ppt/{pptshape,pptshapecontext}.cxx`: which placeholder a shape follows, and even line heights
+- `editeng/source/editeng/{impedit2,impedit3}.cxx`: height and baseline of lines with proportional and exact spacing, steps of shrinking text
+- `svx/source/svdraw/svdotext.cxx`: when saved scales of shrunk text hold

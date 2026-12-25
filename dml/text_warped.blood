@@ -27,9 +27,11 @@ fn draw_warped(
         let m = page.transform()
         let layer = run.effects.layer(m.apply_rect(s.path.bounds() ?? area), m.b.atan2(m.a) / office.base.RADIANS, m.mean_scale())
         if layer is .Some(e) { page.push_layer(e) }
-        if run.fill is .Picture(_) { kit.warnings.add(.TextEffect, "text filled with a picture") }
-        let paint = run.fill.paint(mut page, area, 0.0)
-        page.fill(s.path, .NonZero, paint)
+        if run.fill is .Picture(p) {
+            if kit.picture(part, if p.from_theme { part.theme.part } else { part.name }, p.embed) is .Some(picture) {
+                kit.fill_with_picture(mut page, part, picture, p, s.path, .NonZero, area, 0.0)
+            }
+        } else { let paint = run.fill.paint(mut page, area, 0.0); page.fill(s.path, .NonZero, paint) }
         if run.outline is .Some(line) {
             if line.is_visible() {
                 let ink = if line.fill is .Some(f) { f.paint(mut page, area, 0.0) } else { office.scene.Paint.None }
@@ -94,11 +96,6 @@ priv fn row_of(rows: [f64], y: f64) -> u64 {
     for i in 0..rows.len() { if (rows[i] - y).abs() < (rows[best] - y).abs() { best = i } }
     best
 }
-/// Maps a glyph outline, y up and an em high, to its place in the run.
-priv fn letter_matrix(l: Letters, g: office.scene.Glyph) -> office.base.Matrix {
-    let slant = if l.run.synthetic_italic { office.scene.SYNTHETIC_SLANT } else { 0.0 }
-    l.run.matrix.concat(.{ a: l.run.size, b: 0.0, c: slant * l.run.size, d: -l.run.size, e: g.x.to_f64(), f: g.y.to_f64() })
-}
 /// The letters bent into the bands of an envelope, each band filled from side to side and from top to bottom.
 priv fn in_bands(warp: TextWarp, letters: [Letters], rows: [f64], fonts: office.font.Db) -> Vec<WarpedShape> {
     let bands = std.num.max(warp.bands(), 1)
@@ -109,7 +106,7 @@ priv fn in_bands(warp: TextWarp, letters: [Letters], rows: [f64], fonts: office.
     for l in letters {
         let path = office.base.Path.new()
         let face = fonts.face(l.run.font)
-        for g in l.glyphs { let _ = face.outline(g.id, letter_matrix(l, g), mut path) }
+        for g in l.glyphs { let _ = face.outline(g.id, glyph_matrix(l.run, g), mut path) }
         let band = std.num.min(row_of(rows, l.run.matrix.f) * bands / rows.len(), bands - 1)
         if path.tight_bounds() is .Some(b) { boxes[band] = .Some(if boxes[band] is .Some(have) { have.union(b) } else { b }) }
         band_of.push(band)
@@ -150,7 +147,7 @@ priv fn TextLayout.along_line(l: TextLayout, warp: TextWarp, letters: [Letters],
         let face = part.fonts.face(s.run.font)
         let path = office.base.Path.new()
         for g in s.glyphs {
-            let m = letter_matrix(s, g)
+            let m = glyph_matrix(s.run, g)
             let half = face.advance(g.id) * s.run.size * s.run.matrix.a.abs() / 2.0
             let place = warp.place(band, start + (m.e - from + half) * k, rise)
             let own = office.base.Matrix { a: m.a * k, b: 0.0, c: m.c * k, d: m.d * k, e: -half * k, f: (m.f - s.run.matrix.f) * k }

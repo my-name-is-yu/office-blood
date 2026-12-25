@@ -1,0 +1,94 @@
+namespace office.dml
+
+/// A part made of `xml`, for tests: `use_part` lends it with the standard theme.
+priv struct TestPart { tree: office.opc.Tree, theme: Theme, rels: office.opc.Rels, options: office.base.Options }
+priv fn TestPart.new(xml: str) -> TestPart {
+    let ns = "xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'"
+    let (tree, _) = office.opc.Tree.parse_prefix("<p:sld $ns>$xml</p:sld>", "test", .{})
+    TestPart { tree, theme: Theme.standard(), rels: .empty(), options: .{} }
+}
+priv fn lone_package() -> office.opc.Package fails { office.base.Error } {
+    let a = zip.Archive.new()
+    a.put("[Content_Types].xml", "<Types/>", .Stored) catch { _ => () }
+    office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
+}
+
+test "numbering labels" {
+    assert number_label("arabicPeriod", 12) == "12."
+    assert number_label("alphaLcParenBoth", 28) == "(bb)"
+    assert number_label("romanUcPeriod", 1994) == "MCMXCIV."
+    assert number_label("romanLcParenR", 4) == "iv)"
+    assert number_label("circleNumDbPlain", 3) == "③"
+    assert number_label("ea1JpnKorPeriod", 21) == "二十一."
+    assert number_label("arabicDbPlain", 10) == "１０"
+    assert number_label("nonsense", 7) == "7"
+    assert !is_number_scheme("nonsense") && is_number_scheme("thaiNumPeriod")
+}
+test "dates of fields" {
+    // 2007-10-12 16:28:34, a Friday.
+    let now: i64 = 1_192_206_514
+    assert date_text("1", now, "en-US") == .Some("10/12/2007")
+    assert date_text("2", now, "en-US") == .Some("Friday, October 12, 2007")
+    assert date_text("5", now, "en-US") == .Some("12-Oct-07")
+    assert date_text("9", now, "en-US") == .Some("10/12/2007 4:28:34 PM")
+    assert date_text("FigureOut", now, "ja-JP") == .Some("2007/10/12")
+    assert date_text("3", now, "ja-JP") == .Some("2007年10月12日")
+    assert date_text("1", now, "xx-XX") == .None
+    assert CivilTime.from_seconds(-5).year == 1970
+    assert CivilTime.from_seconds(951_782_400).day == 29
+}
+test "groups place their children" {
+    let g = GroupSpace.new(.{ box: .{ x: 100.0, y: 100.0, w: 200.0, h: 100.0 } }, .{ x: 0.0, y: 0.0, w: 100.0, h: 100.0 })
+    assert g.place(.{ box: .{ x: 10.0, y: 10.0, w: 20.0, h: 20.0 } }).box == .{ x: 120.0, y: 110.0, w: 40.0, h: 20.0 }
+    // A shape on its side grows the other way.
+    let turned = g.place(.{ box: .{ x: 10.0, y: 10.0, w: 20.0, h: 10.0 }, turn: 90.0 })
+    assert (turned.box.w - 20.0).abs() < 1e-9 && (turned.box.h - 20.0).abs() < 1e-9
+    // A mirrored group mirrors places, turns and flips.
+    let m = GroupSpace.new(.{ box: .{ w: 100.0, h: 100.0 }, flip_x: true }, .{ w: 100.0, h: 100.0 })
+    let p = m.place(.{ box: .{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, turn: 30.0 })
+    assert (p.box.x - 90.0).abs() < 1e-9 && p.turn == -30.0 && p.flip_x
+}
+test "text takes properties from the nearest source" {
+    let src = TestPart.new("<a:lstStyle><a:lvl1pPr algn='ctr' marL='127000'><a:buChar char='-'/><a:defRPr sz='2400' b='1'/></a:lvl1pPr><a:lvl2pPr><a:defRPr sz='1000'/></a:lvl2pPr></a:lstStyle><a:lstStyle><a:lvl1pPr algn='r'><a:buNone/><a:defRPr i='1'/></a:lvl1pPr></a:lstStyle>")
+    let package = lone_package()?
+    let fonts = office.font.Db.empty()
+    let part = DrawingPart {
+        package, tree: src.tree, name: "test", rels: src.rels, theme: src.theme, palette: src.theme.palette(.standard()), fonts, options: src.options,
+    }
+    let first = src.tree.first_child(src.tree.root())
+    let style = TextStyle { sources: [.List(.{ part, node: first }), .List(.{ part, node: src.tree.next_sibling(first) })] }
+    let w = office.base.Warnings.new()
+    let look = style.resolve(0, part.palette, mut w)
+    assert look.align == .Right && look.left == 10.0 && look.bullet == .None
+    assert look.run.size == 24.0 && look.run.bold && look.run.italic
+    assert style.resolve(1, part.palette, mut w).run.size == 10.0
+    assert style.resolve(5, part.palette, mut w).run.size == 18.0
+    fonts.close()
+}
+test "lines are 1.2 sizes apart and shrink in steps" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts"])
+        let done = (try set_lines(fonts)).is_ok()
+        fonts.close()
+        assert done
+    }
+}
+priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
+    let src = TestPart.new("<p:txBody><a:p><a:r><a:t>one</a:t></a:r></a:p><a:p><a:r><a:t>two</a:t></a:r></a:p><a:p><a:r><a:t>three</a:t></a:r></a:p></p:txBody>")
+    let package = lone_package()?
+    let part = DrawingPart {
+        package, tree: src.tree, name: "test", rels: src.rels, theme: src.theme, palette: src.theme.palette(.standard()), fonts, options: src.options,
+    }
+    let body = src.tree.first_child(src.tree.root())
+    let kit = DrawingKit.new()
+    kit.even_lines = true
+    let plain = TextFrame { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    let set = layout_text(mut kit, part, body, TextStyle.empty(), plain, 200.0, 50.0)?
+    assert set.lines.len() == 3 && (set.height - 3.0 * 21.6).abs() < 1e-6 && (set.lines[1].y - 39.6).abs() < 1e-6
+    let tight = layout_text(mut kit, part, body, TextStyle.empty(), .{ autofit: .Shrink { scale: .None, cut: 0.0 }, ..plain.clone() }, 200.0, 50.0)?
+    assert tight.height <= 50.01 && tight.height > 40.0
+    // Two columns of 25 points hold a line each, and the last takes the rest.
+    let columns = layout_text(mut kit, part, body, TextStyle.empty(), .{ columns: 2, ..plain.clone() }, 200.0, 25.0)?
+    assert columns.lines[0].column == 0 && columns.lines[1].column == 1 && columns.lines[2].column == 1
+    true
+}

@@ -8,6 +8,7 @@ pub struct TextLayout {
     /// The room it was set for, along and across the lines.
     along: f64
     across: f64
+    wraps: bool
     /// How far the lines reach.
     from_edge: f64
     to_edge: f64
@@ -56,6 +57,8 @@ struct SetLine {
     gaps: office.text.Gaps
     /// What part of extra room goes before it: 0 for left, 1 for right.
     share: f64
+    /// How far the alignment has moved it, which its bullet follows.
+    shift: f64
     /// The bullet goes before it.
     first: bool
 }
@@ -100,11 +103,20 @@ fn set_paragraphs(
     let turned = frame.flow.is_vertical()
     let (along, across) = if turned { (inner_h, inner_w) } else { (inner_w, inner_h) }
     let out = TextLayout {
-        width: 0.0, height: 0.0, along, across, from_edge: 0.0, to_edge: 0.0, depth: 0.0, frame: frame.clone(), paragraphs: [],
+        width: 0.0, height: 0.0, along, across, wraps: true, from_edge: 0.0, to_edge: 0.0, depth: 0.0, frame: frame.clone(), paragraphs: [],
         lines: [], links: move links,
     }
     match frame.autofit {
-        .Shrink { scale: .Some(size), cut } => out.set(mut kit, part, paragraphs, .{ size, spacing: 1.0 - cut })?,
+        .Shrink { scale: .Some(size), cut } => {
+            out.set(mut kit, part, paragraphs, .{ size, spacing: 1.0 - cut })?
+            // The file knows what fits in its own fonts; wider ones that stand in for them may need more.
+            for (less, spacing) in SHRINK_STEPS {
+                if across <= 0.0 || out.fitted_depth(paragraphs) <= across + 1.0 { break }
+                if less > size || less == size && spacing >= 1.0 - cut { continue }
+                part.options.limits.check_time()?
+                out.set(mut kit, part, paragraphs, .{ size: less, spacing })?
+            }
+        },
         .Shrink { .. } if across > 0.0 => {
             for (size, spacing) in SHRINK_STEPS {
                 part.options.limits.check_time()?
@@ -153,6 +165,8 @@ priv fn TextLayout.set(
     l.lines.clear()
     l.paragraphs.clear()
     let columns = l.frame.columns
+    // A place without any width is that of a text that was never wrapped.
+    l.wraps = l.frame.wrap && l.along > 0.0
     let width = if columns > 1 { ((l.along - l.frame.column_gap * (columns - 1).to_f64()) / columns.to_f64()).max(1.0) } else { l.along }
     let s = TextSetter { width, limit: l.across, column: 0, y: 0.0, scale, even: kit.even_lines }
     l.depth = 0.0
@@ -219,7 +233,7 @@ priv fn TextLayout.set_paragraph(
         let metrics = if s.even { even_metrics(size) } else { office.font.LineMetrics { ascent: m.ascent * size, descent: m.descent * size, line_gap: m.line_gap * size } }
         l.place_line(mut s, p.look, metrics, SetLine {
             paragraph: index.to_u32(), column: 0, from: 0, to: 0, x: 0.0, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
-            width: 0.0, gaps: .{}, share: 0.0, first: false,
+            width: 0.0, gaps: .{}, share: 0.0, shift: 0.0, first: false,
         }, 1)
         return
     }
@@ -254,7 +268,7 @@ priv fn TextLayout.set_paragraph(
 priv fn TextLayout.break_lines(
     mut l: TextLayout, p: LineSetter, shaped: office.text.Shaped, first: f64, limits: office.base.Limits, mut s: TextSetter,
 ) fails { office.base.Error } {
-    let wrap = l.frame.wrap
+    let wrap = l.wraps
     let from: u64 = 0
     let begin = first
     let first_line = true
@@ -270,7 +284,7 @@ priv fn TextLayout.break_lines(
         let visible_end = from
         let align_tab: Option<TextTab> = .None
         loop {
-            let room = if wrap { (p.end - pen).max(0.0) } else { std.f64.INFINITY }
+            let room = if wrap { (p.end - pen + SLACK).max(0.0) } else { std.f64.INFINITY }
             let fit = shaped.fit(from, room, l.lines.len() == at)
             if fit.reason == .Full && fit.end == from && l.lines.len() > at { reason = .Full; break }
             let gaps = office.text.Gaps { squeeze: fit.squeeze }
@@ -288,7 +302,7 @@ priv fn TextLayout.break_lines(
             let width = if wrap && justify.is_some() { shaped.width(from, fit.visible_end, gaps) } else { fit.width }
             l.lines.push(.{
                 paragraph: p.paragraph, column: 0, from, to: fit.visible_end, x, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
-                width, gaps, share: 0.0, first: first_line && l.lines.len() == at,
+                width, gaps, share: 0.0, shift: 0.0, first: first_line && l.lines.len() == at,
             })
             visible_end = fit.visible_end
             reason = fit.reason
@@ -303,7 +317,7 @@ priv fn TextLayout.break_lines(
         // Hanging blanks do not count: the line is as wide as what is seen.
         let last = l.lines[l.lines.len() - 1]
         let shift = (p.end - last.x - last.width) * p.share
-        for k in at..l.lines.len() { l.lines[k].x += shift; l.lines[k].share = p.share }
+        for k in at..l.lines.len() { l.lines[k].x += shift; l.lines[k].share = p.share; l.lines[k].shift = shift }
         let metrics = s.line_metrics(shaped, line_start, std.num.max(visible_end, line_start))
         let parts = l.lines.len() - at
         l.settle_lines(mut s, p.look, metrics, parts)
@@ -314,12 +328,14 @@ priv fn TextLayout.break_lines(
             // Text that ends with a line break has one more, empty line.
             l.place_line(mut s, p.look, s.line_metrics(shaped, shaped.len(), shaped.len()), SetLine {
                 paragraph: p.paragraph, column: 0, from, to: from, x: p.start, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
-                width: 0.0, gaps: .{}, share: p.share, first: false,
+                width: 0.0, gaps: .{}, share: p.share, shift: 0.0, first: false,
             }, 1)
             break
         }
     }
 }
+/// Boxes that were made to fit their text leave no room for rounding.
+priv const SLACK: f64 = 0.05
 priv fn pen_before(lines: [SetLine], from: u64, begin: f64) -> f64 { if lines.len() > from { let l = lines[lines.len() - 1]; l.x + l.width } else { begin } }
 /// The width of a number up to its decimal sign.
 priv fn decimal_offset(shaped: office.text.Shaped, from: u64, to: u64) -> f64 {
@@ -380,6 +396,7 @@ priv fn TextLayout.mirror(mut l: TextLayout, paragraph: u32, width: f64, mut set
         i -= 1
         l.lines[i].x = width - l.lines[i].x - l.lines[i].width
         l.lines[i].share = 1.0 - l.lines[i].share
+        l.lines[i].shift = -l.lines[i].shift
     }
     if set.bullet is .Some(b) {
         let x = width - b.left() - b.width()

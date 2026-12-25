@@ -50,7 +50,7 @@ priv fn TextLayout.draw_line(
     if line.first && p.bullet.is_some() {
         if p.bullet is .Some(b) {
             // The bullet stands as far before the text as they were set apart.
-            let by = x - line.x
+            let by = x - line.x + line.shift
             let start = b.left() + by
             match b {
                 .Text { shaped, run, .. } => {
@@ -78,6 +78,7 @@ priv fn TextLayout.draw_line(
     let marks: Vec<office.text.RunMarks> = Vec.with_capacity(p.runs.len())
     let (first, last) = p.runs_of(line.from, line.to)
     let effects = false
+    let pictured = false
     for i in 0..last + 1 {
         // Runs before the line are not drawn: their paints only hold their places.
         if i < first { paints.push(.{ paint: .None }); marks.push(.{}); continue }
@@ -86,13 +87,14 @@ priv fn TextLayout.draw_line(
         paints.push(paint)
         marks.push(r.marks(paint.paint))
         if r.effects != (Effects {}) { effects = true }
-        if r.fill is .Picture(_) { kit.warnings.add(.TextEffect, "text filled with a picture") }
+        if r.fill is .Picture(_) { pictured = true }
     }
     let (above, below) = if vertical { (line.height / 2.0, line.height / 2.0) } else { (up, line.descent) }
     p.shaped.draw_highlights(mut page, line.from, line.to, at, line.gaps, marks, above, below)
     if effects && !p.shaped.mixed { p.draw_with_effects(mut page, line, at, area, paints) } else {
         p.shaped.draw(mut page, line.from, line.to, at, line.gaps, paints)
     }
+    if pictured { p.fill_with_pictures(mut kit, mut page, part, line, at, area) }
     p.shaped.draw_lines(mut page, part.fonts, line.from, line.to, at, line.gaps, marks)
     if !l.links.is_empty() { l.add_links(mut page, p, line, at, above, below) }
 }
@@ -156,4 +158,30 @@ priv fn TextLayout.add_links(l: TextLayout, mut page: office.scene.PageBuilder, 
             else { office.base.Rect { x: at.x + start, y: at.y - above, w: end - start, h: above + below } }
         page.link(box, to.target.clone(), to.tooltip)
     }
+}
+/// Fills the letters of runs that have a picture for a colour. Their text has been drawn unseen.
+priv fn SetParagraph.fill_with_pictures(
+    p: SetParagraph, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, line: SetLine, at: office.base.Point,
+    area: office.base.Rect,
+) {
+    let flat = office.scene.PageBuilder.new(1.0, 1.0)
+    let paints: Vec<office.text.RunPaint> = []
+    for i in 0..p.runs.len() { paints.push(.{ paint: .Solid(office.base.Color.from_rgb24(i.to_u32())), raise: p.runs[i].raise }) }
+    p.shaped.draw(mut flat, line.from, line.to, at, line.gaps, paints)
+    let drawn = flat.finish()
+    for r in drawn.runs {
+        let index = if r.paint is .Solid(c) { c.to_rgb24().to_u64() } else { 0u64 }
+        let .Picture(fill) = p.runs[std.num.min(index, p.runs.len() - 1)].fill else { continue }
+        let path = office.base.Path.new()
+        let face = part.fonts.face(r.font)
+        for g in drawn.glyphs_of(r) { let _ = face.outline(g.id, glyph_matrix(r, g), mut path) }
+        if path.is_empty() { continue }
+        let picture = kit.picture(part, if fill.from_theme { part.theme.part } else { part.name }, fill.embed) ?? continue
+        kit.fill_with_picture(mut page, part, picture, fill, path, .NonZero, area, 0.0)
+    }
+}
+/// Maps a glyph outline, y up and an em high, to its place in the coordinates of its run's matrix.
+fn glyph_matrix(r: office.scene.GlyphRun, g: office.scene.Glyph) -> office.base.Matrix {
+    let slant = if r.synthetic_italic { office.scene.SYNTHETIC_SLANT } else { 0.0 }
+    r.matrix.concat(.{ a: r.size, b: 0.0, c: slant * r.size, d: -r.size, e: g.x.to_f64(), f: g.y.to_f64() })
 }

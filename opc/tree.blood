@@ -344,7 +344,7 @@ priv fn TreeBuilder.resolve_alternate(mut b: TreeBuilder, index: u32) {
         } else if fallback == 0 { fallback = at }
         at = e.next
     }
-    if chosen == 0 || (fallback != 0 && b.is_math_only(chosen)) { chosen = fallback }
+    if chosen == 0 || (fallback != 0 && (b.is_math_only(chosen) || b.is_bare_object(chosen))) { chosen = fallback }
     let top = b.open.len() - 1
     let (parent, before) = (b.open[top].index.to_u64(), b.open[top].prev)
     if before == 0 { b.nodes[parent].first = 0 } else { b.nodes[before.to_u64()].next = 0 }
@@ -373,6 +373,22 @@ priv fn TreeBuilder.is_math_only(b: TreeBuilder, choice: u32) -> bool {
     }
     false
 }
+/// Whether the branch is an embedded object or control of a slide without its picture, which the fallback has.
+priv fn TreeBuilder.is_bare_object(b: TreeBuilder, choice: u32) -> bool {
+    let first = b.nodes[choice.to_u64()].first
+    if first == 0 { return false }
+    let e = b.nodes[first.to_u64()]
+    if e.key != OBJECT && e.key != CONTROL { return false }
+    let at = e.first
+    while at != 0 {
+        if b.nodes[at.to_u64()].key == PICTURE { return false }
+        at = b.nodes[at.to_u64()].next
+    }
+    true
+}
+priv const OBJECT: Key = key("p:oleObj")
+priv const CONTROL: Key = key("p:control")
+priv const PICTURE: Key = key("p:pic")
 priv const MATH: Key = key("a14:m")
 priv const FALLBACK: Key = key("mc:Fallback")
 

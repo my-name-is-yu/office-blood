@@ -257,7 +257,10 @@ pub fn RunLook.apply(
             "a:uFillTx" | "a:uLnTx" => r.underline_color = .None,
             "a:uFill" => r.underline_color = if read_fill(t, c, palette, mut warnings) is .Some(f) { f.color() } else { .None },
             "a:uLn" => if read_fill(t, c, palette, mut warnings) is .Some(f) { r.underline_color = f.color() },
-            "a:effectLst" => r.effects = effects_of(t, c, palette, mut warnings),
+            "a:effectLst" => {
+                r.effects = effects_of(t, c, palette, mut warnings)
+                if r.effects.reflection.is_some() { warnings.add(.TextEffect, "reflection") }
+            },
             _ => if fill_of(t, c, palette, mut warnings) is .Some(f) { r.fill = move f },
         }
     }
