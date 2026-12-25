@@ -5,8 +5,8 @@ const TICK_LENGTH: f64 = 4.25
 const MINOR_TICK_LENGTH: f64 = 2.55
 /// About as far as labels stand from their axis.
 const LABEL_GAP: f64 = 8.0
-/// Between the levels of category labels.
-priv const LEVEL_GAP: f64 = 2.83
+/// The space above each outer level of category labels, as a part of the type size: that below the axis.
+priv const LEVEL_GAP: f64 = GAP_BELOW
 
 /// An axis on its way to the page: its look, and labels that have been measured.
 struct AxisView {
@@ -191,7 +191,7 @@ priv fn AxisView.make_labels(
             v.labels.push(.{ at, block: TextBlock.lay_along(mut pen, source, plain_text(text, v.style, 0.5), 0.0, v.runway), text, style: v.style.clone() })
             i += skip
         }
-        if !axis.flat { v.make_groups(mut pen, source, categories) }
+        if !axis.flat { v.make_groups(mut pen, source, categories, scale) }
         return
     }
     let ticks = if scale.kind == .Date { scale.date_ticks(false) } else { scale.ticks(false) }
@@ -203,7 +203,7 @@ priv fn AxisView.make_labels(
         v.labels.push(.{ at, block: TextBlock.lay_along(mut pen, source, plain_text(shown, style, 0.5), 0.0, v.runway), text: shown, style })
     }
 }
-priv fn AxisView.make_groups(mut v: AxisView, mut pen: Pen, source: Source, categories: Categories) {
+priv fn AxisView.make_groups(mut v: AxisView, mut pen: Pen, source: Source, categories: Categories, scale: Scale) {
     for level in categories.outer {
         let groups: Vec<GroupLabel> = []
         for i in 0..level.len() {
@@ -211,6 +211,12 @@ priv fn AxisView.make_groups(mut v: AxisView, mut pen: Pen, source: Source, cate
             let end = if i + 1 < level.len() { level[i + 1].at } else { categories.count }
             let block = TextBlock.lay(mut pen, source, plain_text(level[i].text, v.style, 0.5), 0.0)
             groups.push(.{ from: level[i].at.to_f64() + 1.0, to: end.to_f64(), block })
+        }
+        // Places that a trend line runs on to belong to no group.
+        let next = categories.count + 1
+        while next.to_f64() <= scale.max && groups.len() < 2000 {
+            groups.push(.{ from: next.to_f64(), to: next.to_f64(), block: TextBlock.lay(mut pen, source, plain_text("", v.style, 0.5), 0.0) })
+            next += 1
         }
         v.outer.push(move groups)
     }
@@ -258,7 +264,7 @@ fn AxisView.bounds(v: AxisView, axis: Axis, field: Field) -> office.base.Rect {
     for p in v.place(axis, field) { out = out.union(p.box) }
     let edge = field.label_edge(v.run, axis)
     for level in v.outer {
-        let size = level_size(level, field.is_flat(v.run)) + LEVEL_GAP
+        let size = level_size(level, field.is_flat(v.run)) + v.style.size * LEVEL_GAP
         out = if edge.out.y > 0.0 { office.base.Rect { h: out.h + size, ..out } } else if edge.out.y < 0.0 { .{ y: out.y - size, h: out.h + size, ..out } }
             else if edge.out.x < 0.0 { .{ x: out.x - size, w: out.w + size, ..out } } else { .{ w: out.w + size, ..out } }
     }
@@ -331,7 +337,7 @@ priv fn AxisView.draw_dividers(v: AxisView, mut pen: Pen, axis: Axis, field: Fie
     let path = office.base.Path.new()
     let far = v.label_distance(axis, flat) + v.inner_reach(flat)
     for level in v.outer {
-        far += level_size(level, flat) + LEVEL_GAP
+        far += level_size(level, flat) + v.style.size * LEVEL_GAP
         for k in 0..=level.len() {
             let place = if k < level.len() { level[k].from } else { scale.max + 1.0 }
             let part = scale.fraction(place) - scale.step() / 2.0
@@ -363,10 +369,10 @@ fn AxisView.draw_labels(v: AxisView, mut pen: Pen, axis: Axis, field: Field) {
         let size = level_size(level, flat)
         for g in level {
             let middle = (scale.at(g.from) + scale.at(g.to)) / 2.0
-            let at = field.on(v.run, middle, edge.at).add(edge.out.scale(near + LEVEL_GAP + size / 2.0))
+            let at = field.on(v.run, middle, edge.at).add(edge.out.scale(near + v.style.size * LEVEL_GAP + size / 2.0))
             g.block.draw_turned(mut pen, at, if flat { 0.0 } else { -90.0 })
         }
-        near += size + LEVEL_GAP
+        near += size + v.style.size * LEVEL_GAP
     }
 }
 /// Draws the lines of a grid: major ones, or the minor ones between them.

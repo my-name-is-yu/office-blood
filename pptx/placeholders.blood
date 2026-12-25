@@ -72,8 +72,9 @@ fn placeholder_bases(part: view office.dml.DrawingPart, node: office.opc.Node) -
 }
 
 /// What the text of a shape starts from: the style of the master for its kind of placeholder with the list styles of the
-/// placeholders above it, or the default text of the presentation for any other shape.
+/// placeholders above it, or the default text of the presentation for any other shape. The shapes of a diagram say everything themselves.
 fn slide_text_style(part: view office.dml.DrawingPart, node: office.opc.Node) -> office.dml.TextStyle from { part } {
+    if part.tree.is(node, "dsp:sp") { return office.dml.TextStyle.empty() }
     let sources: Vec<office.dml.TextSource> = []
     let master = part_above(part, true)
     let top = part_above(part, false)
@@ -88,6 +89,13 @@ fn slide_text_style(part: view office.dml.DrawingPart, node: office.opc.Node) ->
         push_placeholder_lists(part, part.tree, node, ph, mut sources)
     }
     office.dml.TextStyle { sources }
+}
+/// What the text of a table starts from: `p:otherStyle` of the master, which text boxes do not take.
+fn table_text_style(part: view office.dml.DrawingPart) -> office.dml.TextStyle from { part } {
+    let master = part_above(part, true)
+    let style = slide_text_style(part, office.opc.NIL)
+    style.sources.push(.List(.{ part: master, node: master.tree.child(master.tree.child(master.tree.root(), "p:txStyles"), "p:otherStyle") }))
+    style
 }
 /// Adds the list styles of the placeholders above `part` that stand for `node` of `below`, that of the master first.
 priv fn push_placeholder_lists(

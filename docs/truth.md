@@ -212,6 +212,15 @@ believing a number: some files were changed by a program after PowerPoint had sa
   exported. Above 100% it stands at three quarters of the line, 0.9 sizes times the spacing below the top, in every font: Arial 110%
   0.991, Consolas 113% 1.019, Calibri 107% 0.964 and 150% 1.355, Corbel 200% 1.805. Below 100% what is taken away comes off above the
   text: Calibri 0.936 at 100% and 0.816 at 90%, Verdana 0.979 and 0.858.
+- **Several fonts in a line**: the line stays 1.2 of its largest sizes high, and its baseline divides it as the highest ascent and the lowest descent of all its fonts, each brought
+  to 1.2 first, divide their sum. SimSun alone 1.031 sizes, with Calibri 0.957, with Times New Roman 0.979 (eight decks, about 1000 words). The paragraph mark counts
+  in the last line with its Latin font, which is why Chinese text alone in a line stands higher where the theme has Calibri.
+- **Line spacing in points** is rounded to whole points like the space between paragraphs, and the baseline follows from it as from the same spacing in percent of the 1.2 sizes: three
+  quarters down from 100% on (six decks: 31.49 pt gives lines of 31 pt with the baseline at 23.3).
+- **Equations** ask for the line of Cambria at the size of their runs, 0.944 sizes to the baseline beside a mark in Calibri (about 60 first lines in 5 decks); only what is higher makes the line higher.
+- **Fonts that nobody knows** become Arial in decks saved by PowerPoint 2010 and 2013 (3 decks), Calibri since 2016 (6), and SimSun where the presentation is Chinese (2). PowerPoint knows
+  relatives of some names, such as Arial for Helvetica Neue and Segoe UI for Open Sans (`4c95db1124`), which other decks show in the real font.
+- **Tables** start from `p:otherStyle` of the master, text boxes from `p:defaultTextStyle` of the presentation (`4c95db1124`: 22 and 32 pt), and shapes of diagrams from neither.
 - **Text in diagrams** is the exception: its lines have the height of the font, 1.035 sizes for Arial at 90% (`0b70897cde`, `cc4c59cdb4`), where a text box has 1.08.
   The gap between lines that the font asks for stands above the text, and spacing below 100% comes off there too: the first baseline of Arial at 90% is 0.823 sizes
   down (105 words within 0.1 pt), and that of Calibri 0.83 (32 lines in 13 slide pictures are 1.3 pt off, 1.6 with the
@@ -231,6 +240,8 @@ Exact coordinates come from ten charts in a presentation and one in a document t
 - Entries of a legend are 13.3 pt and 0.28 type sizes apart; keys are 0.55 type sizes large, 0.26 before their text. When they need several rows, the
   columns are equally wide.
 - The title of an axis stays when the axis is deleted.
+- From a workbook that Excel printed (`374d5d572a`, `e8ac916b9c`): the months of a date axis count from its first date, and a year of days gets a label each month; times of one day are
+  categories; trend lines that run on make the axis longer and count for the scale; each outer level of categories stands 0.64 type sizes below the one before.
 - A pie leaves 15 pt and another 6% of the room free on each side (two pies, with labels at the inner edge).
 
 ## Excel

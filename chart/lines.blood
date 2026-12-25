@@ -151,6 +151,10 @@ fn draw_lines(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: G
         let track = if across {
             track_of(field, n, chart.blanks, { i => s.across_at(i) }, { i => if s.values.at(i).is_nan() && chart.blanks == .Zero { 0.0 } else { s.values.at(i) } }, { i => i }, { i => view.has_own(i) })
         } else { track_of(field, n, chart.blanks, { i => category_place(field.x, categories, order[i]) }, { i => stacks[k].high[order[i]] }, { i => order[i] }, { i => view.has_own(i) }) }
+        // Shadows and glows fall over the edge of the plot.
+        let m = pen.page.transform()
+        let layer = view.look.effects.layer(m.apply_rect(field.box), 0.0, m.mean_scale())
+        if layer is .Some(l) { pen.page.push_layer(l) }
         pen.page.push_clip_rect(field.box.outset(0.01))
         let smooth = s.smooth && group.kind != .Stock
         for piece in track.pieces {
@@ -173,6 +177,7 @@ fn draw_lines(mut pen: Pen, source: Source, looks: Looks, chart: Chart, group: G
             }
         }
         pen.page.pop_clip()
+        if layer.is_some() { pen.page.pop_layer() }
         for piece in track.pieces {
             for i in 0..piece.len() {
                 if i % 64 == 0 { pen.limits.check_time()? }

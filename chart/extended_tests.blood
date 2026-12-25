@@ -46,6 +46,14 @@ test "dates count in days, months and years" {
     let axis = Axis.missing(.Date, .Bottom)
     let s = date_scale(axis, [45292.0, 45323.0, 45352.0], false, 400.0, 40.0)
     assert s.unit == .Months && s.date_ticks(false).len() == 3
+    // A year of days gets twelve steps of a month, from the day it begins on: 2023-06-06 is day 45083.
+    let year: Vec<f64> = []
+    for i in 0..367u64 { year.push(45083.0 + i.to_f64()) }
+    let s = date_scale(axis, year, false, 400.0, 10.0)
+    let ticks = s.date_ticks(false)
+    assert s.unit == .Days && ticks.len() == 13 && ticks[1] == 45113.0 && ticks[12] == 45449.0
+    // The last day of January goes to that of February.
+    assert TimeUnit.Months.after(45322.0, 1.0) == 45351.0
 }
 test "type sizes come from the style part" {
     let t = office.opc.Tree.parse("<cs:chartStyle xmlns:cs='http://schemas.microsoft.com/office/drawing/2012/chartStyle'><cs:categoryAxis><cs:defRPr sz='1197'/></cs:categoryAxis><cs:title><cs:defRPr sz='1862'/></cs:title></cs:chartStyle>", "style1.xml", .{})?

@@ -9,6 +9,8 @@ struct ParagraphText {
     runs: Vec<TextRun>
     /// The size of the paragraph mark, which an empty last line has.
     end_size: Option<f64>
+    /// The look of the mark where the file gives it one; else it is that of the last run.
+    mark: Option<RunLook> = .None
     /// The label of an automatic number.
     label: str
 }
@@ -44,8 +46,14 @@ fn read_paragraphs(
         look.apply(part, properties, part.palette, mut kit.warnings)
         let read = ParagraphText { look: move look, level, text: "", runs: [], end_size: .None, label: "" }
         read.read_content(mut kit, part, p, mut links)
-        read.end_size = if color_attr(t, t.child(p, "a:endParaRPr"), "sz") is .Some(v) { if color_number(v) is .Some(n) { .Some((n / 100.0).max(1.0).min(4000.0)) } else { .None } } else { .None }
-        if read.text.is_empty() { read.look.run.apply(part, t.child(p, "a:endParaRPr"), part.palette, mut kit.warnings) }
+        let mark = t.child(p, "a:endParaRPr")
+        if mark.exists() && !read.text.is_empty() {
+            let own = read.look.run.clone()
+            own.apply(part, mark, part.palette, mut kit.warnings)
+            read.mark = .Some(move own)
+        }
+        read.end_size = if color_attr(t, mark, "sz") is .Some(v) { if color_number(v) is .Some(n) { .Some((n / 100.0).max(1.0).min(4000.0)) } else { .None } } else { .None }
+        if read.text.is_empty() { read.look.run.apply(part, mark, part.palette, mut kit.warnings) }
         out.push(move read)
     }
     number_paragraphs(mut out)
@@ -98,9 +106,21 @@ priv fn ParagraphText.push_equations(mut p: ParagraphText, part: DrawingPart, no
         if group && !t.is(e, "m:oMath") { continue }
         let equation = if group { e } else { node }
         p.text.push("\u{FFFC}")
-        p.runs.push(.{ end: p.text.len(), look: p.look.run.clone(), link: 0, equation })
+        let look = p.look.run.clone()
+        if equation_size(t, equation, 0) is .Some(size) { look.size = size }
+        p.runs.push(.{ end: p.text.len(), look: move look, link: 0, equation })
         if !group { break }
     }
+}
+/// The type size of the first run in an equation that names one: the equation has it as a whole, and only its runs say it.
+priv fn equation_size(t: office.opc.Tree, node: office.opc.Node, depth: u64) -> Option<f64> {
+    if depth > 32 { return .None }
+    for c in t.children(node) {
+        if t.is(c, "m:r") {
+            if t.attr_f64(t.child(c, "a:rPr"), "sz") is .Some(size) { return .Some((size / 100.0).max(1.0).min(4000.0)) }
+        } else if equation_size(t, c, depth + 1) is .Some(size) { return .Some(size) }
+    }
+    .None
 }
 /// Adds a run, with its private characters (U+F000 to U+F0FF) in the symbol font of the look.
 priv fn ParagraphText.push(mut p: ParagraphText, said: str, look: RunLook, link: u32) {

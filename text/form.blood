@@ -117,9 +117,9 @@ priv fn Shaper.gather(mut s: Shaper, word: view str, upper: bool, reversed: bool
     while i < word.len() {
         let d = std.text.decode_char(word, i)
         let cp: u32 = d.c
-        if upper {
-            if cp == 0xDF { s.letters.push(.{ cp: 'S', at: i.to_u32(), info: char_info('S') }) }
-            let capital: u32 = if cp == 0xDF { 'S' } else { std.text.upper_char(d.c) }
+        // Office leaves letters without a capital of their own as they are, as the ß in "GAUßSCHE".
+        if upper && cp != 0xDF {
+            let capital: u32 = std.text.upper_char(d.c)
             cp = capital
         }
         if reversed { cp = mirrored(cp) }

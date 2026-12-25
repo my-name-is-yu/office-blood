@@ -85,3 +85,33 @@ test "a drawing with clear parts inside its outline is told from a full one" {
         assert o.has_holes_in(image.Image { w: 20, h: 20, pixels: move pixels }, .{ w: 20.0, h: 20.0 }, 1.0) == told
     }
 }
+test "the free middle of an outline is as large as the bevel leaves it" {
+    let p = office.base.Path.new()
+    p.rect(.{ x: 1.0, y: 1.0, w: 100.0, h: 60.0 })
+    let o = SolidOutline.new(p) ?? { assert false; return }
+    let box = o.bounds().outset(1.0)
+    let m = o.free_middle(box, 6.0, 2.0) ?? { assert false; return }
+    assert m.x > 6.9 && m.x < 8.5 && m.right() < 95.1 && m.w > 85.0 && m.h > 45.0
+    assert o.free_middle(box, 20.0, 2.0).is_none()
+}
+test "the even part of a picture leaves out other colours and the bevel" {
+    let pixels: Vec<u8> = []
+    for y in 0..40u64 { for x in 0..60u64 { for v in [9u8, 9, 9, if x < 3 || y > 37 { 128u8 } else { 255 }] { pixels.push(v) } } }
+    let e = EvenArea.find(image.Image { w: 60, h: 40, pixels: move pixels }, .None, 0.0) ?? { assert false; return }
+    assert e.x0 >= 3 && e.x0 < 6 && e.y1 <= 38 && e.y1 > 34 && e.x1 <= 57
+}
+priv fn skin_corner(x: f64, y: f64, near: f64) -> SolidCorner { .{ seen: .{ x: x * near * 1.3, y: y * near * 1.3, z: 0.0, near }, u: x, v: y } }
+test "a surface looks the same whether or not its even part is known" {
+    let pixels: Vec<u8> = Vec.filled(32 * 32 * 4, 255)
+    let picture = image.Image { w: 32, h: 32, pixels: move pixels }
+    let light = SolidLight.new(Solid {}.lit_scene(), .{}, .{}, .{ z: 1.0 })
+    let lit = Lit { gain: .{ x: 0.4, y: 0.2, z: 2.0 }, glare: .{} }
+    let drawn: Vec<Vec<u8>> = []
+    for even in [EvenArea.find(picture, .None, 0.0), .None] {
+        let c = SolidCanvas.new(48, 48)
+        let skin = Skin.Picture { image: picture, field: .None, bevel: 0.0, even }
+        c.triangle(skin_corner(0.0, 0.0, 1.0), skin_corner(32.0, 0.0, 1.1), skin_corner(32.0, 32.0, 0.9), skin, light, .Some(lit))
+        drawn.push(c.pixels.clone())
+    }
+    assert drawn[0] == drawn[1] && drawn[0][(20 * 48 + 25) * 4] == 102
+}

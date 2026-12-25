@@ -68,46 +68,110 @@ priv fn DrawingKit.draw_front(
         let c = body.contour_color ?? line ?? office.base.BLACK
         page.stroke(path, .{ width: body.contour * 2.0, join: .Round }, .Solid(lit.recolor().color(c)))
     }
-    let bevel: Option<BevelPicture> = if body.top is .Some(b) && outline is .Some(o) { kit.bevel_picture(part, drawing, o, b, light)? } else { .None }
-    if bevel is .Some(b) && b.whole { return page.image_in(b.id, b.at) }
+    let bevel: Vec<BevelPicture> = if body.top is .Some(b) && outline is .Some(o) { kit.bevel_pictures(part, drawing, o, b, light)? } else { [] }
+    if bevel.len() == 1 && bevel[0].whole { return page.image_in(bevel[0].id, bevel[0].at) }
     if !lit.is_plain() { drawing.recolor(lit.recolor()) }
     page.append(drawing)
-    if bevel is .Some(b) {
+    if !bevel.is_empty() {
         page.push_clip(path, .EvenOdd)
-        page.image_in(b.id, b.at)
+        for b in bevel { page.image_in(b.id, b.at) }
         page.pop_clip()
     }
 }
 /// A bevel to lay over the front of a shape, or the front with its bevel when what is behind shows through it.
 struct BevelPicture { id: office.base.ImageId, at: office.base.Rect, whole: bool }
-priv fn DrawingKit.bevel_picture(
+/// The bevel in one picture, or in four around a middle that it leaves free.
+priv fn DrawingKit.bevel_pictures(
     mut kit: DrawingKit, part: DrawingPart, drawing: office.scene.Page, outline: SolidOutline, bevel: SolidBevel, light: SolidLight,
-) -> Option<BevelPicture> fails { office.base.Error } {
+) -> Vec<BevelPicture> fails { office.base.Error } {
     let box = outline.bounds().outset(1.0)
     let wide = bevel.w.min(box.w.min(box.h))
     // Narrow bevels need finer pixels.
     let q = fitting_scale(BEVEL_SCALE.max(4.0 / wide).min(BEVEL_SCALE * 3.0), box)
+    let out: Vec<BevelPicture> = []
+    if outline.free_middle(box, wide + 3.0 / q, q) is .Some(m) {
+        // The parts share their pixels and lap over by one, so that no seam shows.
+        let lap = 1.0 / q
+        let parts = [
+            office.base.Rect { x: box.x, y: box.y, w: box.w, h: m.y - box.y }, .{ x: box.x, y: m.bottom(), w: box.w, h: box.bottom() - m.bottom() },
+            .{ x: box.x, y: m.y - lap, w: m.x - box.x, h: m.h + 2.0 * lap }, .{ x: m.right(), y: m.y - lap, w: box.right() - m.right(), h: m.h + 2.0 * lap },
+        ]
+        for r in parts {
+            let made = kit.bevel_picture(part, drawing, outline, bevel, light, r, wide, q)?
+            if made is .Some(p) && !p.whole { out.push(p) } else { out.clear(); break }
+        }
+        if !out.is_empty() { return out }
+    }
+    if kit.bevel_picture(part, drawing, outline, bevel, light, box, wide, q)? is .Some(p) { out.push(p) }
+    out
+}
+/// The largest rectangle in the middle of `box` that lies more than `away` from every edge, on whole pixels. `.None` when it is too small
+/// to be worth the trouble.
+fn SolidOutline.free_middle(o: SolidOutline, box: office.base.Rect, away: f64, q: f64) -> Option<office.base.Rect> {
+    let best: Option<office.base.Rect> = .None
+    let least = box.w * box.h * 0.3
+    for even in [true, false] {
+        // Inset by the same width on all sides, or by the same part of each.
+        let side = if even { box.w.min(box.h) } else { 1.0 }
+        let (low, high): (f64, f64) = (0.0, 0.5)
+        for _ in 0u64..7 {
+            let t = (low + high) / 2.0
+            let r = if even { box.outset(-t * side) } else { office.base.Rect { x: box.x + box.w * t, y: box.y + box.h * t, w: box.w * (1.0 - 2.0 * t), h: box.h * (1.0 - 2.0 * t) } }
+            if o.crosses(r.outset(away)) { low = t } else {
+                high = t
+                let (x, y) = (box.x + ((r.x - box.x) * q).ceil() / q, box.y + ((r.y - box.y) * q).ceil() / q)
+                let m = office.base.Rect.from_edges(x, y, x + ((r.right() - x) * q).floor() / q, y + ((r.bottom() - y) * q).floor() / q)
+                if m.w * m.h > least { least = m.w * m.h; best = .Some(m) }
+            }
+        }
+    }
+    best
+}
+/// Whether an edge has a point in `r`.
+priv fn SolidOutline.crosses(o: SolidOutline, r: office.base.Rect) -> bool {
+    for ring in o.rings {
+        for i in ring.from..ring.end {
+            let (a, b) = (o.points[i].at, o.points[ring.next(i)].at)
+            let (from, end): (f64, f64) = (0.0, 1.0)
+            for side in [(a.x, b.x - a.x, r.x, r.right()), (a.y, b.y - a.y, r.y, r.bottom())] {
+                let (at, way, least, most) = side
+                if way.abs() < 1e-12 { if at < least || at > most { end = -1.0 }; continue }
+                let (s, t) = ((least - at) / way, (most - at) / way)
+                from = from.max(s.min(t))
+                end = end.min(s.max(t))
+            }
+            if from <= end { return true }
+        }
+    }
+    false
+}
+/// The bevel within `box`, with `q` pixels to a point.
+priv fn DrawingKit.bevel_picture(
+    mut kit: DrawingKit, part: DrawingPart, drawing: office.scene.Page, outline: SolidOutline, bevel: SolidBevel, light: SolidLight, box: office.base.Rect,
+    wide: f64, q: f64,
+) -> Option<BevelPicture> fails { office.base.Error } {
     let skin = kit.skin(part, drawing, box, q)?
     let (w, h) = (skin.w.to_u64(), skin.h.to_u64())
     part.options.limits.check_room(w * h * 20)?
     let field = EdgeField.new(outline, w, h, .{ x: box.x + 0.5 / q, y: box.y + 0.5 / q }, 1.0 / q, wide + 1.5 / q, part.options.limits)?
     let front = light.on(.{ z: 1.0 })
     let whole = false
-    for i in 0..w * h { if field.inside[i] && field.far[i].to_f64() > 1.0 { let a = skin.pixels[i * 4 + 3]; if a > 5 && a < 250 { whole = true; break } } }
+    for i in 0..w * h { let a = skin.pixels[i * 4 + 3]; if a > 5 && a < 250 && field.inside[i] && field.far[i] > 1.0f32 { whole = true; break } }
     let pixels: Vec<u8> = Vec.filled(w * h * 4, 0)
     for y in 0..h {
         if y % 64 == 0 { part.options.limits.check_time()? }
         for x in 0..w {
             let i = y * w + x
             let far = field.far[i].to_f64()
+            // Nothing shows of the front, but beside the bevel, where viewers mix its pixels in.
+            if !whole && far > FAR_AWAY { continue }
+            let at = i * 4
+            if skin.pixels[at + 3] < 6 { continue }
             let inside = field.inside[i]
-            let (alpha, color) = sample_pixels(skin, x.to_f64() + 0.5, y.to_f64() + 0.5)
-            if alpha < 0.02 { continue }
+            let (alpha, color) = skin_pixel(skin, at)
             let sloped = far <= (if inside { wide } else { 1.5 / q })
             let u = if inside { far / wide } else { 0.0 }
             let lit = if sloped { light.on(field.bevel_normal(i, bevel, wide, u.max(0.5 / q / wide))) } else { front }
-            let at = i * 4
-            // Pixels beside the bevel have its colours too, though unseen, or viewers would mix in black.
             pixels[at] = office.base.unit_to_byte(color.x / alpha * lit.gain.x + lit.glare.x)
             pixels[at + 1] = office.base.unit_to_byte(color.y / alpha * lit.gain.y + lit.glare.y)
             pixels[at + 2] = office.base.unit_to_byte(color.z / alpha * lit.gain.z + lit.glare.z)
@@ -116,6 +180,11 @@ priv fn DrawingKit.bevel_picture(
     }
     let id = kit.images.add_rgba(skin.w, skin.h, move pixels) ?? { kit.warnings.add(.Shape3d, "bevel too large"); return .None }
     .Some(.{ id, at: .{ x: box.x, y: box.y, w: w.to_f64() / q, h: h.to_f64() / q }, whole })
+}
+@inline
+priv fn skin_pixel(skin: image.Image, at: u64) -> (f64, Solid3) {
+    let k = 1.0 / 255.0
+    (skin.pixels[at + 3].to_f64() * k, .{ x: skin.pixels[at].to_f64() * k, y: skin.pixels[at + 1].to_f64() * k, z: skin.pixels[at + 2].to_f64() * k })
 }
 /// How far the front stands above the edge.
 fn SolidBevel.front(b: SolidBevel) -> f64 { b.h * b.kind.height(1.0) }
@@ -182,7 +251,7 @@ priv fn DrawingKit.draw_space(
             let area = o.bounds()
             let wide = b.w.min(area.w.min(area.h))
             limits.check_room(skin.w.to_u64() * skin.h.to_u64() * 13)?
-            let field = EdgeField.new(o, skin.w.to_u64(), skin.h.to_u64(), .{ x: box.x + 0.5 / q, y: box.y + 0.5 / q }, 1.0 / q, wide + 1.5 / q, limits)?
+            let field = EdgeField.new(o, skin.w.to_u64(), skin.h.to_u64(), .{ x: box.x + 0.5 / q, y: box.y + 0.5 / q }, 1.0 / q, wide + 1.5 * BEVEL_SQUARE.to_f64() / q, limits)?
             canvas.bevel(at, field, skin, b, wide, body.z, light, limits)?
             canvas.face(at, skin, .Some(field), wide, top, light, 1.0)
         }
@@ -224,7 +293,7 @@ priv fn SolidCanvas.face(mut c: SolidCanvas, at: SolidPlacer, skin: image.Image,
     let r = rect_corners(at.box)
     let (p, q, s, t) = (at.corner(r[0], z, normal), at.corner(r[1], z, normal), at.corner(r[2], z, normal), at.corner(r[3], z, normal))
     let lit = light.on(normal)
-    let cover = Skin.Picture { image: skin, field, bevel }
+    let cover = Skin.Picture { image: skin, field, bevel, even: EvenArea.find(skin, field, bevel) }
     c.triangle(p, q, s, cover, light, .Some(lit))
     c.triangle(p, s, t, cover, light, .Some(lit))
 }
@@ -243,10 +312,11 @@ priv fn SolidCanvas.sides(
             let main = side_color(at, skin, a.at.lerp(b.at, 0.5), a.after.lerp(b.before, 0.5), color)
             let (first, last) = (side_color(at, skin, a.at.lerp(b.at, 0.05), a.after, color), side_color(at, skin, b.at.lerp(a.at, 0.05), b.before, color))
             let cover = Skin.Colors { a: if first[3] < main[3] { main } else { first }, b: if last[3] < main[3] { main } else { last } }
+            let flat: Option<Lit> = if na.dot(nb) > 0.999999 { .Some(light.on(na)) } else { .None }
             let (p, q) = (SolidCorner { u: 0.0, ..at.corner(a.at, top, na) }, SolidCorner { u: 1.0, ..at.corner(b.at, top, nb) })
             let (s, t) = (SolidCorner { u: 1.0, ..at.corner(b.at, under, nb) }, SolidCorner { u: 0.0, ..at.corner(a.at, under, na) })
-            c.triangle(p, q, s, cover, light, .None)
-            c.triangle(p, s, t, cover, light, .None)
+            c.triangle(p, q, s, cover, light, flat)
+            c.triangle(p, s, t, cover, light, flat)
         }
     }
 }
@@ -260,30 +330,67 @@ priv fn side_color(at: SolidPlacer, skin: image.Image, p: office.base.Point, out
     let (alpha, c) = sample_pixels(skin, inner.u, inner.v)
     [office.base.unit_to_byte(c.x), office.base.unit_to_byte(c.y), office.base.unit_to_byte(c.z), office.base.unit_to_byte(alpha)]
 }
-/// The slope between the edge at the height `low` and the front, pixel by pixel.
+/// The slope between the edge at the height `low` and the front, in squares of pixels: large ones where it is even.
 priv fn SolidCanvas.bevel(
     mut c: SolidCanvas, at: SolidPlacer, f: EdgeField, skin: image.Image, bevel: SolidBevel, wide: f64, low: f64, light: SolidLight, limits: office.base.Limits,
 ) fails { office.base.Error } {
     if f.w < 2 || f.h < 2 { return }
-    let cover = Skin.Picture { image: skin, field: .None, bevel: 0.0 }
-    for y in 0..f.h - 1 {
-        if y % 16 == 0 { limits.check_time()? }
-        for x in 0..f.w - 1 {
-            let i = y * f.w + x
-            let near = false
-            let all = true
-            for k in [i, i + 1, i + f.w, i + f.w + 1] {
-                if f.inside[k] && f.far[k].to_f64() < wide { near = true }
-                if !f.inside[k] && f.far[k].to_f64() > 1.5 * f.step { all = false }
-            }
-            if !near || !all { continue }
-            let corner = f.corner_of(at, bevel, wide, low, x, y)
-            let (q, s, t) = (f.corner_of(at, bevel, wide, low, x + 1, y), f.corner_of(at, bevel, wide, low, x + 1, y + 1), f.corner_of(at, bevel, wide, low, x, y + 1))
-            c.triangle(corner, q, s, cover, light, .None)
-            c.triangle(corner, s, t, cover, light, .None)
-        }
+    let slope = BevelSlope { at, field: f, skin, bevel, wide, low, light }
+    let y: u64 = 0
+    while y < f.h - 1 {
+        limits.check_time()?
+        let x: u64 = 0
+        while x < f.w - 1 { slope.draw(mut c, x, y, BEVEL_SQUARE); x += BEVEL_SQUARE }
+        y += BEVEL_SQUARE
     }
 }
+/// Pixels in the side of the largest squares that make a slope.
+priv const BEVEL_SQUARE: u64 = 4
+priv struct BevelSlope { at: SolidPlacer, field: view EdgeField, skin: view image.Image, bevel: SolidBevel, wide: f64, low: f64, light: view SolidLight }
+/// Draws the square with the first pixel (x, y) in four parts where it is not even enough.
+priv fn BevelSlope.draw(s: BevelSlope, mut c: SolidCanvas, x: u64, y: u64, side: u64) {
+    let f = s.field
+    if side == 1 {
+        if x + 1 >= f.w || y + 1 >= f.h || !s.touches(x, y) { return }
+    } else {
+        // The distance changes by no more than the way: what lies far enough off has no slope in it.
+        let (mx, my) = (std.num.min(x + side / 2, f.w - 1), std.num.min(y + side / 2, f.h - 1))
+        if f.far[my * f.w + mx].to_f64() > s.wide + side.to_f64() * 1.5 * f.step { return }
+        if !s.is_even(x, y, side) {
+            let half = side / 2
+            for d in [(0u64, 0u64), (half, 0), (0, half), (half, half)] { s.draw(mut c, x + d.0, y + d.1, half) }
+            return
+        }
+    }
+    let cover = Skin.Picture { image: s.skin, field: .None, bevel: 0.0, even: .None }
+    let (p, q) = (s.corner(x, y), s.corner(x + side, y))
+    let (r, t) = (s.corner(x + side, y + side), s.corner(x, y + side))
+    c.triangle(p, q, r, cover, s.light, .None)
+    c.triangle(p, r, t, cover, s.light, .None)
+}
+priv fn BevelSlope.touches(s: BevelSlope, x: u64, y: u64) -> bool {
+    let f = s.field
+    let i = y * f.w + x
+    let near = false
+    for k in [i, i + 1, i + f.w, i + f.w + 1] {
+        if f.inside[k] && f.far[k].to_f64() < s.wide { near = true }
+        if !f.inside[k] && f.far[k].to_f64() > 1.5 * f.step { return false }
+    }
+    near
+}
+/// Whether a square lies on the slope, clear of its steep foot, and looks the same way all over.
+priv fn BevelSlope.is_even(s: BevelSlope, x: u64, y: u64, side: u64) -> bool {
+    let f = s.field
+    if x + side >= f.w || y + side >= f.h { return false }
+    let first = y * f.w + x
+    let (nx, ny) = (f.out_x[first], f.out_y[first])
+    for k in [first, first + side, first + side * f.w, first + side * f.w + side] {
+        let u = f.far[k].to_f64() / s.wide
+        if !f.inside[k] || u < 0.3 || u > 1.0 || f.out_x[k] * nx + f.out_y[k] * ny < 0.98f32 { return false }
+    }
+    true
+}
+priv fn BevelSlope.corner(s: BevelSlope, x: u64, y: u64) -> SolidCorner { s.field.corner_of(s.at, s.bevel, s.wide, s.low, x, y) }
 priv fn EdgeField.corner_of(f: EdgeField, at: SolidPlacer, bevel: SolidBevel, wide: f64, low: f64, x: u64, y: u64) -> SolidCorner {
     let i = y * f.w + x
     let u = if f.inside[i] { (f.far[i].to_f64() / wide).min(1.0) } else { 0.0 }

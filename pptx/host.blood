@@ -25,7 +25,7 @@ priv fn draw_frame(
     for c in t.children(t.child(t.child(node, "a:graphic"), "a:graphicData")) {
         match t.name(c) {
             "a:tbl" => {
-                let _ = office.dml.draw_table(mut kit, mut page, part, c, h.table_styles, slide_text_style(part, office.opc.NIL), box.origin())?
+                let _ = office.dml.draw_table(mut kit, mut page, part, c, h.table_styles, table_text_style(part), box.origin())?
             },
             "c:chart" | "cx:chart" => {
                 let target = if part.rels.by_id(t.attr(c, "r:id") ?? "") is .Some(rel) { rel.target.clone() } else { "" }

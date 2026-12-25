@@ -76,6 +76,9 @@ pub fn LineStyle.over(s: LineStyle, base: LineStyle) -> LineStyle {
 pub fn LineStyle.is_visible(s: LineStyle) -> bool {
     match s.fill { .None | .Some(.None) => false, .Some(.Solid(c)) => c.a > 0, .Some(_) => true }
 }
+/// Whether a line around letters is so clear that nobody sees it, as in the themes of Office: PowerPoint leaves it out of its PDFs,
+/// and some viewers draw letters with such a line too thin.
+fn LineStyle.is_faint(s: LineStyle) -> bool { match s.fill { .Some(.Solid(c)) => c.a < 40, _ => false } }
 /// The stroke in points, round at the corners unless the style says otherwise. Compound lines, line ends and
 /// `inset` are up to the caller; see `compound_line` and `add_line_ends`.
 pub fn LineStyle.stroke(s: LineStyle) -> office.scene.StrokeStyle {

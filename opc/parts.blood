@@ -290,6 +290,8 @@ pub struct Properties {
     pub last_printed: str = ""
     pub language: str = ""
     pub application: str = ""
+    /// The version of the program that wrote the file, such as `16.0000`.
+    pub version: str = ""
     pub company: str = ""
     pub manager: str = ""
     /// The first heading in the list of the contents, in the language of the program.
@@ -325,6 +327,7 @@ pub fn Package.properties(p: Package) -> Properties {
                 "cp:lastPrinted" => out.last_printed = move text,
                 "dc:language" => out.language = move text,
                 "ep:Application" => out.application = move text,
+                "ep:AppVersion" => out.version = move text,
                 "ep:Company" => out.company = move text,
                 "ep:Manager" => out.manager = move text,
                 "ep:HeadingPairs" => { for n in t.descendants(c, "vt:lpstr") { out.heading = t.text(n).trim(); break } },

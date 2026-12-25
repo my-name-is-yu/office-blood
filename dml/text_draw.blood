@@ -154,7 +154,7 @@ priv fn SetParagraph.draw_with_effects(
 }
 priv fn SetRun.paint(r: SetRun, mut page: office.scene.PageBuilder, area: office.base.Rect) -> office.text.RunPaint {
     let out = office.text.RunPaint { paint: r.fill.paint(mut page, area, 0.0), raise: r.raise }
-    if r.outline is .Some(line) {
+    if r.outline is .Some(line) && !line.is_faint() {
         if line.is_visible() {
             let fill = if line.fill is .Some(f) { f.paint(mut page, area, 0.0) } else { office.scene.Paint.None }
             out.outline = .Some(.{ style: page.add_stroke(line.stroke()), paint: fill })

@@ -1,7 +1,7 @@
 namespace office.chart
 
 /// A set of axes laid out for the page.
-struct PlacedSet { set: AxisSet, field: Field, categories: Categories, x_view: AxisView, y_view: AxisView }
+struct PlacedSet { set: AxisSet, field: Field, categories: Categories, x_view: AxisView, y_view: AxisView, trends: TrendRoom }
 
 /// A title that has been measured.
 struct TitleBlock { block: TextBlock, look: office.dml.Look, turn: f64, font: f64 }
@@ -60,9 +60,18 @@ priv fn AxisSet.is_dated(set: AxisSet, categories: Categories) -> bool {
     if categories.numbers.is_empty() || !categories.outer.is_empty() { return false }
     match set.x_axis.kind {
         .Date => true,
-        .Category => set.x_axis.auto && !set.x_axis.deleted && NumberLook.parse(categories.format).is_date(),
+        .Category => set.x_axis.auto && !set.x_axis.deleted && categories.has_days() && NumberLook.parse(categories.format).is_date(),
         _ => false,
     }
+}
+/// Whether the numbers behind the labels lie on different days: times of one day make no date axis.
+priv fn Categories.has_days(c: Categories) -> bool {
+    let first: Option<f64> = .None
+    for v in c.numbers {
+        if v.is_nan() { continue }
+        if first is .Some(day) { if v.floor() != day { return true } } else { first = .Some(v.floor()) }
+    }
+    if first is .Some(day) { day >= 1.0 } else { false }
 }
 /// Whether categories lie between the ticks.
 priv fn AxisSet.is_between(set: AxisSet, chart: Chart) -> bool {
@@ -85,7 +94,8 @@ fn draw_cartesian(
         let field = Field { box: fixed ?? room, x: blank.clone(), y: blank, swap: set.swap }
         let x_view = AxisView.new(looks, set.x_axis, .Across, set.format_of(chart, set.x_axis, .Across), mut pen.warnings)
         let y_view = AxisView.new(looks, set.y_axis, .Up, set.format_of(chart, set.y_axis, .Up), mut pen.warnings)
-        placed.push(.{ set, field, categories, x_view, y_view })
+        let trends = set.trend_room(source, chart)
+        placed.push(.{ set, field, categories, x_view, y_view, trends })
     }
     // Labels need room, room decides about steps, and steps about labels: a few rounds settle it.
     for round in 0u64..4 {
@@ -163,8 +173,10 @@ priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart:
     } else if p.set.is_dated(p.categories) {
         let label = if p.field.is_flat(.Across) && p.x_view.asked_turn != .Some(0.0) { p.x_view.style.size * 1.3 } else { p.x_view.widest_label().max(line) * 1.2 }
         p.field.x = date_scale(p.set.x_axis, p.categories.numbers, between, p.field.length(.Across), label)
-    } else { p.field.x = category_scale(p.set.x_axis, p.set.count, between) }
+    } else { p.field.x = category_scale(p.set.x_axis, p.set.count + p.trends.beyond.to_u64(), between) }
     let range = p.set.value_range(chart)
+    range.add(p.trends.values.min)
+    range.add(p.trends.values.max)
     if more is .Some(m) { range.add(m.min); range.add(m.max) }
     range.steps = steps_for(p.field.is_flat(.Up), p.field.length(.Up), p.y_view, line)
     p.field.y = value_scale(p.set.y_axis, range)

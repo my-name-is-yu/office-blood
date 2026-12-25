@@ -48,6 +48,6 @@ pub fn Color.lerp(a: Color, b: Color, t: f64) -> Color {
 pub fn Color.luma(c: Color) -> f64 { 0.299 * c.r.to_f64() + 0.587 * c.g.to_f64() + 0.114 * c.b.to_f64() }
 
 /// 0 to 1 onto 0 to 255, rounded; values outside are limited and NaN gives 0.
-pub fn unit_to_byte(v: f64) -> u8 { (v.max(0.0).min(1.0) * 255.0 + 0.5).to_u8() }
+pub fn unit_to_byte(v: f64) -> u8 { (v * 255.0 + 0.5).to_u8() }
 
 priv fn lerp_byte(a: u8, b: u8, t: f64) -> u8 { (a.to_f64() + (b.to_f64() - a.to_f64()) * t + 0.5).to_u8() }

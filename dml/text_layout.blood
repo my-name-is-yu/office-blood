@@ -131,16 +131,31 @@ priv fn is_tall(shaped: office.text.Shaped, from: u64, to: u64, line: office.fon
     for i in from..to {
         if shaped.clusters[i].kind != .Object { continue }
         let own = shaped.pieces[shaped.clusters[i].piece.to_u64()].line
-        if own.ascent >= line.ascent || own.descent >= line.descent { return true }
+        if own.ascent > 0.0 && own.ascent >= line.ascent || own.descent > 0.0 && own.descent >= line.descent { return true }
     }
     false
 }
-/// What the clusters `from..to` ask of the height of their line.
-priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from: u64, to: u64) -> office.font.LineMetrics {
+/// An even line of several fonts: it is 1.2 of its largest sizes high, and its baseline divides it as the highest ascent and the
+/// lowest descent of its parts divide their sum.
+@derive(Copy)
+struct EvenMix { rise: f64 = 0.0, sink: f64 = 0.0, size: f64 = 0.0 }
+fn EvenMix.add(mut m: EvenMix, line: office.font.LineMetrics, size: f64) {
+    let own = even_metrics(line, size)
+    m.rise = m.rise.max(own.ascent)
+    m.sink = m.sink.max(own.descent)
+    m.size = m.size.max(size)
+}
+fn EvenMix.metrics(m: EvenMix) -> office.font.LineMetrics {
+    let (whole, height) = (m.rise + m.sink, m.size * EVEN_HEIGHT)
+    let ascent = if whole > 0.0 { m.rise / whole * height } else { 0.0 }
+    .{ ascent, descent: height - ascent, line_gap: 0.0 }
+}
+/// What the clusters `from..to` ask of the height of their line, and `mark`, the paragraph mark behind them.
+priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from: u64, to: u64, mark: Option<TextMark>) -> office.font.LineMetrics {
     if s.rule != .Even { return shaped.line_metrics(from, to) }
     if shaped.pieces.is_empty() { return .{ ascent: 0.0, descent: 0.0, line_gap: 0.0 } }
-    let (even, up, down) = (office.font.LineMetrics { ascent: 0.0, descent: 0.0, line_gap: 0.0 }, 0.0f64, 0.0f64)
-    let largest: f64 = 0.0
+    let mix = EvenMix {}
+    let (up, down) = (0.0f64, 0.0f64)
     let end = std.num.max(to, from + 1)
     let first = std.num.min(shaped.clusters[std.num.min(from, shaped.len())].piece.to_u64(), shaped.pieces.len() - 1)
     for k in first..shaped.pieces.len() {
@@ -149,14 +164,16 @@ priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from:
         if shaped.clusters[q.cluster.to_u64()].kind == .Object {
             up = up.max(q.line.ascent)
             down = down.max(q.line.descent)
-        } else if q.size >= largest {
-            let m = even_metrics(q.line, q.size)
-            if q.size > largest || m.ascent > even.ascent { even = m }
-            largest = q.size
         }
+        mix.add(if shaped.clusters[q.cluster.to_u64()].kind == .Object { EQUATION_LINE } else { q.line }, q.size)
     }
+    // The mark makes no line higher.
+    if mark is .Some(m) { mix.add(m.line, m.size.min(mix.size)) }
+    let even = mix.metrics()
     .{ ascent: even.ascent.max(up), descent: even.descent.max(down), line_gap: 0.0 }
 }
+/// The line of Cambria and of the letters of Cambria Math, which an equation asks for if it is no higher.
+priv const EQUATION_LINE: office.font.LineMetrics = office.font.LineMetrics { ascent: 0.950, descent: 0.222, line_gap: 0.0 }
 /// The metrics of an even line of a font with the proportions of `line`.
 priv fn even_metrics(line: office.font.LineMetrics, size: f64) -> office.font.LineMetrics {
     let whole = line.ascent + line.descent
@@ -207,6 +224,13 @@ priv fn TextSetter.space(s: TextSetter, spacing: TextSpacing, size: f64) -> f64 
     }
 }
 
+/// A paragraph mark: its size, and the line of its Latin font.
+@derive(Copy)
+priv struct TextMark { size: f64, line: office.font.LineMetrics }
+priv fn TextMark.of(mut kit: DrawingKit, part: DrawingPart, look: RunLook, scale: TextScale) -> TextMark {
+    let style = kit.run_style(part, look, scale.apply(look.size), "")
+    .{ size: style.size, line: style.latin.line }
+}
 /// What a paragraph's lines have in common while they are set.
 priv struct LineSetter {
     paragraph: u32
@@ -217,6 +241,7 @@ priv struct LineSetter {
     share: f64
     /// The size of the paragraph mark on the page, if the file gives one.
     mark: Option<f64>
+    behind: Option<TextMark>
 }
 
 priv fn TextLayout.set_paragraph(
@@ -263,9 +288,13 @@ priv fn TextLayout.set_paragraph(
     }
     part.options.limits.check_text(p.text)?
     kit.shaper.shape(part.fonts, p.text, runs, options, mut set.shaped, mut kit.warnings)
-    // Lines are as high as the equations in them.
+    // Lines are as high as the equations in them, where these are higher than letters.
     for (run, e) in set.equations {
-        for q in mut set.shaped.pieces { if q.run.to_u64() == run { q.line = .{ ascent: e.ascent, descent: e.descent, line_gap: 0.0 } } }
+        let least = if s.rule == .Even { p.runs[run].look.size * s.scale.size * 1.02 } else { 0.0 }
+        let line = office.font.LineMetrics {
+            ascent: if e.ascent > EQUATION_LINE.ascent * least { e.ascent } else { 0.0 }, descent: if e.descent > EQUATION_LINE.descent * least { e.descent } else { 0.0 }, line_gap: 0.0,
+        }
+        for q in mut set.shaped.pieces { if q.run.to_u64() == run { q.line = line } }
     }
     // Text from right to left is set the other way round and mirrored: its left margin is where its lines start.
     let backwards = p.look.right_to_left
@@ -288,7 +317,11 @@ priv fn TextLayout.set_paragraph(
     let share: f64 = match p.look.align {
         .Center => 0.5, .Left => if backwards { 1.0 } else { 0.0 }, .Right => if backwards { 0.0 } else { 1.0 }, _ => 0.0,
     }
-    let setter = LineSetter { paragraph: index.to_u32(), look: p.look, start: left, end, share, mark: if p.end_size is .Some(size) { .Some(s.scale.apply(size)) } else { .None } }
+    let behind: Option<TextMark> = .None
+    if s.rule == .Even {
+        behind = .Some(if p.mark is .Some(own) { TextMark.of(mut kit, part, own, s.scale) } else { TextMark.of(mut kit, part, p.runs[p.runs.len() - 1].look, s.scale) })
+    }
+    let setter = LineSetter { paragraph: index.to_u32(), look: p.look, start: left, end, share, mark: if p.end_size is .Some(size) { .Some(s.scale.apply(size)) } else { .None }, behind }
     l.break_lines(setter, set.shaped, first, part.options.limits, mut s)?
     if backwards { l.mirror(index.to_u32(), s.width, mut set) }
     l.paragraphs.push(move set)
@@ -354,7 +387,7 @@ priv fn TextLayout.break_lines(
         let last = l.lines[l.lines.len() - 1]
         let shift = (p.end - last.x - last.width) * p.share
         for k in at..l.lines.len() { l.lines[k].x += shift; l.lines[k].share = p.share; l.lines[k].shift = shift }
-        let metrics = s.line_metrics(shaped, line_start, std.num.max(visible_end, line_start))
+        let metrics = s.line_metrics(shaped, line_start, std.num.max(visible_end, line_start), if reason == .End { p.behind } else { .None })
         let parts = l.lines.len() - at
         s.tall = is_tall(shaped, line_start, visible_end, metrics)
         l.settle_lines(mut s, p.look, metrics, parts)
@@ -364,7 +397,7 @@ priv fn TextLayout.break_lines(
         if from >= shaped.len() {
             if reason != .Newline { break }
             // Text that ends with a line break has one more, empty line.
-            let last = s.line_metrics(shaped, shaped.len(), shaped.len())
+            let last = s.line_metrics(shaped, shaped.len(), shaped.len(), .None)
             if p.mark is .Some(size) {
                 let k = size / shaped.pieces[shaped.pieces.len() - 1].size.max(0.1)
                 last = .{ ascent: last.ascent * k, descent: last.descent * k, line_gap: last.line_gap * k }
@@ -416,8 +449,9 @@ priv fn TextLayout.settle_lines(mut l: TextLayout, mut s: TextSetter, look: Para
             if s.tall { ascent += height - natural } else if s.rule != .Font { ascent = even_ascent(ascent, natural, part) } else if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
         },
         .Points(points) => {
-            height = points * (1.0 - s.scale.cut)
-            ascent += height - natural
+            // PowerPoint rounds these to whole points as well, and stands the text in them as if they were a part of its own height.
+            height = (if s.rule == .Font { points } else { points.round().max(1.0) }) * (1.0 - s.scale.cut)
+            if s.rule == .Font || s.tall || natural <= 0.0 { ascent += height - natural } else { ascent = even_ascent(ascent, natural, height / natural) }
         },
     }
     if l.frame.columns > 1 && s.y > 0.0 && s.y + height > s.limit + 0.01 && s.column.to_u64() + 1 < l.frame.columns {

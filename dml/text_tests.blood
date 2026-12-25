@@ -122,6 +122,11 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     let part = DrawingPart { tree: spaced.tree, ..part }
     let set = layout_text(mut kit, part, spaced.tree.first_child(spaced.tree.root()), TextStyle.empty(), shrunk, 200.0, 50.0)?
     assert (set.lines[1].y - set.lines[0].y - 21.6 * 0.8 - 21.6 * 0.2 - 6.0).abs() < 1e-6
+    // Spacing in points is rounded, and the baseline stands at three quarters of it.
+    let exact = TestPart.new("<p:txBody><a:p><a:pPr><a:lnSpc><a:spcPts val='2835'/></a:lnSpc></a:pPr><a:r><a:t>one</a:t></a:r></a:p></p:txBody>")
+    let part = DrawingPart { tree: exact.tree, ..part }
+    let set = layout_text(mut kit, part, exact.tree.first_child(exact.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?
+    assert set.height == 28.0 && (set.lines[0].y - 21.0).abs() < 1e-6
     // A bullet without a character is none.
     let bare = TestPart.new("<p:txBody><a:p><a:pPr><a:buChar char=''/></a:pPr><a:r><a:t>one</a:t></a:r></a:p></p:txBody>")
     let part = DrawingPart { tree: bare.tree, ..part }
@@ -133,6 +138,25 @@ test "a baseline stands at three quarters of a line that is spaced out" {
     for (part, depth) in [(1.0f64, 0.936f64), (1.07, 0.963), (0.9, 0.816), (0.8, 0.72)] {
         assert (even_ascent(0.936, 1.2, part) - depth).abs() < 1e-9
     }
+}
+test "a line of several fonts takes the highest and the lowest of them" {
+    // First baselines in PDFs of PowerPoint, in sizes: SimSun alone, with a mark in Calibri, and with letters of Times New Roman.
+    let simsun = office.font.LineMetrics { ascent: 0.859, descent: 0.141, line_gap: 0.0 }
+    let calibri = office.font.LineMetrics { ascent: 0.952, descent: 0.269, line_gap: 0.0 }
+    let times = office.font.LineMetrics { ascent: 0.891, descent: 0.216, line_gap: 0.0 }
+    let alone = EvenMix {}
+    alone.add(simsun, 28.0)
+    assert (alone.metrics().ascent / 28.0 - 1.031).abs() < 0.002
+    for (other, depth) in [(calibri, 0.957f64), (times, 0.979f64)] {
+        let mix = alone
+        mix.add(other, 28.0)
+        let m = mix.metrics()
+        assert (m.ascent / 28.0 - depth).abs() < 0.003 && (m.height() - 33.6).abs() < 1e-9
+    }
+    // Small text beside large text changes nothing.
+    let mix = alone
+    mix.add(calibri, 9.0)
+    assert mix.metrics() == alone.metrics()
 }
 test "text stands around the middle of insets that cross" {
     provide { std.sys.Host } {

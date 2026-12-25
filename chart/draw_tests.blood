@@ -89,6 +89,13 @@ test "error bars count for the scale" {
     // The highest bar ends at 4 of 4.5, and at 4 of 12 with its error bar.
     assert (plain[2] / wide[2] - 12.0 / 4.5).abs() < 0.2
 }
+test "a trend line that runs on makes room for itself" {
+    let trend = "<c:trendline><c:trendlineType val='linear'/><c:forward val='3'/></c:trendline><c:val>"
+    let xml = columns_xml(CACHE)
+    let (plain, longer) = (bar_heights(chart_page(xml, [])?.0), bar_heights(chart_page(xml.replace("<c:val>", trend), [])?.0))
+    // The points 1, 2, 4 lead to 8.3 at the sixth place: the axis ends at 9 and not at 4.5.
+    assert (plain[2] / longer[2] - 9.0 / 4.5).abs() < 0.15
+}
 test "a second value axis that was deleted leaves its series to the first" {
     let line = "<c:lineChart>${series_xml("Line", CACHE).replace("112233", "445566").replace(">4<", ">40<")}<c:axId val='3'/><c:axId val='4'/></c:lineChart>"
     let bars = "<c:barChart>${series_xml("Bars", CACHE)}<c:axId val='1'/><c:axId val='2'/></c:barChart>"

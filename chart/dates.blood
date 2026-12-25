@@ -63,6 +63,8 @@ fn date_scale(axis: Axis, days: [f64], between: bool, length: f64, label: f64) -
     ]
     for (n, u) in steps {
         if u < unit { continue }
+        // Excel goes on to months rather than to give a year labels for its weeks.
+        if u == .Days && n > 2.0 && count / n > MOST_WEEKS { continue }
         step = n
         step_unit = u
         if count * unit.length() / (n * u.length()) <= room { break }
@@ -72,6 +74,7 @@ fn date_scale(axis: Axis, days: [f64], between: bool, length: f64, label: f64) -
     if axis.minor is .Some(n) { if n >= 1.0 && axis.minor_time >= unit { minor = n.round(); minor_unit = axis.minor_time } }
     Scale { kind: .Date, min, max, major: step, minor, reversed: axis.reversed, between, unit, major_unit: step_unit, minor_unit }
 }
+priv const MOST_WEEKS: f64 = 25.0
 /// Years when the dates are whole years apart, months when they are whole months apart, and days otherwise.
 priv fn natural_unit(days: [f64]) -> TimeUnit {
     if days.len() < 2 { return .Days }
@@ -84,18 +87,27 @@ priv fn natural_unit(days: [f64]) -> TimeUnit {
     }
     if year && month { .Years } else if month { .Months } else { .Days }
 }
-/// The ticks of a date axis in its units.
+/// The ticks of a date axis in its units. Months and years are counted from the first date, on the same day of the month.
 fn Scale.date_ticks(s: Scale, minor: bool) -> Vec<f64> {
     let out: Vec<f64> = []
     let (step, unit) = if minor { (s.minor, s.minor_unit) } else { (s.major, s.major_unit) }
     if minor && step == s.major && unit == s.major_unit { return out }
-    let from = unit.of_days(s.unit.to_days(s.min))
+    let first = s.unit.to_days(s.min)
     let i = 0.0
     while out.len() < 5000 {
-        let at = if unit == s.unit { from + i * step } else { s.unit.of_days(unit.to_days(from + i * step)) }
+        let at = if unit == s.unit { s.min + i * step } else { s.unit.of_days(unit.after(first, i * step)) }
         if at > s.max { break }
-        if at >= s.min { out.push(at) } else if i == 0.0 { out.push(s.min) }
+        out.push(at)
         i += 1.0
     }
     out
+}
+/// The serial date `n` days, months or years after another.
+fn TimeUnit.after(u: TimeUnit, serial: f64, n: f64) -> f64 {
+    if u == .Days { return serial + n }
+    let day = serial.max(0.0).min(LAST_DAY).floor()
+    let (_, _, d) = civil_from_days(day.to_i64() + DAY_ZERO)
+    let first = TimeUnit.Months.of_days(day) + (if u == .Months { n } else { n * 12.0 })
+    let start = TimeUnit.Months.to_days(first)
+    (start + (d - 1).to_f64()).min(TimeUnit.Months.to_days(first + 1.0) - 1.0)
 }

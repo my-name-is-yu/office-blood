@@ -107,6 +107,8 @@ priv fn SolidOutline.orient(mut o: SolidOutline) {
 @inline
 fn Ring.next(r: Ring, i: u64) -> u64 { if i + 1 < r.end { i + 1 } else { r.from } }
 
+/// More than any distance that an `EdgeField` knows.
+const FAR_AWAY: f64 = 1e9
 /// How far each pixel near the outline is from it, and the way out. The pixel (0, 0) has its middle at `origin`, and pixels are
 /// `step` apart.
 struct EdgeField { w: u64, h: u64, origin: office.base.Point, step: f64, inside: Vec<bool>, far: Vec<f32>, out_x: Vec<f32>, out_y: Vec<f32> }
@@ -114,15 +116,17 @@ struct EdgeField { w: u64, h: u64, origin: office.base.Point, step: f64, inside:
 fn EdgeField.new(o: SolidOutline, w: u64, h: u64, origin: office.base.Point, step: f64, reach: f64, limits: office.base.Limits) -> EdgeField fails { office.base.Error } {
     let n = w * h
     let f = EdgeField {
-        w, h, origin, step, inside: Vec.filled(n, false), far: Vec.filled(n, 1e9f32), out_x: Vec.filled(n, 0.0f32), out_y: Vec.filled(n, 0.0f32),
+        w, h, origin, step, inside: Vec.filled(n, false), far: Vec.filled(n, 2e9f32), out_x: Vec.filled(n, 0.0f32), out_y: Vec.filled(n, 0.0f32),
     }
     f.fill_inside(o)
     let steps: u64 = 0
     for r in o.rings {
+        let before = o.points[r.end - 1].at
         for i in r.from..r.end {
             steps += 1
             if steps % 64 == 0 { limits.check_time()? }
-            f.near_edge(o.points[i], o.points[r.next(i)], reach)
+            f.near_edge(before, o.points[i], o.points[r.next(i)], reach)
+            before = o.points[i].at
         }
     }
     f
@@ -150,30 +154,63 @@ priv fn EdgeField.fill_inside(mut f: EdgeField, o: SolidOutline) {
         }
     }
 }
-priv fn EdgeField.near_edge(mut f: EdgeField, a: OutlinePoint, b: OutlinePoint, reach: f64) {
-    let (p, q) = (a.at, b.at)
-    let d = q.sub(p)
+/// The pixels of a row from `from` up to `end`.
+@derive(Copy)
+struct PixelSpan { from: f64, end: f64 }
+/// Those of them where `s + k * x` is not negative, for the pixel `x`.
+@inline
+fn PixelSpan.where_positive(p: PixelSpan, s: f64, k: f64) -> PixelSpan {
+    if k.abs() < 1e-12 { return if s < -1e-9 { .{ from: p.from, end: p.from } } else { p } }
+    let zero = -s / k
+    if k > 0.0 { .{ from: p.from.max((zero - 1e-7).ceil()), end: p.end } } else { .{ from: p.from, end: p.end.min((zero + 1e-7).floor() + 1.0) } }
+}
+/// Measures the pixels beside the edge from `a` to `b`, and those around the corner `a`, where the edge from `before` ends.
+priv fn EdgeField.near_edge(mut f: EdgeField, before: office.base.Point, a: OutlinePoint, b: OutlinePoint, reach: f64) {
+    // In pixels, seen from the corner.
+    let k = 1.0 / f.step
+    let p = office.base.Point { x: (a.at.x - f.origin.x) * k, y: (a.at.y - f.origin.y) * k }
+    let d = b.at.sub(a.at).scale(k)
+    let last = a.at.sub(before).scale(k)
+    let r = reach * k
     let long = d.x * d.x + d.y * d.y
-    if long <= 0.0 { return }
-    let x0 = ((p.x.min(q.x) - reach - f.origin.x) / f.step).floor().max(0.0)
-    let x1 = ((p.x.max(q.x) + reach - f.origin.x) / f.step).ceil().min(f.w.to_f64() - 1.0)
-    let y0 = ((p.y.min(q.y) - reach - f.origin.y) / f.step).floor().max(0.0)
-    let y1 = ((p.y.max(q.y) + reach - f.origin.y) / f.step).ceil().min(f.h.to_f64() - 1.0)
-    if x1 < x0 || y1 < y0 { return }
-    for y in y0.to_u64()..=y1.to_u64() {
-        let py = f.origin.y + y.to_f64() * f.step
-        for x in x0.to_u64()..=x1.to_u64() {
-            let px = f.origin.x + x.to_f64() * f.step
-            let t = (((px - p.x) * d.x + (py - p.y) * d.y) / long).max(0.0).min(1.0)
-            let (ex, ey) = (p.x + d.x * t - px, p.y + d.y * t - py)
-            let away = (ex * ex + ey * ey).sqrt()
-            let i = y * f.w + x
-            if away > reach || away.to_f32() >= f.far[i] { continue }
-            f.far[i] = away.to_f32()
-            // On a round edge the normals blend; past a corner the way out leads to it.
-            let n = if t > 0.0 && t < 1.0 { a.after.lerp(b.before, t) }
-                else if away > 1e-6 { office.base.Point { x: ex / away, y: ey / away }.scale(if f.inside[i] { 1.0 } else { -1.0 }) }
-                else if t == 0.0 { a.after } else { b.before }
+    if !(long > 0.0) { return }
+    let length = long.sqrt()
+    let top = (p.y + d.y.min(0.0) - r).ceil().max(0.0)
+    let bottom = (p.y + d.y.max(0.0) + r).floor().min(f.h.to_f64() - 1.0)
+    if bottom < top { return }
+    let all = PixelSpan { from: 0.0, end: f.w.to_f64() }
+    for row in top.to_u64()..=bottom.to_u64() {
+        let y = row.to_f64() - p.y
+        let base = row * f.w
+        let (along, across) = (y * d.y - p.x * d.x, -y * d.x - p.x * d.y)
+        let beside = all.where_positive(along, d.x).where_positive(long - along, -d.x).where_positive(r * length + across, d.y).where_positive(r * length - across, -d.y)
+        if beside.end > beside.from {
+            for x in beside.from.to_u64()..beside.end.to_u64() {
+                let away = ((across + x.to_f64() * d.y).abs() / length * f.step).to_f32()
+                let i = base + x
+                if away >= f.far[i] { continue }
+                f.far[i] = away
+                // On a round edge the normals blend.
+                let n = a.after.lerp(b.before, (along + x.to_f64() * d.x) / long)
+                f.out_x[i] = n.x.to_f32()
+                f.out_y[i] = n.y.to_f32()
+            }
+        }
+        if y.abs() > r { continue }
+        // Past the corner the way out leads to it.
+        let half = (r * r - y * y).max(0.0).sqrt()
+        let round = PixelSpan { from: (p.x - half).ceil().max(0.0), end: (p.x + half).floor().min(f.w.to_f64() - 1.0) + 1.0 }
+        let around = round.where_positive(-along, -d.x).where_positive(y * last.y - p.x * last.x, last.x)
+        if around.end <= around.from { continue }
+        for x in around.from.to_u64()..around.end.to_u64() {
+            let ex = p.x - x.to_f64()
+            let away = (ex * ex + y * y).sqrt()
+            let i = base + x
+            let far = (away * f.step).to_f32()
+            if far >= f.far[i] { continue }
+            f.far[i] = far
+            let side = if f.inside[i] { 1.0 } else { -1.0 }
+            let n = if away > 1e-6 { office.base.Point { x: ex / away * side, y: -y / away * side } } else { a.after }
             f.out_x[i] = n.x.to_f32()
             f.out_y[i] = n.y.to_f32()
         }

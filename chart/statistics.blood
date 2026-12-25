@@ -227,17 +227,56 @@ priv fn superscript(s: str) -> str {
     }
     out
 }
-priv fn draw_trend(
-    mut pen: Pen, source: Source, looks: Looks, chart: Chart, s: Series, node: office.opc.Node, field: Field, across: bool, count: u64,
-) {
-    let t = source.tree
+/// The points of a series that a trend line goes by, from left to right.
+priv fn trend_points(s: Series, across: bool) -> Vec<(f64, f64)> {
     let points: Vec<(f64, f64)> = []
     for i in 0..s.values.items.len() {
         let (x, y) = (if across { s.across_at(i) } else { (i + 1).to_f64() }, s.values.at(i))
         if !x.is_nan() && !y.is_nan() { points.push((x, y)) }
     }
-    if points.len() < 2 { return }
     if across { points.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } } }
+    points
+}
+/// The curve of a `c:trendline`, and where it begins and ends.
+priv struct TrendRun { trend: Trend, from: f64, to: f64, straight: bool }
+/// `.None` when no curve of the kind goes by the points.
+priv fn TrendRun.of(source: Source, node: office.opc.Node, points: [(f64, f64)]) -> Option<TrendRun> {
+    let t = source.tree
+    if points.len() < 2 { return .None }
+    let degree = std.num.clamp(t.attr_i64(t.child(node, "c:order"), "val") ?? 2, 2, 6).to_u64()
+    let (form, degree): (TrendKind, u64) = match t.child_val(node, "c:trendlineType") ?? "linear" {
+        "movingAvg" => return .None, "exp" => (.Exponential, 1), "log" => (.Logarithmic, 1), "power" => (.Power, 1), "poly" => (.Polynomial, degree), _ => (.Polynomial, 1),
+    }
+    let trend = Trend.find(form, degree, points, t.attr_f64(t.child(node, "c:intercept"), "val")) ?? { return .None }
+    .Some(.{
+        trend, from: points[0].0 - (t.attr_f64(t.child(node, "c:backward"), "val") ?? 0.0).max(0.0),
+        to: points[points.len() - 1].0 + (t.attr_f64(t.child(node, "c:forward"), "val") ?? 0.0).max(0.0), straight: form == .Polynomial && degree == 1,
+    })
+}
+/// What the trend lines of a set ask of its axes: the values where they end, and how many categories more than `count` they run over.
+struct TrendRoom { values: Range, beyond: f64 }
+fn AxisSet.trend_room(set: AxisSet, source: Source, chart: Chart) -> TrendRoom {
+    let out = TrendRoom { values: .{ min: std.f64.NAN, max: std.f64.NAN }, beyond: 0.0 }
+    for i in set.groups {
+        let g = chart.groups[i]
+        if g.is_round() { continue }
+        for s in g.series {
+            for node in source.tree.each(s.node, "c:trendline") {
+                let across = g.has_values_across()
+                let .Some(run) = TrendRun.of(source, node, trend_points(s, across)) else { continue }
+                for x in [run.from, run.to] { let v = run.trend.at(x); if v.is_finite() { out.values.add(v) } }
+                if !across { out.beyond = out.beyond.max((run.to - set.count.to_f64()).ceil()).min(1000.0) }
+            }
+        }
+    }
+    out
+}
+priv fn draw_trend(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, s: Series, node: office.opc.Node, field: Field, across: bool, count: u64,
+) {
+    let t = source.tree
+    let points = trend_points(s, across)
+    if points.len() < 2 { return }
     let line = looks.of(.OtherLine, node, mut pen.warnings).line
     let kind = t.child_val(node, "c:trendlineType") ?? "linear"
     let path = office.base.Path.new()
@@ -256,12 +295,9 @@ priv fn draw_trend(
         pen.page.pop_clip()
         return
     }
-    let degree = std.num.clamp(t.attr_i64(t.child(node, "c:order"), "val") ?? 2, 2, 6).to_u64()
-    let (form, degree): (TrendKind, u64) = match kind { "exp" => (.Exponential, 1), "log" => (.Logarithmic, 1), "power" => (.Power, 1), "poly" => (.Polynomial, degree), _ => (.Polynomial, 1) }
-    let trend = Trend.find(form, degree, points, t.attr_f64(t.child(node, "c:intercept"), "val")) ?? { return }
-    let from = points[0].0 - (t.attr_f64(t.child(node, "c:backward"), "val") ?? 0.0).max(0.0)
-    let to = points[points.len() - 1].0 + (t.attr_f64(t.child(node, "c:forward"), "val") ?? 0.0).max(0.0)
-    let steps: u64 = if form == .Polynomial && degree == 1 { 1 } else { 100 }
+    let .Some(run) = TrendRun.of(source, node, points) else { return }
+    let TrendRun { trend, from, to, straight } = move run
+    let steps: u64 = if straight { 1 } else { 100 }
     for i in 0..=steps {
         let x = from + (to - from) * i.to_f64() / steps.to_f64()
         let y = trend.at(x)

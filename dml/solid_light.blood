@@ -41,12 +41,22 @@ fn SolidLight.on(s: SolidLight, normal: Solid3) -> Lit {
         }
         if l.light.shines && m.shine > 0.0 && slant > 0.0 {
             let mirrored = n.scaled(2.0 * slant).plus(l.to.scaled(-1.0)).dot(s.eye)
-            if mirrored > 0.0 { glare = glare.plus(color.scaled(m.shine * mirrored.pow(m.power))) }
+            if mirrored > 0.0 { glare = glare.plus(color.scaled(m.shine * whole_power(mirrored, m.power))) }
         }
     }
     let k = m.diffuse
     if m.dark_edge { k *= (0.35 + 0.7 * n.dot(s.eye).abs()).min(1.0) }
     .{ gain: gain.scaled(k), glare }
+}
+/// `base` to a power that is a whole number, as those of all materials are.
+priv fn whole_power(base: f64, power: f64) -> f64 {
+    let (out, square, left) = (1.0f64, base, power.to_u64())
+    while left > 0 {
+        if left % 2 == 1 { out *= square }
+        square *= square
+        left /= 2
+    }
+    out
 }
 /// Whether the light leaves colours as they are.
 fn Lit.is_plain(l: Lit) -> bool {

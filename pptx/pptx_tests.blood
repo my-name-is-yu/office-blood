@@ -73,3 +73,7 @@ test "slides follow their layout and master" {
     assert red == 2
     assert !d.pages[0].text.contains("prompt") && !d.pages[0].text.contains("typed")
 }
+test "fonts that nobody knows become those of the program that wrote the file" {
+    assert unknown_font("en-US", "16.0000") == "Calibri" && unknown_font("it-IT", "15.0000") == "Arial" && unknown_font("zh-CN", "16.0000") == "SimSun"
+    assert unknown_font("", "") == "Calibri"
+}

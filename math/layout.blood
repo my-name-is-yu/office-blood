@@ -187,7 +187,9 @@ priv fn MathWork.letters(
         if cp == '&' && !literal { out.push(MathBox { align_mark: true }); continue }
         // Signs that only say how to read what follows, and controls.
         if cp < 0x20 || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2061 && cp <= 0x2064) || cp == 0xFEFF { continue }
-        let box = w.character(m, c, p, cp, style)
+        // Dots between signs stand as high as these.
+        let raised = cp == 0x2026 && !literal && out.len() > 0 && match out[out.len() - 1].class { .Binary | .Relation => true, _ => false }
+        let box = w.character(m, c, p, if raised { 0x22EF } else { cp }, style)
         if literal { box.class = .Ordinary }
         out.push(move box)
     }

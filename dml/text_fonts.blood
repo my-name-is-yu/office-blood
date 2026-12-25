@@ -30,7 +30,7 @@ priv fn DrawingKit.font_set(mut kit: DrawingKit, part: DrawingPart, look: RunLoo
         latin: part.theme.typeface(latin, language), east_asian: part.theme.typeface(asian, language), complex: part.theme.typeface(complex, language),
     }
     if !names.latin.is_empty() && !part.fonts.recognizes(names.latin) {
-        let stand_in = unknown_font(look.latin_pitch)
+        let stand_in = kit.stand_in(look.latin_pitch)
         kit.warnings.add(.FontSubstituted, "${names.latin}: $stand_in")
         names.latin = stand_in
     }
@@ -40,9 +40,11 @@ priv fn DrawingKit.font_set(mut kit: DrawingKit, part: DrawingPart, look: RunLoo
     if kit.font_sets.len() < 10_000 { kit.font_sets.insert(move key, set) }
     set
 }
-/// What PowerPoint takes for a font that nobody knows, such as the `-apple-system` of text pasted from the web: one of the kind that
-/// `pitchFamily` tells, and Calibri without it, whatever the theme has. That is how PDFs look that it exported.
-priv fn unknown_font(pitch: i64) -> str { match pitch / 16 { 1 => "Times New Roman", 2 => "Arial", 3 => "Courier New", _ => "Calibri" } }
+/// What Office takes for a font that nobody knows, such as the `-apple-system` of text pasted from the web: one of the kind that
+/// `pitchFamily` tells, or else `DrawingKit.unknown_font`, whatever the theme has. That is how PDFs look that PowerPoint exported.
+priv fn DrawingKit.stand_in(kit: DrawingKit, pitch: i64) -> str {
+    match pitch / 16 { 1 => "Times New Roman", 2 => "Arial", 3 => "Courier New", _ => kit.unknown_font.clone() }
+}
 /// The East Asian language of a text that names none: Korean when it has Hangul, and otherwise Japanese when it has any
 /// East Asian letter, as Han alone does not tell.
 fn guess_language(text: str) -> str {
