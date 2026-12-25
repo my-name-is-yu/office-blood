@@ -208,8 +208,8 @@ priv fn align_span(
     shift
 }
 
-/// Word takes one more word into a justified line when that narrows the spaces to no less than about three quarters, and they
-/// would grow by more than twice as much without it. Measured on 1353 lines that Word exported, see `docs/truth.md`.
+/// Word takes one more word into a justified line when that narrows the spaces to no less than three quarters, and they would
+/// grow at least twice as much without it. Measured on 2242 lines that Word exported, see `docs/truth.md`.
 priv fn fit_shrunk(s: office.text.Shaped, from: u64, room: f64, force: bool) -> office.text.Fit {
     let plain = s.fit(from, room, force)
     if plain.reason != .Full || plain.visible_end <= from + 1 { return plain }
@@ -219,17 +219,23 @@ priv fn fit_shrunk(s: office.text.Shaped, from: u64, room: f64, force: bool) -> 
     for i in from..plain.visible_end { if s.clusters[i].kind == .Space { space = s.clusters[i].advance.to_f64(); break } }
     if space <= 0.0 { return plain }
     let more = s.fit(from, room + (1.0 - LEAST_SPACE) * space * (spaces + 1).to_f64(), force)
+    // One word more, or the part of it before a hyphen, and not several short ones.
+    for _ in 0..64 {
+        let less = s.fit(from, more.width - 0.01, force)
+        if less.visible_end <= plain.visible_end || less.visible_end >= more.visible_end { break }
+        more = less
+    }
     if more.visible_end <= plain.visible_end || more.squeeze > 0.0 { return plain }
     let (many, _) = s.count_gaps(from, more.visible_end)
     if many == 0 { return plain }
     let narrow = space - (more.width - room) / many.to_f64()
     if narrow < LEAST_SPACE * space { return plain }
     let loose = space + (room - plain.width) / spaces.to_f64()
-    if loose - space >= 2.1 * (space - narrow) { more } else { plain }
+    if loose - space >= 2.0 * (space - narrow) { more } else { plain }
 }
 
-/// What is left of a space in a line that took one more word in: three quarters, less what the dots of the printer round off.
-priv const LEAST_SPACE: f64 = 0.74
+/// The least that is left of a space in a line that took one more word in.
+priv const LEAST_SPACE: f64 = 0.749
 
 /// Puts the number of a list item before the first line. Returns where the text starts.
 priv fn Engine.place_label(mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaProps, start: f64, right: f64) -> f64 {

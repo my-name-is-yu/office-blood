@@ -99,9 +99,11 @@ From the metafiles, which our lines match to about half a point where the fonts 
   by 158 without it).
 - **The last line of a page** has to fit without what line spacing in percent adds to it (`fdo71834.docx`, 115%: 0.1 pt of room; three page
   starts of `tdf170672.docx`, 110%). `tdf109137.docx`, 150%, speaks against it, but has a picture above whose place is uncertain.
-- **Justified lines** (compatibility mode 15): Word takes one more word in when the spaces stay at 0.74 of their width or more and would grow by more than
-  2.1 times as much without the word. This tells what Word did in 1327 of 1353 lines of 20 exported documents (`tools/truth` pairs); the
-  rule of LibreOffice, in 1316. In mode 14 Word never narrows spaces (57 lines of one document).
+- **Justified lines** (compatibility mode 15): Word takes one more word in, or its part before a hyphen, when the spaces keep three quarters of their width and
+  would grow at least twice as much without it. This tells what Word did in 2217 of 2242 lines of 20 exported documents, the rule of
+  LibreOffice in 2210. In mode 14 Word never narrows spaces (57 lines of one document).
+- **Widths of text** are those of the nominal size: 234 lines of Calibri 11 are 1.0013 times as wide as the sum of the advances, though the PDF gives the size
+  as 11.04, a whole number of dots at 600 dpi. PowerPoint sets Calibri about 0.4% narrower: it kerns.
 - **Lines are as far apart** in exports as we set them: in 60 pairs of font and size the distance agrees to 0.05 pt (Word writes multiples of 0.12 pt).
 - **Floating tables** that are moved up, from their paragraph or into the top margin, gain no room: Word cuts them as if they began where the
   paragraph or the margin does (`tdf109053.docx`, 17 pt above the margin).
