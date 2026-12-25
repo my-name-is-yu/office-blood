@@ -212,9 +212,9 @@ def _workbook(package, text, found, date):
     strings = package.tree("xl/sharedStrings.xml")
     shared = ["".join(t.text or "" for t in si.iter() if local(t) == "t" and not any(local(p) == "rPh" for p in t.iterancestors()))
               for si in strings] if strings is not None else []
-    known = ["page of sheet"] + shared
+    known = ["page of sheet"]
     related = package.rels("xl/workbook.xml")
-    sheets = []
+    sheets, sheet_words = [], {}
     for place, e in enumerate(e for e in package.tree("xl/workbook.xml").iter() if local(e) == "sheet"):
         part = related.get(e.get(source.R_ID), ("", "", True))[1]
         root = package.tree(part) if part else None
@@ -224,6 +224,7 @@ def _workbook(package, text, found, date):
             known += more
             if e.get("state", "visible") == "visible":
                 sheets.append((place, collections.Counter(tokens("\n".join(words), True))))
+                sheet_words[place] = words
     drawn = collections.Counter(tokens(text, True))
     full = [s for s in sheets if s[1] or len(sheets) == 1]
     if not full or len(drawn) < 8:
@@ -243,7 +244,8 @@ def _workbook(package, text, found, date):
     there = share(need, drawn)
     if not chosen or unclear and there < 0.95:
         return dict(found, why="which sheets")
-    vocabulary = set(tokens(" ".join(known))) | CALENDAR
+    # Words of the sheets that seem not to be there would show that they are.
+    vocabulary = set(tokens(" ".join(known + [w for p, _ in chosen for w in sheet_words[p]]))) | CALENDAR
     drawn_words = tokens(text)
     # Cells cut words off, so the start of a word is enough.
     ours = sum(t in vocabulary or any(v.startswith(t) for v in vocabulary) for t in drawn_words) / max(1, len(drawn_words))
