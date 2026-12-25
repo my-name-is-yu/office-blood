@@ -56,7 +56,7 @@ pub fn DrawingKit.finish(move kit: DrawingKit, mut warnings: office.base.Warning
 pub trait DrawingHost {
     /// The shapes that `node` takes missing properties from, such as the placeholders of the layout and the master:
     /// position, geometry, fill, line, effects and `bodyPr`. They stand in the parts above `part`. The weakest comes first.
-    fn bases(h: Self, part: view DrawingPart, node: office.opc.Node) -> Vec<Element> from { part } { [] }
+    fn bases(part: view DrawingPart, node: office.opc.Node) -> Vec<Element> from { part } { [] }
     /// The text properties that hold below the style, the list style and the paragraphs of the shape itself.
     fn text_style(h: Self, part: view DrawingPart, node: office.opc.Node) -> TextStyle from { part } { TextStyle.empty() }
     /// Draws the content of a graphic frame (`node` is the `p:graphicFrame`, `xdr:graphicFrame` or `wpg:graphicFrame`)

@@ -35,7 +35,7 @@ priv fn draw_in<H: DrawingHost>(
     }
     let named = non_visual(t, node)
     if t.attr_bool(named, "hidden") ?? false { return }
-    let bases = host.bases(part, node)
+    let bases = DrawingHost.bases<H>(part, node)
     let own = place ?? own_placement(t, node, bases) ?? { return }
     if place.is_none() { if around.space is .Some(g) { own = g.place(own) } }
     if !own.matrix().is_finite() { return }

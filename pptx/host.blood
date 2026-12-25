@@ -3,7 +3,7 @@ namespace office.pptx
 /// The PowerPoint side of drawing a shape tree.
 struct SlideHost { table_styles: office.dml.TableStyles }
 impl office.dml.DrawingHost for SlideHost {
-    fn bases(h: Self, part: view office.dml.DrawingPart, node: office.opc.Node) -> Vec<office.dml.Element> { placeholder_bases(part, node) }
+    fn bases(part: view office.dml.DrawingPart, node: office.opc.Node) -> Vec<office.dml.Element> { placeholder_bases(part, node) }
     fn text_style(h: Self, part: view office.dml.DrawingPart, node: office.opc.Node) -> office.dml.TextStyle { slide_text_style(part, node) }
     fn frame(
         mut h: Self, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: view office.dml.DrawingPart, node: office.opc.Node,
