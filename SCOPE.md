@@ -1,134 +1,132 @@
-# LibreOffice の Office → PDF/PNG 変換を Blood で書き直す
+# Rewriting LibreOffice's Office to PDF/PNG conversion in Blood
 
-## 目的
+## Goal
 
-PPTX / XLSX / DOCX → PDF / PNG の変換で、LibreOffice ヘッドレスを Blood 製エンジンに置き換える。
+Replace headless LibreOffice with an engine written in Blood for PPTX / XLSX / DOCX to PDF / PNG.
 
-- **範囲は LibreOffice が決める。** この 3 形式で LibreOffice が PDF に描けるものは、すべて書き直しの対象。下の「v1 の後」は順番であって、除外ではない。
-- **正しさは Microsoft Office が決める。** 正解は Office が書き出した PDF。LibreOffice のずれまでは再現しない。
-- **完了** は、合格基準を満たし、変換の経路から LibreOffice を外せたとき。
-- 行単位の移植はしない。関係するディレクトリだけで C++ が約 195 万行あり、編集画面などの不要なコードも混ざっている。LibreOffice のソースは、仕様書に書かれていない挙動を調べるために読む。
+- **LibreOffice sets the scope.** Everything LibreOffice can draw to PDF from these three formats is part of the rewrite. "After v1" below is an order of work, not an exclusion.
+- **Microsoft Office sets the correct result.** The reference is the PDF that Office exports. LibreOffice's own deviations are not reproduced.
+- **Done** means that the acceptance criteria are met and LibreOffice can be removed from the conversion path.
+- This is not a line-by-line port. The relevant directories alone hold about 1.95 million lines of C++, including editing UI and other code that conversion does not need. LibreOffice's source is read to learn behaviour that the specifications leave out.
 
-## 合格基準
+## Acceptance criteria
 
-**分母は常に採点用ファイルの全件。** 警告、エラー、時間切れになったファイルも分母に残し、出力がなければ全項目で不合格にする。
+**The denominator is always every file in the scoring set.** Files that give a warning, an error or a timeout stay in it, and a file with no output fails every item.
 
-| # | 項目 | 基準 |
+| # | Item | Criterion |
 |---|---|---|
-| 1 | 異常終了、無限ループ | 0 件。LibreOffice のテストファイル 3,492 個でも 0 件 |
-| 2 | 警告なしで変換 | 90% 以上 |
-| 3 | ページ数が一致 | 95% 以上 |
-| 4 | 行の分割 | 一致率 98% 以上のファイルが 90% 以上 |
-| 5 | 文字と図形の位置 | 要素の 95% 以上が 2pt 以内のファイルが 90% 以上 |
-| 6 | ページ画像の差 | 中央値が LibreOffice 以下。かつ、LibreOffice より明らかに悪いファイルが 10% 以下 |
-| 7 | PDF から取り出した文字 | 元の文書と一致するファイルが 98% 以上 |
-| 8 | 速度（1 ファイル 1 プロセス） | 中央値が LibreOffice の 1/10 以下 |
-| 9 | 速度（まとめて変換） | 1 ファイルあたり LibreOffice の 1/2 以下 |
-| 10 | 最大メモリ | 中央値 100 MB 以下 |
-| 11 | 実行ファイル | 20 MB 以下（フォントを除く） |
+| 1 | Crashes and infinite loops | 0, including on LibreOffice's 3,492 test files |
+| 2 | Converted without warnings | At least 90% |
+| 3 | Page count matches | At least 95% |
+| 4 | Line breaks | At least 90% of files have 98% or better agreement |
+| 5 | Text and shape positions | At least 90% of files have 95% or more of their elements within 2 pt |
+| 6 | Page image difference | Median no worse than LibreOffice's, and at most 10% of files clearly worse than LibreOffice |
+| 7 | Text extracted from the PDF | Matches the source document in at least 98% of files |
+| 8 | Speed, one process per file | Median at most 1/10 of LibreOffice's |
+| 9 | Speed, batch | At most 1/2 of LibreOffice's time per file |
+| 10 | Peak memory | Median at most 100 MB |
+| 11 | Executable size | At most 20 MB, without fonts |
 
-- 3 形式それぞれで満たすこと。形式をまたいだ平均は使わない。
-- 2〜6 は LibreOffice も同じ方法で採点し、結果を並べて出す。
-- **警告の正しさも採点する。** 採点側がファイル内の機能を独立に調べ、未対応なのに警告が出ていなければ、そのファイルは項目 2 で不合格にする。
-- 数字は仮。段階 1 の実測後に一度だけ見直し、以後は下げない。
+- Each format must meet the criteria by itself. Averages across formats are not used.
+- LibreOffice is scored the same way on items 2 to 6, and the results are reported side by side.
+- **Warnings are scored too.** The scorer detects the features in each file independently. If an unsupported feature gave no warning, the file fails item 2.
+- The numbers are provisional. They are reviewed once, after stage 1 has been measured, and are not lowered after that.
 
-### フォント
+### Fonts
 
-| 環境 | 採点 |
+| Environment | Scoring |
 |---|---|
-| A. 文書のフォントが揃っている | 全項目 |
-| B. 游ゴシックや Calibri などがない Linux | 1、2、7 は同じ基準。3 と 6 は LibreOffice 以上 |
+| A. The document's fonts are installed | All items |
+| B. Linux without fonts such as Yu Gothic or Calibri | The same criteria for items 1, 2 and 7. Items 3 and 6 must be at least as good as LibreOffice |
 
-B のために、字幅の近い代替フォントの対応表を持つ。
+For B, the engine has a table of substitute fonts with similar character widths.
 
-### 上限
+### Limits
 
-入力 100 MB、展開後 1 GB、2,000 ページ、60 秒、メモリ 1 GB。超えたら異常終了せずエラーを返す。
+100 MB of input, 1 GB after decompression, 2,000 pages, 60 seconds and 1 GB of memory. Beyond these, the engine returns an error and does not crash.
 
-### 変更履歴
+### Tracked changes
 
-すべて承諾した状態で、コメントなしで描く。正解の PDF も同じ設定で書き出す。
+Documents are drawn with all changes accepted and without comments. Reference PDFs are exported with the same settings.
 
-## 検証用ファイル
+## Test files
 
-| 種類 | 数 | 用途 |
+| Set | Size | Use |
 |---|---|---|
-| 開発用 | 各形式 30 | 実装中に見てよい |
-| 採点用（非公開） | 各形式 50 | 合否の判定。**実装するエージェントには中身を見せず、項目別の点数だけ返す** |
-| LibreOffice のテスト用 | 3,492（DOCX 2,317、PPTX 608、XLSX 567） | 異常終了と警告率の確認 |
+| Development | 30 per format | May be inspected during implementation |
+| Scoring (private) | 50 per format | Decides acceptance. **Agents that write the engine never see the files, only the score for each item** |
+| LibreOffice's test files | 3,492 (2,317 DOCX, 608 PPTX, 567 XLSX) | Crashes and warning rate |
 
-開発用と採点用には、Office が書き出した PDF を付ける。実務に近い日本語資料を中心に選ぶ。
+The development and scoring sets come with PDFs exported by Office. They are mainly Japanese documents close to real work.
 
-## 範囲
+## Scope
 
-% は、LibreOffice のテスト用ファイルでの出現率。バグ再現用に偏っていて、実務の頻度ではない。
+Percentages are frequencies in LibreOffice's test files. Those files lean towards bug reproductions and do not show how common a feature is in real documents.
 
 ### v1
 
-| | 内容 |
+| | Content |
 |---|---|
-| 共通 | 日本語・英語、横書き、縦書き（表とテキストボックス）、画像、**EMF/WMF の基本命令**（DOCX 6.7%、PPTX 4.8%、XLSX 2.3%）、OLE のプレビュー画像、テーマ色、フォント代替、リンク |
-| グラフ | 棒、折れ線、円、**ドーナツ**、面、散布図、**複合（棒＋折れ線、第 2 軸）** |
-| PPTX | マスター/レイアウト継承、図形、グループ、表、文字の自動縮小、グラデーション、影、SmartArt（14.5%、保存済みの描画を使う） |
-| XLSX | 保存済みの計算値、表示形式、罫線、結合、条件付き書式、**ヘッダー/フッター**（24.7%）、印刷範囲、拡大縮小、改ページ、印刷タイトル、ピボット（12.3%、保存済みのセルを描く） |
-| DOCX | スタイル、番号付け、表、ヘッダー/フッター、段組み、脚注、保存済みの目次、**テキストボックス**（15.1%）、**前面/背面の浮動配置**（15.5%）、**ページ番号などのフィールド**（8.8%）、四角の回り込み |
+| All formats | Japanese and English; horizontal text; vertical text in tables and text boxes; images; **basic EMF/WMF records** (DOCX 6.7%, PPTX 4.8%, XLSX 2.3%); OLE preview images; theme colours; font substitution; links |
+| Charts | Bar, line, pie, **doughnut**, area, scatter, **combo (bar and line, secondary axis)** |
+| PPTX | Master and layout inheritance, shapes, groups, tables, text autofit, gradients, shadows, SmartArt (14.5%, using the saved drawing) |
+| XLSX | Saved cell values, number formats, borders, merged cells, conditional formatting, **headers and footers** (24.7%), print areas, scaling, page breaks, print titles, pivot tables (12.3%, drawn from the saved cells) |
+| DOCX | Styles, numbering, tables, headers and footers, columns, footnotes, saved tables of contents, **text boxes** (15.1%), **floating objects in front of or behind text** (15.5%), **page number and other fields** (8.8%), square wrapping |
 
-### v1 の後（LibreOffice を外す前に必要か、実測で決める）
+### After v1 (measurements decide what is needed before LibreOffice can be removed)
 
-- 数式（DOCX 2.1%）、輪郭に沿った回り込み（DOCX 1.9%）、右から左の文字（DOCX 1.8%、PPTX 1.0%）
-- 図形の 3D 効果（PPTX 5.3%）、3D グラフ、レーダー、株価、バブル
-- 描画が保存されていない SmartArt、スパークライン、DOCX 本文全体の縦書き
-- 保存済みの計算値がない数式（XLSX で 1 件のみ）
+- Equations (DOCX 2.1%), wrapping along an outline (DOCX 1.9%), right-to-left text (DOCX 1.8%, PPTX 1.0%)
+- 3D effects on shapes (PPTX 5.3%), 3D charts, radar, stock and bubble charts
+- SmartArt without a saved drawing, sparklines, whole DOCX pages in vertical text
+- Formulas without a saved value (one XLSX file)
 
-### 対象外
+### Out of scope
 
-- 入力: ODF、RTF、CSV、HTML、旧形式（doc/xls/ppt）、暗号化されたファイル
-- 出力: PDF と PNG 以外のすべて（Office 形式への書き出しを含む）、PDF/A
-- PDF に写らないもの: マクロ、アニメーション、動画の再生
+- Input: ODF, RTF, CSV, HTML, the legacy doc/xls/ppt formats, and encrypted files
+- Output: everything except PDF and PNG, including export to Office formats, and PDF/A
+- Things that do not appear in a PDF: macros, animations, video playback
 
-## 構成
+## Structure
 
-    ZIP / XML → 形式別の読み取り → 形式別のレイアウト → 描画命令リスト → PDF
-                                        ↑                              → PNG
-                                  フォント・文字組み（共通）
+    ZIP / XML -> per-format reader -> per-format layout -> display list -> PDF
+                                           ^                            -> PNG
+                                 fonts and text shaping (shared)
 
-| 部品 | 方針 |
+| Part | Approach |
 |---|---|
-| ZIP、XML、PNG/JPEG | Blood 付属の `zip` `xml` `image` |
-| 塗り、線、線形グラデーション | 付属の `svg` の描画関数。破線、放射グラデーション、任意形状の切り抜きは追加 |
-| PDF 出力、フォント（glyf、CFF、TTC、サブセット化）、文字組み、OOXML、EMF/WMF | 自作 |
+| ZIP, XML, PNG/JPEG | Blood's `zip`, `xml` and `image` packages |
+| Fills, strokes, linear gradients | The drawing functions in Blood's `svg` package, with dashes, radial gradients and arbitrary clips added |
+| PDF output, fonts (glyf, CFF, TTC, subsetting), text shaping, OOXML, EMF/WMF | Written here |
 
-Blood は 0.0.22 に固定する。pre-alpha で、1.0 まで後方互換がない。
+Blood is pinned to 0.0.22. It is pre-alpha and has no backward compatibility before 1.0.
 
-## 段階
+## Stages
 
-| 段階 | 完了の条件 |
+| Stage | Done when |
 |---|---|
-| 0. 土台 | 日英混在の段落が PDF と PNG に正しく出て、PDF の文字を検索できる。採点プログラムが動き、LibreOffice の点数が出る |
-| 1. PPTX | 合格基準。終了後に数字を一度だけ見直す |
-| 2. XLSX | 合格基準 |
-| 3. DOCX | 合格基準 |
-| 4. 置き換え | 並行で動かして差を確認し、LibreOffice を外す |
+| 0. Foundation | Paragraphs mixing Japanese and English are correct in PDF and PNG, and the PDF text is searchable. The scorer works and has scored LibreOffice |
+| 1. PPTX | The criteria are met. The numbers are then reviewed once |
+| 2. XLSX | The criteria are met |
+| 3. DOCX | The criteria are met |
+| 4. Replacement | Both engines run side by side, the differences are checked, and LibreOffice is removed |
 
-**段階 0 の期限は着手から 2 週間（仮）。** 超えたら、文字組みに HarfBuzz を入れて先へ進む。それまで C ライブラリは使わない。
+**Stage 0 has a provisional deadline of two weeks from the start.** After that, HarfBuzz is brought in for text shaping so that work can go on. Until then, no C libraries are used.
 
-## ライセンスと公開
+## Licence and publication
 
-- リポジトリは公開する。採点用ファイルとその PDF は入れない。
-- LibreOffice のソースは主に MPL 2.0。読んで書き写した部分は派生物とみなされうるので、リポジトリ全体を MPL 2.0 にし、参照した元ファイルを記録する。
+- The repository is public. The scoring files and their PDFs are never added to it.
+- LibreOffice's source is mainly under MPL 2.0. Code written from it may count as a derivative work, so this whole repository is under MPL 2.0 and records the files it consulted in `SOURCES.md`.
 
-## 実測の記録
+## Measurements
 
-環境: LibreOffice 24.2.7、Linux x86-64、4 コア。テスト用ファイルから各形式 15 個を無作為に選び、PDF に変換した。3 形式を同時に走らせた。
+Environment: LibreOffice 24.2.7, Linux x86-64, 4 cores. 15 random files per format from the test files were converted to PDF, with the three formats running at the same time.
 
-| | 変換できた数 | 1 ファイル 1 プロセス（中央値） | まとめて変換（1 ファイルあたり） |
+| | Converted | One process per file (median) | Batch (per file) |
 |---|---|---|---|
-| DOCX | 14 / 15 | 0.32 秒 | 0.06 秒 |
-| PPTX | 14 / 15 | 0.35 秒 | 0.15 秒 |
-| XLSX | 15 / 15 | 0.26 秒 | 0.14 秒 |
+| DOCX | 14 of 15 | 0.32 s | 0.06 s |
+| PPTX | 14 of 15 | 0.35 s | 0.15 s |
+| XLSX | 15 of 15 | 0.26 s | 0.14 s |
 
-最大メモリは約 190〜210 MB。小さなファイルが多いので、合否の判定には採点用ファイルで測り直す。
+Peak memory was about 190 to 210 MB. Most of these files are small, so acceptance is measured again on the scoring set.
 
-テスト用ファイルは LibreOffice/core の `3522c0c1d1b0` から取得。うち 9 個は ZIP として開けなかった。
-
-Blood 0.0.22 では、`zip` `xml` `svg` `image` を組み合わせて PPTX の XML を読み、別に描いた楕円を PNG に出せた。フォント、文字組み、PDF 出力はまだ試していない。
+The test files come from LibreOffice/core at `3522c0c1d1b0`. Nine of them could not be opened as ZIP files.
