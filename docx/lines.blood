@@ -57,8 +57,8 @@ fn Engine.line_grid(e: Engine, cx: Context, pp: ParaProps, in_table: bool) -> f6
 priv fn Engine.make_line(
     mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaProps, from: u64, top: f64, base: f64, guess: f64, room: Room, grid: f64,
 ) -> Line {
-    // Up to Word 2010, page and column breaks before all text leave the start of the paragraph to the text behind them.
-    let first = b.lines.is_empty() || cx.model.settings.mode < 15 && b.only_breaks
+    // Page and column breaks before all text leave the start of the paragraph to the text behind them.
+    let first = b.lines.is_empty() || b.only_breaks
     let left = b.indent_start + (if first { b.first_line } else { 0.0 })
     let right = room.width - b.indent_end
     // Negative room for text gives one character on each line.
@@ -245,11 +245,9 @@ priv fn Engine.place_label(mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaP
     let (x, width, suffix, legacy) = if b.label is .Some(l) { (l.x, l.width, l.suffix, l.legacy) } else { return start }
     let from = start + x
     let end = from + width
-    if b.label is .Some(l) { let _ = l }
-    let shifted = match suffix { _ => end }
     let pen = match suffix {
-        .Nothing => shifted,
-        .Space => shifted + e.space_width(cx, b),
+        .Nothing => end,
+        .Space => end + e.space_width(cx, b),
         .Tab => {
             if legacy is .Some(old) { (start + old.indent).max(end + old.space) } else {
                 let (stop, _, _) = e.next_stop(cx, b, pp, end, right, b.shaped.len(), true)

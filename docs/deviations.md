@@ -93,3 +93,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX rows of tables: paragraphs in cells break after any line, whatever widow control says, and a paragraph of one line does not stay behind alone at the top of a row, as in PDFs that Word exported.
 - DOCX tables of contents: runs in the style Hyperlink take the color of the entry and no underline, as Word draws them.
 - DOCX sections: a continuous section that turns the paper begins a new page even when the size stays the same, as in a PDF that Word exported.
+- DOCX numbers of paragraphs that begin with a page break stand on the next page with the text, in files of every Word version; LibreOffice leaves them before the break from Word 2013 on (two PDFs of Word 2016 and later say otherwise).

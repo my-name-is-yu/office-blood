@@ -502,8 +502,8 @@ test "a section that asks for the next column takes it up to Word 2010 between e
         assert lay(m)?.pages.len() == pages
     }
 }
-test "up to Word 2010 the number of a paragraph waits for the text behind a break" {
-    for (mode, here) in [(14u32, 1u64), (15u32, 0u64)] {
+test "the number of a paragraph waits for the text behind a break" {
+    for (mode, here) in [(14u32, 1u64), (15u32, 1u64)] {
         let p = words("\u{2028}next", 0)
         p.runs = [.{ end: 3, props: 0, kind: .PageBreak }, .{ end: 7, props: 0 }]
         p.label = .Some(Label { text: "1.", props: 0, suffix: .Space })
