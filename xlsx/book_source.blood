@@ -64,9 +64,9 @@ impl office.formula.Source for BookSource {
         let m = cells.missing[i]
         if m.formula.is_empty() {
             let shared = cells.shared.get_view(m.shared?)?
-            return .Some(.{ formula: shared.formula.clone(), row: shared.row, column: shared.column })
+            return .Some(.{ formula: shared.formula.clone(), row: shared.row, column: shared.column, array: false })
         }
-        .Some(.{ formula: m.formula.clone(), row, column })
+        .Some(.{ formula: m.formula.clone(), row, column, array: m.array })
     }
     fn has_formula(s: BookSource, sheet: u32, row: u32, column: u32) -> bool {
         if sheet.to_u64() >= s.sheets.len() { return false }

@@ -4,6 +4,7 @@
 It stands in for Office PDFs, which do not exist yet.
 
     blood build --release -o out/office-blood
+    blood build --release office.tools.xlsx_dump.main -o out/xlsx_dump
     python3 -I tools/truth/truth.py                          # every check, two conversions at once
     python3 -I tools/truth/truth.py --ext docx --id tdf1610  # some files
     python3 -I tools/truth/truth.py --saved --fails pages    # list where ours differ, from the run before
@@ -56,3 +57,24 @@ What was read off ten of them, and off the metafile in `tdf135184RoundLineCap.xl
 `chart/classic.blood` and `chart/axis.blood`. The text of a title starts 8 pt below the top of the chart, a plot starts
 6 pt below the title, labels stand 8 pt from their axis (and beyond its ticks), and that text ends 9.3 pt above the bottom in a legend.
 None of these distances depends on the size of the chart (360 by 216 to 640 by 427 pt) or of the type.
+
+## Excel
+
+Excel's values are inputs of the conversion, so they are taken out of a copy of the file, and `out/xlsx_dump` tells what we
+make of the rest. LibreOffice has no column of its own here.
+
+| Check | What Excel saved |
+|---|---|
+| `value of a formula` | The value of a cell with a formula, as its format shows it. Left out: functions of time and chance, and `#NAME?` for functions newer than the Excel that saved the file |
+| `height of a row` | `row/@ht` without `customHeight`: fitted to the content |
+| `default row height` | `sheetFormatPr/@defaultRowHeight`, which follows from the font of the style Normal |
+| `scale to fit pages` | `pageSetup/@scale` of sheets with `fitToPage`. Some are older than the content |
+
+### Learnt
+
+- **Row heights** are whole pixels of the screen on which Excel ran: multiples of 0.75 pt at 96 dpi, 0.6 at 120, 0.5 at 144
+  and 0.375 at 192. The same workbook gives 15, 14.4, 14.5 and 14.25 pt for Calibri 11. The type size is rounded to pixels
+  first, then ascent and descent each on their own; 2 pixels are added (3 from about 30 pixels on). Seen at 96 dpi: Calibri 11, 12,
+  14, 18 give 20, 21, 25, 31 pixels; Arial 10 and Times New Roman 10 give 17; Consolas 12 gives 21.
+- A row with two or three lines is two or three times as high as one with one line (30 and 45 pt with Calibri 11).
+- Empty cells with a font of their own count for the height of their row (`tdf91332.xlsx`: 36.75 pt for empty Arial Black 24).

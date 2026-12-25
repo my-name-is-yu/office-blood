@@ -99,7 +99,7 @@ priv fn Evaluator.compute<S: Source>(mut e: Evaluator<S>, key: (u32, u32, u32)) 
     e.running.push(key)
     let f = Formula.parse(u.formula) ?? Formula { nodes: [.Error(BAD_NAME)], args: [], texts: [], refs: [], root: 0 }
     let scope = std.mem.take(mut e.scope)
-    let v = e.run(f, .{ sheet, row, column, base_row: u.row, base_column: u.column }, false)?
+    let v = e.run(f, .{ sheet, row, column, base_row: u.row, base_column: u.column }, u.array)?
     e.scope = move scope
     let _ = e.running.try_pop()
     let out: Value = if v is .Empty { .Number(0.0) } else { move v }

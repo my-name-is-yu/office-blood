@@ -78,6 +78,23 @@ fn Evaluator.conditional<S: Source>(mut e: Evaluator<S>, name: str, args: [Value
     let places: Vec<Area> = []
     let tests: Vec<Criterion> = []
     let i = first
+    // A list of conditions gives a list of results.
+    while i + 1 < n && (!single || i == first) {
+        let wanted = e.operand(args[i + 1])?
+        if wanted is .Array(list) {
+            let items: Vec<Value> = []
+            let one = args.to_vec()
+            for x in list.items {
+                e.tick()?
+                one[i + 1] = x.clone()
+                let v = e.conditional(name, one)?
+                items.push(e.single(v)?)
+            }
+            return .Array(.{ rows: list.rows, columns: list.columns, items: move items })
+        }
+        i += 2
+    }
+    i = first
     while i + 1 < n && (!single || i == first) {
         let .Ref(areas) = args[i] else { return error(BAD_VALUE) }
         if areas.len() != 1 { return error(BAD_VALUE) }

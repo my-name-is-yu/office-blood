@@ -9,10 +9,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import office  # noqa: E402
+import sheets  # noqa: E402
 import slides  # noqa: E402
 import words  # noqa: E402
 
-CHECKS = {"docx": words.observe, "pptx": slides.observe}
+CHECKS = {"docx": words.observe, "pptx": slides.observe, "xlsx": sheets.observe}
 
 
 def gather(ext, ids, binary, jobs):

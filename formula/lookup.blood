@@ -56,7 +56,22 @@ priv fn Evaluator.find_by<S: Source>(mut e: Evaluator<S>, name: str, args: [Valu
         _ => {},
     }
     if n < 2 { fail BAD_VALUE }
-    let want = e.single(args[0])?
+    let wanted = e.operand(args[0])?
+    if wanted is .Array(list) {
+        // A list of things to look for gives a list of results.
+        if list.items.len() > 1 {
+            let one = args.to_vec()
+            let items: Vec<Value> = []
+            for x in list.items {
+                e.tick()?
+                one[0] = x.clone()
+                let v = e.lookup(name, one)?
+                items.push(e.single(v)?)
+            }
+            return .Array(.{ rows: list.rows, columns: list.columns, items: move items })
+        }
+    }
+    let want = e.single(wanted)?
     if want is .Error(fault) { fail fault }
     if want is .Empty { want = .Number(0.0) }
     match name {

@@ -111,6 +111,7 @@ priv fn Cells.read_cell(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
     }
     if kind == .Error { if r.attr_u64("vm") is .Some(n) { c.marked.push((s.row, column, std.num.min(n, 0xFFFFFFFF).to_u32())) } }
     let shared: Option<u64> = .None
+    let array = false
     let depth = r.depth
     let has_value = false
     loop {
@@ -127,6 +128,7 @@ priv fn Cells.read_cell(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
                 } else if r.key == s.names.f {
                     cell.formula = true
                     let is_shared = r.attr_raw(s.names.t) is .Some(raw) && std.slice.eq(raw, b"shared")
+                    array = r.attr_raw(s.names.t) is .Some(raw) && std.slice.eq(raw, b"array")
                     shared = if is_shared { r.attr_u64(s.names.si) } else { .None }
                     s.scratch.read_text(mut r)?
                     std.mem.swap(mut s.scratch.text, mut s.formula)
@@ -147,7 +149,7 @@ priv fn Cells.read_cell(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
     let doubtful = cell.formula && kind == .Text && s.scratch.text.len() < 25 && looks_numeric(s.scratch.text)
     if cell.formula && (!has_value || doubtful) {
         let formula = if s.formula.len() > 0 { s.formula.clone().into_str_lossy() } else { "" }
-        c.missing.push(.{ row: s.row, column, formula, shared })
+        c.missing.push(.{ row: s.row, column, formula, shared, array })
     }
     c.cells.push(cell)
 }

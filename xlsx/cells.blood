@@ -49,6 +49,8 @@ struct MissingFormula {
     /// Empty when the formula is the shared one with this number.
     formula: str
     shared: Option<u64>
+    /// An array formula: `t="array"`.
+    array: bool
 }
 struct SharedFormula { row: u32, column: u32, formula: str }
 @derive(Copy, Eq, Show)

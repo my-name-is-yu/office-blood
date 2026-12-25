@@ -13,21 +13,7 @@ pub fn convert(
     options: office.base.Options,
     mut warnings: office.base.Warnings,
 ) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
-    let workbook = Workbook.load(package, main, options, mut warnings)?
-    let sheets: Vec<Sheet> = []
-    let all: Vec<Cells> = []
-    for e in workbook.sheets {
-        options.limits.check_time()?
-        let cells = Cells.of_workbook(workbook)
-        // A missing sheet has been reported with the workbook.
-        sheets.push(if e.part.is_empty() { Sheet.empty(e.name, e.part) } else if e.kind == .Chartsheet {
-            Sheet { tree: package.tree_or_empty(e.part, mut warnings), ..Sheet.empty(e.name, e.part) }
-        } else { Sheet.load(package, e.part, e.name, mut cells, mut warnings)? })
-        all.push(move cells)
-    }
-    if sheets.is_empty() { sheets.push(Sheet.empty("", "")) }
-    compute_missing(workbook, mut all, options, mut warnings)?
-
+    let (workbook, sheets, all) = read_book(package, main, options, mut warnings)?
     let properties = package.properties()
     let pictures = cell_picture_parts(package, main, mut warnings)
     // A cell with a picture shows no text of its own.
@@ -55,4 +41,52 @@ pub fn convert(
     document.meta = properties.metadata()
     document.images = printer.finish(mut warnings)
     document
+}
+/// The workbook, its sheets and their cells, with the values of formulas that the file lacks. At least one sheet.
+priv fn read_book(
+    package: office.opc.Package, main: str, options: office.base.Options, mut warnings: office.base.Warnings,
+) -> (Workbook, Vec<Sheet>, Vec<Cells>) fails { office.base.Error } {
+    let workbook = Workbook.load(package, main, options, mut warnings)?
+    let sheets: Vec<Sheet> = []
+    let all: Vec<Cells> = []
+    for e in workbook.sheets {
+        options.limits.check_time()?
+        let cells = Cells.of_workbook(workbook)
+        // A missing sheet has been reported with the workbook.
+        sheets.push(if e.part.is_empty() { Sheet.empty(e.name, e.part) } else if e.kind == .Chartsheet {
+            Sheet { tree: package.tree_or_empty(e.part, mut warnings), ..Sheet.empty(e.name, e.part) }
+        } else { Sheet.load(package, e.part, e.name, mut cells, mut warnings)? })
+        all.push(move cells)
+    }
+    if sheets.is_empty() { sheets.push(Sheet.empty("", "")) }
+    compute_missing(workbook, mut all, options, mut warnings)?
+    (move workbook, move sheets, move all)
+}
+
+/// Where the layout puts the rows and pages of a sheet, for tools that compare it with what Excel saved.
+pub struct SheetMeasure {
+    /// Of rows that the file does not mention, in points.
+    pub usual_height: f64
+    /// The number of each stored row, counted from 0, and its height.
+    pub rows: Vec<(u32, f64)>
+    pub scale: f64
+    pub pages: u64
+}
+/// Lays out the sheets without drawing them; `.None` for those that are hidden or have nothing to print.
+pub fn measure(
+    package: office.opc.Package, main: str, mut fonts: office.font.Db, options: office.base.Options, mut warnings: office.base.Warnings,
+) -> Vec<Option<SheetMeasure>> fails { office.base.Error } {
+    let (workbook, sheets, all) = read_book(package, main, options, mut warnings)?
+    let pictures: Vec<str> = []
+    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: true, pictures }
+    let printer = Printer.new(source)
+    let out: Vec<Option<SheetMeasure>> = []
+    for i in 0..workbook.sheets.len() {
+        if workbook.sheets[i].hidden { out.push(.None); continue }
+        let .Some(job) = printer.plan(source, i)? else { out.push(.None); continue }
+        let rows: Vec<(u32, f64)> = []
+        for r in all[i].rows { rows.push((r.index, job.grid.height(r.index))) }
+        out.push(.Some(.{ usual_height: job.grid.row_height, rows: move rows, scale: job.scale, pages: job.pages.len() }))
+    }
+    out
 }

@@ -26,6 +26,7 @@ pub struct Cursor { pub started: bool = false, pub row: u64 = 0, pub cell: u64 =
 /// Why a row does not show.
 @derive(Copy, Eq) pub enum Hiding { None, Filtered, ByHand }
 pub struct Found { pub row: u32, pub column: u32, pub value: Value, pub unsaved: bool }
-pub struct Unsaved { pub formula: str, pub row: u32, pub column: u32 }
+/// `array` marks an array formula, in which areas stand for all their cells.
+pub struct Unsaved { pub formula: str, pub row: u32, pub column: u32, pub array: bool = false }
 /// `area` holds the header and totals rows as well.
 pub struct Table { pub area: Area, pub header_rows: u32, pub totals_rows: u32, pub columns: Vec<str> }

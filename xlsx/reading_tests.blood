@@ -56,6 +56,20 @@ test "numbers that formulas left as text are computed again" {
     for c in sheets[0].cells { got.push(if c.kind == .Number { "${c.value} " } else { "t " }) }
     assert got == "2.0 4.0 6.0 t 7.0 t " && w.is_clean()
 }
+test "subtotals leave out other subtotals and hidden rows, and an empty value is none" {
+    let theme = office.dml.Theme.standard()
+    let palette = theme.palette(office.dml.ColorMap.standard())
+    let book = Workbook {
+        sheets: [SheetEntry { name: "S", part: "s", kind: .Worksheet, hidden: false }], styles: test_styles("")?, strings: Strings.new(), names: [], tables: [],
+        theme: move theme, palette, date1904: false, japanese: false, part: "", active: 0,
+    }
+    let sheets: Vec<Cells> = [test_cells("<row><c><v>2</v></c></row><row hidden='1'><c><v>3</v></c></row><row><c><f>SUBTOTAL(9,A1:A2)</f></c></row><row><c><f>1/0</f></c></row><row><c><f>SUBTOTAL(9,A1:A3)</f></c><c><f>SUBTOTAL(109,A1:A3)</f></c><c><f>_xlfn.AGGREGATE(9,6,A1:A4)</f></c><c><f>SUBTOTAL(9,A1:A4)</f><v></v></c></row>")?]
+    let w = office.base.Warnings.new()
+    compute_missing(book, mut sheets, .{}, mut w)?
+    let got = ""
+    for c in sheets[0].row(4) { got.push(if c.kind == .Number { "${c.value} " } else { "error " }) }
+    assert got == "5.0 2.0 10.0 error "
+}
 test "shared strings keep their runs and guides" {
     let s = test_strings("<si><t>plain</t></si><si><r><t xml:space='preserve'>a </t></r><r><rPr><b/><sz val='14'/><color rgb='FFFF0000'/><rFont val='Arial'/></rPr><t>bé</t></r></si><si/><si><t>東京都</t><rPh sb='0' eb='2'><t>トウキョウ</t></rPh><rPh sb='2' eb='9'><t>ト</t></rPh><phoneticPr fontId='1'/></si>")?
     assert s.len() == 4 && text(s, 0) == "plain" && s.runs(0).is_empty() && text(s, 1) == "a bé" && text(s, 2) == "" && text(s, 9) == ""

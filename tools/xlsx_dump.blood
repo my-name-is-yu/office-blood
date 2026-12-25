@@ -2,13 +2,16 @@
 ///
 ///     xlsx_dump FILE          sheet, cell and text of every cell, apart by tabs
 ///     xlsx_dump --time FILE   the milliseconds of each step
+///     xlsx_dump --rows FILE   `sheet`, `usual`, height of rows that are not stored, scale and pages of each sheet, and
+///                             sheet, row and height of every stored row, apart by tabs
 namespace office.tools.xlsx_dump
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     let timed = args.len() > 1 && args[0] == "--time"
-    let path = if timed { args[1].clone() } else { args.get(0) ?? "" }
-    try { dump(path, timed)?; 0 } catch {
+    let rows = args.len() > 1 && args[0] == "--rows"
+    let path = if timed || rows { args[1].clone() } else { args.get(0) ?? "" }
+    try { if rows { dump_rows(path)? } else { dump(path, timed)? }; 0 } catch {
         std.sys.IoError { path: p, .. } => { std.sys.Stdio.eprintln("cannot read $p"); 2 },
         office.base.Error.Unsupported(_) => { std.sys.Stdio.eprintln("unsupported"); 1 },
         office.base.Error.Malformed { part, reason } => { std.sys.Stdio.eprintln("$part: $reason"); 1 },
@@ -55,3 +58,22 @@ priv fn dump(path: str, timed: bool) needs { std.sys.Fs, std.sys.Stdio } fails {
     std.sys.Stdio.write_out(out)?
 }
 priv fn ms(from: u64, to: u64) -> str { std.text.fmt_f64_fixed((to - from).to_f64() / 1e6, 1) }
+priv fn dump_rows(path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, office.base.Error } {
+    let data = std.sys.Fs.read(path)?
+    let options = office.base.Options { limits: .starting_now(60) }
+    let warnings = office.base.Warnings.new()
+    let package = office.opc.Package.open(data, options.limits)?
+    let (main, _) = package.main_part()?
+    let fonts = office.font.Db.scan(office.font.system_dirs(std.sys.Env.var("HOME") ?? ""))
+    let measured = try office.xlsx.measure(package, main, mut fonts, options, mut warnings)
+    fonts.close()
+    let sheets = measured?
+    let out = std.bytes.Bytes.new()
+    for i in 0..sheets.len() {
+        if sheets[i] is .Some(s) {
+            out.push_str("${i + 1}\tusual\t${s.usual_height}\t${s.scale}\t${s.pages}\n")
+            for (row, height) in s.rows { out.push_str("${i + 1}\t${row + 1}\t$height\n") }
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+}
