@@ -109,7 +109,7 @@ fn draw_bar_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, gro
             let block = book.block(mut pen, source, spec, facts_of(s, categories, i, chart.date_1904), chart.date_1904, 0.0)
             let center = beside(block, spec.turn, anchor, way.scale(out), 2.83)
             let key: Option<LegendKey> = if spec.key { .Some(.Box(view.of_point(own, group, s, i, mut pen.warnings))) } else { .None }
-            book.draw(mut pen, source, spec, block, center, anchor, key)
+            book.draw(mut pen, source, spec, block, center, anchor, key, true)
         }
     }
 }

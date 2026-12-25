@@ -4,21 +4,22 @@ namespace office.chart
 struct PlacedSet { set: AxisSet, field: Field, categories: Categories, x_view: AxisView, y_view: AxisView }
 
 /// A title that has been measured.
-struct TitleBlock { block: TextBlock, look: office.dml.Look, turn: f64 }
+struct TitleBlock { block: TextBlock, look: office.dml.Look, turn: f64, font: f64 }
 /// Measures a title; `turn` holds when the file gives none. `.None` when it has no text.
 fn TitleBlock.lay(mut pen: Pen, source: Source, looks: Looks, title: Title, part: TextPart, turn: f64, wrap: f64) -> Option<TitleBlock> {
     let t = source.tree
     let style = looks.text_of(part, title.node, mut pen.warnings)
     let rich = t.child(t.child(title.node, "c:tx"), "c:rich")
     let body = if rich.exists() { rich } else { t.child(title.node, "c:txPr") }
-    let paragraphs = if rich.exists() { rich_text(source, rich, style, { kind: view str => .None }, mut pen.warnings) } else { plain_text(title.text, style, 0.5) }
+    let paragraphs = if rich.exists() { rich_text(source, rich, style, { _ => .None }, mut pen.warnings) } else { plain_text(title.text, style, 0.5) }
     if text_of(paragraphs).trim().is_empty() { return .None }
     .Some(.{
         block: TextBlock.lay(mut pen, source, paragraphs, wrap), look: looks.of(.Plain, title.node, mut pen.warnings),
-        turn: body_turn(source, body) ?? turn,
+        turn: body_turn(source, body) ?? turn, font: if paragraphs[0].runs.is_empty() { style.size } else { paragraphs[0].runs[0].style.size },
     })
 }
-fn TitleBlock.size(t: TitleBlock) -> (f64, f64) { t.block.turned_size(t.turn) }
+/// The box of the title with the space around its text.
+fn TitleBlock.size(t: TitleBlock) -> (f64, f64) { turned_size(t.block.width + t.font * 0.36, t.block.height + t.font * 0.6, t.turn) }
 /// Draws the title with its centre at `center`, unless the file puts it somewhere else.
 fn TitleBlock.draw(t: TitleBlock, mut pen: Pen, source: Source, layout: Layout, center: office.base.Point) {
     let (w, h) = t.size()
@@ -28,7 +29,7 @@ fn TitleBlock.draw(t: TitleBlock, mut pen: Pen, source: Source, layout: Layout, 
     at.x = at.x.min(source.width - w / 2.0).max(w / 2.0)
     at.y = at.y.min(source.height - h / 2.0).max(h / 2.0)
     if t.look.fill.is_some() || t.look.line.is_visible() {
-        let (bw, bh) = (t.block.width + 6.0, t.block.height + 3.0)
+        let (bw, bh) = (t.block.width + t.font * 0.36, t.block.height + t.font * 0.6)
         pen.page.save()
         pen.page.concat(office.base.Matrix.rotation_about(t.turn, at))
         pen.shape_rect(source, .{ x: at.x - bw / 2.0, y: at.y - bh / 2.0, w: bw, h: bh }, t.look)

@@ -1,4 +1,435 @@
 namespace office.chart
 
+/// A slice. Angles are degrees clockwise from the right, as `Path.arc` counts them.
+@derive(Copy)
+priv struct Slice {
+    /// The number of the point; the slice that stands for the second plot has the number after the last one.
+    index: u64
+    start: f64
+    sweep: f64
+    value: f64
+    /// How far it is pulled out, as a part of the radius.
+    pulled: f64
+}
+/// The round area that slices are cut from. With `depth` it is seen from above at an angle.
+@derive(Copy)
+priv struct Disk {
+    center: office.base.Point
+    radius: f64
+    inner: f64 = 0.0
+    /// The height of the ellipse as a part of its width.
+    squash: f64 = 1.0
+    depth: f64 = 0.0
+}
+priv fn Disk.at(d: Disk, angle: f64, radius: f64) -> office.base.Point {
+    let a = angle * office.base.RADIANS
+    .{ x: d.center.x + a.cos() * radius, y: d.center.y + a.sin() * radius * d.squash }
+}
+/// The disk moved for a slice that is pulled out.
+priv fn Disk.pulled(d: Disk, s: Slice) -> Disk {
+    if s.pulled == 0.0 { return d }
+    if d.inner > 0.0 {
+        // Rings grow instead of moving.
+        let more = (d.radius - d.inner) * s.pulled
+        return .{ radius: d.radius + more, inner: d.inner + more, ..d }
+    }
+    .{ center: d.at(s.start + s.sweep / 2.0, d.radius * s.pulled), ..d }
+}
+priv fn Disk.slice(d: Disk, s: Slice) -> office.base.Path {
+    let path = office.base.Path.with_capacity(8, 20)
+    let whole = s.sweep >= 359.9999
+    if !whole && d.inner <= 0.0 { path.move_to(d.center) }
+    path.arc(d.center, d.radius, d.radius * d.squash, s.start, s.sweep)
+    if whole { path.close() }
+    if d.inner > 0.0 {
+        if whole { path.move_to(d.at(s.start + s.sweep, d.inner)) }
+        path.arc(d.center, d.inner, d.inner * d.squash, s.start + s.sweep, -s.sweep)
+    }
+    path.close()
+    path
+}
+/// The upright walls of a slice that face the reader: the outer edge, and the cuts where slices are apart.
+priv fn Disk.walls(d: Disk, s: Slice) -> Vec<office.base.Path> {
+    let out: Vec<office.base.Path> = []
+    let down: office.base.Point = .{ x: 0.0, y: d.depth }
+    for angle in [s.start, s.start + s.sweep] {
+        if s.sweep >= 359.9999 { break }
+        let (a, b) = (d.at(angle, d.inner), d.at(angle, d.radius))
+        let cut = office.base.Path.new()
+        cut.move_to(a); cut.line_to(b); cut.line_to(b.add(down)); cut.line_to(a.add(down)); cut.close()
+        out.push(move cut)
+    }
+    // The outer wall shows from 0 to 180 degrees, the lower half of the page.
+    let from = s.start.rem_euclid(360.0)
+    for turn in [-360.0f64, 0.0] {
+        let (a, b) = ((from + turn).max(0.0), (from + turn + s.sweep).min(180.0))
+        if b - a < 1.0e-6 { continue }
+        let wall = office.base.Path.new()
+        wall.arc(d.center, d.radius, d.radius * d.squash, a, b - a)
+        let low = Disk { center: d.center.add(down), ..d }
+        wall.arc(low.center, d.radius, d.radius * d.squash, b, a - b)
+        wall.close()
+        out.push(move wall)
+    }
+    out
+}
+
+/// The slices of a series. Negative values count as positive, and missing ones not at all.
+priv fn slices_of(s: Series, view: SeriesView, source: Source, first: f64) -> Vec<Slice> {
+    let out: Vec<Slice> = []
+    let sum = 0.0
+    for v in s.values.items { if !v.is_nan() { sum += v.abs() } }
+    if !(sum > 0.0) { return out }
+    let at = first - 90.0
+    for i in 0..s.values.items.len() {
+        let v = s.values.items[i]
+        if v.is_nan() || v == 0.0 { continue }
+        let sweep = v.abs() / sum * 360.0
+        out.push(.{ index: i, start: at, sweep, value: v.abs(), pulled: s.pull_of(source, i) })
+        at += sweep
+    }
+    out
+}
+priv fn Series.pull_of(s: Series, source: Source, i: u64) -> f64 {
+    if s.points.lookup(i) is .Some(node) {
+        if source.tree.attr_f64(source.tree.child(node, "c:explosion"), "val") is .Some(v) { return (v / 100.0).max(0.0).min(4.0) }
+    }
+    s.explosion
+}
+
+/// Draws pie, doughnut and of-pie charts. `fixed` says that `room` is the pie itself and not the space for it and
+/// its labels.
 fn draw_pies(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: office.base.Rect, fixed: bool) fails { office.base.Error } {
+    pen.shape_rect(source, room, looks.of(.PlotArea, chart.plot_shape, mut pen.warnings))
+    for g in chart.groups {
+        if !g.is_round() || g.series.is_empty() { continue }
+        if g.kind == .OfPie { draw_of_pie(mut pen, source, looks, chart, g, room, fixed)?; continue }
+        let disk = Disk { center: room.center(), radius: room.w.min(room.h) / 2.0 }
+        if g.solid {
+            let view = chart.view ?? View3d { rot_x: 30.0 }
+            let tilt = view.rot_x.max(10.0).min(80.0) * office.base.RADIANS
+            disk.squash = tilt.sin()
+            // As thick as LibreOffice makes it, a tenth of the width at the usual height of 100 %.
+            let thick = 0.2 * (view.height ?? 100.0) / 100.0 * tilt.cos()
+            disk.radius = (room.w / 2.0).min(room.h / (2.0 * disk.squash + thick))
+            disk.depth = disk.radius * thick
+            disk.center.y = room.y + room.h / 2.0 - disk.depth / 2.0
+        }
+        draw_rings(mut pen, source, looks, chart, g, disk, room, fixed)?
+    }
+}
+priv struct Ring { series: u64, disk: Disk, slices: Vec<Slice>, view: SeriesView, book: LabelBook }
+
+priv fn draw_rings(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, disk: Disk, room: office.base.Rect, fixed: bool,
+) fails { office.base.Error } {
+    let own = looks.for_group(g)
+    let rings: Vec<Ring> = []
+    let count = if g.kind == .Doughnut { g.series.len() } else { 1 }
+    let pulled: f64 = 0.0
+    for k in 0..count {
+        pen.limits.check_time()?
+        let s = g.series[k]
+        let view = SeriesView.new(own, g, s, mut pen.warnings)
+        let slices = slices_of(s, view, source, g.first_angle)
+        for x in slices { if g.kind != .Doughnut || k + 1 == count { pulled = pulled.max(x.pulled) } }
+        rings.push(.{ series: k, disk, slices, view, book: LabelBook.read(looks, g, s, mut pen.warnings) })
+    }
+    // Pulled slices stay in the box: the pie gets smaller for them.
+    let full = disk.radius
+    let hole = if g.kind == .Doughnut { g.hole } else { 0.0 }
+    let grow = if hole > 0.0 { 1.0 + pulled * (1.0 - hole) / count.to_f64() } else { 1.0 + pulled }
+    let radius = full / grow
+    let labels: Vec<PieLabel> = []
+    for round in 0u64..3 {
+        for r in mut rings {
+            let width = radius * (1.0 - hole) / count.to_f64()
+            r.disk = Disk { radius: radius * hole + width * (r.series + 1).to_f64(), inner: if hole > 0.0 { radius * hole + width * r.series.to_f64() } else { 0.0 }, ..disk }
+            r.disk.depth = disk.depth * radius / full
+        }
+        labels.clear()
+        for r in rings { place_pie_labels(mut pen, source, looks, chart, g, r, mut labels)? }
+        if fixed || round == 2 { break }
+        // Labels outside the pie push it in.
+        let over: f64 = 0.0
+        for l in labels {
+            if l.moved || !l.outside { continue }
+            over = over.max(room.x - l.box.x).max(l.box.right() - room.right()).max(room.y - l.box.y).max(l.box.bottom() - room.bottom())
+        }
+        if over < 0.5 { break }
+        radius = (radius - over / grow).max(full / grow / 3.0)
+    }
+    for r in rings { draw_slices(mut pen, source, own, g, g.series[r.series], r) }
+    for l in labels { l.draw(mut pen, source, rings) }
+}
+priv fn draw_slices(mut pen: Pen, source: Source, own: Looks, g: Group, s: Series, r: Ring) {
+    if r.disk.depth <= 0.0 {
+        for x in r.slices {
+            let d = r.disk.pulled(x)
+            let box: office.base.Rect = .{ x: d.center.x - d.radius, y: d.center.y - d.radius, w: d.radius * 2.0, h: d.radius * 2.0 }
+            pen.shape(source, d.slice(x), r.view.of_point(own, g, s, x.index, mut pen.warnings), box)
+        }
+        return
+    }
+    // Slices at the back first: the way the middle of each one points.
+    let order: Vec<u64> = []
+    for i in 0..r.slices.len() { order.push(i) }
+    order.sort_by { a, b =>
+        let (x, y) = (slice_front(r.slices[a]), slice_front(r.slices[b]))
+        if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
+    }
+    for i in order {
+        let x = r.slices[i]
+        let d = r.disk.pulled(x)
+        let look = r.view.of_point(own, g, s, x.index, mut pen.warnings)
+        let side = office.dml.Look { effects: .{}, ..look.clone() }
+        if side.fill is .Some(f) { side.fill = .Some(f.map_colors { c => shade(c, 0.7) }) }
+        for wall in d.walls(x) { pen.shape(source, wall, side, wall.bounds() ?? office.base.Rect {}) }
+        let box: office.base.Rect = .{ x: d.center.x - d.radius, y: d.center.y - d.radius * d.squash, w: d.radius * 2.0, h: d.radius * 2.0 * d.squash }
+        pen.shape(source, d.slice(x), look, box)
+    }
+}
+/// How near to the reader the nearest edge of a slice is, 1 for one that holds the lowest point of the pie.
+priv fn slice_front(s: Slice) -> f64 {
+    let (a, b) = (s.start.rem_euclid(360.0), s.start.rem_euclid(360.0) + s.sweep)
+    if a <= 90.0 && b >= 90.0 || b >= 450.0 { return 2.0 }
+    ((a + b) / 2.0 * office.base.RADIANS).sin()
+}
+/// A colour as it looks on a side that gets less light.
+fn shade(c: office.base.Color, k: f64) -> office.base.Color {
+    .{ r: (c.r.to_f64() * k).min(255.0).to_u8(), g: (c.g.to_f64() * k).min(255.0).to_u8(), b: (c.b.to_f64() * k).min(255.0).to_u8(), a: c.a }
+}
+
+/// A label of a slice with its place.
+priv struct PieLabel {
+    spec: LabelSpec
+    block: TextBlock
+    center: office.base.Point
+    anchor: office.base.Point
+    box: office.base.Rect
+    outside: bool
+    /// The file gives its place.
+    moved: bool
+    key: Option<LegendKey>
+    ring: u64
+}
+priv fn PieLabel.draw(l: PieLabel, mut pen: Pen, source: Source, rings: [Ring]) {
+    for r in rings {
+        if r.series != l.ring { continue }
+        // A label that still touches its pie needs no line to it.
+        let x = l.center.x + (l.spec.layout.x ?? 0.0) * source.width - r.disk.center.x
+        let y = (l.center.y + (l.spec.layout.y ?? 0.0) * source.height - r.disk.center.y) / r.disk.squash
+        r.book.draw(mut pen, source, l.spec, l.block, l.center, l.anchor, l.key.clone(), x.hypot(y) > r.disk.radius)
+        // Labels that made way for others keep a line to their slice.
+        if !l.moved && l.outside && r.book.leader is .Some(line) {
+            let to = office.base.Point { x: l.anchor.x.max(l.box.x).min(l.box.right()), y: l.anchor.y.max(l.box.y).min(l.box.bottom()) }
+            if to.distance(l.anchor) > 14.0 {
+                let path = office.base.Path.new()
+                path.move_to(l.anchor)
+                path.line_to(to)
+                pen.stroke(path, line)
+            }
+        }
+    }
+}
+priv fn place_pie_labels(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, r: Ring, mut out: Vec<PieLabel>,
+) fails { office.base.Error } {
+    if r.book.is_empty() { return }
+    let s = g.series[r.series]
+    let own = looks.for_group(g)
+    let sum = 0.0
+    for x in r.slices { sum += x.value }
+    let first = out.len()
+    for x in r.slices {
+        let spec = r.book.of(x.index) ?? { continue }
+        if out.len() % 64 == 0 { pen.limits.check_time()? }
+        let facts = facts_of(s, s.categories, x.index, chart.date_1904)
+        if x.index >= s.values.items.len() { facts.category = "Other"; facts.value = x.value }
+        facts.sum = sum
+        let d = r.disk.pulled(x)
+        let middle = x.start + x.sweep / 2.0
+        let anchor = d.at(middle, d.radius)
+        let place: LabelSpot = if g.kind == .Doughnut { .Center } else if spec.place == .Usual { .BestFit } else { spec.place }
+        let block = r.book.block(mut pen, source, spec, facts, chart.date_1904, 0.0)
+        // A label that the file moves is moved from its place beside the pie.
+        let moved = spec.layout.x.is_some() || spec.layout.y.is_some()
+        let outside = place == .OutsideEnd || moved && place == .BestFit
+        let center = d.at(middle, (d.radius + d.inner) / 2.0)
+        match place {
+            .InsideEnd => center = inside_place(d, x, block, spec.turn).0,
+            .BestFit => if !outside {
+                let widest = d.radius * 0.8 * (1.0 + x.pulled)
+                if block.width > widest { block.wrap(widest) }
+                let (at, fits) = inside_place(d, x, block, spec.turn)
+                center = at
+                outside = !fits
+            },
+            _ => {},
+        }
+        if outside {
+            block.wrap(source.width / 5.0)
+            let a = middle * office.base.RADIANS
+            let way: office.base.Point = .{ x: step_of(a.cos()), y: step_of(a.sin()) }
+            let start = anchor
+            if d.depth > 0.0 && way.y > 0.0 { start.y += d.depth }
+            center = beside(block, spec.turn, start.add(.{ x: a.cos() * 4.25, y: a.sin() * 4.25 }), way, 0.0)
+        }
+        let key: Option<LegendKey> = if spec.key { .Some(.Box(r.view.of_point(own, g, s, x.index, mut pen.warnings))) } else { .None }
+        let (w, h) = block.turned_size(spec.turn)
+        out.push(.{ spec, block, center, anchor, box: .{ x: center.x - w / 2.0, y: center.y - h / 2.0, w, h }, outside, moved, key, ring: r.series })
+    }
+    spread_labels(mut out, first, r.disk.center, .{ x: 0.0, y: 0.0, w: source.width, h: source.height })
+}
+/// -1, 0 or 1 for the eight directions that a label can stand in.
+priv fn step_of(v: f64) -> f64 { if v > 0.3827 { 1.0 } else if v < -0.3827 { -1.0 } else { 0.0 } }
+
+/// The place for a label inside a slice, as far out as it goes, and whether the slice holds it.
+priv fn inside_place(d: Disk, s: Slice, block: TextBlock, turn: f64) -> (office.base.Point, bool) {
+    let (w, h) = block.turned_size(turn)
+    let middle = s.start + s.sweep / 2.0
+    let reach = d.radius - 2.83
+    let from = d.radius
+    while from > d.inner {
+        let c = d.at(middle, from)
+        // The farthest corner decides.
+        let far: f64 = 0.0
+        for (sx, sy) in [(-0.5f64, -0.5f64), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
+            let p: office.base.Point = .{ x: c.x + w * sx - d.center.x, y: (c.y + h * sy - d.center.y) / d.squash }
+            far = far.max(p.length())
+        }
+        if far <= reach { return (c, d.slice_holds(s, c, w, h)) }
+        from -= d.radius / 50.0
+    }
+    (d.at(middle, (d.radius + d.inner) / 2.0), false)
+}
+/// Whether a box around `c` lies between the straight edges of a slice.
+priv fn Disk.slice_holds(d: Disk, s: Slice, c: office.base.Point, w: f64, h: f64) -> bool {
+    if s.sweep >= 359.0 { return true }
+    for (sx, sy) in [(-0.5f64, -0.5f64), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
+        let (x, y) = (c.x + w * sx - d.center.x, (c.y + h * sy - d.center.y) / d.squash)
+        let a = (y.atan2(x) / office.base.RADIANS - s.start).rem_euclid(360.0)
+        if a > s.sweep || x.hypot(y) < d.inner { return false }
+    }
+    // A box around the centre has its corners in the slice and its middle not.
+    let (x, y) = ((c.x - d.center.x).abs(), (c.y - d.center.y).abs())
+    s.sweep >= 180.0 || x > w / 2.0 || y > h / 2.0
+}
+/// Moves labels beside the pie up and down until they stop covering each other.
+priv fn spread_labels(mut labels: Vec<PieLabel>, first: u64, center: office.base.Point, room: office.base.Rect) {
+    for side in [-1.0f64, 1.0] {
+        let order: Vec<u64> = []
+        for i in first..labels.len() { let l = labels[i]; if l.outside && !l.moved && (l.box.center().x - center.x) * side >= 0.0 { order.push(i) } }
+        if order.len() < 2 { continue }
+        order.sort_by { a, b => if labels[a].box.y < labels[b].box.y { .Less } else if labels[a].box.y > labels[b].box.y { .Greater } else { a.cmp(b) } }
+        // Down from the top, then back up where the end sticks out.
+        let shifts: Vec<f64> = []
+        for i in order { shifts.push(labels[i].box.y) }
+        for k in 1..order.len() {
+            let (a, b) = (labels[order[k - 1]].box, labels[order[k]].box)
+            if a.x < b.right() && b.x < a.right() { shifts[k] = shifts[k].max(shifts[k - 1] + a.h) }
+        }
+        let floor = room.bottom()
+        let k = order.len()
+        while k > 0 {
+            k -= 1
+            let box = labels[order[k]].box
+            if shifts[k] + box.h > floor && shifts[k] > box.y { shifts[k] = (floor - box.h).max(room.y) }
+            if k > 0 {
+                let above = labels[order[k - 1]].box
+                floor = if above.x < box.right() && box.x < above.right() { shifts[k] } else { room.bottom() }
+            }
+        }
+        for k in 0..order.len() {
+            let i = order[k]
+            let change = shifts[k] - labels[i].box.y
+            labels[i].box.y += change
+            labels[i].center.y += change
+        }
+    }
+}
+
+/// A pie whose last or smallest slices are shown again in a second pie or a bar.
+priv fn draw_of_pie(
+    mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Group, room: office.base.Rect, fixed: bool,
+) fails { office.base.Error } {
+    let own = looks.for_group(g)
+    let s = g.series[0]
+    let view = SeriesView.new(Looks { last_index: own.last_index + 1, ..own }, g, s, mut pen.warnings)
+    let n = s.values.items.len()
+    let second = Set.new<u64>()
+    let sum = 0.0
+    for v in s.values.items { if !v.is_nan() { sum += v.abs() } }
+    let last = if g.split == .Position { g.split_at.max(0.0).to_u64() } else { (n + 2) / 3 }
+    for i in 0..n {
+        let v = s.values.at(i).abs()
+        let there = match g.split {
+            .Auto | .Position => i + last >= n,
+            .Percent => sum > 0.0 && v / sum * 100.0 < g.split_at,
+            .Value => v < g.split_at,
+            .Custom => g.split_points.contains(i),
+        }
+        if there { let _ = second.insert(i) }
+    }
+    let (main, extra): (Vec<Slice>, Vec<Slice>) = ([], [])
+    let other = 0.0
+    for i in 0..n {
+        let v = s.values.at(i).abs()
+        if v.is_nan() || v == 0.0 || !(sum > 0.0) { continue }
+        let x = Slice { index: i, start: 0.0, sweep: 0.0, value: v, pulled: 0.0 }
+        if second.contains(i) { extra.push(x); other += v } else { main.push(x) }
+    }
+    if other > 0.0 { main.push(.{ index: n, start: 0.0, sweep: 0.0, value: other, pulled: 0.0 }) }
+    if main.is_empty() { return }
+    // The slice for the rest opens to the right, towards the second plot.
+    let at = if other > 0.0 { other / sum * 180.0 } else { -90.0 }
+    for x in mut main { x.start = at; x.sweep = x.value / sum * 360.0; at += x.sweep }
+    at = -90.0
+    for x in mut extra { x.start = at; x.sweep = x.value / other * 360.0; at += x.sweep }
+
+    let gap = source.tree.attr_f64(source.tree.child(g.node, "c:gapWidth"), "val") ?? 150.0
+    let ratio = g.second_size
+    let across = 2.0 + ratio * (gap.max(0.0).min(500.0) / 100.0 + if g.second_is_bar { 1.0 } else { 2.0 })
+    let book = LabelBook.read(looks, g, s, mut pen.warnings)
+    let radius = (room.w / across).min(room.h / 2.0 / ratio.max(1.0)) * if fixed || book.is_empty() { 1.0 } else { 0.8 }
+    let left = room.center().x - radius * across / 2.0
+    let big = Disk { center: .{ x: left + radius, y: room.center().y }, radius }
+    let small = Disk { center: .{ x: left + radius * across - radius * ratio, y: big.center.y }, radius: radius * ratio }
+    let bar = office.base.Rect { x: left + radius * (across - ratio), y: big.center.y - radius * ratio, w: radius * ratio, h: radius * ratio * 2.0 }
+    if other > 0.0 {
+        let half = other / sum * 180.0
+        let line = looks.of(.OtherLine, g.series_lines, mut pen.warnings).line
+        let path = office.base.Path.new()
+        path.move_to(big.at(-half, radius))
+        path.line_to(if g.second_is_bar { .{ x: bar.x, y: bar.y } } else { .{ x: small.center.x, y: small.center.y - small.radius } })
+        path.move_to(big.at(half, radius))
+        path.line_to(if g.second_is_bar { .{ x: bar.x, y: bar.bottom() } } else { .{ x: small.center.x, y: small.center.y + small.radius } })
+        if g.series_lines.exists() { pen.stroke(path, line) }
+    }
+    let rings: Vec<Ring> = [.{ series: 0, disk: big, slices: main, view: view.clone(), book: book.clone() }]
+    if !g.second_is_bar && !extra.is_empty() { rings.push(.{ series: 0, disk: small, slices: extra.clone(), view: view.clone(), book: book.clone() }) }
+    let labels: Vec<PieLabel> = []
+    for r in rings {
+        draw_slices(mut pen, source, own, g, s, r)
+        place_pie_labels(mut pen, source, looks, chart, g, r, mut labels)?
+    }
+    if g.second_is_bar {
+        let y = bar.y
+        for x in extra {
+            let h = bar.h * x.value / other
+            let box = office.base.Rect { x: bar.x, y, w: bar.w, h }
+            pen.shape_rect(source, box, view.of_point(own, g, s, x.index, mut pen.warnings))
+            y += h
+            let spec = book.of(x.index) ?? { continue }
+            let facts = facts_of(s, s.categories, x.index, chart.date_1904)
+            facts.sum = sum
+            let block = book.block(mut pen, source, spec, facts, chart.date_1904, 0.0)
+            let inside = spec.place != .OutsideEnd && block.width <= bar.w && block.height <= h
+            let center = if inside { box.center() } else { beside(block, spec.turn, .{ x: box.right(), y: box.center().y }, .{ x: 1.0, y: 0.0 }, 2.83) }
+            book.draw(mut pen, source, spec, block, center, box.center(), .None, true)
+        }
+    }
+    // Both pies belong to one series, so one book draws all labels.
+    let one: Vec<Ring> = [.{ series: 0, disk: big, slices: [], view, book }]
+    for l in labels { l.draw(mut pen, source, one) }
 }

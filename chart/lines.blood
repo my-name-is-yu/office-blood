@@ -211,7 +211,7 @@ fn draw_line_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, gr
             let radius = if view.marker is .Some(m) { m.size / 2.0 } else { 0.0 }
             let center = beside(block, spec.turn, at, way, 2.83 + radius)
             let key: Option<LegendKey> = if spec.key { .Some(.Line { line: view.look.line.clone(), marker: view.marker_of(i) }) } else { .None }
-            book.draw(mut pen, source, spec, block, center, at, key)
+            book.draw(mut pen, source, spec, block, center, at, key, true)
         }
     }
 }

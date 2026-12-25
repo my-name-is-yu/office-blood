@@ -167,8 +167,11 @@ fn LabelBook.block(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, fac
 }
 
 /// Draws a label with its centre at `center`. `from` is the point it belongs to, for a line from there when the file
-/// moved the label. The label stays on the chart.
-fn LabelBook.draw(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, block: TextBlock, center: office.base.Point, from: office.base.Point, key: Option<LegendKey>) {
+/// moved the label and `leads` allows it. The label stays on the chart.
+fn LabelBook.draw(
+    b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, block: TextBlock, center: office.base.Point, from: office.base.Point,
+    key: Option<LegendKey>, leads: bool,
+) {
     if block.is_empty() { return }
     let framed = s.look.line.is_visible() || (match s.look.fill { .None | .Some(.None) => false, _ => true })
     let key_size = if key.is_some() { s.style.size * 0.6 } else { 0.0 }
@@ -179,10 +182,9 @@ fn LabelBook.draw(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, bloc
     if s.layout.x is .Some(x) { at.x = if s.layout.x_edge { x * source.width + w / 2.0 } else { at.x + x * source.width }; moved = moved || x != 0.0 }
     if s.layout.y is .Some(y) { at.y = if s.layout.y_edge { y * source.height + h / 2.0 } else { at.y + y * source.height }; moved = moved || y != 0.0 }
     let (tw, th) = turned_size(w, h, s.turn)
-    if !moved {
-        at.x = at.x.min(source.width - tw / 2.0).max(tw / 2.0)
-        at.y = at.y.min(source.height - th / 2.0).max(th / 2.0)
-    } else if b.leader is .Some(line) {
+    at.x = at.x.min(source.width - tw / 2.0).max(tw / 2.0)
+    at.y = at.y.min(source.height - th / 2.0).max(th / 2.0)
+    if leads && moved && b.leader is .Some(line) {
         // To the nearest point of the label's box.
         let to = office.base.Point { x: from.x.max(at.x - tw / 2.0).min(at.x + tw / 2.0), y: from.y.max(at.y - th / 2.0).min(at.y + th / 2.0) }
         if to.distance(from) > source.width.hypot(source.height) * 0.01 {

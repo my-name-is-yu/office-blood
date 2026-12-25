@@ -64,3 +64,12 @@ LibreOffice files consulted, by module.
 ## math
 
 Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. No LibreOffice file was used.
+
+## chart
+
+- `chart2/source/view/axes/ScaleAutomatism.cxx`: limits and steps of value axes, as Excel picks them
+- `chart2/source/view/axes/{VCartesianAxis,VAxisProperties,Tickmarks}.cxx`: sizes of ticks, when labels break, turn or are left out
+- `chart2/source/view/main/{ChartView,VTitle,VLegend,ShapeFactory}.cxx`: margins and order of titles, legend and plot area
+- `chart2/source/view/charttypes/{BarChart,PieChart,VSeriesPlotter}.cxx`: places and widths of data labels
+- `oox/source/drawingml/chart/objectformatter.cxx`: automatic colours, lines and text of the 48 chart styles
+- `oox/source/drawingml/chart/{seriesconverter,typegroupconverter,axisconverter}.cxx`: what missing elements mean

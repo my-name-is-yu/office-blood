@@ -49,9 +49,9 @@ priv fn legend_place(l: Legend, box: LegendBox, room: office.base.Rect, page: of
     let (w, h) = (box.width, box.height)
     let (x, y) = match l.side {
         .Left => (LEGEND_SIDE, (page.h - h) / 2.0),
-        .Right => (page.w - LEGEND_SIDE - w, if l.corner { room.y + LEGEND_EDGE } else { (page.h - h) / 2.0 }),
+        .Right => (page.w - LEGEND_SIDE - w, if l.corner { LEGEND_EDGE } else { (page.h - h) / 2.0 }),
         .Top => ((page.w - w) / 2.0, room.y + LEGEND_EDGE),
-        .Bottom => ((page.w - w) / 2.0, room.bottom() - LEGEND_EDGE - h),
+        .Bottom => ((page.w - w) / 2.0, room.bottom() - h),
     }
     if l.layout.x is .Some(v) { x = if l.layout.x_edge { v * page.w } else { x + v * page.w } }
     if l.layout.y is .Some(v) { y = if l.layout.y_edge { v * page.h } else { y + v * page.h } }
