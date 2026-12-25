@@ -184,7 +184,7 @@ priv fn Engine.auto_widths(
                 // Thousands of rows look alike.
                 if count > 3000 { continue }
                 let (least, best) = e.cell_widths(cx, c, room)?
-                let own = c.margins.left + c.margins.right
+                let own = c.margins.left + c.margins.right + spaced_edges(t, c, from == 0, at >= n)
                 // A little more than the text, so that it does not wrap for want of a hair.
                 least += own + 0.02
                 best += own + 0.02
@@ -273,7 +273,7 @@ priv fn Engine.breaks_words(mut e: Engine, cx: Context, t: Table, room: f64, wid
             if c.span == 1 && at < widths.len() && c.merge != .Continue {
                 count += 1
                 if count > MAX_CELLS_MEASURED { return false }
-                if e.cell_widths(cx, c, room)?.0 + c.margins.left + c.margins.right > widths[at] + 0.1 { return true }
+                if e.cell_widths(cx, c, room)?.0 + c.margins.left + c.margins.right + spaced_edges(t, c, at == 0, at + 1 == widths.len()) > widths[at] + 0.1 { return true }
             }
             at += c.span.to_u64()
         }

@@ -247,7 +247,10 @@ priv fn Shaper.pick_any(
     for m in [style.east_asian, style.latin, style.complex] {
         if found.is_none() && fonts.face(m.id).glyph(cp) != 0 { found = .Some(m) }
     }
-    if found.is_none() { found = fonts.fallback_for(cp, style.style, first.id, style.han) }
+    if found.is_none() {
+        found = fonts.fallback_for(cp, style.style, first.id, style.han)
+        if style.han == .Japanese && cp >= 0x4E00 && cp <= 0x9FFF { if found is .Some(m) { found = .Some(.{ line: YAHEI_LINE, ..m }) } }
+    }
     if found is .Some(m) && is_pictograph(cp) { found = .Some(.{ line: PICTOGRAPH_LINE, ..m }) }
     if s.fallbacks.len() > MAX_WORDS { s.fallbacks = Map.new() }
     s.fallbacks.insert(key, found)
@@ -257,6 +260,9 @@ priv fn Shaper.pick_any(
 /// Signs that Office takes from Segoe UI Symbol or Segoe UI Emoji when a font lacks them, and the height of a line in both.
 priv fn is_pictograph(cp: u32) -> bool { cp >= 0x2300 && cp < 0x2C00 && !(cp >= 0x2500 && cp < 0x2580) || cp >= 0x1F000 && cp < 0x1FC00 }
 priv const PICTOGRAPH_LINE: office.font.LineMetrics = office.font.LineMetrics { ascent: 1.079, descent: 0.251, line_gap: 0.0 }
+
+/// Windows takes Chinese characters that a Japanese font lacks from Microsoft YaHei.
+priv const YAHEI_LINE: office.font.LineMetrics = office.font.LineMetrics { ascent: 1.058, descent: 0.262, line_gap: 0.0, leading: 0.3 }
 
 /// The first combining mark of the cluster `from..to` that a face can draw neither by itself nor as part of its
 /// letter, or 0.

@@ -122,6 +122,12 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
   character before it as long as there is room to squeeze, and else hangs in the margin.
 - **A switch of the document defaults** (`<w:caps/>` in `w:docDefaults`) ends where a style has `w:val="0"`.
 - **Floating tables** whose place would push the text they stand in off the page begin on the next page.
+- **Cells with space between them** (`w:tblCellSpacing`): the edges of columns are in the middle of the space, the line around the table and those
+  of each cell take room of their own, and all of it counts for how wide a column has to be (8 documents, to 0.1 pt).
+- **Chinese characters that a Japanese font lacks** come from Microsoft YaHei, whose line makes theirs higher. Missing Arial Unicode MS is drawn as Arial.
+- **Full stops and commas of Latin text** hang in the margin with `w:useFELayout` when the default language is East Asian.
+- **Widow control** does nothing in the cells of tables.
+- **The last line of a page** needs no room for what the document grid puts below it.
 - **Theme fonts of Vietnamese** (`w:themeFontLang`) are those that the theme lists for `Viet`, also for Latin letters.
 
 ## PowerPoint

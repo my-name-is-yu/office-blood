@@ -15,8 +15,9 @@ import sys
 import unicodedata
 
 SIGNS = [0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0xB7, 0xD7, 0xB0, 0xA9, 0xAE, 0x2122, 0x20AC, 0xA7]
-# Fonts that come with free ones of the same widths need no table.
-SAME = {"arial", "timesnewroman", "couriernew", "calibri", "cambria", "cambriamath", "helvetica", "times", "courier", "symbol", "liberationsans"}
+# Fonts that come with free ones of the same widths need no table. Caladea is no such font for Cambria: its digits are 0.47 wide, not 0.554.
+# Cambria Math names glyphs of formulas by the letters they stand for, so it takes the table of Cambria.
+SAME = {"arial", "timesnewroman", "couriernew", "calibri", "cambriamath", "helvetica", "times", "courier", "symbol", "liberationsans"}
 # How PDFs spell families whose names differ from those in documents.
 NAMES = {"microsoftyaheiregular": "microsoftyahei", "微软雅黑": "microsoftyahei", "宋体": "simsun", "黑体": "simhei", "仿宋": "fangsong", "楷体": "kaiti",
          "mspゴシック": "mspgothic", "msゴシック": "msgothic", "ms明朝": "msmincho", "msp明朝": "mspmincho", "游ゴシック": "yugothic",

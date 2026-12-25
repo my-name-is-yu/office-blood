@@ -23,7 +23,8 @@ priv const ADVANCE_SIGNS: [u32; 16] = [
 priv const ADVANCE_BASES: str = "AAAAAA CEEEEIIIIDNOOOOO OUUUUY saaaaaa ceeeeiiiidnooooo ouuuuy y"
 
 /// The tables that fit a family and style best, as `Match.advances`.
-fn advances_of(key: str, style: Style) -> u16 {
+fn advances_of(name: str, style: Style) -> u16 {
+    let key = if name == "cambriamath" { "cambria" } else { name }
     let bold = style.weight >= 600
     let (best, least): (u64, u64) = (0, 4)
     for i in 0..ADVANCES.len() {

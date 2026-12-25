@@ -250,3 +250,27 @@ test "tables many levels deep are measured in steps that grow slowly" {
     // Doubling with every level would take hours.
     assert lay(sample(move blocks))?.pages.len() > 0
 }
+test "cells with space between them have lines of their own that take room" {
+    let line = Border { style: .Single, width: 1.0 }
+    let all = CellBorders { left: .Some(line), right: .Some(line), top: .Some(line), bottom: .Some(line) }
+    let cell: Cell = Cell { width: .Points(50.0), borders: all, blocks: [.Paragraph(words("a", 0))] }
+    let rows: Vec<Row> = [.{ cells: [cell.clone(), cell.clone()] }, .{ cells: [cell.clone(), cell.clone()] }]
+    let m = sample([.Table(Table { grid: [50.0, 50.0], fixed: true, spacing: 4.0, borders: all, rows: move rows }), .Paragraph(words("b", 0))])
+    m.paras[0] = even_lines()
+    let t = page_texts(lay(m)?.pages[0])
+    // Half of the line around the table is left of its first column; then come the space, the line of the cell and the text.
+    assert (t[0].1 - 25.5).abs() < 0.1 && (t[1].1 - 73.5).abs() < 0.1
+    let pitch = t[2].2 - t[0].2
+    // The text, two lines of cells and the space; below the last row a line of a cell, the space and the line around the table.
+    assert (t[4].2 - t[2].2 - pitch).abs() < 0.1 && (pitch - 20.0 - 6.0).abs() < 0.1
+}
+priv fn table_after(style: u32) -> f64 fails { office.base.Error, zip.Error } {
+    let cell: Cell = Cell { width: .Points(50.0), blocks: [.Paragraph(words("a", 1))] }
+    let m = sample([.Paragraph(words("b", 0)), .Table(Table { grid: [50.0], rows: [.{ cells: [move cell] }] })])
+    m.paras = [ParaProps { contextual_spacing: true, space_after: 10.0, style: 3, ..even_lines() }, ParaProps { style, ..even_lines() }]
+    let t = page_texts(lay(m)?.pages[0])
+    t[1].2 - t[0].2
+}
+test "space between paragraphs of one style is also left out before a table" {
+    assert (table_after(4)? - table_after(3)? - 10.0).abs() < 0.01
+}
