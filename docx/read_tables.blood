@@ -68,10 +68,16 @@ priv fn collect_rows(t: office.opc.Tree, node: office.opc.Node, mut rows: Vec<of
         }
     }
 }
-/// Deleted rows, and hidden ones without anything to show in them.
+/// Deleted rows, those whose paragraphs have all moved elsewhere, and hidden ones without anything to show in them.
 priv fn row_is_gone(t: office.opc.Tree, row: office.opc.Node) -> bool {
     let pr = t.child(row, "w:trPr")
-    t.has(pr, "w:del") || (t.flag(pr, "w:hidden") ?? false)
+    if t.has(pr, "w:del") || (t.flag(pr, "w:hidden") ?? false) { return true }
+    let moved = false
+    for p in t.descendants(row, "w:p") {
+        if !t.has(t.child(t.child(p, "w:pPr"), "w:rPr"), "w:moveFrom") { return false }
+        moved = true
+    }
+    moved
 }
 priv fn read_table_look(t: office.opc.Tree, node: office.opc.Node, mut c: TableContext) {
     if !node.exists() { return }
