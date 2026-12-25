@@ -48,6 +48,10 @@ pub fn Styles.read(t: office.opc.Tree, palette: office.dml.Palette, limits: offi
     }
     if fonts.is_empty() { fonts.push(CellFont {}) }
     s.japanese = is_japanese(fonts[0])
+    // Japanese Excel names the normal style in its own language, whatever the font.
+    for n in t.each(t.child(root, "x:cellStyles"), "x:cellStyle") {
+        if t.attr_i64(n, "builtinId") == .Some(0) && t.attr(n, "name") is .Some("標準") { s.japanese = true }
+    }
     for n in t.each(t.child(root, "x:numFmts"), "x:numFmt") {
         if t.attr_i64(n, "numFmtId") is .Some(id) { if id >= 0 { s.codes.insert(id.to_u64(), (t.attr(n, "formatCode") ?? "").to_owned()) } }
     }

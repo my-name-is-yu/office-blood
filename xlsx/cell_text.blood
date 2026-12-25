@@ -50,7 +50,7 @@ struct Reach { left: f64, right: f64 }
 fn CellWriter.new() -> CellWriter {
     CellWriter {
         shelf: .new(), shaped: .new(), text: "", runs: [], paints: [], marks: [], lines: [], font: 0, color: office.base.BLACK,
-        usual: .Left, is_number: false, fill: .None, width: 0.0, height: 0.0, stacked: false, start: .None, window: .None, gap: 0.0,
+        usual: .Left, is_number: false, fill: .None, width: 0.0, height: 0.0, stacked: false, start: .None, window: .None, long: .None, gap: 0.0,
     }
 }
 
@@ -114,11 +114,14 @@ fn CellWriter.load(
         let style = f.runs[0].style.clone()
         style.letter_spacing = ((style.east_asian.line.height() - 1.0) * style.size).max(0.0)
         kit.shaper.shape(fonts, shown.text, [.{ end: 0, style: move style }], options, mut w.shaped, mut kit.warnings)
+        w.shaped.snap(w.shelf.step)
     } else if wraps || !shown.text.contains("\n") {
         kit.shaper.shape(fonts, shown.text, f.runs, options, mut w.shaped, mut kit.warnings)
+        w.shaped.snap(w.shelf.step)
     } else {
         // Without wrapping, line ends show nothing.
         kit.shaper.shape(fonts, shown.text.replace("\r", "").replace("\n", ""), f.runs, options, mut w.shaped, mut kit.warnings)
+        w.shaped.snap(w.shelf.step)
     }
     for m in shown.gaps { w.widen_space(fonts, m) }
     if shown.fill is .Some(m) { w.fill = .Some((w.shaped.cluster_at(m.at), m.ch)) }
@@ -154,6 +157,7 @@ fn CellWriter.load_runs(
         w.runs.push(.{ end: w.text.len(), style: f.runs[0].style.clone() })
     }
     kit.shaper.shape(fonts, w.text, w.runs, .{}, mut w.shaped, mut kit.warnings)
+    w.shaped.snap(w.shelf.step)
     if w.shaped.level % 2 == 1 && w.usual == .Left { w.usual = .Right }
 }
 /// Gives the space at a mark the width of the character that the number format names.
@@ -178,6 +182,7 @@ fn CellWriter.load_hashes(mut w: CellWriter, mut kit: office.dml.DrawingKit, fon
     let count = std.num.clamp(room / each + 0.01, 0.0, 1000.0).to_u64()
     w.fill = .None
     kit.shaper.shape(fonts, std.text.repeat("#", count), w.shelf.fonts[w.font].runs, .{}, mut w.shaped, mut kit.warnings)
+    w.shaped.snap(w.shelf.step)
 }
 
 /// Cuts the text into lines of at most `room` points, or only at its line ends when there is none, and measures it.
