@@ -1,8 +1,16 @@
 namespace office.dml
 
 /// Draws a SmartArt diagram into `box`, in the current coordinates of `page`. `node` is its `dgm:relIds` or the
-/// `a:graphicData` around it.
+/// `a:graphicData` around it. Its lines have the height of their font in PowerPoint too: Arial 1.15 sizes, not 1.2.
 pub fn draw_diagram<H: DrawingHost>(
+    mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
+    box: office.base.Rect,
+) fails { office.base.Error } {
+    let even = std.mem.replace(mut kit.even_lines, false)
+    draw_diagram_shapes(mut kit, mut host, mut page, part, node, box)?
+    kit.even_lines = even
+}
+priv fn draw_diagram_shapes<H: DrawingHost>(
     mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
     box: office.base.Rect,
 ) fails { office.base.Error } {
