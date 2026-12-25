@@ -589,7 +589,7 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
         if full { out.x = f.page.x; out.w = f.page.w }
         f.keep_clear(.{ rect: out, side: .Both, full, source }, rect, top)
     }
-    f.floats.push(.{ kind: .Frame, rect, behind: false, order: -1, stories: [move story], source, follows: frame.vertical.from is .Paragraph | .Line, direction: frame.direction })
+    f.floats.push(.{ kind: .Frame, rect, behind: false, order: -1, stories: [move story], source, direction: frame.direction })
     to - from
 }
 /// The first paragraph of a block: that of a table says which frame the table is in.

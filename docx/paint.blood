@@ -157,7 +157,8 @@ priv fn Engine.draw_box_lines(
     }
     let first = b.lines[from].top
     if e.recording { e.record(cx, page, b, x, y, from, to) }
-    if from == 0 && b.label.is_some() { e.draw_label(cx, mut page, b, x, y + b.lines[0].baseline)? }
+    let numbered = b.label_line.to_u64()
+    if b.label.is_some() && numbered >= from && numbered < to { let l = b.lines[numbered]; e.draw_label(cx, mut page, b, x, y + l.top - first + l.baseline)? }
     for k in from..std.num.min(to, b.lines.len()) {
         if k % 32 == 31 { cx.options.limits.check_time()? }
         let line = b.lines[k]

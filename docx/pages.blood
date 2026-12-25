@@ -79,9 +79,9 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
             e.empty_page(mut page)
             continue
         }
-        // An empty paragraph that only ends the section needs no page after a page break.
-        if stop == .PageBreak && pos.block + 1 == end && pos.para.is_none() && s + 1 < sections.len() && sections[s + 1].start != .Continuous
-            && cx.model.body[pos.block] is .Paragraph(p) && p.only_section_break { stop = .End }
+        // The end of a section needs no page after a page break, nor does an empty paragraph that only ends it.
+        if stop == .PageBreak && pos.para.is_none() && s + 1 < sections.len() && sections[s + 1].start != .Continuous
+            && (pos.block == end || pos.block + 1 == end && cx.model.body[pos.block] is .Paragraph(p) && p.only_section_break) { stop = .End }
         if stop != .End {
             let number = page.number + 1
             let more = e.close_page(cx, move page, mut out)?
@@ -93,7 +93,9 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
         s += 1
         let next = sections[s]
         let here = page.area.width == next.width && page.area.height == next.height && page.area.turn == next.direction
-        let goes_on = match next.start { .Continuous => here, .NextColumn => here && next.columns.len() > 1, _ => false }
+        // Since Word 2013 such a section always begins on a new page, and before only between equal numbers of columns not.
+        let set = cx.model.settings
+        let goes_on = match next.start { .Continuous => here, .NextColumn => here && set.mode < 15 && next.columns.len() > 1 && next.columns.len() == sections[s - 1].columns.len(), _ => false }
         if goes_on {
             if next.start == .NextColumn { page.column += 1; if page.column >= next.columns.len() { goes_on = false } } else { page.column = 0 }
         }

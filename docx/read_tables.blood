@@ -188,6 +188,36 @@ priv fn DocReader.read_row(mut r: DocReader, s: StoryPart, node: office.opc.Node
         apply_table_properties(t, own, r.themed, mut ignored, mut c)
         read_table_look(t, t.child(own, "w:tblLook"), mut c)
     }
+    // The styles come first: a heading row can be one by its table style.
+    let st = r.styles.tree
+    for i in c.chain { apply_row_properties(st, st.child(r.styles.rows[i.to_u64()].node, "w:trPr"), mut row) }
+    for (name, holds) in [("lastRow", c.last_row && index + 1 == c.row_count), ("firstRow", c.first_row && index == 0)] {
+        if !holds { continue }
+        for i in c.chain {
+            for n in st.each(r.styles.rows[i.to_u64()].node, "w:tblStylePr") {
+                if st.attr(n, "w:type") == .Some(name) { apply_row_properties(st, st.child(n, "w:trPr"), mut row) }
+            }
+        }
+    }
+    apply_row_properties(t, pr, mut row)
+    let cells: Vec<office.opc.Node> = []
+    collect_cells(t, node, mut cells, 0)
+    for i in 0..cells.len() {
+        let cell = r.read_cell(s, cells[i], index, i, cells.len(), row.header, c, depth, mut f)?
+        // The old way to merge cells side by side: the width of the later ones goes to the first.
+        let merge = t.child(t.child(cells[i], "w:tcPr"), "w:hMerge")
+        if merge.exists() && t.attr(merge, "w:val") != .Some("restart") && row.cells.len() > 0 {
+            let last = row.cells.len() - 1
+            row.cells[last].span += cell.span
+            if row.cells[last].width is .Points(a) { if cell.width is .Points(b) { row.cells[last].width = .Points(a + b) } }
+            continue
+        }
+        row.cells.push(move cell)
+    }
+    row
+}
+/// Lays a `w:trPr` over what the styles say.
+priv fn apply_row_properties(t: office.opc.Tree, pr: office.opc.Node, mut row: Row) {
     for n in t.children(pr) {
         match t.name(n) {
             "w:gridBefore" => row.before = std.num.clamp(t.attr_i64(n, "w:val") ?? 0, 0, 1000).to_u32(),
@@ -205,21 +235,6 @@ priv fn DocReader.read_row(mut r: DocReader, s: StoryPart, node: office.opc.Node
             _ => {},
         }
     }
-    let cells: Vec<office.opc.Node> = []
-    collect_cells(t, node, mut cells, 0)
-    for i in 0..cells.len() {
-        let cell = r.read_cell(s, cells[i], index, i, cells.len(), row.header, c, depth, mut f)?
-        // The old way to merge cells side by side: the width of the later ones goes to the first.
-        let merge = t.child(t.child(cells[i], "w:tcPr"), "w:hMerge")
-        if merge.exists() && t.attr(merge, "w:val") != .Some("restart") && row.cells.len() > 0 {
-            let last = row.cells.len() - 1
-            row.cells[last].span += cell.span
-            if row.cells[last].width is .Points(a) { if cell.width is .Points(b) { row.cells[last].width = .Points(a + b) } }
-            continue
-        }
-        row.cells.push(move cell)
-    }
-    row
 }
 priv fn collect_cells(t: office.opc.Tree, node: office.opc.Node, mut cells: Vec<office.opc.Node>, depth: u64) {
     if depth > 64 { return }

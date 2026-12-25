@@ -98,7 +98,11 @@ fn DocReader.base_state(mut r: DocReader, place: TextPlace) -> RunState {
     s.begin_level()
     for node in r.table_looks[place.look.to_u64()] { s.apply(t, t.child(node, "w:rPr"), false, r.themed) }
     s.end_level()
-    let (table_sized, table_size, table_complex) = (s.sized, s.props.size, s.props.complex_size)
+    // A table style other than the default one passes on the size of the document defaults when it has none itself.
+    let plain = if r.styles.table is .Some(i) { r.styles.rows[i.to_u64()].node } else { r.styles.default_run }
+    let table_sized = s.sized || t.has(r.styles.default_run, "w:sz")
+        && r.table_looks[place.look.to_u64()].any { n => t.name(n) == "w:style" && n != plain }
+    let (table_size, table_complex) = (s.props.size, s.props.complex_size)
     s.sized = false
     s.begin_level()
     for i in r.styles.chain(place.style) { s.apply(t, t.child(r.styles.rows[i.to_u64()].node, "w:rPr"), false, r.themed) }

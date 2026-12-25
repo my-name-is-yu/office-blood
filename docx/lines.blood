@@ -50,8 +50,8 @@ fn Engine.break_lines(mut e: Engine, cx: Context, mut b: ParaBox, keep: u64, roo
 priv fn Engine.make_line(
     mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaProps, from: u64, top: f64, base: f64, guess: f64, room: Room, grid: f64,
 ) -> Line {
-    // Up to Word 2010 a page or column break starts the paragraph anew.
-    let first = b.lines.is_empty() || cx.model.settings.mode < 15 && match b.lines[b.lines.len() - 1].ends { .PageBreak | .ColumnBreak => true, _ => false }
+    // Up to Word 2010, page and column breaks before all text leave the start of the paragraph to the text behind them.
+    let first = b.lines.is_empty() || cx.model.settings.mode < 15 && only_breaks(b)
     let left = b.indent_start + (if first { b.first_line } else { 0.0 })
     let right = room.width - b.indent_end
     // Negative room for text gives one character on each line.
@@ -87,6 +87,11 @@ priv fn Engine.make_line(
     e.size_line(cx, b, pp, from, end, segs, if end >= b.shaped.len() { .Last } else { .Wrap }, at, grid)
 }
 
+/// Whether the lines so far hold nothing but page and column breaks.
+priv fn only_breaks(b: ParaBox) -> bool {
+    for l in b.lines { match l.ends { .PageBreak | .ColumnBreak => if l.to > l.from + 1 { return false }, _ => return false } }
+    true
+}
 /// Fills the free stretches of one line. Returns where the next line starts.
 priv fn Engine.fill_line(
     mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaProps, from: u64, spans: [(f64, f64)], first: bool, narrow: bool,
@@ -98,7 +103,7 @@ priv fn Engine.fill_line(
         let (start, right) = spans[k]
         let begin = b.segs.len()
         let pen = start
-        if first && k == 0 && b.lines.is_empty() { pen = e.place_label(cx, mut b, pp, start, right) }
+        if first && k == 0 { pen = e.place_label(cx, mut b, pp, start, right) }
         // A lone decimal stop lines numbers in a cell up without a tab.
         if first && k == 0 && e.in_table && pp.align == .Start && pp.tabs.len() == 1 && pp.tabs[0].kind == .Decimal && pp.tabs[0].at > pen && !b.shaped.text.contains("\t") {
             pen = aligned_stop(b.shaped, at, pen, pp.tabs[0].at, right, .Decimal)
@@ -150,7 +155,7 @@ priv fn Engine.fill_line(
         if at >= n && reason == .Full { ends = .Last }
         let shift = align_span(cx, mut b, pp, begin, text_x, right, pen, stretch, ends)
         // The number moves with the text.
-        if first && k == 0 && b.lines.is_empty() { b.label_x += shift }
+        if first && k == 0 { b.label_x += shift; b.label_line = b.lines.len().to_u32() }
         if ends != .Wrap { break }
     }
     (at, ends)

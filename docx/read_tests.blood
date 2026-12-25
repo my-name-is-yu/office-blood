@@ -92,13 +92,14 @@ test "content controls show the data they are bound to" {
     assert store.lookup(none, "{6C3C8BC8-F283-45AE-878A-BAB7291924A1}", "/cp:coreProperties[1]/dc:title[1]") == .Some("T")
     assert text_of(p(control))? == "old text|"
 }
-priv const TABLE_STYLES: str = "<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='20'/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type='paragraph' w:default='1' w:styleId='N'><w:rPr><w:sz w:val='24'/></w:rPr></w:style><w:style w:type='table' w:styleId='T'><w:rPr><w:sz w:val='16'/></w:rPr><w:tblPr><w:tblBorders><w:top w:val='single' w:sz='8'/><w:insideH w:val='single' w:sz='4'/><w:insideV w:val='dotted' w:sz='4'/></w:tblBorders><w:tblCellMar><w:left w:w='200' w:type='dxa'/></w:tblCellMar></w:tblPr><w:tblStylePr w:type='firstRow'><w:rPr><w:b/></w:rPr><w:tcPr><w:tcBorders><w:bottom w:val='double' w:sz='6'/></w:tcBorders><w:shd w:val='clear' w:fill='FF0000'/></w:tcPr></w:tblStylePr><w:tblStylePr w:type='band2Horz'><w:tcPr><w:shd w:val='clear' w:fill='00FF00'/></w:tcPr></w:tblStylePr></w:style>"
+priv const TABLE_STYLES: str = "<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='20'/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type='paragraph' w:default='1' w:styleId='N'><w:rPr><w:sz w:val='24'/></w:rPr></w:style><w:style w:type='table' w:styleId='T'><w:rPr><w:sz w:val='16'/></w:rPr><w:tblPr><w:tblBorders><w:top w:val='single' w:sz='8'/><w:insideH w:val='single' w:sz='4'/><w:insideV w:val='dotted' w:sz='4'/></w:tblBorders><w:tblCellMar><w:left w:w='200' w:type='dxa'/></w:tblCellMar></w:tblPr><w:tblStylePr w:type='firstRow'><w:rPr><w:b/></w:rPr><w:trPr><w:tblHeader/></w:trPr><w:tcPr><w:tcBorders><w:bottom w:val='double' w:sz='6'/></w:tcBorders><w:shd w:val='clear' w:fill='FF0000'/></w:tcPr></w:tblStylePr><w:tblStylePr w:type='band2Horz'><w:tcPr><w:shd w:val='clear' w:fill='00FF00'/></w:tcPr></w:tblStylePr></w:style>"
 test "table styles reach the cells by their place" {
     let cell = "<w:tc>${p(run("x"))}</w:tc>"
     let table = "<w:tbl><w:tblPr><w:tblStyle w:val='T'/><w:tblLook w:val='0020'/></w:tblPr><w:tblGrid><w:gridCol w:w='1000'/><w:gridCol w:w='1000'/></w:tblGrid><w:tr>$cell$cell</w:tr><w:tr>$cell$cell</w:tr><w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val='nil'/></w:tcBorders></w:tcPr>${p(run("x"))}</w:tc>$cell</w:tr></w:tbl>"
     let (m, _) = read(table, [("styles", part("styles", TABLE_STYLES))])?
     let .Table(t) = m.body[0] else { assert false; return }
     let first = t.rows[0].cells[0]
+    assert t.rows[0].header && !t.rows[1].header
     assert first.borders.top is .Some(top) && top.width == 1.0 && first.borders.bottom is .Some(b) && b.style == .Double && first.borders.left.is_none()
     assert first.shade is .Some(red) && red.r == 255 && first.margins.left == 10.0 && first.borders.right is .Some(d) && d.style == .Dotted
     assert t.rows[1].cells[0].shade.is_none() && t.rows[2].cells[0].shade is .Some(g) && g.g == 255
@@ -107,6 +108,14 @@ test "table styles reach the cells by their place" {
     let .Paragraph(q) = first.blocks[0] else { assert false; return }
     let look = m.runs[q.runs[0].props.to_u64()]
     assert look.size == 8.0 && look.bold
+}
+test "a named table style passes on the size of the document defaults" {
+    let sizes = "<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='16'/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type='paragraph' w:default='1' w:styleId='N'><w:rPr><w:sz w:val='24'/></w:rPr></w:style><w:style w:type='table' w:default='1' w:styleId='D'/><w:style w:type='table' w:styleId='T'><w:basedOn w:val='D'/></w:style>"
+    let row = "<w:tr><w:tc>${p(run("x"))}</w:tc></w:tr>"
+    let (m, _) = read("<w:tbl><w:tblPr><w:tblStyle w:val='T'/></w:tblPr>$row</w:tbl><w:tbl>$row</w:tbl>", [("styles", part("styles", sizes))])?
+    let got: Vec<f64> = []
+    for b in m.body { if b is .Table(t) && t.rows[0].cells[0].blocks[0] is .Paragraph(q) { got.push(m.runs[q.runs[0].props.to_u64()].size) } }
+    assert got == [8.0, 12.0]
 }
 test "merged cells, widths and cells without paragraphs" {
     let (m, _) = read("<w:tbl><w:tr><w:trPr><w:trHeight w:val='400' w:hRule='exact'/><w:tblHeader/></w:trPr><w:tc><w:tcPr><w:tcW w:w='2500' w:type='pct'/><w:gridSpan w:val='2'/><w:vMerge w:val='restart'/></w:tcPr></w:tc><w:tc><w:tcPr><w:tcW w:w='300' w:type='dxa'/><w:hMerge w:val='restart'/></w:tcPr>${p("")}</w:tc><w:tc><w:tcPr><w:tcW w:w='300' w:type='dxa'/><w:hMerge/></w:tcPr>${p("")}</w:tc></w:tr></w:tbl>", [])?

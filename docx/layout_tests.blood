@@ -446,3 +446,44 @@ test "a table whose paragraphs name a frame stands in it" {
         assert t.len() == 3
     }
 }
+test "a section that asks for the next column takes it up to Word 2010 between equal numbers of columns" {
+    provide { std.tasks.PoolTasks } {
+        let two: Vec<Column> = [.{ width: 75.0, gap: 10.0 }, .{ width: 75.0 }]
+        let one: Vec<Column> = []
+        for (mode, columns, pages) in [(14u32, two.clone(), 1u64), (15u32, two.clone(), 2u64), (14u32, one, 2u64)] {
+            let m = sample(lines(4, 0))
+            m.paras[0] = even_lines()
+            m.settings.mode = mode
+            m.sections[0].end = 2
+            m.sections[0].columns = two.clone()
+            let next = Section { end: 4, start: .NextColumn, columns: columns.clone(), ..m.sections[0].clone() }
+            m.sections.push(move next)
+            assert lay(m)?.pages.len() == pages
+        }
+    }
+}
+test "up to Word 2010 the number of a paragraph waits for the text behind a break" {
+    provide { std.tasks.PoolTasks } {
+        for (mode, here) in [(14u32, 1u64), (15u32, 0u64)] {
+            let p = words("\u{2028}next", 0)
+            p.runs = [.{ end: 3, props: 0, kind: .PageBreak }, .{ end: 7, props: 0 }]
+            p.label = .Some(Label { text: "1.", props: 0, suffix: .Space })
+            let m = sample([.Paragraph(words("before", 0)), .Paragraph(move p)])
+            m.settings.mode = mode
+            let d = lay(m)?
+            assert d.pages.len() == 2 && page_texts(d.pages[here]).any { t => t.0 == "1." }
+            assert !page_texts(d.pages[1 - here]).any { t => t.0 == "1." }
+        }
+    }
+}
+test "a page break that ends a section makes one page" {
+    provide { std.tasks.PoolTasks } {
+        let p = words("end\u{2028}", 0)
+        p.runs = [.{ end: 3, props: 0 }, .{ end: 6, props: 0, kind: .PageBreak }]
+        let m = sample([.Paragraph(move p), .Paragraph(words("next", 0))])
+        m.sections[0].end = 1
+        let next = Section { end: 2, ..m.sections[0].clone() }
+        m.sections.push(move next)
+        assert lay(m)?.pages.len() == 2
+    }
+}
