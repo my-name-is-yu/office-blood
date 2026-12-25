@@ -1,0 +1,181 @@
+namespace office.docx
+
+/// `numbering.xml` and the state of its counters while the document is read from start to end.
+struct Numbering {
+    tree: office.opc.Tree
+    lists: Vec<AbstractList>
+    /// From `w:abstractNumId` to an index in `lists`, and from `w:numId` to one in `nums`.
+    list_ids: Map<i64, u64>
+    nums: Vec<ListNum>
+    num_ids: Map<i64, u64>
+    /// From `w:numPicBulletId` to its node.
+    pictures: Map<i64, office.opc.Node>
+}
+priv const LEVELS: u64 = 9
+struct AbstractList {
+    levels: [office.opc.Node; 9]
+    /// The last number given in each level, while `started`.
+    counts: [i64; 9] = [0; 9]
+    started: [bool; 9] = [false; 9]
+    /// The style that holds the levels in place of this one.
+    style_link: str = ""
+    /// Paragraph styles by level: `w:pStyle`.
+    styles: [str; 9]
+}
+struct ListNum {
+    list: u64
+    /// Levels that replace those of the list, and first numbers.
+    levels: [office.opc.Node; 9]
+    starts: [Option<i64>; 9]
+    /// The levels whose first number has been used.
+    used: [bool; 9] = [false; 9]
+}
+
+/// `styles` holds the numbering styles that lists refer to.
+fn Numbering.read(move tree: office.opc.Tree, styles: Styles) -> Numbering {
+    let root = tree.root()
+    let out = Numbering { lists: [], list_ids: Map.new(), nums: [], num_ids: Map.new(), pictures: Map.new(), tree: office.opc.Tree.empty() }
+    for n in tree.children(root) {
+        match tree.name(n) {
+            "w:numPicBullet" => out.pictures.insert(tree.attr_i64(n, "w:numPicBulletId") ?? 0, n),
+            "w:abstractNum" => {
+                let list = AbstractList { levels: read_levels(tree, n), styles: ["", "", "", "", "", "", "", "", ""] }
+                for i in 0..LEVELS { list.styles[i] = (tree.child_val(list.levels[i], "w:pStyle") ?? "").to_owned() }
+                if tree.child_val(n, "w:numStyleLink") is .Some(s) { list.style_link = s.to_owned() }
+                out.list_ids.insert(tree.attr_i64(n, "w:abstractNumId") ?? 0, out.lists.len())
+                out.lists.push(move list)
+            },
+            _ => {},
+        }
+    }
+    for n in tree.each(root, "w:num") {
+        let list = out.list_ids.lookup(tree.attr_i64(tree.child(n, "w:abstractNumId"), "w:val") ?? -1) ?? continue
+        let num = ListNum { list, levels: [office.opc.NIL; 9], starts: [Option<i64>.None; 9] }
+        for o in tree.each(n, "w:lvlOverride") {
+            let i = tree.attr_i64(o, "w:ilvl") ?? -1
+            if i < 0 || i >= LEVELS.to_i64() { continue }
+            let level = tree.child(o, "w:lvl")
+            num.levels[i.to_u64()] = level
+            num.starts[i.to_u64()] = tree.attr_i64(tree.child(o, "w:startOverride"), "w:val")
+            // A level that replaces another begins with its own number.
+            if level.exists() && num.starts[i.to_u64()].is_none() { num.starts[i.to_u64()] = tree.attr_i64(tree.child(level, "w:start"), "w:val") }
+        }
+        out.num_ids.insert(tree.attr_i64(n, "w:numId") ?? 0, out.nums.len())
+        out.nums.push(move num)
+    }
+    out.tree = move tree
+    // A list that points to a numbering style takes the list that the style names.
+    for i in 0..out.nums.len() {
+        for _ in 0..8 {
+            let link = out.lists[out.nums[i].list].style_link.clone()
+            if link.is_empty() { break }
+            let style = styles.find(link, .Numbering) ?? break
+            let list = read_list_ref(styles.tree, styles.tree.child(styles.rows[style.to_u64()].node, "w:pPr")) ?? break
+            let target = out.num_ids.lookup(list.num) ?? break
+            out.nums[i].list = out.nums[target].list
+        }
+    }
+    out
+}
+priv fn read_levels(t: office.opc.Tree, list: office.opc.Node) -> [office.opc.Node; 9] {
+    let out: [office.opc.Node; 9] = [office.opc.NIL; 9]
+    for l in t.each(list, "w:lvl") {
+        let i = t.attr_i64(l, "w:ilvl") ?? continue
+        if i >= 0 && i < LEVELS.to_i64() { out[i.to_u64()] = l }
+    }
+    out
+}
+/// The number with a `w:numId`; 0 and unknown ids are no list.
+fn Numbering.num(n: Numbering, id: i64) -> Option<u64> { if id <= 0 { .None } else { n.num_ids.lookup(id) } }
+/// The `w:lvl` that holds for a number at a level; it may not exist.
+fn Numbering.level(n: Numbering, num: u64, level: u64) -> office.opc.Node {
+    let own = n.nums[num].levels[level]
+    if own.exists() { own } else { n.lists[n.nums[num].list].levels[level] }
+}
+/// The level of a list that belongs to a paragraph style.
+fn Numbering.level_of_style(n: Numbering, num: u64, style: view str) -> Option<u64> {
+    for i in 0..LEVELS { if !style.is_empty() && n.lists[n.nums[num].list].styles[i] == style { return .Some(i) } }
+    .None
+}
+/// The format of a level, a custom one included when it is a run of zeros and a 1: `001`.
+priv fn Numbering.format(n: Numbering, node: office.opc.Node, mut warnings: office.base.Warnings) -> (NumberFormat, u64) {
+    let f = n.tree.child(node, "w:numFmt")
+    let name = n.tree.attr(f, "w:val") ?? "decimal"
+    if name == "custom" {
+        let text = n.tree.attr(f, "w:format") ?? ""
+        let first = text[..text.find(",") ?? text.len()].trim()
+        let zeros: u64 = 0
+        while zeros < first.len() && first.byte(zeros) == '0' { zeros += 1 }
+        if zeros > 0 && zeros + 1 == first.len() && zeros < 20 { return (.Decimal, zeros + 1) }
+        warnings.add(.NumberingFormat, "custom format")
+        return (.Decimal, 0)
+    }
+    (NumberFormat.from_name(name) ?? {
+        warnings.add(.NumberingFormat, name.to_owned())
+        .Decimal
+    }, 0)
+}
+/// Counts one paragraph and gives the text of its label. Numbers of the same list share their counters, but the first use of a
+/// number with a start of its own begins again.
+fn Numbering.next(mut n: Numbering, num: u64, level: u64, language: view str, mut warnings: office.base.Warnings) -> str {
+    let list = n.nums[num].list
+    if n.nums[num].starts[level] is .Some(start) && !n.nums[num].used[level] {
+        n.lists[list].counts[level] = start
+        n.lists[list].started[level] = true
+    } else if n.lists[list].started[level] {
+        n.lists[list].counts[level] = n.lists[list].counts[level].saturating_add(1)
+    } else {
+        n.lists[list].counts[level] = n.start(num, level)
+        n.lists[list].started[level] = true
+    }
+    n.nums[num].used[level] = true
+    for i in level + 1..LEVELS {
+        // `w:lvlRestart` 0 never starts again, and another number only below that level.
+        let node = n.level(num, i)
+        let restart = n.tree.attr_i64(n.tree.child(node, "w:lvlRestart"), "w:val")
+        let again = if restart is .Some(r) { r != 0 && level.to_i64() < r } else { true }
+        if again {
+            n.lists[list].started[i] = false
+            n.nums[num].used[i] = n.nums[num].used[i] && n.nums[num].starts[i].is_none()
+        }
+    }
+    n.label_text(num, level, language, mut warnings)
+}
+priv fn Numbering.start(n: Numbering, num: u64, level: u64) -> i64 {
+    n.tree.attr_i64(n.tree.child(n.level(num, level), "w:start"), "w:val") ?? if n.level(num, level).exists() { 0 } else { 1 }
+}
+/// The text of the level, `%1` to `%9` replaced by the counters as they stand.
+fn Numbering.label_text(n: Numbering, num: u64, level: u64, language: view str, mut warnings: office.base.Warnings) -> str {
+    let node = n.level(num, level)
+    let list = n.nums[num].list
+    let (own, _) = n.format(node, mut warnings)
+    if own == .None { return "" }
+    let text = n.tree.child_val(node, "w:lvlText") ?? ""
+    if own == .Bullet { return text.to_owned() }
+    let legal = n.tree.flag(node, "w:isLgl") ?? false
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '%' && i + 1 < text.len() && text.byte(i + 1) >= '1' && text.byte(i + 1) <= '9' {
+            let k = (text.byte(i + 1) - '1').to_u64()
+            i += 2
+            if k > level { continue }
+            let (format, digits) = n.format(n.level(num, k), mut warnings)
+            // A level that no paragraph had yet shows its first number, and the first paragraph there has it as well.
+            let count = if n.lists[list].started[k] { n.lists[list].counts[k] } else { n.nums[num].starts[k] ?? n.start(num, k) }
+            out.push(if legal && k < level && format != .None { "$count" } else if digits > 0 { zero_padded(count, digits) } else { number_or_decimal(format, count, language, mut warnings) })
+            continue
+        }
+        let end = i + 1
+        while !text.is_char_boundary(end) { end += 1 }
+        out.push(text[i..end])
+        i = end
+    }
+    out
+}
+priv fn zero_padded(n: i64, digits: u64) -> str {
+    let s = "$n"
+    if n < 0 || s.len() >= digits { return s }
+    "${"00000000000000000000"[..std.num.min(digits - s.len(), 20)]}$s"
+}

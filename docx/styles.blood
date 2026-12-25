@@ -1,0 +1,108 @@
+namespace office.docx
+
+/// `styles.xml`: which styles there are, how they build on each other, and what they set, as nodes of its tree.
+struct Styles {
+    tree: office.opc.Tree
+    rows: Vec<StyleRow>
+    by_id: Map<str, u32>
+    default_run: office.opc.Node
+    default_para: office.opc.Node
+    /// The styles for paragraphs, runs and tables that name none, by index in `rows`.
+    paragraph: Option<u32> = .None
+    character: Option<u32> = .None
+    table: Option<u32> = .None
+}
+@derive(Copy, Eq, Show)
+enum StyleKind { Paragraph, Character, Table, Numbering }
+struct StyleRow {
+    kind: StyleKind
+    /// In lower case, for the names that STYLEREF uses.
+    name: str
+    node: office.opc.Node
+    based_on: Option<u32> = .None
+    linked: Option<u32> = .None
+}
+priv const MAX_STYLE_DEPTH: u64 = 100
+
+fn Styles.read(move tree: office.opc.Tree) -> Styles {
+    let root = tree.root()
+    let defaults = tree.child(root, "w:docDefaults")
+    let s = Styles {
+        rows: [], by_id: Map.new(),
+        default_run: tree.child(tree.child(defaults, "w:rPrDefault"), "w:rPr"),
+        default_para: tree.child(tree.child(defaults, "w:pPrDefault"), "w:pPr"),
+        tree: office.opc.Tree.empty(),
+    }
+    for node in tree.each(root, "w:style") {
+        let kind: StyleKind = match tree.attr(node, "w:type") ?? "paragraph" {
+            "character" => .Character, "table" => .Table, "numbering" => .Numbering, _ => .Paragraph,
+        }
+        let index = s.rows.len().to_u32()
+        let id = (tree.attr(node, "w:styleId") ?? "").to_owned()
+        // Word keeps the last of two styles with the same id.
+        if !id.is_empty() { s.by_id.insert(move id, index) }
+        if tree.attr_bool(node, "w:default") ?? false {
+            match kind { .Paragraph => s.paragraph = .Some(index), .Character => s.character = .Some(index), .Table => s.table = .Some(index), .Numbering => {} }
+        }
+        s.rows.push(.{ kind, name: (tree.child_val(node, "w:name") ?? "").to_owned().lower(), node })
+    }
+    for i in 0..s.rows.len() {
+        let node = s.rows[i].node
+        s.rows[i].based_on = s.find(tree.child_val(node, "w:basedOn") ?? "", s.rows[i].kind)
+        s.rows[i].linked = s.by_id.lookup_str((tree.child_val(node, "w:link") ?? "").to_owned())
+    }
+    s.tree = move tree
+    s
+}
+/// The style with an id, when it is of the kind.
+fn Styles.find(s: Styles, id: view str, kind: StyleKind) -> Option<u32> {
+    if id.is_empty() { return .None }
+    let i = s.by_id.lookup_str(id)?
+    if s.rows[i.to_u64()].kind == kind { .Some(i) } else { .None }
+}
+/// The style and what it is based on, the base first. A circle ends where it closes.
+fn Styles.chain(s: Styles, style: Option<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at = style
+    while at is .Some(i) && out.len() < MAX_STYLE_DEPTH {
+        if out.contains(i) { break }
+        out.push(i)
+        at = s.rows[i.to_u64()].based_on
+    }
+    out.reverse()
+    out
+}
+/// The paragraph style STYLEREF means: a number stands for a heading, any other text for a name or an id.
+fn Styles.by_name(s: Styles, name: view str) -> Option<u32> {
+    let wanted = name.trim().lower()
+    let digit = wanted.len() == 1 && wanted.byte(0) >= '1' && wanted.byte(0) <= '9'
+    let full = if digit { "heading $wanted" } else { wanted.clone() }
+    for i in 0..s.rows.len() { if s.rows[i].name == full && (s.rows[i].kind == .Paragraph || s.rows[i].kind == .Character) { return .Some(i.to_u32()) } }
+    // The name on the screen can be a translated one, whose id often is the same without spaces.
+    if s.by_id.lookup_str(name.trim()) is .Some(i) { return .Some(i) }
+    let translated = heading_number(wanted)?
+    s.by_name("$translated")
+}
+/// 1 to 9 from a translated heading name such as `Überschrift 1`.
+priv fn heading_number(name: str) -> Option<u64> {
+    for prefix in ["überschrift ", "titre ", "título ", "titolo ", "kop ", "rubrik ", "overskrift ", "otsikko ", "nagłówek ", "заголовок ", "nadpis ", "címsor ", "見出し ", "標題 ", "标题 ", "제목 "] {
+        if name.starts_with(prefix) && name.len() == prefix.len() + 1 {
+            let c = name.byte(prefix.len())
+            if c >= '1' && c <= '9' { return .Some((c - '0').to_u64()) }
+        }
+    }
+    .None
+}
+/// The number a paragraph style asks for, from the last style of the chain that has one. The level of a style comes from the list, unless none
+/// of its levels names the style.
+fn Styles.list_of(s: Styles, chain: [u32]) -> Option<(ListRef, u32)> {
+    let found: Option<(ListRef, u32)> = .None
+    for i in chain {
+        if read_list_ref(s.tree, s.tree.child(s.rows[i.to_u64()].node, "w:pPr")) is .Some(l) {
+            // A style can change only the level.
+            let num = if l.num < 0 && found is .Some(f) { f.0.num } else { l.num }
+            found = .Some((.{ num, level: l.level }, i))
+        }
+    }
+    found
+}

@@ -1,0 +1,36 @@
+namespace office.docx
+
+priv const W: str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\""
+/// A tree of WordprocessingML for tests, with `body` inside an element called `name`.
+fn test_tree(name: str, body: str) -> office.opc.Tree {
+    office.opc.Tree.parse("<w:$name $W xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">$body</w:$name>", "t.xml", .{}) catch { _ => office.opc.Tree.empty() }
+}
+priv fn level(i: u64, format: str, text: str, more: str) -> str {
+    "<w:lvl w:ilvl='$i'><w:start w:val='1'/><w:numFmt w:val='$format'/>$more<w:lvlText w:val='$text'/></w:lvl>"
+}
+priv fn labels(numbering: str, styles: str, steps: [(i64, u64)]) -> str {
+    let n = Numbering.read(test_tree("numbering", numbering), Styles.read(test_tree("styles", styles)))
+    let w = office.base.Warnings.new()
+    let out: Vec<str> = []
+    for (id, at) in steps { out.push(if n.num(id) is .Some(num) { n.next(num, at, "en", mut w) } else { "none" }) }
+    std.text.join(out, " ")
+}
+
+test "levels count and start again below a higher one" {
+    let list = "<w:abstractNum w:abstractNumId='7'>${level(0, "decimal", "%1.", "")}${level(1, "lowerLetter", "%1%2)", "")}</w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='7'/></w:num><w:num w:numId='2'><w:abstractNumId w:val='7'/></w:num><w:num w:numId='3'><w:abstractNumId w:val='7'/><w:lvlOverride w:ilvl='0'><w:startOverride w:val='5'/></w:lvlOverride></w:num>"
+    assert labels(list, "", [(1, 0), (1, 1), (1, 1), (1, 0), (1, 1)]) == "1. 1a) 1b) 2. 2a)"
+    // Two numbers of one list share the counters; one with a start of its own begins there once.
+    assert labels(list, "", [(1, 0), (2, 0), (3, 0), (3, 0), (1, 0)]) == "1. 2. 5. 6. 7."
+    assert labels(list, "", [(1, 1), (1, 0), (0, 0), (9, 0)]) == "1a) 1. none none"
+}
+test "legal numbering, restarts and custom zeros" {
+    let list = "<w:abstractNum w:abstractNumId='0'>${level(0, "upperRoman", "%1", "")}${level(1, "decimal", "%1.%2", "<w:lvlRestart w:val='0'/><w:isLgl/>")}<w:lvl w:ilvl='2'><w:start w:val='3'/><w:numFmt w:val='custom' w:format='001, 002, 003, ...'/><w:lvlText w:val='%3%9'/></w:lvl></w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num>"
+    assert labels(list, "", [(1, 0), (1, 1), (1, 0), (1, 1), (1, 2)]) == "I 1.1 II 2.2 003"
+}
+test "a list finds its levels through a numbering style" {
+    let list = "<w:abstractNum w:abstractNumId='0'><w:numStyleLink w:val='L'/></w:abstractNum><w:abstractNum w:abstractNumId='1'><w:styleLink w:val='L'/>${level(0, "decimal", "#%1", "")}</w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num><w:num w:numId='2'><w:abstractNumId w:val='1'/></w:num>"
+    assert labels(list, "<w:style w:type='numbering' w:styleId='L'><w:pPr><w:numPr><w:numId w:val='2'/></w:numPr></w:pPr></w:style>", [(1, 0)]) == "#1"
+    // A circle of links ends.
+    let circle = list.replace("<w:styleLink w:val='L'/>", "<w:numStyleLink w:val='L'/>")
+    assert labels(circle, "<w:style w:type='numbering' w:styleId='L'><w:pPr><w:numPr><w:numId w:val='1'/></w:numPr></w:pPr></w:style>", [(1, 0)]) == ""
+}

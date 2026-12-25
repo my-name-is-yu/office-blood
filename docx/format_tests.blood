@@ -1,0 +1,69 @@
+namespace office.docx
+
+priv fn themed() -> Themed {
+    let theme = office.dml.Theme.standard()
+    Themed { palette: theme.palette(.standard()), theme: move theme, latin_language: "en-US", east_asian_language: "ja-JP", complex_language: "" }
+}
+priv fn run_after(levels: [str], direct: str) -> RunProps {
+    let (s, look) = (RunState.new(), themed())
+    for l in levels {
+        let t = test_tree("rPr", l)
+        s.begin_level()
+        s.apply(t, t.root(), false, look)
+        s.end_level()
+    }
+    let t = test_tree("rPr", direct)
+    s.apply(t, t.root(), true, look)
+    s.finish()
+}
+test "toggles of styles cancel each other and direct ones hold" {
+    assert run_after(["<w:b/>"], "").bold && !run_after(["<w:b/>", "<w:b/>"], "").bold
+    assert run_after(["<w:b/>", "<w:b/>", "<w:b/>"], "").bold && run_after(["<w:b/>", "<w:b/>"], "<w:b/>").bold
+    assert !run_after(["<w:b/>"], "<w:b w:val='0'/>").bold && run_after(["<w:strike/>"], "<w:dstrike/>").strike == .Double
+    assert run_after([], "<w:caps/><w:smallCaps/>").caps == .All && run_after(["<w:bCs/><w:iCs/>"], "").complex_italic
+}
+test "theme fonts and colours" {
+    let p = run_after(["<w:rFonts w:asciiTheme='minorHAnsi' w:eastAsiaTheme='minorEastAsia' w:cs='Arial'/>"], "<w:rFonts w:hAnsi='Cambria;Times'/><w:color w:val='123456' w:themeColor='accent1' w:themeShade='BF'/>")
+    assert p.fonts.latin == "Calibri" && p.fonts.east_asian == "游ゴシック" && p.fonts.complex == "Arial" && p.fonts.high_ansi == "Cambria"
+    assert p.color == .Some(office.base.Color.rgb(47, 84, 150))
+    assert run_after([], "<w:color w:val='FF'/>").color == .Some(office.base.Color.rgb(0, 0, 255))
+    assert run_after(["<w:color w:val='FF0000'/>"], "<w:color w:val='auto'/>").color.is_none()
+}
+test "run measures and marks" {
+    let p = run_after(["<w:kern w:val='28'/>"], "<w:sz w:val='28'/><w:spacing w:val='-20'/><w:w w:val='150%'/><w:position w:val='6'/><w:u w:val='double' w:color='00FF00'/><w:highlight w:val='yellow'/><w:shd w:val='pct50' w:color='000000' w:fill='FFFFFF'/><w:vertAlign w:val='superscript'/>")
+    assert p.size == 14.0 && p.kern && p.letter_spacing == -1.0 && p.scale == 1.5 && p.raise == 3.0
+    assert p.underline is .Some(u) && u.double && p.underline_color is .Some(c) && c.g == 255
+    assert p.highlight is .Some(h) && h.b == 0 && p.shade is .Some(s) && s.r == 128 && p.vertical_align == .Superscript
+    assert !run_after([], "<w:kern w:val='28'/><w:sz w:val='26'/>").kern
+}
+priv fn para_after(levels: [str]) -> ParaState {
+    let (s, look) = (ParaState {}, themed())
+    for l in levels { let t = test_tree("pPr", l); s.apply(t, t.root(), look) }
+    s
+}
+test "indents, characters and spacing of paragraphs" {
+    let p = para_after(["<w:ind w:left='720' w:hanging='360'/><w:spacing w:before='240' w:line='360'/>", "<w:ind w:start='1cm' w:firstLineChars='100' w:firstLine='210'/><w:spacing w:beforeLines='50' w:before='120' w:line='300' w:lineRule='exact'/>"]).props
+    assert (p.indent_start - 28.346).abs() < 0.01 && p.first_line == 10.5 && p.first_line_chars == .Some(1.0)
+    assert p.space_before == 6.0 && p.before_lines == .Some(0.5) && p.line == .Exact(15.0)
+    assert para_after(["<w:spacing w:line='360'/>"]).props.line == .Multiple(1.5)
+}
+test "tabs stay sorted and can be cleared" {
+    let p = para_after(["<w:tabs><w:tab w:val='right' w:pos='4000' w:leader='dot'/><w:tab w:val='left' w:pos='1000'/></w:tabs>", "<w:tabs><w:tab w:val='clear' w:pos='1000'/><w:tab w:val='center' w:pos='2000'/><w:tab w:val='left' w:pos='100'/></w:tabs>"]).props
+    assert p.tabs.len() == 3 && p.tabs[0].at == 5.0 && p.tabs[1].kind == .Center && p.tabs[2].leader == .Dot
+}
+test "borders and frames" {
+    let p = para_after(["<w:pBdr><w:top w:val='double' w:sz='4' w:space='1' w:color='auto'/><w:left w:val='apples' w:sz='20'/></w:pBdr>", "<w:pBdr><w:top w:val='nil'/></w:pBdr><w:framePr w:w='2000' w:hRule='exact' w:h='400' w:hAnchor='page' w:xAlign='right' w:y='-20' w:dropCap='drop' w:lines='3'/><w:outlineLvl w:val='2'/>"])
+    assert p.props.borders is .Some(b) && b.top.is_none() && b.left is .Some(l) && l.style == .Art(0) && l.width == 20.0
+    assert p.props.frame is .Some(f) && f.exact && f.horizontal == Place { from: .Page, at: .High } && f.vertical.at == .Offset(-1.0) && f.lines == 3
+    assert p.outline == .Some(2)
+}
+test "styles build on each other and circles end" {
+    let s = Styles.read(test_tree("styles", "<w:style w:type='paragraph' w:default='1' w:styleId='A'><w:name w:val='Normal'/></w:style><w:style w:type='paragraph' w:styleId='B'><w:name w:val='heading 1'/><w:basedOn w:val='A'/></w:style><w:style w:type='paragraph' w:styleId='C'><w:basedOn w:val='D'/></w:style><w:style w:type='paragraph' w:styleId='D'><w:basedOn w:val='C'/></w:style><w:style w:type='character' w:styleId='E'><w:basedOn w:val='A'/></w:style>"))
+    assert s.paragraph == .Some(0) && s.chain(s.find("B", .Paragraph)) == [0, 1] && s.chain(.Some(2)).len() == 2
+    assert s.by_name("1") == .Some(1) && s.by_name("Heading 1") == .Some(1) && s.chain(s.find("E", .Character)) == [4] && s.chain(.None).is_empty()
+}
+test "settings" {
+    let s = read_settings(test_tree("settings", "<w:defaultTabStop w:val='840'/><w:characterSpacingControl w:val='compressPunctuation'/><w:noLineBreaksBefore w:lang='ja-JP' w:val='!%'/><w:compat><w:useFELayout/><w:ulTrailSpace w:val='0'/><w:compatSetting w:name='compatibilityMode' w:uri='x' w:val='15'/></w:compat><w:evenAndOddHeaders/>"))
+    assert s.mode == 15 && s.default_tab == 42.0 && s.compress_punctuation && s.not_at_start == "!%" && s.compat.use_fe_layout && !s.compat.ul_trail_space && s.even_and_odd
+    assert read_settings(office.opc.Tree.empty()).mode == 12
+}

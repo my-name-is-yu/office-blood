@@ -1,0 +1,184 @@
+namespace office.docx
+
+/// Paragraph properties while defaults, styles, numbering and direct formats are laid over each other, the weakest first.
+struct ParaState {
+    props: ParaProps = ParaProps {}
+    /// `w:numPr`, and whether anything set it.
+    list: Option<ListRef> = .None
+    outline: Option<u32> = .None
+    /// The alignment came from something other than the document defaults.
+    aligned: bool = false
+}
+@derive(Copy, Eq, Show)
+struct ListRef { num: i64, level: Option<u64> }
+
+fn read_list_ref(t: office.opc.Tree, ppr: office.opc.Node) -> Option<ListRef> {
+    let n = t.child(ppr, "w:numPr")
+    if !n.exists() { return .None }
+    let level = t.attr_i64(t.child(n, "w:ilvl"), "w:val")
+    .Some(.{
+        num: t.attr_i64(t.child(n, "w:numId"), "w:val") ?? -1,
+        level: if level is .Some(v) { .Some(std.num.clamp(v, 0, 8).to_u64()) } else { .None },
+    })
+}
+priv fn para_flag(t: office.opc.Tree, n: office.opc.Node) -> bool { t.attr_bool(n, "w:val") ?? true }
+
+/// Lays the children of a `w:pPr` over the state, `w:numPr` left out: the caller knows what the list brings.
+fn ParaState.apply(mut s: ParaState, t: office.opc.Tree, node: office.opc.Node, themed: Themed) {
+    for c in t.children(node) {
+        match t.name(c) {
+            "w:jc" => if t.attr(c, "w:val") is .Some(v) {
+                s.aligned = true
+                s.props.align = para_align(v)
+            },
+            "w:ind" => s.apply_indent(t, c),
+            "w:spacing" => s.apply_spacing(t, c),
+            "w:contextualSpacing" => s.props.contextual_spacing = para_flag(t, c),
+            "w:mirrorIndents" => s.props.mirror_indents = para_flag(t, c),
+            "w:snapToGrid" => s.props.snap_to_grid = para_flag(t, c),
+            "w:keepNext" => s.props.keep_next = para_flag(t, c),
+            "w:keepLines" => s.props.keep_lines = para_flag(t, c),
+            "w:pageBreakBefore" => s.props.page_break_before = para_flag(t, c),
+            "w:widowControl" => s.props.widow_control = para_flag(t, c),
+            "w:suppressLineNumbers" => s.props.suppress_line_numbers = para_flag(t, c),
+            "w:suppressAutoHyphens" => s.props.suppress_hyphens = para_flag(t, c),
+            "w:suppressOverlap" => s.props.suppress_overlap = para_flag(t, c),
+            "w:bidi" => s.props.right_to_left = para_flag(t, c),
+            "w:kinsoku" => s.props.kinsoku = para_flag(t, c),
+            "w:wordWrap" => s.props.word_wrap = para_flag(t, c),
+            "w:overflowPunct" => s.props.overflow_punctuation = para_flag(t, c),
+            "w:topLinePunct" => s.props.top_line_punctuation = para_flag(t, c),
+            "w:autoSpaceDE" => s.props.space_latin = para_flag(t, c),
+            "w:autoSpaceDN" => s.props.space_digits = para_flag(t, c),
+            "w:textAlignment" => s.props.vertical_align = match t.attr(c, "w:val") {
+                .Some("top") => .Top, .Some("center") => .Center, .Some("baseline") => .Baseline, .Some("bottom") => .Bottom, _ => .Auto,
+            },
+            "w:outlineLvl" => {
+                let level = t.attr_i64(c, "w:val") ?? 9
+                s.outline = if level >= 0 && level < 9 { .Some(level.to_u32()) } else { .None }
+            },
+            "w:tabs" => s.apply_tabs(t, c),
+            "w:pBdr" => s.apply_borders(t, c, themed),
+            "w:shd" => s.props.shade = read_shade(t, c, themed),
+            "w:framePr" => s.props.frame = .Some(read_frame(t, c, s.props.frame)),
+            _ => {},
+        }
+    }
+}
+fn para_align(v: view str) -> Align {
+    match v {
+        "center" => .Center,
+        "right" | "end" => .End,
+        "both" | "lowKashida" | "mediumKashida" | "highKashida" => .Both,
+        "distribute" => .Distribute,
+        "thaiDistribute" => .ThaiDistribute,
+        _ => .Start,
+    }
+}
+priv fn ParaState.apply_indent(mut s: ParaState, t: office.opc.Tree, c: office.opc.Node) {
+    if measure_either(t, c, "w:left", "w:start", 0.05) is .Some(v) { s.props.indent_start = v; if t.attr(c, "w:leftChars").is_none() { s.props.start_chars = .None } }
+    if measure_either(t, c, "w:right", "w:end", 0.05) is .Some(v) { s.props.indent_end = v; if t.attr(c, "w:rightChars").is_none() { s.props.end_chars = .None } }
+    let (first, hanging) = (measure(t, c, "w:firstLine", 0.05), measure(t, c, "w:hanging", 0.05))
+    if hanging is .Some(v) { s.props.first_line = -v } else if first is .Some(v) { s.props.first_line = v }
+    let (first_chars, hanging_chars) = (measure(t, c, "w:firstLineChars", 0.01), measure(t, c, "w:hangingChars", 0.01))
+    if (first.is_some() || hanging.is_some()) && first_chars.is_none() && hanging_chars.is_none() { s.props.first_line_chars = .None }
+    // Zero characters give way to the length.
+    if measure_either(t, c, "w:leftChars", "w:startChars", 0.01) is .Some(v) { s.props.start_chars = if v == 0.0 { .None } else { .Some(v) } }
+    if measure_either(t, c, "w:rightChars", "w:endChars", 0.01) is .Some(v) { s.props.end_chars = if v == 0.0 { .None } else { .Some(v) } }
+    if hanging_chars is .Some(v) && v != 0.0 { s.props.first_line_chars = .Some(-v) }
+    else if first_chars is .Some(v) { s.props.first_line_chars = if v == 0.0 { .None } else { .Some(v) } }
+    else if hanging_chars.is_some() { s.props.first_line_chars = .None }
+}
+fn measure_either(t: office.opc.Tree, c: office.opc.Node, a: str, b: str, unit: f64) -> Option<f64> {
+    let v = measure(t, c, a, unit)
+    if v.is_some() { v } else { measure(t, c, b, unit) }
+}
+priv fn ParaState.apply_spacing(mut s: ParaState, t: office.opc.Tree, c: office.opc.Node) {
+    if measure(t, c, "w:before", 0.05) is .Some(v) { s.props.space_before = v.max(0.0); s.props.before_lines = .None }
+    if measure(t, c, "w:after", 0.05) is .Some(v) { s.props.space_after = v.max(0.0); s.props.after_lines = .None }
+    if t.attr_f64(c, "w:beforeLines") is .Some(v) { s.props.before_lines = if v == 0.0 { .None } else { .Some(v / 100.0) } }
+    if t.attr_f64(c, "w:afterLines") is .Some(v) { s.props.after_lines = if v == 0.0 { .None } else { .Some(v / 100.0) } }
+    if t.attr_bool(c, "w:beforeAutospacing") is .Some(v) { s.props.before_auto = v }
+    if t.attr_bool(c, "w:afterAutospacing") is .Some(v) { s.props.after_auto = v }
+    let rule = t.attr(c, "w:lineRule")
+    if measure(t, c, "w:line", 0.05) is .Some(v) {
+        s.props.line = match rule {
+            .Some("exact") => .Exact(v.abs()),
+            .Some("atLeast") => .AtLeast(v.max(0.0)),
+            // Files from old versions have a negative line height for an exact one.
+            _ => if v < 0.0 { .Exact(-v) } else if v == 0.0 { .Multiple(1.0) } else { .Multiple(v / 12.0) },
+        }
+    }
+}
+priv fn ParaState.apply_tabs(mut s: ParaState, t: office.opc.Tree, node: office.opc.Node) {
+    for c in t.each(node, "w:tab") {
+        let at = measure(t, c, "w:pos", 0.05) ?? continue
+        let kept: Vec<TabStop> = []
+        for tab in s.props.tabs { if (tab.at - at).abs() > 0.02 { kept.push(tab) } }
+        s.props.tabs = move kept
+        let kind: TabKind = match t.attr(c, "w:val") ?? "left" {
+            "clear" => continue,
+            "center" => .Center, "right" | "end" => .End, "decimal" => .Decimal, "bar" => .Bar, _ => .Start,
+        }
+        let leader = tab_leader(t.attr(c, "w:leader") ?? "none")
+        // The last one goes from place to place until those before it are not further to the right.
+        s.props.tabs.push(.{ at, kind, leader })
+        let place = s.props.tabs.len() - 1
+        while place > 0 && s.props.tabs[place - 1].at > at {
+            let other = s.props.tabs[place - 1]
+            s.props.tabs[place - 1] = s.props.tabs[place]
+            s.props.tabs[place] = other
+            place -= 1
+        }
+    }
+}
+fn tab_leader(name: view str) -> TabLeader {
+    match name { "dot" => .Dot, "middleDot" => .MiddleDot, "hyphen" => .Hyphen, "underscore" => .Underscore, "heavy" => .Heavy, _ => .None }
+}
+priv fn ParaState.apply_borders(mut s: ParaState, t: office.opc.Tree, node: office.opc.Node, themed: Themed) {
+    let b = s.props.borders ?? ParaBorders {}
+    for c in t.children(node) {
+        let line = visible(read_border(t, c, themed))
+        match t.name(c) {
+            "w:top" => b.top = line,
+            "w:bottom" => b.bottom = line,
+            "w:left" | "w:start" => b.left = line,
+            "w:right" | "w:end" => b.right = line,
+            "w:between" => b.between = line,
+            "w:bar" => b.bar = line,
+            _ => {},
+        }
+    }
+    s.props.borders = if b == (ParaBorders {}) { .None } else { .Some(b) }
+}
+/// A `w:framePr`, over the frame of a style when there is one.
+priv fn read_frame(t: office.opc.Tree, c: office.opc.Node, below: Option<Frame>) -> Frame {
+    let f = below ?? Frame {}
+    if measure(t, c, "w:w", 0.05) is .Some(v) { f.width = if v > 0.0 { .Some(v) } else { .None } }
+    if measure(t, c, "w:h", 0.05) is .Some(v) { f.height = if v > 0.0 { .Some(v) } else { .None } }
+    if t.attr(c, "w:hRule") is .Some(r) { f.exact = r == "exact"; if r == "auto" { f.height = .None } }
+    if t.attr(c, "w:hAnchor") is .Some(v) { f.horizontal.from = frame_anchor(v, .Column) }
+    if t.attr(c, "w:vAnchor") is .Some(v) { f.vertical.from = frame_anchor(v, .Paragraph) }
+    f.horizontal = frame_place(t, c, "w:x", "w:xAlign", f.horizontal)
+    f.vertical = frame_place(t, c, "w:y", "w:yAlign", f.vertical)
+    if measure(t, c, "w:hSpace", 0.05) is .Some(v) { f.space_x = v }
+    if measure(t, c, "w:vSpace", 0.05) is .Some(v) { f.space_y = v }
+    if t.attr(c, "w:wrap") is .Some(v) { f.wrap = match v { "none" => .None, "notBeside" => .NotBeside, _ => .Around } }
+    if t.attr(c, "w:dropCap") is .Some(v) { f.drop_cap = match v { "drop" => .InText, "margin" => .InMargin, _ => .None } }
+    if t.attr_i64(c, "w:lines") is .Some(v) { f.lines = std.num.clamp(v, 1, 10).to_u32() }
+    f
+}
+/// `page`, `margin` or `text` of frames and floating tables.
+fn frame_anchor(v: view str, text: RelativeFrom) -> RelativeFrom { match v { "page" => .Page, "margin" => .Margin, _ => text } }
+/// The place on one axis: an alignment by name wins over an offset.
+fn frame_place(t: office.opc.Tree, c: office.opc.Node, offset: str, align: str, below: Place) -> Place {
+    let out = below
+    if measure(t, c, offset, 0.05) is .Some(v) { out.at = .Offset(v) }
+    if t.attr(c, align) is .Some(v) {
+        out.at = match v {
+            "left" | "top" => .Low, "center" => .Center, "right" | "bottom" => .High, "inside" => .Inside, "outside" => .Outside,
+            "inline" => .Inline, _ => out.at,
+        }
+    }
+    out
+}

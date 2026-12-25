@@ -1,0 +1,321 @@
+namespace office.docx
+
+/// What names in formats refer to: the theme and the languages of theme fonts.
+struct Themed {
+    theme: office.dml.Theme
+    palette: office.dml.Palette
+    /// From `w:themeFontLang`.
+    latin_language: str
+    east_asian_language: str
+    complex_language: str
+}
+
+/// The run properties that toggle: set in several levels of styles, they cancel each other out.
+priv const TOGGLE_NAMES: [str; 14] = [
+    "w:b", "w:bCs", "w:i", "w:iCs", "w:caps", "w:smallCaps", "w:strike", "w:dstrike", "w:emboss", "w:imprint", "w:outline", "w:shadow",
+    "w:vanish", "w:specVanish",
+]
+const BOLD: u32 = 1
+const COMPLEX_BOLD: u32 = 2
+const ITALIC: u32 = 4
+const COMPLEX_ITALIC: u32 = 8
+const ALL_CAPS: u32 = 16
+const SMALL_CAPS: u32 = 32
+const STRIKE: u32 = 64
+const DOUBLE_STRIKE: u32 = 128
+const EMBOSS: u32 = 256
+const IMPRINT: u32 = 512
+const OUTLINE: u32 = 1024
+const SHADOW: u32 = 2048
+const VANISH: u32 = 4096
+const SPEC_VANISH: u32 = 8192
+
+/// Run properties while document defaults, styles and direct formats are laid over each other, the weakest first.
+/// `begin_level` and `end_level` go around each level of styles.
+struct RunState {
+    props: RunProps
+    /// The toggles of the levels done so far, and of the one being read.
+    toggles: u32 = 0
+    level: u32 = 0
+    /// The size from which kerning applies; 0 is never.
+    kern_from: f64 = 0.0
+    /// A size, or a complex size, was given by something other than the document defaults.
+    sized: bool = false
+    latin_language: str = ""
+    east_asian_language: str = ""
+    complex_language: str = ""
+    /// The run stands for a deleted mark: `w:del` in the properties of a paragraph mark.
+    deleted: bool = false
+    /// From `w14:textFill`, which wins over `w:color`.
+    fill_color: Option<office.base.Color> = .None
+}
+fn RunState.new() -> RunState {
+    RunState { props: .{ fonts: .{ latin: "Times New Roman" } } }
+}
+fn RunState.begin_level(mut s: RunState) { s.level = 0 }
+fn RunState.end_level(mut s: RunState) { s.toggles = s.toggles ^ s.level; s.level = 0 }
+fn RunState.has(s: RunState, toggle: u32) -> bool { s.toggles & toggle != 0 }
+fn RunState.set(mut s: RunState, toggle: u32, on: bool) { s.toggles = if on { s.toggles | toggle } else { s.toggles & (toggle ^ 0xFFFFFFFF) } }
+fn RunState.is_hidden(s: RunState) -> bool { s.has(VANISH) }
+
+/// Lays the children of a `w:rPr` over the state. With `direct`, toggles set the result; without, that of the current level.
+fn RunState.apply(mut s: RunState, t: office.opc.Tree, node: office.opc.Node, direct: bool, themed: Themed) {
+    for c in t.children(node) {
+        let name = t.name(c)
+        if toggle_index(name) is .Some(i) {
+            let on = t.attr_bool(c, "w:val") ?? true
+            let bit = 1u32 << i.to_u32()
+            if direct { s.set(bit, on) } else { s.level = if on { s.level | bit } else { s.level & (bit ^ 0xFFFFFFFF) } }
+            // Of the pairs that exclude each other the later one wins.
+            if on && (bit == STRIKE || bit == DOUBLE_STRIKE) {
+                let other = bit ^ (STRIKE | DOUBLE_STRIKE)
+                if direct { s.set(other, false) } else { s.level = s.level & (other ^ 0xFFFFFFFF) }
+            }
+            continue
+        }
+        s.apply_one(t, c, name, themed)
+    }
+}
+priv fn toggle_index(name: view str) -> Option<u64> {
+    if name.len() < 3 { return .None }
+    match name.byte(2) { 'b' | 'i' | 'c' | 's' | 'd' | 'e' | 'o' | 'v' => {}, _ => return .None }
+    for i in 0..TOGGLE_NAMES.len() { if TOGGLE_NAMES[i] == name { return .Some(i) } }
+    .None
+}
+priv fn run_flag(t: office.opc.Tree, n: office.opc.Node) -> bool { t.attr_bool(n, "w:val") ?? true }
+
+priv fn RunState.apply_one(mut s: RunState, t: office.opc.Tree, c: office.opc.Node, name: view str, themed: Themed) {
+    match name {
+        "w:rFonts" => s.apply_fonts(t, c, themed),
+        "w:sz" => if measure(t, c, "w:val", 0.5) is .Some(v) { s.props.size = v.max(0.5).min(1638.0); s.sized = true },
+        "w:szCs" => if measure(t, c, "w:val", 0.5) is .Some(v) { s.props.complex_size = v.max(0.5).min(1638.0) },
+        "w:color" => s.props.color = read_word_color(t, c, "w:val", "w:theme", themed),
+        "w:u" => {
+            if t.attr(c, "w:val") is .Some(v) { s.props.underline = office.text.Underline.from_name(v) }
+            if t.attr(c, "w:color").is_some() || t.attr(c, "w:themeColor").is_some() { s.props.underline_color = read_word_color(t, c, "w:color", "w:theme", themed) }
+        },
+        "w:highlight" => s.props.highlight = highlight_color(t.attr(c, "w:val") ?? "none"),
+        "w:shd" => s.props.shade = read_shade(t, c, themed),
+        "w:bdr" => s.props.border = visible(read_border(t, c, themed)),
+        "w:vertAlign" => s.props.vertical_align = match t.attr(c, "w:val") {
+            .Some("superscript") => .Superscript, .Some("subscript") => .Subscript, _ => .Baseline,
+        },
+        "w:position" => s.props.raise = measure(t, c, "w:val", 0.5) ?? 0.0,
+        "w:spacing" => s.props.letter_spacing = measure(t, c, "w:val", 0.05) ?? 0.0,
+        "w:w" => {
+            let v = percent_number(t.attr(c, "w:val") ?? "100") ?? 100.0
+            s.props.scale = if v >= 1.0 && v <= 600.0 { v / 100.0 } else { 1.0 }
+        },
+        "w:kern" => s.kern_from = measure(t, c, "w:val", 0.5) ?? 0.0,
+        "w:em" => s.props.emphasis = match t.attr(c, "w:val") {
+            .Some("dot") => .Dot, .Some("comma") => .Comma, .Some("circle") => .Circle, .Some("underDot") => .UnderDot, _ => .None,
+        },
+        "w:cs" => s.props.all_complex = run_flag(t, c),
+        "w:rtl" => s.props.right_to_left = run_flag(t, c),
+        "w:snapToGrid" => s.props.snap_to_grid = run_flag(t, c),
+        "w:fitText" => s.props.fit_text = if measure(t, c, "w:val", 0.05) is .Some(v) { .Some(.{ width: v, id: t.attr_i64(c, "w:id") ?? 0 }) } else { .None },
+        "w:eastAsianLayout" => {
+            s.props.upright = t.attr_bool(c, "w:vert") ?? false
+            s.props.combine = if t.attr_bool(c, "w:combine") == .Some(true) {
+                .Some(.{ id: t.attr_i64(c, "w:id") ?? 0, brackets: match t.attr(c, "w:combineBrackets") {
+                    .Some("round") => .Round, .Some("square") => .Square, .Some("angle") => .Angle, .Some("curly") => .Curly, _ => .None,
+                } })
+            } else { .None }
+        },
+        "w:lang" => {
+            if t.attr(c, "w:val") is .Some(v) { s.latin_language = v.to_owned() }
+            if t.attr(c, "w:eastAsia") is .Some(v) { s.east_asian_language = v.to_owned() }
+            if t.attr(c, "w:bidi") is .Some(v) { s.complex_language = v.to_owned() }
+        },
+        "w:del" | "w:moveFrom" => s.deleted = true,
+        "w14:ligatures" => {
+            let v = t.attr(c, "w14:val") ?? "none"
+            s.props.ligatures.ligatures = v.contains("tandard") || v == "all"
+            s.props.ligatures.contextual = v.contains("ontextual") || v == "all"
+        },
+        "w14:cntxtAlts" => s.props.ligatures.contextual = t.attr_bool(c, "w14:val") ?? true,
+        "w14:numForm" => s.props.ligatures.old_style_figures = t.attr(c, "w14:val") == .Some("oldStyle"),
+        "w14:numSpacing" => s.props.ligatures.tabular_figures = t.attr(c, "w14:val") == .Some("tabular"),
+        "w14:textFill" => {
+            let solid = t.child(c, "w14:solidFill")
+            if solid.exists() { s.fill_color = office.dml.read_color(t, solid, themed.palette) }
+            else if t.child(c, "w14:gradFill").exists() {
+                // A gradient over letters becomes the colour of its middle.
+                s.fill_color = middle_stop(t, t.child(t.child(c, "w14:gradFill"), "w14:gsLst"), themed.palette)
+            }
+        },
+        "w14:textOutline" => {
+            let color = office.dml.read_color(t, t.child(c, "w14:solidFill"), themed.palette)
+            let width = office.base.emu(t.attr_i64(c, "w14:w") ?? 0)
+            s.props.outline_line = if color is .Some(color) && width > 0.0 { .Some(.{ width, color }) } else { .None }
+        },
+        _ => {},
+    }
+}
+priv fn middle_stop(t: office.opc.Tree, list: office.opc.Node, palette: office.dml.Palette) -> Option<office.base.Color> {
+    let best: Option<office.base.Color> = .None
+    let distance: i64 = 1_000_000
+    for g in t.each(list, "w14:gs") {
+        let d = (std.num.clamp(t.attr_i64(g, "w14:pos") ?? 0, 0, 100_000) - 50_000).abs()
+        if d < distance { distance = d; best = office.dml.read_color(t, g, palette) }
+    }
+    best
+}
+priv fn RunState.apply_fonts(mut s: RunState, t: office.opc.Tree, c: office.opc.Node, themed: Themed) {
+    if font_of(t, c, "w:ascii", "w:asciiTheme", themed.latin_language, themed) is .Some(f) { s.props.fonts.latin = move f }
+    if font_of(t, c, "w:hAnsi", "w:hAnsiTheme", themed.latin_language, themed) is .Some(f) { s.props.fonts.high_ansi = move f }
+    if font_of(t, c, "w:eastAsia", "w:eastAsiaTheme", themed.east_asian_language, themed) is .Some(f) { s.props.fonts.east_asian = move f }
+    if font_of(t, c, "w:cs", "w:cstheme", themed.complex_language, themed) is .Some(f) { s.props.fonts.complex = move f }
+    if t.attr(c, "w:hint") is .Some(h) { s.props.east_asian_hint = h == "eastAsia" }
+}
+priv fn font_of(t: office.opc.Tree, c: office.opc.Node, plain: str, by_theme: str, language: str, themed: Themed) -> Option<str> {
+    if t.attr(c, by_theme) is .Some(name) {
+        let found = themed.theme.word_typeface(name, language)
+        if !found.is_empty() { return .Some(found) }
+    }
+    let name = t.attr(c, plain)?
+    // Several names separated by semicolons come from converted files; the first is meant.
+    let end = name.find(";") ?? name.len()
+    let one = name[..end].trim()
+    if one.is_empty() { .None } else { .Some(one) }
+}
+/// The finished properties.
+fn RunState.finish(s: RunState) -> RunProps {
+    let p = s.props.clone()
+    p.bold = s.has(BOLD)
+    p.italic = s.has(ITALIC)
+    p.complex_bold = s.has(COMPLEX_BOLD)
+    p.complex_italic = s.has(COMPLEX_ITALIC)
+    p.caps = if s.has(ALL_CAPS) { .All } else if s.has(SMALL_CAPS) { .Small } else { .AsWritten }
+    p.strike = if s.has(DOUBLE_STRIKE) { .Double } else if s.has(STRIKE) { .Single } else { .None }
+    p.emboss = s.has(EMBOSS)
+    p.imprint = s.has(IMPRINT)
+    p.outline = s.has(OUTLINE)
+    p.shadow = s.has(SHADOW)
+    p.kern = s.kern_from > 0.0 && p.size >= s.kern_from
+    p.han = office.font.HanStyle.from_tag(s.east_asian_language)
+    if s.fill_color.is_some() { p.color = s.fill_color }
+    if p.fonts.high_ansi == p.fonts.latin { p.fonts.high_ansi = "" }
+    p
+}
+
+/// A length: a number of units of `unit` points, or one with a name such as `12pt` or `1.5cm`, as strict files have it.
+fn measure(t: office.opc.Tree, n: office.opc.Node, name: str, unit: f64) -> Option<f64> { parse_measure(t.attr(n, name)?, unit) }
+fn parse_measure(text: view str, unit: f64) -> Option<f64> {
+    let s = text.trim()
+    let end: u64 = 0
+    while end < s.len() && !(s.byte(end) >= 'a' && s.byte(end) <= 'z') { end += 1 }
+    let v = (try std.num.parse_f64(s[..s.floor_char_boundary(end)])).ok()?
+    let factor = match s[s.floor_char_boundary(end)..] {
+        "" => unit, "pt" => 1.0, "in" => 72.0, "cm" => 72.0 / 2.54, "mm" => 72.0 / 25.4, "pc" | "pi" => 12.0, _ => return .None,
+    }
+    if v.is_finite() && v.abs() < 1e7 { .Some(v * factor) } else { .None }
+}
+/// `50` or `50%`.
+fn percent_number(text: view str) -> Option<f64> {
+    let s = text.trim()
+    let end = if s.ends_with("%") { s.len() - 1 } else { s.len() }
+    let v = (try std.num.parse_f64(s[..end])).ok()?
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+/// The colour of an element of WordprocessingML: a hexadecimal value in `value`, or a theme colour in the attributes that start with
+/// `theme` (`w:theme` or `w:themeFill`). `.None` is automatic.
+fn read_word_color(t: office.opc.Tree, n: office.opc.Node, value: str, theme: str, themed: Themed) -> Option<office.base.Color> {
+    let own = if theme == "w:theme" { "w:themeColor" } else { theme }
+    if t.attr(n, own) is .Some(name) {
+        if themed.palette.scheme(name) is .Some(c) {
+            if t.attr(n, "${theme}Shade") is .Some(v) { if hex_byte(v) is .Some(k) { return .Some(office.dml.word_shade(c, k)) } }
+            if t.attr(n, "${theme}Tint") is .Some(v) { if hex_byte(v) is .Some(k) { return .Some(office.dml.word_tint(c, k)) } }
+            return .Some(c)
+        }
+    }
+    let hex = t.attr(n, value)?
+    if hex == "auto" { return .None }
+    if office.base.Color.from_hex(hex) is .Some(c) { return .Some(.{ a: 255, ..c }) }
+    if hex.starts_with("#") { return office.base.Color.from_hex(hex[1..]) }
+    // Short values lack their zeros in front: `FF` is blue.
+    if hex.len() < 6 { office.base.Color.from_hex("${"000000"[hex.len()..]}$hex") } else { .None }
+}
+priv fn hex_byte(s: view str) -> Option<u8> {
+    let c = office.base.Color.from_hex(if s.len() == 2 { "0000$s" } else { return .None })?
+    .Some(c.b)
+}
+priv const HIGHLIGHTS: [(str, u32); 16] = [
+    ("black", 0x000000), ("blue", 0x0000FF), ("cyan", 0x00FFFF), ("green", 0x00FF00), ("magenta", 0xFF00FF), ("red", 0xFF0000),
+    ("yellow", 0xFFFF00), ("white", 0xFFFFFF), ("darkBlue", 0x000080), ("darkCyan", 0x008080), ("darkGreen", 0x008000),
+    ("darkMagenta", 0x800080), ("darkRed", 0x800000), ("darkYellow", 0x808000), ("darkGray", 0x808080), ("lightGray", 0xC0C0C0),
+]
+fn highlight_color(name: view str) -> Option<office.base.Color> {
+    for h in HIGHLIGHTS { if h.0 == name { return .Some(office.base.Color.from_rgb24(h.1)) } }
+    .None
+}
+/// A `w:shd`: the fill, with the pattern mixed in by the part of the area it covers.
+fn read_shade(t: office.opc.Tree, n: office.opc.Node, themed: Themed) -> Option<office.base.Color> {
+    let fill = read_word_color(t, n, "w:fill", "w:themeFill", themed)
+    let pattern = t.attr(n, "w:val") ?? "clear"
+    let part = match pattern {
+        "clear" => return fill,
+        "nil" => return .None,
+        "solid" => 1.0,
+        "horzStripe" | "vertStripe" | "reverseDiagStripe" | "diagStripe" | "horzCross" | "diagCross" => 0.5,
+        _ => if pattern.starts_with("pct") { (percent_number(pattern[3..]) ?? 0.0) / 100.0 } else if pattern.starts_with("thin") { 0.25 } else { return fill },
+    }
+    let ink = read_word_color(t, n, "w:color", "w:theme", themed) ?? office.base.BLACK
+    .Some((fill ?? office.base.WHITE).lerp(ink, part))
+}
+
+/// A border element. Its style is `.None` for `nil` and `none`.
+fn read_border(t: office.opc.Tree, n: office.opc.Node, themed: Themed) -> Border {
+    let style = border_style(t.attr(n, "w:val") ?? "none")
+    let art = if style is .Art { .. } { true } else { false }
+    let size = (t.attr_f64(n, "w:sz") ?? if t.attr(n, "w:val").is_some() { 2.0 } else { 0.0 }).max(0.0)
+    Border {
+        style,
+        // Lines count in eighths of a point, from a quarter to 12 points; pictures in points.
+        width: if art { size.max(1.0).min(31.0) } else { (size / 8.0).max(0.25).min(12.0) },
+        color: read_word_color(t, n, "w:color", "w:theme", themed),
+        space: (measure(t, n, "w:space", 1.0) ?? 0.0).max(0.0).min(31.0),
+        shadow: t.attr_bool(n, "w:shadow") ?? false,
+    }
+}
+/// `.None` for a border without a line.
+fn visible(b: Border) -> Option<Border> { if b.style == .None { .None } else { .Some(b) } }
+
+priv const ART_BORDERS: str = "apples archedScallops babyPacifier babyRattle balloons3Colors balloonsHotAir basicBlackDashes basicBlackDots basicBlackSquares basicThinLines basicWhiteDashes basicWhiteDots basicWhiteSquares basicWideInline basicWideMidline basicWideOutline bats birds birdsFlight cabins cakeSlice candyCorn celticKnotwork certificateBanner chainLink champagneBottle checkedBarBlack checkedBarColor checkered christmasTree circlesLines circlesRectangles classicalWave clocks compass confetti confettiGrays confettiOutline confettiStreamers confettiWhite cornerTriangles couponCutoutDashes couponCutoutDots crazyMaze creaturesButterfly creaturesFish creaturesInsects creaturesLadyBug crossStitch cup decoArch decoArchColor decoBlocks diamondsGray doubleD doubleDiamonds earth1 earth2 eclipsingSquares1 eclipsingSquares2 eggsBlack fans film firecrackers flowersBlockPrint flowersDaisies flowersModern1 flowersModern2 flowersPansy flowersRedRose flowersRoses flowersTeacup flowersTiny gems gingerbreadMan gradient handmade1 handmade2 heartBalloon heartGray hearts heebieJeebies holly houseFunky hypnotic iceCreamCones lightBulb lightning1 lightning2 mapPins mapleLeaf mapleMuffins marquee marqueeToothed moons mosaic musicNotes northwest ovals packages palmsBlack palmsColor paperClips papyrus partyFavor partyGlass pencils people peopleWaving peopleHats poinsettias postageStamp pumpkin1 pushPinNote2 pushPinNote1 pyramids pyramidsAbove quadrants rings safari sawtooth sawtoothGray scaredCat seattle shadowedSquares sharksTeeth shorebirdTracks skyrocket snowflakeFancy snowflakes sombrero southwest stars starsTop stars3d starsBlack starsShadowed sun swirligig tornPaper tornPaperBlack trees triangleParty triangles tribal1 tribal2 tribal3 tribal4 tribal5 tribal6 twistedLines1 twistedLines2 vine waveline weavingAngles weavingBraid weavingRibbon weavingStrips whiteFlowers woodwork xIllusions zanyTriangles zigZag zigZagStitch"
+
+fn border_style(name: view str) -> BorderStyle {
+    match name {
+        "nil" | "none" | "" => .None,
+        "single" => .Single,
+        "thick" => .Thick,
+        "double" => .Double,
+        "dotted" => .Dotted,
+        "dashed" => .Dashed,
+        "dotDash" => .DotDash,
+        "dotDotDash" => .DotDotDash,
+        "triple" => .Triple,
+        "thinThickSmallGap" => .ThinThickSmall,
+        "thickThinSmallGap" => .ThickThinSmall,
+        "thinThickThinSmallGap" => .ThinThickThinSmall,
+        "thinThickMediumGap" => .ThinThickMedium,
+        "thickThinMediumGap" => .ThickThinMedium,
+        "thinThickThinMediumGap" => .ThinThickThinMedium,
+        "thinThickLargeGap" => .ThinThickLarge,
+        "thickThinLargeGap" => .ThickThinLarge,
+        "thinThickThinLargeGap" => .ThinThickThinLarge,
+        "wave" => .Wave,
+        "doubleWave" => .DoubleWave,
+        "dashSmallGap" => .DashSmall,
+        "dashDotStroked" => .DashDotStroked,
+        "threeDEmboss" => .Emboss3d,
+        "threeDEngrave" => .Engrave3d,
+        "outset" => .Outset,
+        "inset" => .Inset,
+        _ => {
+            let i: u32 = 0
+            for art in ART_BORDERS.split(" ") { if art == name { return .Art(i) }; i += 1 }
+            .Single
+        },
+    }
+}

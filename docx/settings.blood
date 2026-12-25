@@ -1,0 +1,69 @@
+namespace office.docx
+
+/// Reads `settings.xml` and the background of the document, whose page colour shows only when the settings say so.
+fn read_settings(t: office.opc.Tree) -> Settings {
+    let root = t.root()
+    let compat = t.child(root, "w:compat")
+    let s = Settings {
+        // A file without the entry comes from Word 2007 or from another program.
+        mode: 12,
+        default_tab: (measure(t, t.child(root, "w:defaultTabStop"), "w:val", 0.05) ?? 36.0).max(0.0),
+        even_and_odd: t.flag(root, "w:evenAndOddHeaders") ?? false,
+        mirror_margins: t.flag(root, "w:mirrorMargins") ?? false,
+        gutter_at_top: t.flag(root, "w:gutterAtTop") ?? false,
+        compress_punctuation: (t.child_val(root, "w:characterSpacingControl") ?? "").starts_with("compress"),
+        strict_kinsoku: t.flag(root, "w:strictFirstAndLastChars") ?? false,
+        auto_hyphenation: t.flag(root, "w:autoHyphenation") ?? false,
+    }
+    // A tab stop at every point of the line helps no one; Word takes 0 for the usual distance.
+    if s.default_tab < 1.0 { s.default_tab = 36.0 }
+    // The last entry for a language wins; only the Japanese lists are used, or else the first ones.
+    for (name, start) in [("w:noLineBreaksBefore", true), ("w:noLineBreaksAfter", false)] {
+        let japanese = false
+        for n in t.each(root, name) {
+            let is_japanese = (t.attr(n, "w:lang") ?? "").starts_with("ja")
+            if japanese && !is_japanese { continue }
+            japanese = is_japanese
+            let set = (t.attr(n, "w:val") ?? "").to_owned()
+            if start { s.not_at_start = move set } else { s.not_at_end = move set }
+        }
+    }
+    for c in t.each(compat, "w:compatSetting") {
+        match t.attr(c, "w:name") {
+            .Some("compatibilityMode") => s.mode = std.num.clamp(t.attr_i64(c, "w:val") ?? 12, 11, 15).to_u32(),
+            .Some("overrideTableStyleFontSizeAndJustification") => s.compat.override_table_style_font_size = t.attr_bool(c, "w:val") ?? false,
+            _ => {},
+        }
+    }
+    read_compat(t, compat, mut s.compat)
+    s
+}
+priv fn read_compat(t: office.opc.Tree, compat: office.opc.Node, mut out: Compat) {
+    for c in t.children(compat) {
+        let on = t.attr_bool(c, "w:val") ?? true
+        match t.name(c) {
+            "w:noTabHangInd" => out.no_tab_hanging_indent = on,
+            "w:noLeading" => out.no_leading = on,
+            "w:noColumnBalance" => out.no_column_balance = on,
+            "w:balanceSingleByteDoubleByteWidth" => out.balance_single_double_byte = on,
+            "w:spaceForUL" => out.space_for_underline = on,
+            "w:adjustLineHeightInTable" => out.adjust_line_height_in_table = on,
+            "w:doNotExpandShiftReturn" => out.do_not_expand_shift_return = on,
+            "w:lineWrapLikeWord6" => out.line_wrap_like_word6 = on,
+            "w:allowSpaceOfSameStyleInTable" => out.allow_space_of_same_style_in_table = on,
+            "w:doNotUseHTMLParagraphAutoSpacing" => out.do_not_use_html_paragraph_auto_spacing = on,
+            "w:suppressSpBfAfterPgBrk" => out.suppress_space_before_after_page_break = on,
+            "w:suppressTopSpacing" => out.suppress_top_spacing = on,
+            "w:suppressSpacingAtTopOfPage" => out.suppress_top_spacing_at_top_of_page = on,
+            "w:splitPgBreakAndParaMark" => out.split_page_break_and_paragraph_mark = on,
+            "w:doNotBreakWrappedTables" => out.do_not_break_wrapped_tables = on,
+            "w:doNotSnapToGridInCell" => out.do_not_snap_to_grid_in_cell = on,
+            "w:doNotWrapTextWithPunct" => out.do_not_wrap_text_with_punct = on,
+            "w:useFELayout" => out.use_fe_layout = on,
+            "w:growAutofit" => out.grow_autofit = on,
+            "w:doNotVertAlignCellWithSp" => out.do_not_vertically_align_cell_with_shape = on,
+            "w:ulTrailSpace" => out.ul_trail_space = on,
+            _ => {},
+        }
+    }
+}
