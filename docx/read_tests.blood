@@ -164,6 +164,8 @@ test "sections inherit headers and count columns" {
     assert a.columns.len() == 2 && a.columns[0].width == 70.0 && a.columns[0].gap == 10.0
     assert a.headers.normal != b.headers.normal && b.headers.first == a.headers.first && b.headers.normal == a.headers.first && m.stories.len() == 2
     assert m.body[0] is .Paragraph(q) && q.only_section_break
+    let (held, _) = read("<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:fldChar w:fldCharType='begin'/></w:r></w:p>${p(run("a"))}", [])?
+    assert held.body[0] is .Paragraph(q) && !q.only_section_break
 }
 test "notes are read once and found by their ids" {
     let notes = part("footnotes", "<w:footnote w:type='separator' w:id='-1'>${p("<w:r><w:separator/></w:r>")}</w:footnote><w:footnote w:id='5'>${p("<w:r><w:footnoteRef/></w:r>${run("note")}")}</w:footnote>")

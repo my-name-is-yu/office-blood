@@ -61,7 +61,7 @@ priv const MAX_WORDS: u64 = 1 << 16
 priv const MAX_WORD_BYTES: u64 = 1 << 21
 
 @derive(Copy, Eq, Hash)
-priv struct FallbackKey { latin: u32, other: u32, cp: u32, weight: u16, italic: bool, han: office.font.HanStyle }
+priv struct FallbackKey { latin: u32, signs: u32, other: u32, cp: u32, weight: u16, italic: bool, han: office.font.HanStyle }
 
 @derive(Copy)
 struct Edge {
@@ -239,13 +239,15 @@ fn Shaper.pick(
 priv fn Shaper.pick_any(
     mut s: Shaper, fonts: office.font.Db, style: RunStyle, first: office.font.Match, cp: u32,
 ) -> Option<office.font.Match> {
+    if first.signs is .Some(id) && is_wide_sign(cp) && s.look(fonts.face(id), cp, 0).gid != 0 { return .Some(first.for_signs(id)) }
     if s.look(fonts.face(first.id), cp, 0).gid != 0 { return .Some(first) }
     let key = FallbackKey {
-        latin: first.id.index, other: style.east_asian.id.index, cp, weight: style.style.weight, italic: style.style.italic,
+        latin: first.id.index, signs: (first.signs ?? first.id).index, other: style.east_asian.id.index, cp, weight: style.style.weight, italic: style.style.italic,
         han: style.han,
     }
     if s.fallbacks.get_view(key) is .Some(m) { return m.to_owned() }
     let found: Option<office.font.Match> = .None
+    if first.signs is .Some(id) && fonts.face(id).glyph(cp) != 0 { found = .Some(first.for_signs(id)) }
     for m in [style.east_asian, style.latin, style.complex] {
         if found.is_none() && fonts.face(m.id).glyph(cp) != 0 { found = .Some(m) }
     }
@@ -257,6 +259,14 @@ priv fn Shaper.pick_any(
     if s.fallbacks.len() > MAX_WORDS { s.fallbacks = Map.new() }
     s.fallbacks.insert(key, found)
     found
+}
+
+/// The match for the characters that the face `id` draws: see `Match.signs`.
+priv fn office.font.Match.for_signs(m: office.font.Match, id: office.base.FontId) -> office.font.Match { .{ id, width_scale: 1.0, signs: .None, ..m } }
+/// Signs that are as wide as a letter in nearly all Japanese fonts, and narrower in the Latin ones that also have them: `○`, `→`, `×`.
+priv fn is_wide_sign(cp: u32) -> bool {
+    if cp < 0x2015 { return cp == 0xA7 || cp == 0xB0 || cp == 0xB1 || cp == 0xB6 || cp == 0xD7 || cp == 0xF7 }
+    cp == 0x2015 || cp == 0x2025 || cp == 0x2026 || cp >= 0x2030 && cp < 0x203C && cp != 0x2039 && cp != 0x203A || cp >= 0x2100 && cp < 0x2700
 }
 
 /// Signs that Office takes from Segoe UI Symbol or Segoe UI Emoji when a font lacks them, and the height of a line in both.

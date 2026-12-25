@@ -15,7 +15,7 @@ test "roman numerals" {
 }
 test "Japanese numerals" {
     assert shown(3, "aiueo") == "ｳ" && shown(3, "iroha") == "ﾊ" && shown(4, "irohaFullWidth") == "ニ"
-    assert shown(20, "decimalEnclosedCircle") == "⑳" && shown(21, "decimalEnclosedCircle") == "21"
+    assert shown(20, "decimalEnclosedCircle") == "⑳" && shown(3, "decimalEnclosedCircleJapanese") == "③" && shown(21, "decimalEnclosedCircle") == "21"
     assert shown(10, "japaneseCounting") == "十" && shown(21, "japaneseCounting") == "二十一"
     assert shown(1105, "japaneseCounting") == "千百五" && shown(10000, "japaneseCounting") == "一万"
     assert shown(2024, "japaneseLegal") == "弐阡弐拾四" && shown(11, "japaneseLegal") == "壱拾壱"

@@ -61,6 +61,8 @@ pub struct Match {
     pub advances: u16 = 0
     /// What the characters of a run mean when the family asked for is a missing symbol font: see `Match.character`.
     pub symbols: SymbolSet = .Unicode
+    /// Where `id` stands in for the Latin letters alone of a missing East Asian family: the face for the rest of its characters, such as `※`.
+    pub signs: Option<office.base.FontId> = .None
 }
 
 /// Which Han shapes to prefer when a character needs another font.

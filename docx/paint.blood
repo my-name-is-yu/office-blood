@@ -342,12 +342,26 @@ priv fn Engine.draw_specials(
                 page.restore()
             },
             .Mini { index } => {
+                let middle = (line.ascent - line.descent) / 2.0
                 for m in b.minis[index.to_u64()].parts {
                     let q = cx.run(m.props)
                     let paints: Vec<office.text.RunPaint> = [.{ paint: .Solid(e.text_color(q)) }]
                     let marks: Vec<office.text.RunMarks> = [e.run_marks(q, 0.0)]
                     let gaps = office.text.Gaps { letter: m.letter }
                     let start = office.base.Point.new(left + m.x, at.y - r.lift + m.y)
+                    if e.vertical {
+                        // Each part has a centre line of its own. That of full size is the one of the letters around it.
+                        let own = m.shaped.line_metrics(0, m.shaped.len())
+                        let half = if m.y == 0.0 { middle } else { (own.ascent - own.descent) / 2.0 }
+                        // A reading stands clear of the letters.
+                        if m.y < -0.6 * p.size { half = half.max(middle + (p.size + q.size) / 2.0 + m.y) }
+                        page.save()
+                        page.concat(.{ a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: start.x, f: start.y - half })
+                        m.shaped.draw(mut page, 0, m.shaped.len(), .{}, gaps, paints)
+                        m.shaped.draw_lines(mut page, cx.fonts, 0, m.shaped.len(), .{}, gaps, marks)
+                        page.restore()
+                        continue
+                    }
                     m.shaped.draw_highlights(mut page, 0, m.shaped.len(), start, gaps, marks, p.size * 0.88, p.size * 0.2)
                     m.shaped.draw(mut page, 0, m.shaped.len(), start, gaps, paints)
                     m.shaped.draw_lines(mut page, cx.fonts, 0, m.shaped.len(), start, gaps, marks)
@@ -365,7 +379,7 @@ priv fn Engine.draw_specials(
             i = j
             continue
         }
-        if p.emphasis != .None { e.draw_emphasis(cx, mut page, b, s, span, at, p) }
+        if p.emphasis != .None { e.draw_emphasis(cx, mut page, b, s, span, at, line, p) }
         if p.shadow || p.emboss || p.imprint {
             let d = p.size / 24.0 * (if p.imprint { -1.0 } else { 1.0 })
             while e.scratch.shadows.len() < b.runs.len() { e.scratch.shadows.push(.{ paint: .Solid(office.base.Color.rgb(192, 192, 192)) }) }
@@ -375,11 +389,13 @@ priv fn Engine.draw_specials(
     }
 }
 priv fn Engine.draw_emphasis(
-    mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, s: Seg, span: office.text.Span, at: office.base.Point, p: RunProps,
+    mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, s: Seg, span: office.text.Span, at: office.base.Point, line: Line, p: RunProps,
 ) {
     let path = office.base.Path.new()
     let ring = p.emphasis == .Circle
     let pen = at.x + span.at
+    // Upright letters stand on the middle of the line.
+    let above = if e.vertical { (line.ascent - line.descent) / 2.0 + p.size * 0.68 } else { p.size * 1.05 }
     for k in span.from..span.to {
         let c = b.shaped.clusters[k]
         let step = b.shaped.offset(s.from.to_u64(), s.to.to_u64(), k + 1, s.gaps) - b.shaped.offset(s.from.to_u64(), s.to.to_u64(), k, s.gaps)
@@ -387,7 +403,7 @@ priv fn Engine.draw_emphasis(
         if !blank {
             let r = p.size * (if ring { 0.09 } else { 0.07 })
             let middle = pen + c.advance.to_f64() / 2.0
-            let y = if p.emphasis == .UnderDot { at.y + p.size * 0.24 } else { at.y - p.size * 0.98 }
+            let y = if p.emphasis == .UnderDot { at.y + p.size * 0.26 } else { at.y - above }
             if p.emphasis == .Comma {
                 path.move_to(.{ x: middle - r * 0.8, y: y - r })
                 path.quad_to(.{ x: middle + r, y: y - r * 0.6 }, .{ x: middle + r, y: y + r * 1.2 })

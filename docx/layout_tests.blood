@@ -197,6 +197,35 @@ test "lines of a paragraph of many runs keep the colours of their runs" {
     }
     assert seen == 40
 }
+test "letters that fill a given width have no space after the last" {
+    // Two highlighted runs around the fitted letters mark where these begin and end.
+    let p = Paragraph { props: 0, mark: 0, text: "abcx", runs: [.{ end: 3, props: 1 }, .{ end: 4, props: 2 }] }
+    let m = sample([.Paragraph(move p)])
+    m.runs.push(.{ fit_text: .Some(.{ width: 90.0, id: 1 }), letter_spacing: 7.0, ..m.runs[0].clone() })
+    m.runs.push(.{ color: .Some(office.base.WHITE), ..m.runs[0].clone() })
+    let found = page_texts(lay(m)?.pages[0])
+    let last = found[found.len() - 1]
+    assert last.0 == "x" && (last.1 - 110.0).abs() < 0.01
+}
+test "marks for emphasis make room above their line, and two lines stand in one" {
+    let m = sample([.Paragraph(words("abcd", 0)), .Paragraph(words("next", 0))])
+    let plain = page_texts(lay(m)?.pages[0])
+    m.runs[0].emphasis = .Dot
+    let raised = page_texts(lay(m)?.pages[0])
+    assert (raised[0].2 - plain[0].2).abs() > 2.0 && (raised[0].2 - plain[0].2).abs() < 3.0
+    m.runs[0].emphasis = .None
+    m.runs[0].combine = .Some(.{ id: 1, brackets: .None })
+    let halves = page_texts(lay(m)?.pages[0])
+    assert halves[0].0 == "ab" && halves[1].0 == "cd" && halves[0].1 == halves[1].1 && halves[0].2 != halves[1].2
+}
+test "underlined blanks at the end of a line show where the file asks for them" {
+    let p = Paragraph { props: 0, mark: 0, text: "name       ", runs: [.{ end: 5, props: 0 }, .{ end: 11, props: 1 }] }
+    let m = sample([.Paragraph(move p)])
+    m.runs.push(.{ underline: .Some(.{}), ..m.runs[0].clone() })
+    let without = lay(m)?.pages[0].ops.len()
+    m.settings.compat.ul_trail_space = true
+    assert lay(m)?.pages[0].ops.len() > without
+}
 test "text begins below a header that goes around an object on the page" {
     let m = sample(lines(1, 0))
     m.paras[0] = even_lines()

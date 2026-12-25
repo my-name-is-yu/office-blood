@@ -167,7 +167,8 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
 - **East Asian lines** (`compressPunctuation`): punctuation that meets is always set close when `w:kern` is on. Other punctuation gives way only to
   bring more characters in: up to compatibility mode 14 when they need no more than what would stay empty without them (half of a character; hardly any of some
   1,500 lines go beyond), since Word 2013 up to three times as much (three quarters of a character: 101 lines against 1 between a half and 0.72 and
-  none of 6 beyond, 5 documents). Where the line has spaces or gaps between scripts, it goes by how much of what each side can give would be used: about 1.5 to 1 (nine lines of ten). A full stop or comma comes in with the
+  none of 6 beyond, 5 documents), but only in runs with `w:kern`: without it the older measure stays (12 lines against more than half of a character,
+  11 for less, 1 document of 77 pages). Where the line has spaces or gaps between scripts, it goes by how much of what each side can give would be used: about 1.5 to 1 (nine lines of ten). A full stop or comma comes in with the
   character before it as long as there is room to squeeze, and else hangs in the margin. After punctuation the gaps between ideographs and Latin letters give up to half of
   their width (0.125 of the type size; 4 documents), and since Word 2013 spaces a little.
 - **Punctuation at line ends** since Word 2013 (compatibility mode 15) hangs and gives way in justified lines alone: none of some 60 exports with ragged Japanese
@@ -214,9 +215,6 @@ believing a number: some files were changed by a program after PowerPoint had sa
 
 ### Learnt
 
-- **The baseline of a line** with East Asian letters depends on the Latin font of the run as well, though none of its letters may show: of what each font has above and
-  below its baseline in a line of 1.2 sizes the larger counts, and both are scaled down to 1.2 together. MS PGothic stands at 0.955 beside Calibri, 1.00 beside Tahoma, 0.98 beside Arial and
-  1.03 alone (some 90 boxes of 6 decks). Runs without East Asian letters go by their Latin font.
 - **Kerning**, 107 exported decks: `kern` holds as written. Where the text styles of the file say nothing of it there is none (6 decks of 7); where
   the file has no text styles at all, as LibreOffice writes it, PowerPoint kerns at every size (2 decks).
 - **Marks of lists** in a font of their own are regular, however bold the text (207 of 213); numbers are as bold as the text (all 374).

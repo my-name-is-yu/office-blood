@@ -15,7 +15,7 @@ pub fn NumberFormat.from_name(name: view str) -> Option<NumberFormat> {
         "chineseLegalSimplified" => .ChineseLegalSimplified,
         "chosung" => .Chosung,
         "decimal" => .Decimal,
-        "decimalEnclosedCircle" => .DecimalEnclosedCircle,
+        "decimalEnclosedCircle" | "decimalEnclosedCircleJapanese" => .DecimalEnclosedCircle,
         "decimalEnclosedCircleChinese" => .DecimalEnclosedCircleChinese,
         "decimalEnclosedFullstop" => .DecimalEnclosedFullstop,
         "decimalEnclosedParen" => .DecimalEnclosedParen,

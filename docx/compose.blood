@@ -25,7 +25,7 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
     let shaped = std.mem.replace(mut b.shaped, office.text.Shaped.new())
     // Most paragraphs are plain text, which is shaped where it lies.
     let plain = p.bookmarks.is_empty()
-    for r in p.runs { if r.kind is .Text {} else { plain = false; break } }
+    for r in p.runs { if !(r.kind is .Text) || cx.run(r.props).combine.is_some() { plain = false; break } }
     let text = std.mem.take(mut e.scratch.text)
     text.clear()
     let runs = std.mem.take(mut e.scratch.runs)
@@ -43,10 +43,11 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
         let more = e.divide_words(cx, if plain { p.text } else { text }, mut b, mut runs)
         if b.divisions.len() > 0 { text = move more; plain = false }
     }
-    e.fit_texts(cx, p, b, if plain { p.text } else { text }, mut runs)
+    e.fit_texts(cx, p, mut b, if plain { p.text } else { text }, mut runs)
     let gives = punctuation_gives_way(cx.model.settings.mode, pp.align)
     let hang = pp.overflow_punctuation && gives && !within.in_table
     let options = shape_options(cx, pp, e.vertical, hang, gives)
+    if options.eager { for r in runs { if !r.style.kern { options.eager = false; break } } }
     cx.options.limits.check_text(if plain { p.text } else { text })?
     e.shaper.shape(cx.fonts, if plain { p.text } else { text }, runs, options, mut shaped, mut e.warnings)
     if cx.model.settings.latin_hangs && hang { let_latin_hang(mut shaped) }
@@ -88,6 +89,7 @@ fn mark_metrics(s: office.text.RunStyle) -> office.font.LineMetrics {
 }
 /// Whether punctuation hangs and gives way at the ends of lines. Since Word 2013 it does so in justified lines alone.
 fn punctuation_gives_way(mode: u32, align: Align) -> bool { mode < 15 || align == .Both || align == .Distribute }
+/// How eagerly it gives way since Word 2013 needs `w:kern` besides, which the caller sees to.
 /// `hang` and `squeeze` say whether punctuation may stick out of lines, which it never does in the cells of tables, and give way in them.
 priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool, hang: bool, squeeze: bool) -> office.text.ShapeOptions {
     let s = cx.model.settings
@@ -266,7 +268,7 @@ fn Engine.mini_part(mut e: Engine, cx: Context, text: str, props: u32, scale: f6
     let style = e.style(cx, props)
     style.size *= scale
     let runs: Vec<office.text.Run> = [.{ end: text.len(), style: move style }]
-    e.shaper.shape(cx.fonts, text, runs, .{}, mut s, mut e.warnings)
+    e.shaper.shape(cx.fonts, text, runs, .{ vertical: e.vertical }, mut s, mut e.warnings)
     let width = s.width(0, s.len(), .{})
     MiniPart { shaped: move s, props, x: 0.0, y: 0.0, width, letter: 0.0 }
 }
@@ -301,44 +303,75 @@ priv fn Engine.ruby_box(mut e: Engine, cx: Context, base: str, props: u32, ruby:
     MiniBox { parts: move parts, width, ascent: up.max(ruby.raise + small.ascent), descent: down }
 }
 
-/// Spreads or squeezes the letters of runs that must fill a given width.
-priv fn Engine.fit_texts(mut e: Engine, cx: Context, p: Paragraph, b: ParaBox, text: str, mut runs: Vec<office.text.Run>) {
+/// Spreads or squeezes the letters of runs that must fill a given width. Word saves half of what it adds after each letter as their
+/// spacing (`w:spacing`). Where that does not add up, the space goes between the letters, and the last has none after it.
+priv fn Engine.fit_texts(mut e: Engine, cx: Context, p: Paragraph, mut b: ParaBox, text: str, mut runs: Vec<office.text.Run>) {
     let i: u64 = 0
     while i < b.runs.len() {
         let .Some(fit) = cx.run(b.runs[i].props).fit_text else { i += 1; continue }
         let j = i + 1
         while j < b.runs.len() && (cx.run(b.runs[j].props).fit_text ?? FitText { width: -1.0, id: 0 }) == fit { j += 1 }
-        let (from, to) = (if i == 0 { 0u64 } else { b.runs[i - 1].end.to_u64() }, b.runs[j - 1].end.to_u64())
-        let own: Vec<office.text.Run> = []
-        for k in i..j {
-            let r = runs[k].clone()
-            r.end -= from
-            own.push(move r)
-        }
-        let s = office.text.Shaped.new()
-        e.shaper.shape(cx.fonts, text[from..to].clone(), own, .{}, mut s, mut e.warnings)
+        let from = if i == 0 { 0u64 } else { b.runs[i - 1].end.to_u64() }
+        for k in i..j { runs[k].style.letter_spacing *= 2.0 }
+        let s = e.shape_part(cx, text, from, runs[i..j])
+        if (s.width(0, s.len(), .{}) - fit.width).abs() < SAVED_FIT { i = j; continue }
+        for k in i..j { runs[k].style.letter_spacing = 0.0 }
+        s = e.shape_part(cx, text, from, runs[i..j])
         let natural = s.width(0, s.len(), .{})
         if s.len() > 0 && natural > 0.0 {
-            let add = (fit.width - natural) / s.len().to_f64()
+            // Letters move closer first and then become narrower.
+            let add = (fit.width - natural) / std.num.max(s.len() - 1, 1).to_f64()
+            let closer = add >= -0.1 * runs[i].style.size
             for k in i..j {
-                // Letters move closer first and then become narrower.
-                if add >= -0.1 * runs[k].style.size { runs[k].style.letter_spacing += add }
-                else { runs[k].style.width_scale *= fit.width / natural }
+                runs[k].style.letter_spacing = if closer { add } else { 0.0 }
+                if !closer { runs[k].style.width_scale *= fit.width / natural }
+            }
+            if closer && s.len() > 1 {
+                // The last letter becomes a run of its own.
+                let last = from + s.clusters[s.len() - 1].text.to_u64()
+                let start = if j - 1 == i { from } else { b.runs[j - 2].end.to_u64() }
+                if last > start {
+                    let (r, box) = (runs[j - 1].clone(), b.runs[j - 1])
+                    runs[j - 1].end = last
+                    b.runs[j - 1].end = last.to_u32()
+                    runs.push(move r)
+                    b.runs.push(box)
+                    let k = runs.len() - 1
+                    while k > j { runs.swap(k - 1, k); b.runs.swap(k - 1, k); k -= 1 }
+                    j += 1
+                }
+                runs[j - 1].style.letter_spacing = 0.0
             }
         }
         i = j
     }
 }
+/// How far what Word saved may be from the width: it rounds to twips and has its own widths for the fonts that others stand in for here.
+priv const SAVED_FIT: f64 = 1.5
+/// Some runs of a paragraph, which begin at the byte `from`, by themselves.
+priv fn Engine.shape_part(mut e: Engine, cx: Context, text: str, from: u64, runs: [office.text.Run]) -> office.text.Shaped {
+    let own: Vec<office.text.Run> = []
+    let to = from
+    for r in runs {
+        to = r.end
+        let q = r.clone()
+        q.end -= from
+        own.push(move q)
+    }
+    let s = office.text.Shaped.new()
+    e.shaper.shape(cx.fonts, text[from..to].clone(), own, .{}, mut s, mut e.warnings)
+    s
+}
 
 /// Indents and spacing in points.
 priv fn Engine.measure_indents(mut e: Engine, cx: Context, pp: ParaProps, mut b: ParaBox) {
     let char_width = e.char_size + (if e.grid.kind == .LinesAndChars || e.grid.kind == .SnapToChars { e.grid.char_space } else { 0.0 })
-    b.indent_start = if pp.start_chars is .Some(n) { n * char_width } else { pp.indent_start }
-    b.indent_end = if pp.end_chars is .Some(n) { n * char_width } else { pp.indent_end }
+    b.indent_start = if pp.start_chars is .Some(n) { whole_twips(n * char_width) } else { pp.indent_start }
+    b.indent_end = if pp.end_chars is .Some(n) { whole_twips(n * char_width) } else { pp.indent_end }
     // The first line counts in characters of its own size.
     b.first_line = if pp.first_line_chars is .Some(n) {
         let size = if b.runs.len() > 0 { cx.run(b.runs[0].props).size } else { cx.run(b.mark).size }
-        n * (size + char_width - e.char_size)
+        whole_twips(n * (size + char_width - e.char_size))
     } else { pp.first_line }
     if pp.first_line_chars is .Some(n) && n < 0.0 && pp.start_chars.is_none() { b.first_line = pp.first_line }
     // `w:leftChars` tells where the first line starts when it hangs: `w:left` is that and what hangs.
@@ -347,6 +380,8 @@ priv fn Engine.measure_indents(mut e: Engine, cx: Context, pp: ParaProps, mut b:
     b.before = if pp.before_auto { auto_space(cx) } else if pp.before_lines is .Some(n) { n * e.line_unit() } else { pp.space_before }
     b.after = e.space_after(cx, pp)
 }
+/// Word keeps indents in whole twips, which decides whether a line on a character grid holds its last character.
+priv fn whole_twips(x: f64) -> f64 { (x * 20.0).round() / 20.0 }
 fn Engine.space_after(e: Engine, cx: Context, pp: ParaProps) -> f64 {
     if pp.after_auto { auto_space(cx) } else if pp.after_lines is .Some(n) { n * e.line_unit() } else { pp.space_after }
 }

@@ -167,9 +167,29 @@ priv fn Engine.fill_line(
         let shift = align_span(cx, mut b, pp, begin, text_x, right, pen, stretch, ends)
         // The number moves with the text.
         if first && k == 0 { b.label_x += shift; b.label_line = b.lines.len().to_u32() }
+        if stretch is .Some(f) && cx.model.settings.compat.ul_trail_space { b.show_trail(cx, f, right) }
         if ends != .Wrap { break }
     }
     (at, ends)
+}
+/// Adds the blanks at the end of a line to its last segment as far as they reach before `right`, if they are underlined: the lines to write on
+/// in forms (`w:ulTrailSpace`).
+priv fn ParaBox.show_trail(mut b: ParaBox, cx: Context, fit: office.text.Fit, right: f64) {
+    let at = fit.visible_end
+    if b.segs.is_empty() || at >= b.shaped.len() || at >= fit.end || b.shaped.pieces.is_empty() { return }
+    let last = b.segs.len() - 1
+    let own = b.segs[last]
+    if own.tab || own.to.to_u64() != at { return }
+    let pen = own.x + own.width
+    for i in at..fit.end {
+        let c = b.shaped.clusters[i]
+        pen += c.advance.to_f64()
+        if !(c.kind is .Space | .WideSpace) || pen > right + 0.05 { break }
+        let run = b.shaped.pieces[c.piece.to_u64()].run.to_u64()
+        if run >= b.runs.len() || cx.run(b.runs[run].props).underline.is_none() { continue }
+        b.segs[last].to = (i + 1).to_u32()
+        b.segs[last].width = pen - own.x
+    }
 }
 /// Whether a word of seven letters or more starts at `at`: one that automatic hyphenation may divide.
 priv fn starts_long_word(s: office.text.Shaped, at: u64) -> bool {
@@ -350,6 +370,8 @@ priv fn has_point(s: office.text.Shaped, from: u64, to: u64) -> bool {
     false
 }
 
+/// What emphasis marks take above or below their letters, of the type size, as in LibreOffice.
+const EMPHASIS_ROOM: f64 = 0.25
 /// The height of a line and the place of its baseline.
 priv fn Engine.size_line(
     e: Engine, cx: Context, b: ParaBox, pp: ParaProps, from: u64, to: u64, seg: u64, ends: LineEnding, top: f64, grid: f64,
@@ -398,6 +420,7 @@ priv fn Engine.size_line(
                     let (up, down) = p.line.in_word()
                     up = up * scale + lift + edge
                     down = down * scale - lift + edge
+                    match cx.run(r.props).emphasis { .None => {}, .UnderDot => down += EMPHASIS_ROOM * p.size, _ => up += EMPHASIS_ROOM * p.size }
                     let end = if k + 1 < s.pieces.len() { std.num.min(s.pieces[k + 1].cluster.to_u64(), to) } else { to }
                     if s.is_blank(std.num.max(p.cluster.to_u64(), from), end) {
                         blank_ascent = blank_ascent.max(up)

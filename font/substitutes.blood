@@ -156,7 +156,7 @@ priv const KNOWN: [Known; 121] = [
     .{ key: "msmincho", group: .JapaneseSerif, like: "ipamincho takaomincho", ascent: 0.859, descent: 0.141 },
     .{ key: "mspmincho", group: .JapaneseTightSerif, ascent: 0.859, descent: 0.141 },
     .{ key: "meiryo", group: .JapaneseSans, latin: "verdana dejavusans", ascent: 1.060, descent: 0.440 },
-    .{ key: "meiryoui", group: .JapaneseSans, latin: "segoeui selawik opensans notosans liberationsans arimo arial" },
+    .{ key: "meiryoui", group: .JapaneseSans, latin: "segoeui selawik opensans notosans liberationsans arimo arial", ascent: 1.060, descent: 0.216 },
     .{ key: "yugothic", group: .JapaneseSans, latin: "liberationsans arimo arial", ascent: YU_ASCENT, descent: YU_DESCENT },
     .{ key: "yugothicui", group: .JapaneseTightSans, latin: "segoeui selawik opensans notosans liberationsans arimo arial", ascent: 1.079, descent: 0.251 },
     .{ key: "yumincho", group: .JapaneseSerif, latin: "liberationserif tinos timesnewroman", ascent: YU_ASCENT, descent: YU_DESCENT },

@@ -83,12 +83,18 @@ priv fn DocReader.read_paragraph(
         f.math_align = .None
         if !has_letters(p.text) { p.props = r.aligned_para(p.props, a) }
     }
-    p.only_section_break = section.exists() && p.text.is_empty()
+    // The code of a field counts as text.
+    p.only_section_break = section.exists() && p.text.is_empty() && !has_field_code(t, node)
     if list is .Some(l) && !p.only_section_break { p.label = r.make_label(t, ppr, l, place) }
     out.push(.Paragraph(move p))
     if section.exists() && f.is_body { r.read_section(s, section, out.len())? }
 }
 
+/// Whether a field begins, ends or has its code in the paragraph.
+priv fn has_field_code(t: office.opc.Tree, node: office.opc.Node) -> bool {
+    for r in t.each(node, "w:r") { if t.child(r, "w:fldChar").exists() || t.child(r, "w:instrText").exists() { return true } }
+    false
+}
 /// Whether there is more than objects and blanks.
 priv fn has_letters(text: str) -> bool {
     for c in text.chars() { if c > 0x20 && c != 0xFFFC && c != 0x2028 { return true } }

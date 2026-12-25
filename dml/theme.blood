@@ -113,6 +113,10 @@ pub fn Theme.word_typeface(theme: Theme, name: view str, language: view str) -> 
     if script_of(language) == "Viet" { for (code, face) in fonts.scripts { if code == "Viet" { return face.clone() } } }
     fonts.latin.clone()
 }
+/// Whether `name`, such as `+mn-ea`, is the East Asian font of the theme and that names none of its own.
+fn Theme.has_no_east_asian(theme: Theme, name: view str) -> bool {
+    name.starts_with("+m") && name.ends_with("ea") && theme.fonts(name.starts_with("+mj")).east_asian.is_empty()
+}
 priv fn Theme.fonts(theme: Theme, major: bool) -> view ThemeFonts { if major { theme.major } else { theme.minor } }
 priv fn ThemeFonts.pick(f: ThemeFonts, own: str, language: view str) -> str {
     if !own.is_empty() { return own.clone() }

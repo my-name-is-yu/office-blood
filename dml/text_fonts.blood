@@ -24,7 +24,7 @@ priv fn DrawingKit.font_set(mut kit: DrawingKit, part: DrawingPart, look: RunLoo
     let complex: view str = if look.complex.is_empty() { "+mn-cs" } else { look.complex }
     // Theme fonts depend on the language, which many files do not give for East Asian text.
     let language: view str = if !guess.is_empty() && asian.starts_with("+m") && script_of(look.language).is_empty() { guess } else { look.language }
-    let key = "${look.latin_pitch} $latin\n$asian\n$complex\n$language\n${style.weight} ${style.italic}\n${part.theme.part}"
+    let key = "${look.latin_pitch} ${script_of(look.language).is_empty()} $latin\n$asian\n$complex\n$language\n${style.weight} ${style.italic}\n${part.theme.part}"
     if kit.font_sets.get_view(key) is .Some(set) { return set.to_owned() }
     let names = office.text.FontNames {
         latin: part.theme.typeface(latin, language), east_asian: part.theme.typeface(asian, language), complex: part.theme.typeface(complex, language),
@@ -33,6 +33,10 @@ priv fn DrawingKit.font_set(mut kit: DrawingKit, part: DrawingPart, look: RunLoo
         let stand_in = kit.stand_in(look.latin_pitch)
         kit.warnings.add(.FontSubstituted, "${names.latin}: $stand_in")
         names.latin = stand_in
+    }
+    // A theme without an East Asian font leaves text that names no language to the font for Latin letters, if that is an East Asian one.
+    if asian.starts_with("+m") && script_of(look.language).is_empty() && part.theme.has_no_east_asian(asian) && part.fonts.find_latin(names.latin, style).east_asian {
+        names.east_asian = names.latin.clone()
     }
     let found = office.text.RunStyle.new(part.fonts, names, style, 10.0, mut kit.warnings)
     let set = FontSet { latin: found.latin, east_asian: found.east_asian, complex: found.complex }
