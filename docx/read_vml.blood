@@ -53,7 +53,8 @@ priv fn DocReader.push_shape(
     }
     let limit = 20_000.0
     box = .{ x: box.x.max(-limit).min(limit), y: box.y.max(-limit).min(limit), w: box.w.max(0.0).min(limit), h: box.h.max(0.0).min(limit) }
-    let d = Drawing { width: box.w, height: box.h, anchor: if rule { .None } else { vml_anchor(t, node, style, box) } }
+    // A horizontal line reaches half a point below the letters, as in the files that Word exports.
+    let d = Drawing { width: box.w, height: box.h, descent: if rule { 0.5 } else { 0.0 }, anchor: if rule { .None } else { vml_anchor(t, node, style, box) } }
     if d.anchor is .Some(_) {
         let flip = style.get("flip") ?? ""
         let own = office.dml.Placement { box, turn: vml_angle(style.get("rotation") ?? "0") ?? 0.0, flip_x: flip.contains("x"), flip_y: flip.contains("y") }

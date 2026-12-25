@@ -41,7 +41,8 @@ fn draw_border(mut page: office.scene.PageBuilder, a: office.base.Point, z: offi
     let w = b.width.max(0.05)
     let dash: Vec<f64> = match b.style {
         .Dotted => [w, w],
-        .Dashed => [w * 4.0, w * 4.0],
+        // As Word exports lines of 0.5, 0.75 and 1 point.
+        .Dashed => if w < 0.6 { [w * 4.0, w * 2.0] } else { [w * 3.0, w] },
         .DashSmall => [w * 3.0, w * 2.0],
         .DotDash | .DashDotStroked => [w * 4.0, w * 2.0, w, w * 2.0],
         .DotDotDash => [w * 4.0, w * 2.0, w, w * 2.0, w, w * 2.0],

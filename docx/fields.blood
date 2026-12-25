@@ -107,8 +107,9 @@ priv fn DocReader.field_mode(mut r: DocReader, s: StoryPart, code: FieldCode, fo
         "SYMBOL" => return .Text(symbol_text(code)),
         "ADVANCE" => { r.warnings.add(.Field, "ADVANCE"); return .Hide },
         "AUTONUM" | "AUTONUMLGL" | "AUTONUMOUT" => {
+            // A number with a format of its own has no dot behind it.
             let n = r.next_number("\u{1}AUTONUM", .None, false)
-            return .Text(if code.has("e") { "$n" } else { "${format.write_in(n, .Decimal, "", mut r.warnings)}${code.value("s") ?? "."}" })
+            return .Text(if code.has("e") { "$n" } else { "${format.write_in(n, .Decimal, "", mut r.warnings)}${code.value("s") ?? if code.formats.is_empty() { "." } else { "" }}" })
         },
         "LISTNUM" => return .Text(r.list_number(code, language_of(r, props))),
         "EQ" => return .Equation,

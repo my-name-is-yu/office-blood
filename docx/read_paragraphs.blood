@@ -130,7 +130,7 @@ fn DocReader.read_inline(mut r: DocReader, s: StoryPart, node: office.opc.Node, 
                 f.substitute = .None
             },
             "w:fldSimple" => {
-                r.begin_field(s, c, first_run(mut r, s, c, place, f.props), mut f)
+                r.begin_field(s, c, first_run(mut r, s, c, place), mut f)
                 f.push_text(t.attr(c, "w:instr") ?? "", f.props)
                 if t.has(c, "w:r") || t.has(c, "w:hyperlink") || t.has(c, "w:fldSimple") {
                     r.separate_field(s, mut f)
@@ -145,10 +145,9 @@ fn DocReader.read_inline(mut r: DocReader, s: StoryPart, node: office.opc.Node, 
         }
     }
 }
-/// The format of the first run inside an element.
-priv fn first_run(mut r: DocReader, s: StoryPart, node: office.opc.Node, place: TextPlace, or: u32) -> u32 {
-    let run = s.tree.child(node, "w:r")
-    if run.exists() { r.resolve_run(s.tree, s.tree.child(run, "w:rPr"), place, "") } else { or }
+/// The format of the first run inside an element, or that of the paragraph when there is none.
+priv fn first_run(mut r: DocReader, s: StoryPart, node: office.opc.Node, place: TextPlace) -> u32 {
+    r.resolve_run(s.tree, s.tree.child(s.tree.child(node, "w:r"), "w:rPr"), place, "")
 }
 priv fn DocReader.hyperlink(mut r: DocReader, s: StoryPart, node: office.opc.Node) -> Option<u32> {
     let anchor = s.tree.attr(node, "w:anchor") ?? ""

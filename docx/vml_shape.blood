@@ -12,6 +12,8 @@ struct VmlShape {
     /// `v:imagedata`, with the relationship id of the part the shape stands in.
     picture: Option<office.dml.PictureFill> = .None
     letters: Option<VmlLetters> = .None
+    /// A horizontal line (`o:hr`) that looks cut into the page.
+    sunken: bool = false
 }
 enum VmlForm {
     Rect
@@ -71,6 +73,7 @@ fn VmlShape.read(v: VmlNode, style: VmlStyle, width: f64, height: f64, mut warni
     let t = v.tree
     let out = VmlShape { form: .Rect, line: office.dml.LineStyle.empty() }
     out.turn = vml_angle(style.get("rotation") ?? "0") ?? 0.0
+    out.sunken = vml_bool(t.attr(v.node, "o:hr") ?? "f") && !vml_bool(t.attr(v.node, "o:hrnoshade") ?? "f")
     let flip = style.get("flip") ?? ""
     out.flip_x = flip.contains("x")
     out.flip_y = flip.contains("y")
@@ -428,6 +431,15 @@ fn VmlShape.draw(
             }
         }
         office.dml.stroke_geometry(mut kit, mut page, geometry, s.line, area)
+        if s.sunken {
+            // As Word prints it: a dark line at the top and left, and a light one at the bottom and right.
+            let (dark, light) = (office.scene.Paint.Solid(office.base.Color.rgb(160, 160, 160)), office.scene.Paint.Solid(office.base.Color.rgb(227, 227, 227)))
+            let edge = 0.24
+            page.fill_rect(.{ w, h: edge }, dark)
+            page.fill_rect(.{ w: edge, h }, dark)
+            page.fill_rect(.{ y: h - edge, w, h: edge }, light)
+            page.fill_rect(.{ x: w - edge, w: edge, h }, light)
+        }
     }
     if layer.is_some() { page.pop_layer() }
     page.restore()
