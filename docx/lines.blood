@@ -160,12 +160,27 @@ priv fn Engine.fill_line(
         let reason: office.text.FitReason = if stretch is .Some(f) { f.reason } else if at >= n { .End } else { .Full }
         ends = match reason { .Newline => e.break_kind(b, at - 1), .End => .Last, _ => .Wrap }
         if at >= n && reason == .Full { ends = .Last }
+        if ends == .Wrap && cx.model.settings.auto_hyphenation && !pp.suppress_hyphens && right - pen > HYPHENATION_ZONE && starts_long_word(b.shaped, at) {
+            e.warnings.add(.Hyphenation, "words are not divided at the ends of lines")
+        }
         let shift = align_span(cx, mut b, pp, begin, text_x, right, pen, stretch, ends)
         // The number moves with the text.
         if first && k == 0 { b.label_x += shift; b.label_line = b.lines.len().to_u32() }
         if ends != .Wrap { break }
     }
     (at, ends)
+}
+/// Word divides words only where a line would stay emptier than this.
+priv const HYPHENATION_ZONE: f64 = 18.0
+/// Whether a word of seven letters or more starts at `at`: one that automatic hyphenation may divide.
+priv fn starts_long_word(s: office.text.Shaped, at: u64) -> bool {
+    if at + 7 > s.len() { return false }
+    for i in at..at + 7 {
+        if s.clusters[i].kind != .Letter || i > at && s.clusters[i].before != .No { return false }
+        let b = s.text.byte(s.clusters[i].text.to_u64())
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= 0x80) { return false }
+    }
+    true
 }
 priv fn Engine.break_kind(e: Engine, b: ParaBox, at: u64) -> LineEnding {
     if b.shaped.pieces.is_empty() { return .Break }

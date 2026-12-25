@@ -199,3 +199,15 @@ test "odd text does not trap" {
         fonts.close()
     }
 }
+test "several spaces in a row are half an ideograph wide each when asked" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.empty()
+        let b = bench(fonts)
+        b.shape(fonts, "a  b c", .{ half_width_spaces: true })
+        assert near(b.shaped.width(1, 3, .{}), 10.0)
+        let single = b.shaped.width(4, 5, .{})
+        b.shape(fonts, "a  b c", .{})
+        assert near(b.shaped.width(4, 5, .{}), single)
+        fonts.close()
+    }
+}

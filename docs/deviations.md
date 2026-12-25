@@ -88,7 +88,7 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Fonts that are not here: a stand-in is drawn at the widths of the font that the file names, as PDFs of Office give them (some 100 faces); LibreOffice keeps the widths of the stand-in.
 - DOCX lines in East Asian fonts: 1.3 times ascent and descent, half of it above and half below, also against the document grid (Yu Gothic and Yu Mincho 1.67 sizes), as PDFs of Word show; LibreOffice adds nothing.
 - DOCX document grid with line spacing: text stands in the middle of its lines; LibreOffice puts the extra space below.
-- DOCX spaces beside ideographs and before all text are half an ideograph wide in files with `balanceSingleByteDoubleByteWidth`, which East Asian versions of Word write; LibreOffice keeps the space of the font.
+- DOCX spaces beside ideographs, several in a row and before all text are half an ideograph wide in files with `balanceSingleByteDoubleByteWidth`, which East Asian versions of Word write; LibreOffice keeps the space of the font.
 - DOCX document grid: line spacing counts in lines of the grid, but text and pictures higher than one line take whole lines without it; LibreOffice multiplies those too.
 - DOCX punctuation: two marks that meet close up only in runs with kerning (`w:kern`) and without `noPunctuationKerning`, and a bracket at the start of a line is never squeezed, as PDFs of Word show; LibreOffice closes them up always.
 - DOCX files of Word 2013 and later: a paragraph with an object that text goes around moves to the next page when the object would reach below the bottom margin, as the page starts that Word saved show; LibreOffice moves or cuts the object.
@@ -109,3 +109,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Equations on slides: set from their markup, as in PDFs that PowerPoint exported, not shown by the picture saved beside them.
 - DOCX headers: an object placed on the page does not move down with the header it hangs in, so text begins right below both, as in a PDF that Word exported.
 - Round gradients whose centre lies outside the shape, such as `t="-80000"`: around the middle of the shape, as in two PDFs that PowerPoint exported.
+- DOCX automatic hyphenation (`w:autoHyphenation`): words are not divided, for want of dictionaries. Where Word may divide one, there is a warning; LibreOffice without dictionaries divides none either.
