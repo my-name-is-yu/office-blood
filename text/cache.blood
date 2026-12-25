@@ -66,6 +66,7 @@ priv struct FallbackKey { latin: u32, other: u32, cp: u32, weight: u16, italic: 
 @derive(Copy)
 struct Edge {
     info: CharInfo = CharInfo { bits: 0 }
+    side: BlankSide = .None
     size: f64 = 0.0
     font: office.base.FontId = office.base.FontId { index: 0 }
     gid: u16 = 0

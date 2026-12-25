@@ -347,15 +347,27 @@ priv fn Shaper.join(
     out.glyphs[glyph].advance += by
 }
 
+/// Where the blank of a full-width character is. In simplified Chinese, colons stand at the left like commas.
+priv fn full_width_side(cp: u32, info: CharInfo, han: office.font.HanStyle) -> BlankSide {
+    match cp {
+        0x2018 | 0x201C => .Before,
+        0x2019 | 0x201D => .After,
+        0xFF1A | 0xFF1B if han == .Simplified => .After,
+        _ => info.blank_side(),
+    }
+}
+
 /// Adds the glue that belongs between the last cluster and the one just added, which `info` starts.
-priv fn Shaper.glue(mut s: Shaper, options: ShapeOptions, style: RunStyle, info: CharInfo, size: f64, full_width: bool, mut out: Shaped) {
+priv fn Shaper.glue(
+    mut s: Shaper, options: ShapeOptions, style: RunStyle, info: CharInfo, side: BlankSide, size: f64, full_width: bool, mut out: Shaped,
+) {
     let k = out.clusters.len() - 1
     if k == 0 { return }
     s.space_scripts(options, info, size, k, mut out)
     let e = s.edge
     // Like other kerning, this needs `w:kern`.
     if options.kern_punctuation && style.kern && e.tight && e.full_width && full_width {
-        let (a, b) = (e.info.blank_side(), info.blank_side())
+        let (a, b) = (e.side, side)
         if a == .After && b != .None {
             out.clusters[k - 1].glue = -out.clusters[k - 1].blank
             out.clusters[k - 1].blank = 0.0
@@ -381,10 +393,11 @@ priv fn Shaper.single(
     let scale = how.size * (if column { 1.0 } else { style.stretch(how.font) })
     s.join(face, style, how, look.gid, !column, mut out)
     let (advance, x) = (look.advance.to_f64() * scale, look.x.to_f64() * how.size * style.stretch(how.font))
+    let side = full_width_side(cp, info, style.han)
     if !column && !style.features.proportional && how.font.known_advance(cp) is .Some(w) {
         // Punctuation stays at the side where its ink is.
         let wide = w * how.size * style.width_scale
-        x += match info.blank_side() { .After => 0.0, .Before => wide - advance, .None => (wide - advance) / 2.0 }
+        x += match side { .After => 0.0, .Before => wide - advance, .None => (wide - advance) / 2.0 }
         advance = wide
     }
     let full = advance > 0.75 * scale
@@ -402,11 +415,11 @@ priv fn Shaper.single(
     out.clusters[k].hangs = options.hanging_punctuation && info.hangs()
     if options.compress_punctuation && full {
         let half = (0.5 * scale).to_f32()
-        out.clusters[k].blank = match info.blank_side() { .Before => -half, .After => half, .None => 0.0 }
+        out.clusters[k].blank = match side { .Before => -half, .After => half, .None => 0.0 }
     }
-    s.glue(options, style, info, how.size, full, mut out)
+    s.glue(options, style, info, side, how.size, full, mut out)
     s.edge = Edge {
-        info, size: how.size, font: how.font.id, gid: look.gid, kerned: style.kern && how.level % 2 == 0 && !column,
+        info, side, size: how.size, font: how.font.id, gid: look.gid, kerned: style.kern && how.level % 2 == 0 && !column,
         full_width: full, tight: style.kern,
     }
 }

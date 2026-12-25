@@ -57,6 +57,14 @@ test "Japanese lines with real fonts" {
         }
         b.style.east_asian = gothic
 
+        // Colons give way in simplified Chinese, where they stand at the left, and not in Japanese.
+        for (han, blank) in [(office.font.HanStyle.Japanese, 0.0f64), (office.font.HanStyle.Simplified, 5.0f64)] {
+            b.style.han = han
+            b.shape(fonts, "あ：い", .{ compress_punctuation: true })
+            if b.real { assert near(b.shaped.clusters[1].blank.to_f64(), blank) }
+        }
+        b.style.han = .Japanese
+
         // A bracket that starts a line stays where it is, and without kerning neighbours keep their blank.
         b.style.kern = false
         b.shape(fonts, "「あ」「い", .{ compress_punctuation: true, kern_punctuation: true })
