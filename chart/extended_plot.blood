@@ -16,7 +16,7 @@ fn draw_waterfall(mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: G
             path.move_to(field.place(a, y))
             path.line_to(field.place(a + (1.0 - slots.width) * step, y))
         }
-        if !path.is_empty() { pen.page.stroke(path, .{ width: 0.75 }, .Solid(source.palette.scheme("tx1") ?? office.base.BLACK)) }
+        if !path.is_empty() { pen.page.stroke(path, .{ width: 0.75 }, .Solid(office.base.Color.from_rgb24(0xD9D9D9))) }
     }
     for i in 0..count {
         if i % 64 == 0 { pen.limits.check_time()? }

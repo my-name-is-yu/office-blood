@@ -71,8 +71,8 @@ fn draw_solid(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: of
         range.steps = (field.length(.Up) / if field.is_flat(.Up) { y_view.widest_label().max(line) } else { line }).floor()
         y_scale = if g.kind == .Surface { surface_scale(source, chart, set) } else { value_scale(y_axis, range) }
         field.y = y_scale.clone()
-        x_view.arrange(mut pen, source, x_axis, field, categories, chart.date_1904, room.w * 0.4)
-        y_view.arrange(mut pen, source, y_axis, field, categories, chart.date_1904, room.w * 0.4)
+        x_view.arrange(mut pen, source, x_axis, field, categories, chart.date_1904, room.w * 0.4, false)
+        y_view.arrange(mut pen, source, y_axis, field, categories, chart.date_1904, room.w * 0.4, false)
         if fixed.is_some() { if round >= 1 { break }; continue }
         // The room that the labels take beyond the box.
         let (l, t, r, b): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)

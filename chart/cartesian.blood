@@ -11,7 +11,7 @@ fn TitleBlock.lay(mut pen: Pen, source: Source, looks: Looks, title: Title, part
     let style = looks.text_of(part, title.node, mut pen.warnings)
     let rich = if looks.modern { t.child(t.child(title.node, "cx:tx"), "cx:rich") } else { t.child(t.child(title.node, "c:tx"), "c:rich") }
     let body = if rich.exists() { rich } else { t.child(title.node, if looks.modern { "cx:txPr" } else { "c:txPr" }) }
-    let paragraphs = if rich.exists() { rich_text(source, rich, style, { _ => .None }, mut pen.warnings) } else { plain_text(title.text, style, 0.5) }
+    let paragraphs = if rich.exists() { rich_text(source, rich, style, { (_: view str, _: view str) -> Option<str> => .None }, mut pen.warnings) } else { plain_text(title.text, style, 0.5) }
     if text_of(paragraphs).trim().is_empty() { return .None }
     let own_turn = body_turn(source, body) ?? turn
     let runway = body_runway(source, body)
@@ -92,8 +92,8 @@ fn draw_cartesian(
         pen.limits.check_time()?
         let outer = room
         let first = true
-        for p in mut placed {
-            p.arrange(mut pen, source, chart, room, fixed.is_some())
+        arrange_all(mut placed, mut pen, source, chart, room, fixed.is_some())
+        for p in placed {
             let b = p.x_view.bounds(p.set.x_axis, p.field).union(p.y_view.bounds(p.set.y_axis, p.field))
             outer = if first { b } else { outer.union(b) }
             first = false
@@ -116,7 +116,7 @@ fn draw_cartesian(
         if change < 0.05 { break }
     }
     if placed.is_empty() { return placed }
-    for p in mut placed { p.arrange(mut pen, source, chart, room, fixed.is_some()) }
+    arrange_all(mut placed, mut pen, source, chart, room, fixed.is_some())
 
     pen.shape_rect(source, placed[0].field.box, looks.of(.PlotArea, chart.plot_shape, mut pen.warnings))
     for minor in [true, false] {
@@ -143,7 +143,16 @@ fn draw_cartesian(
     placed
 }
 /// Picks the scales for the plot area as it is now and makes the labels for them.
-priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart: Chart, room: office.base.Rect, fixed: bool) {
+priv fn arrange_all(mut placed: Vec<PlacedSet>, mut pen: Pen, source: Source, chart: Chart, room: office.base.Rect, fixed: bool) {
+    let shared = placed.len() == 2 && placed[0].set.shared
+    let more: Option<Range> = if shared { .Some(placed[1].set.value_range(chart)) } else { .None }
+    for i in 0..placed.len() {
+        placed[i].arrange(mut pen, source, chart, room, fixed, if i == 0 { more } else { .None })
+        if i == 1 && shared { placed[1].field.y = placed[0].field.y.clone() }
+    }
+}
+/// `more` are values of another set that the value axis covers too.
+priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart: Chart, room: office.base.Rect, fixed: bool, more: Option<Range>) {
     let line = p.y_view.style.size * 1.2
     let across = chart.groups[p.set.groups[0]].has_values_across()
     let between = p.set.is_between(chart)
@@ -156,11 +165,12 @@ priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart:
         p.field.x = date_scale(p.set.x_axis, p.categories.numbers, between, p.field.length(.Across), label)
     } else { p.field.x = category_scale(p.set.x_axis, p.set.count, between) }
     let range = p.set.value_range(chart)
+    if more is .Some(m) { range.add(m.min); range.add(m.max) }
     range.steps = steps_for(p.field.is_flat(.Up), p.field.length(.Up), p.y_view, line)
     p.field.y = value_scale(p.set.y_axis, range)
     let reach = if !p.field.is_flat(.Across) { if fixed { p.field.side_room(p.set.x_axis, source.width) } else { room.w * 0.5 } } else if fixed { (source.height - p.field.box.bottom() - LABEL_GAP * 1.5).max(room.h * 0.1) } else { room.h * 0.4 }
-    p.x_view.arrange(mut pen, source, p.set.x_axis, p.field, p.categories, chart.date_1904, reach)
-    p.y_view.arrange(mut pen, source, p.set.y_axis, p.field, p.categories, chart.date_1904, room.w * 0.5)
+    p.x_view.arrange(mut pen, source, p.set.x_axis, p.field, p.categories, chart.date_1904, reach, fixed)
+    p.y_view.arrange(mut pen, source, p.set.y_axis, p.field, p.categories, chart.date_1904, room.w * 0.5, fixed)
 }
 /// How many labels go side by side on a value axis.
 priv fn steps_for(flat: bool, length: f64, view: AxisView, line: f64) -> f64 {

@@ -130,6 +130,13 @@ priv fn read_label_cells(t: office.opc.Tree, series: office.opc.Node) -> Map<u64
     }
     out
 }
+/// The saved text of the cell that the field `id` of a label refers to.
+priv fn referred_cell(t: office.opc.Tree, label: office.opc.Node, id: view str) -> Option<str> {
+    for e in t.each(find_ext(t, label, "c15:dlblFieldTable"), "c15:dlblFTEntry") {
+        if t.text(t.child(e, "c15:txfldGUID")) == id { return .Some(t.text(t.child(t.child(t.child(e, "c15:dlblFieldTableCache"), "c:pt"), "c:v")).to_owned()) }
+    }
+    .None
+}
 fn LabelSpec.is_shown(s: LabelSpec) -> bool {
     !s.deleted && (s.value || s.category || s.series || s.percent || s.size || s.cell || s.key || s.rich.exists())
 }
@@ -180,12 +187,13 @@ fn LabelBook.block(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, fac
     let percent = NumberLook.parse(s.format ?? "0%").show(share, date_1904)
     let cell = if b.cells.get_view(facts.index) is .Some(c) { c.to_owned() } else { "" }
     let paragraphs = if s.rich.exists() {
-        rich_text(source, s.rich, s.style, { kind: view str => match kind {
+        rich_text(source, s.rich, s.style, { (kind: view str, id: view str) -> Option<str> => match kind {
             "VALUE" | "YVALUE" => .Some(value.clone()),
             "PERCENTAGE" => .Some(percent.clone()),
             "SERIESNAME" => .Some(facts.series.clone()),
             "CATEGORYNAME" | "XVALUE" => .Some(facts.category.clone()),
             "CELLRANGE" => .Some(cell.clone()),
+            "CELLREF" => referred_cell(source.tree, s.node, id),
             _ => .None,
         } }, mut pen.warnings)
     } else {

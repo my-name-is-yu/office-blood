@@ -43,9 +43,9 @@ fn AxisView.new(looks: Looks, axis: Axis, run: Run, format: str, mut warnings: o
 }
 
 /// Makes the labels of the axis for the scale of `field` and picks how they stand: broken into lines, turned, or some
-/// left out. `room` is how far they may reach away from the axis; turned labels are cut where they are longer.
+/// left out. `fixed` plots cannot make way for them, and `room` is how far they may reach away from the axis; turned labels are cut where they are longer.
 fn AxisView.arrange(
-    mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, field: Field, categories: Categories, date_1904: bool, room: f64,
+    mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, field: Field, categories: Categories, date_1904: bool, room: f64, fixed: bool,
 ) {
     v.settle(mut pen, source, axis, field, categories, date_1904, room)
     if v.turn == 0.0 || !field.is_flat(v.run) || field.scale(v.run).kind != .Category { return }
@@ -54,9 +54,9 @@ fn AxisView.arrange(
     let edge = field.label_edge(v.run, axis)
     let lean = (v.turn * office.base.RADIANS).cos().abs()
     for l in mut v.labels {
-        let limit = room / sine
+        let limit = (room - l.block.height * lean) / sine
         // Slanted labels that end at their tick must not run off the chart on the left.
-        if lean > 0.1 && (v.turn < 0.0) == (edge.out.y > 0.0) { limit = limit.min(field.on(v.run, field.scale(v.run).at(l.at), edge.at).x / lean) }
+        if fixed && lean > 0.1 && (v.turn < 0.0) == (edge.out.y > 0.0) { limit = limit.min((field.on(v.run, field.scale(v.run).at(l.at), edge.at).x - l.block.height * sine / 2.0) / lean) }
         let limit = limit.max(v.style.size * 3.0)
         if l.block.width <= limit * 1.02 || l.block.width <= 0.0 { continue }
         let keep = (l.text.len().to_f64() * limit / l.block.width - 3.0).max(1.0).to_u64()

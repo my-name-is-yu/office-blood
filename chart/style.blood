@@ -96,7 +96,7 @@ fn Looks.automatic(l: Looks, part: Part, mut warnings: office.base.Warnings) -> 
     }
     let line: Option<(office.base.Color, f64)> = match part {
         .Ground => if l.bare { .None } else { .Some((office.base.Color.from_rgb24(0xD9D9D9), 1.0)) },
-        .Wall | .TableLine => if row == 5 { .None } else { .Some((l.color(text, 0.75), 1.0)) },
+        .TableLine => if row == 5 { .None } else { .Some((l.color(text, 0.75), 1.0)) },
         .Axis | .MajorGrid => .Some((l.color(text, 0.75), 1.0)),
         .MinorGrid => .Some((l.color("tx1", if row == 5 { 0.9 } else { 0.5 }), 1.0)),
         .OtherLine => .Some((if row == 5 { l.color("lt1", 0.0) } else if row == 4 && column >= 2 { l.color("dk1", -0.25) } else { l.color(text, 0.0) }, 1.0)),

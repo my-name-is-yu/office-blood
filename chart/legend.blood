@@ -67,9 +67,10 @@ fn legend_entries(chart: Chart, looks: Looks, legend: Legend, mut warnings: offi
             let key = if lines { LegendKey.Line { line: view.look.line.clone(), marker: view.marker.clone() } } else { LegendKey.Box(view.look.clone()) }
             out.push(.{ key: move key, text: s.name.clone(), style: legend.entry_style(looks, i, base, mut warnings) })
         }
-        // Beside the plot the entries stand in the order that the reader sees: the top of a stack comes first.
+        // Beside the plot the entries stand in the order that the reader sees: the top of a stack comes first. Horizontal
+        // bars, which run upwards, are listed from the last one wherever the legend is.
         let beside = legend.side.is_upright()
-        if beside && (g.kind == .Bar && !g.horizontal && g.is_stacked() || (g.kind is .Area | .Line) && g.is_stacked() || g.horizontal && !g.is_stacked()) {
+        if beside && (g.kind is .Bar | .Area | .Line) && !g.horizontal && g.is_stacked() || g.horizontal && !g.is_stacked() {
             let kept: Vec<LegendEntry> = []
             while out.len() > start { kept.push(out.pop() ?? break) }
             for e in move kept { out.push(move e) }

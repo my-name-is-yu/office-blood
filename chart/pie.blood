@@ -164,10 +164,16 @@ priv fn draw_rings(
 }
 priv fn draw_slices(mut pen: Pen, source: Source, own: Looks, g: Group, s: Series, r: Ring) {
     if r.disk.depth <= 0.0 {
-        for x in r.slices {
-            let d = r.disk.pulled(x)
-            let box: office.base.Rect = .{ x: d.center.x - d.radius, y: d.center.y - d.radius, w: d.radius * 2.0, h: d.radius * 2.0 }
-            pen.shape(source, d.slice(x), r.view.of_point(own, g, s, x.index, mut pen.warnings), box)
+        // Shadows fall behind all slices: a slice never darkens its neighbour.
+        for shadows in [true, false] {
+            for x in r.slices {
+                let look = r.view.of_point(own, g, s, x.index, mut pen.warnings)
+                if shadows && look.effects.shadow.is_none() { continue }
+                if !shadows { look.effects.shadow = .None }
+                let d = r.disk.pulled(x)
+                let box: office.base.Rect = .{ x: d.center.x - d.radius, y: d.center.y - d.radius, w: d.radius * 2.0, h: d.radius * 2.0 }
+                pen.shape(source, d.slice(x), look, box)
+            }
         }
         return
     }
@@ -268,7 +274,7 @@ priv fn place_pie_labels(
             _ => {},
         }
         if outside {
-            block.wrap(source.width / 5.0)
+            block.wrap((source.width / 5.0).max(block.widest_word() + 0.1))
             let a = middle * office.base.RADIANS
             let way: office.base.Point = .{ x: step_of(a.cos()), y: step_of(a.sin()) }
             let start = anchor
@@ -279,7 +285,7 @@ priv fn place_pie_labels(
         let (w, h) = block.turned_size(spec.turn)
         out.push(.{ spec, block, center, anchor, box: .{ x: center.x - w / 2.0, y: center.y - h / 2.0, w, h }, outside, moved, key, ring: r.series })
     }
-    spread_labels(mut out, first, r.disk.center, .{ x: 0.0, y: 0.0, w: source.width, h: source.height })
+    spread_labels(mut out, first, r.disk, r.slices, .{ x: 0.0, y: 0.0, w: source.width, h: source.height })
 }
 /// -1, 0 or 1 for the eight directions that a label can stand in; straight ones are narrow.
 priv fn step_of(v: f64) -> f64 { if v > 0.0872 { 1.0 } else if v < -0.0872 { -1.0 } else { 0.0 } }
@@ -318,7 +324,11 @@ priv fn Disk.slice_holds(d: Disk, s: Slice, c: office.base.Point, w: f64, h: f64
     s.sweep >= 180.0 || x > w / 2.0 || y > h / 2.0
 }
 /// Moves labels beside the pie up and down until they stop covering each other.
-priv fn spread_labels(mut labels: Vec<PieLabel>, first: u64, center: office.base.Point, room: office.base.Rect) {
+priv fn spread_labels(mut labels: Vec<PieLabel>, first: u64, disk: Disk, slices: [Slice], room: office.base.Rect) {
+    let center = disk.center
+    let pulled = 0.0
+    for x in slices { pulled = pulled.max(x.pulled) }
+    let reach = disk.radius * (1.0 + pulled) + 4.25
     for side in [-1.0f64, 1.0] {
         let order: Vec<u64> = []
         for i in first..labels.len() { let l = labels[i]; if l.outside && !l.moved && (l.box.center().x - center.x) * side >= 0.0 { order.push(i) } }
@@ -345,8 +355,15 @@ priv fn spread_labels(mut labels: Vec<PieLabel>, first: u64, center: office.base
         for k in 0..order.len() {
             let i = order[k]
             let change = shifts[k] - labels[i].box.y
-            labels[i].box.y += change
-            labels[i].center.y += change
+            let box = office.base.Rect { y: labels[i].box.y + change, ..labels[i].box }
+            // A label that moved along the pie stays out of it.
+            if change.abs() > 0.5 {
+                let height = (box.y - center.y).max(center.y - box.bottom()).max(0.0) / disk.squash
+                let half = (reach * reach - height * height).max(0.0).sqrt()
+                box.x = if side > 0.0 { box.x.max(center.x + half).min(room.right() - box.w) } else { box.x.min(center.x - half - box.w).max(room.x) }
+            }
+            labels[i].center = .{ x: labels[i].center.x + box.x - labels[i].box.x, y: labels[i].center.y + change }
+            labels[i].box = box
         }
     }
 }

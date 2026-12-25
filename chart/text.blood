@@ -235,9 +235,9 @@ fn body_turn(source: Source, body: office.opc.Node) -> Option<f64> {
     // -1000 degrees is what Office writes for its own choice.
     if turn.abs() > 360.0 { .None } else { .Some(turn) }
 }
-/// The paragraphs of a `c:rich` body. `field` gives the text for an `a:fld` of a type it knows.
+/// The paragraphs of a `c:rich` body. `field` gives the text for an `a:fld` of a type it knows, from that type and the id.
 fn rich_text(
-    source: Source, body: office.opc.Node, base: TextStyle, field: view str -> Option<str>, mut warnings: office.base.Warnings,
+    source: Source, body: office.opc.Node, base: TextStyle, field: (view str, view str) -> Option<str>, mut warnings: office.base.Warnings,
 ) -> Vec<TextParagraph> {
     let t = source.tree
     let out: Vec<TextParagraph> = []
@@ -254,7 +254,7 @@ fn rich_text(
         for r in t.children(p) {
             let text = match t.name(r) {
                 "a:r" => t.text(t.child(r, "a:t")).to_owned(),
-                "a:fld" => field(t.attr(r, "type") ?? "") ?? t.text(t.child(r, "a:t")).to_owned(),
+                "a:fld" => field(t.attr(r, "type") ?? "", t.attr(r, "id") ?? "") ?? t.text(t.child(r, "a:t")).to_owned(),
                 "a:br" => "\u{2028}",
                 _ => continue,
             }

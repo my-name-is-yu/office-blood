@@ -13,6 +13,8 @@ struct AxisSet {
     swap: bool
     percent: bool
     secondary: bool
+    /// The first set: the second one has the same value axis.
+    shared: bool = false
 }
 fn Axis.missing(kind: AxisKind, side: Side) -> Axis { Axis { node: office.opc.NIL, kind, id: "", cross_id: "", side, deleted: true } }
 
@@ -40,6 +42,8 @@ fn axis_sets(chart: Chart) -> Vec<AxisSet> {
         }
         if !set.groups.is_empty() { out.push(move set) }
     }
+    // Without a value axis of its own the second set goes by that of the first.
+    if out.len() == 2 { out[0].shared = out[1].y_axis.deleted && out[0].swap == out[1].swap && out[0].percent == out[1].percent }
     // A second pair of axes often has no labels of its own.
     if out.len() == 2 {
         if out[1].named_by.is_none() { out[1].named_by = out[0].named_by }

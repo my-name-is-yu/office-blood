@@ -136,7 +136,8 @@ fn value_scale(axis: Axis, range: Range) -> Scale {
     if given is .Some(d) { if (to - from) / d > MAX_TICKS { given = .None } }
     let steps = range.steps.max(2.0).min(10.0)
     let step = given ?? nice_step((to - from) / steps)
-    let anchor = if !auto_low { from } else if !auto_high { to } else { 0.0 }
+    // Steps count from the start of the axis when the file gives it, and from 0 otherwise. In the mirror the start is the end.
+    let anchor = if flip { if auto_high { 0.0 } else { to } } else if auto_low { 0.0 } else { from }
     let (a, b) = (from, to)
     loop (tries: u64 = 0) {
         a = from

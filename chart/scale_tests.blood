@@ -25,6 +25,8 @@ test "limits and units in the file hold" {
     let axis = Axis { min: .Some(5.0), max: .Some(25.0), major: .Some(10.0), ..plain_axis() }
     let s = value_scale(axis, .{ min: 0.0, max: 100.0 })
     assert s.min == 5.0 && s.max == 25.0 && s.ticks(false) == [5.0, 15.0, 25.0]
+    // Steps count from 0 when only the end is given.
+    assert value_scale(Axis { max: .Some(700.0), major: .Some(200.0), ..plain_axis() }, .{ min: -480.0, max: 680.0 }).ticks(false) == [-600.0, -400.0, -200.0, 0.0, 200.0, 400.0, 600.0]
     // A unit that would draw millions of lines does not.
     let fine = Axis { major: .Some(0.00001), ..plain_axis() }
     assert value_scale(fine, .{ min: 0.0, max: 100.0 }).ticks(false).len() < 20

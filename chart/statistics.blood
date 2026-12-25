@@ -282,7 +282,7 @@ priv fn draw_trend(
     if square { if equation { text.push("\n") }; text.push("R\u{B2} = ${trend_number(look, trend.fit)}") }
     let style = looks.text_of(.Other, label, mut pen.warnings)
     let rich = t.child(t.child(label, "c:tx"), "c:rich")
-    let paragraphs = if rich.exists() { rich_text(source, rich, style, { _ => .None }, mut pen.warnings) } else { plain_text(text, style, 0.5) }
+    let paragraphs = if rich.exists() { rich_text(source, rich, style, { (_: view str, _: view str) -> Option<str> => .None }, mut pen.warnings) } else { plain_text(text, style, 0.5) }
     let block = TextBlock.lay(mut pen, source, paragraphs, 0.0)
     let end = trend_point(field, to, trend.at(to))
     let at = office.base.Point { x: end.x - block.width / 2.0, y: end.y - block.height / 2.0 - 4.0 }
