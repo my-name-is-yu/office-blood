@@ -1,6 +1,6 @@
 """Compares the PDF of tools/foundation.blood, drawn by PDFium, with its PNG, and looks for its text in the PDF.
 
-    python3 -I tools/check_foundation.py out/foundation [--dpi 144] [--keep DIR]
+    python3 -I tools/check_foundation.py out/foundation [--dpi 96] [--keep DIR]
 
 Prints the differences and exits with 1 when a limit is passed.
 """
@@ -10,7 +10,8 @@ import pypdfium2
 from PIL import Image, ImageFilter
 
 MEAN_LIMIT = 2.0  # of 255, over all channels
-BLOCK_LIMIT = 24.0  # the worst 16 by 16 block after a slight blur
+FINER = 4
+BLOCK_LIMIT = 15.0  # the worst 16 by 16 block after a slight blur
 
 
 def squeeze(text):
@@ -20,7 +21,7 @@ def squeeze(text):
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("program")
-    a.add_argument("--dpi", type=float, default=144.0)
+    a.add_argument("--dpi", type=float, default=96.0)
     a.add_argument("--keep", help="keep the output and a picture of the difference here")
     a = a.parse_args()
     folder = a.keep or tempfile.mkdtemp()
@@ -31,10 +32,12 @@ def main():
 
     page = pypdfium2.PdfDocument(out + ".pdf")[0]
     ours = Image.open(out + ".png").convert("RGB")
-    theirs = page.render(scale=a.dpi / 72.0).to_pil().convert("RGB")
-    if ours.size != theirs.size:
+    # Drawn large and shrunk, as PDFium widens thin lines to a pixel and puts glyphs on whole pixels.
+    theirs = page.render(scale=a.dpi / 72.0 * FINER).to_pil().convert("RGB")
+    if any(abs(p * FINER - q) > FINER for p, q in zip(ours.size, theirs.size)):
         print("sizes differ:", ours.size, theirs.size)
         return 1
+    theirs = theirs.resize(ours.size, Image.Resampling.BOX)
     x = numpy.asarray(ours, dtype=float)
     y = numpy.asarray(theirs, dtype=float)
     mean = numpy.abs(x - y).mean()

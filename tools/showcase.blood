@@ -16,14 +16,14 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
             let started = std.perf.now_ns()
             let bytes = office.pdf.write(document, fonts, .{}, mut warnings)?
             std.sys.Stdio.eprintln("${bytes.len()} bytes in ${(std.perf.now_ns() - started) / 1000} us")
-            std.sys.Fs.write(args[0], bytes)?
+            office.cli.write_file(args[0], bytes)?
             let started = std.perf.now_ns()
             let pictures = office.raster.render_pngs(document, 0, document.pages.len(), fonts, 144.0, .{}, mut warnings)?
             std.sys.Stdio.eprintln("PNG in ${(std.perf.now_ns() - started) / 1000} us")
             let n: u64 = 0
             for png in move pictures {
                 n += 1
-                std.sys.Fs.write("${args[0]}.$n.png", png)?
+                office.cli.write_file("${args[0]}.$n.png", png)?
             }
         } catch {
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot write $path"); status = 1 },

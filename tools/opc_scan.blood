@@ -37,7 +37,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     std.sys.Stdio.eprintln("XML bytes ${t.bytes}, elements ${t.nodes}")
     std.sys.Stdio.eprintln("open ${t.open_ns / 1_000_000} ms, unzip ${t.unzip_ns / 1_000_000} ms, parse ${t.parse_ns / 1_000_000} ms (${(mb * 1e9 / t.parse_ns.to_f64()).to_u64()} MB/s)")
     if args.len() > 1 {
-        std.sys.Fs.write(args[1], report.into_vec()) catch { _ => { std.sys.Stdio.eprintln("cannot write ${args[1]}"); return 1 } }
+        office.cli.write_file(args[1], report.into_vec()) catch { _ => { std.sys.Stdio.eprintln("cannot write ${args[1]}"); return 1 } }
     }
     0
 }

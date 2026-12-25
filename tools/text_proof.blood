@@ -67,5 +67,5 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     } }
     fonts.close()
     std.sys.Stdio.eprintln(warnings.to_json())
-    try { std.sys.Fs.write(args[0], bytes)?; 0 } catch { std.sys.IoError { .. } => 1 }
+    try { office.cli.write_file(args[0], bytes)?; 0 } catch { std.sys.IoError { .. } => 1 }
 }
