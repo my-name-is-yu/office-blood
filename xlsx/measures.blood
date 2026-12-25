@@ -49,7 +49,7 @@ fn Measures.of(advance: f64, line: f64, size: f64, zoom: f64) -> Measures {
 priv fn digit_on_screen(advance: f64, size: f64, zoom: f64) -> f64 { (advance * size * zoom / 0.75).round().max(1.0) }
 /// The height that the printer gives a row with a line of a font. Measured for Calibri and Arial of 10 and 11 points; what
 /// Excel does with fonts of much higher lines is not known, and they keep the height of the screen.
-priv fn printed_row(line: f64, size: f64) -> f64 {
+fn printed_row(line: f64, size: f64) -> f64 {
     if line >= 1.5 { return row_height_for(line, size, 0.75) }
     ((size / DOT).round() * line * 1.07 + 1.25).floor() * DOT
 }

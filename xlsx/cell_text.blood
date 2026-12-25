@@ -4,6 +4,9 @@ namespace office.xlsx
 /// Calibri 11 and Arial 10 as the standard font.
 const PAD_LEFT: f64 = 2.4
 const PAD_RIGHT: f64 = 1.5
+/// How much further the lines of wrapped text may go. In the PDFs that Excel exported lines end between 2.8 and 3.4 pt
+/// before the width of their column is used up, not counting a hyphen.
+priv const WRAP_ROOM: f64 = 0.8
 priv const PAD_TOP: f64 = 1.1
 priv const PAD_BOTTOM: f64 = 0.2
 
@@ -215,6 +218,20 @@ fn CellWriter.break_lines(mut w: CellWriter, room: Option<f64>) {
     }
 }
 
+priv fn CellWriter.let_hyphens_hang(mut w: CellWriter) {
+    let text: [u8] = w.shaped.text
+    for i in 0..w.shaped.len() { if text[w.shaped.clusters[i].text.to_u64()] == '-' { w.shaped.clusters[i].hangs = true } }
+}
+/// Sets the lines of a cell as far apart as the rows of its font are high, as Excel does.
+priv fn CellWriter.space_lines(mut w: CellWriter) {
+    let size = w.shelf.fonts[w.font].runs[0].style.size
+    for i in 1..w.lines.len() {
+        let own = w.lines[i - 1].height
+        let height = printed_row(own / size, size).max(own)
+        w.lines[i - 1].height = height
+        w.height += height - own
+    }
+}
 /// Draws the loaded text into the area of a cell. `reach` is where text on one line may go beyond it.
 fn CellWriter.place(
     mut w: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db, grid: Grid,
@@ -232,7 +249,9 @@ fn CellWriter.place(
     let along = if a.stacked || upright { down } else { across }
     let wraps = a.wraps() && (turn == 0 || upright)
     w.long = .None
-    w.break_lines(if wraps { .Some(along) } else { .None })
+    if wraps && !a.stacked { w.let_hyphens_hang() }
+    w.break_lines(if wraps { .Some(if upright { along } else { along + WRAP_ROOM }) } else { .None })
+    if !a.stacked { w.space_lines() }
     if w.is_number && turn == 0 && !a.stacked && !a.shrink && w.fill.is_none() && w.lines[0].width > area.w - 1.0 {
         w.load_hashes(mut kit, fonts, across + PAD_RIGHT)
         w.break_lines(.None)
