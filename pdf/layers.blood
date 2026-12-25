@@ -125,12 +125,12 @@ priv fn is_even(shared: Shared, paint: office.scene.Paint) -> bool {
             true
         },
         .Tile(index) => {
-            let t = page.tiles[index.to_u64()]
-            t.opacity >= 1.0 && is_opaque_image(shared, t.image)
+            let i = index.to_u64()
+            page.tiles[i].opacity >= 1.0 && is_opaque_image(shared, page.tiles[i].image)
         },
         .Pattern(index) => {
-            let p = page.patterns[index.to_u64()]
-            p.foreground.a == 255 && p.background.a == 255
+            let i = index.to_u64()
+            page.patterns[i].foreground.a == 255 && page.patterns[i].background.a == 255
         },
     }
 }

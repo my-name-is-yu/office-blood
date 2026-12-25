@@ -1,8 +1,8 @@
 /// Programs for development. The product does not use them.
 namespace office.tools.showcase
 
-/// Draws every feature of the display list onto a few pages and writes them as a PDF, to look at and to run
-/// PDF readers on: `blood run office.tools.showcase.main -- OUT.pdf [FONT_DIR..]`.
+/// Draws every feature of the display list onto a few pages and writes them as `OUT.pdf` and, by the
+/// rasteriser, as `OUT.pdf.1.png` and so on, to compare: `blood run office.tools.showcase.main -- OUT.pdf [FONT_DIR..]`.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() == 0 { std.sys.Stdio.eprintln("usage: showcase OUT.pdf [FONT_DIR..]"); return 2 }
@@ -17,6 +17,14 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
             let bytes = office.pdf.write(document, fonts, .{}, mut warnings)?
             std.sys.Stdio.eprintln("${bytes.len()} bytes in ${(std.perf.now_ns() - started) / 1000} us")
             std.sys.Fs.write(args[0], bytes)?
+            let started = std.perf.now_ns()
+            let pictures = office.raster.render_pngs(document, 0, document.pages.len(), fonts, 144.0, .{}, mut warnings)?
+            std.sys.Stdio.eprintln("PNG in ${(std.perf.now_ns() - started) / 1000} us")
+            let n: u64 = 0
+            for png in move pictures {
+                n += 1
+                std.sys.Fs.write("${args[0]}.$n.png", png)?
+            }
         } catch {
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot write $path"); status = 1 },
             e => { std.sys.Stdio.eprintln("no output"); status = 1 },
