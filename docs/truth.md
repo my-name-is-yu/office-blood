@@ -173,6 +173,14 @@ believing a number: some files were changed by a program after PowerPoint had sa
 
 ### Learnt
 
+- **Kerning**, 107 exported decks: `kern` holds as written. Where the text styles of the file say nothing of it there is none (6 decks of 7); where
+  the file has no text styles at all, as LibreOffice writes it, PowerPoint kerns at every size (2 decks).
+- **Marks of lists** in a font of their own are regular, however bold the text (207 of 213); numbers are as bold as the text (all 374).
+- **Equations** are set from their markup, never from the picture saved beside it (18 decks). Their characters have the widths of Cambria Math, other ones
+  in scripts; spacing in percent is taken off the top of their line.
+- **Ink**: a point of a stroke is as wide as the brush times 0.25 + 1.5 of the pressure; markers are drawn at half strength.
+- **A fill without a colour** (`<a:solidFill/>`) is black.
+- **Embedded fonts**: of several for one style of a family the last counts, and one that is bold itself is not made bolder.
 - **Gradients.** Of three and more colours, they change evenly in sRGB, as in LibreOffice: `tdf136754.pptx`, `tdf60316.pptx`,
   `Scene3d_pureImage.pptx`, `tdf93868.pptx`, `cool16183_Cycle3Colors.pptx`. Two colours, also there and back, are special: the colours are mixed in linear light, with the weight `3 w² - 2 w³` at the part `w` of the
   way. `tdf105739.pptx` is one gradient from FF0000 to 00B050 over the whole slide: at the tenths of its diagonal the

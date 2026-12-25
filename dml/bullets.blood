@@ -40,6 +40,8 @@ fn make_bullet(
         look.latin = p.look.bullet_font.clone()
         look.east_asian = p.look.bullet_font.clone()
         look.complex = p.look.bullet_font.clone()
+        // A mark in a font of its own is never bold or italic, as PDFs of PowerPoint show; numbers follow the text.
+        if p.look.bullet is .Char(_) { look.bold = false; look.italic = false }
     }
     let shaped = office.text.Shaped.new()
     let run = office.text.Run { end: label.len(), style: kit.run_style(part, look, full, guess_language(p.text)) }
