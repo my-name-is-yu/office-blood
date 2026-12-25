@@ -94,10 +94,9 @@ fn Shaper.form(
         s.refs.push(.{ gid, cluster: l.at })
         k += 1
     }
-    if features_key(features) != 0 {
-        let plain = office.font.Features { vertical: false, proportional: false, ..features }
-        face.substitute(plain, script_tag(std.text.decode_char(word, 0).c), mut s.refs)
-    }
+    let first: u32 = std.text.decode_char(word, 0).c
+    let han: Option<office.font.HanStyle> = if char_info(first).slot() == .EastAsian { .Some(han_from(key >> WORD_HAN)) } else { .None }
+    face.substitute(.{ vertical: false, proportional: false, han, ..features }, script_tag(first), mut s.refs)
     // Joiners have done their work.
     if joiner != 0 { s.refs.retain { r => r.gid != joiner } }
     s.place(face, word, taken, key & WORD_KERNED != 0 && !reversed)
@@ -170,12 +169,16 @@ priv fn Shaper.drop_letter(mut s: Shaper, at: u64) {
     s.letters.truncate(s.letters.len() - 1)
 }
 
+@derive(Copy) priv struct Anchor { gid: u16 = 0, x: f64 = 0.0, y: f64 = 0.0, advance: f64 = 0.0 }
+
 /// Measures the glyphs in `refs` and adds them to `word_glyphs`.
 priv fn Shaper.place(mut s: Shaper, face: office.font.Face, word: view str, taken: u64, kerned: bool) {
     let cluster: u64 = 0
     let cluster_end = std.num.min(std.text.next_grapheme(word, 0), taken)
-    // The last glyph that is not a mark, and the pen after it.
-    let base: Option<u64> = .None
+    // The last glyph that is not a mark, and the last glyph of all, with where their origins are.
+    let base: Option<Anchor> = .None
+    let last: Option<Anchor> = .None
+    let pen: f64 = 0.0
     for i in 0..s.refs.len() {
         let r = s.refs[i]
         let at = r.cluster.to_u64()
@@ -187,22 +190,32 @@ priv fn Shaper.place(mut s: Shaper, face: office.font.Face, word: view str, take
         let mark = at > 0 && char_info(std.text.decode_char(word, at).c).is_mark()
         let x: f32 = 0.0
         let y: f32 = 0.0
-        if mark {
+        if mark && base.is_some() {
+            let b = base ?? Anchor {}
+            let l = last ?? b
+            // On the mark before it, or on the letter.
+            let (on, place): (Anchor, Option<office.base.Point>) = match face.mark_offset(l.gid, r.gid) {
+                .Some(p) => (l, .Some(p)),
+                .None => (b, face.mark_offset(b.gid, r.gid)),
+            }
+            if place is .Some(p) {
+                x = (on.x + p.x - pen).to_f32()
+                y = (on.y - p.y).to_f32()
+            } else if advance > 0.0 {
+                // Centred over the letter. A mark without a width is drawn to the left of the pen by design.
+                x = (b.x + (b.advance - advance.to_f64()) / 2.0 - pen).to_f32()
+            }
+            advance = 0.0
+        } else if kerned {
             if base is .Some(b) {
-                let before = s.word_glyphs[b]
-                // Marks without a width of their own are drawn to the left of the pen by design.
-                if advance > 0.0 { x = -(before.advance + advance) / 2.0 }
-                advance = 0.0
+                let k = s.kern(face, b.gid, r.gid)
+                s.word_glyphs[s.word_glyphs.len() - 1].advance += k
+                pen += k.to_f64()
             }
-        } else {
-            if kerned {
-                if base is .Some(b) {
-                    let k = s.kern(face, s.word_glyphs[b].gid, r.gid)
-                    s.word_glyphs[s.word_glyphs.len() - 1].advance += k
-                }
-            }
-            base = .Some(s.word_glyphs.len())
         }
+        last = .Some(.{ gid: r.gid, x: pen + x.to_f64(), y: y.to_f64(), advance: advance.to_f64() })
+        if !mark { base = last }
         s.word_glyphs.push(.{ gid: r.gid, at: (if i == 0 { 0 } else { cluster }).to_u16(), x, y, advance })
+        pen += advance.to_f64()
     }
 }

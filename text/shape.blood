@@ -301,6 +301,7 @@ priv fn Shaper.single(
     let face = fonts.face(how.font.id)
     let column = options.vertical && how.upright
     let mode = (if column { LOOK_VERTICAL } else { 0 }) + (if style.features.proportional { LOOK_PROPORTIONAL } else { 0 })
+        + (if info.slot() == .EastAsian { LOOK_HAN + (han_number(style.han) << 3) } else { 0 })
     let shown = if how.level % 2 == 1 { mirrored(cp) } else { cp }
     let look = s.look(face, shown, mode)
     let scale = how.size * (if column { 1.0 } else { style.width_scale })
@@ -376,6 +377,7 @@ const WORD_REVERSED: u64 = 1 << 9
 const WORD_KERNED: u64 = 1 << 10
 const WORD_MISSING: u64 = 1 << 11
 const WORD_SCRIPT: u64 = 12
+const WORD_HAN: u64 = 16
 
 /// Shapes the letters `i..end`, or as many as the font has, and returns where that ends.
 priv fn Shaper.word(
@@ -390,9 +392,9 @@ priv fn Shaper.word(
     let features = style.features
     // Letters that are spaced out do not grow together.
     if style.letter_spacing != 0.0 { features.ligatures = false }
-    if out.text.byte(i) >= 0xE2 && end - i > 4 && info.slot() == .Shared { features.ligatures = true }
+    let han = if info.slot() == .EastAsian { han_number(style.han) << WORD_HAN } else { 0 }
     let key = (face.id.index.to_u64() << 32) | features_key(features) | (script_key(std.text.decode_char(out.text, i).c) << WORD_SCRIPT)
-        | (if style.caps == .All || lowered { WORD_UPPER } else { 0 }) | (if how.level % 2 == 1 { WORD_REVERSED } else { 0 })
+        | han | (if style.caps == .All || lowered { WORD_UPPER } else { 0 }) | (if how.level % 2 == 1 { WORD_REVERSED } else { 0 })
         | (if style.kern { WORD_KERNED } else { 0 }) | (if missing { WORD_MISSING } else { 0 })
     let w = s.find_word(key, bytes_in(out.text, i, end)) ?? s.form(face, features, key, out.text, i, end)
     if w.unshaped { warnings.add(.ComplexScript, script_name(std.text.decode_char(out.text, i).c)) }

@@ -29,6 +29,8 @@ struct Look { gid: u16 = 0, advance: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0 }
 /// How `Shaper.look` reads a glyph.
 const LOOK_VERTICAL: u64 = 1
 const LOOK_PROPORTIONAL: u64 = 2
+/// With the shapes of a `HanStyle`, whose number goes from bit 3 on.
+const LOOK_HAN: u64 = 4
 priv const LOOK_SLOTS: u64 = 4096
 priv const KERN_SLOTS: u64 = 4096
 
@@ -105,10 +107,17 @@ priv fn Shaper.look_up(mut s: Shaper, face: office.font.Face, cp: u32, mode: u64
     if s.looks.is_empty() { s.looks = std.Vec.filled(LOOK_SLOTS, LookSlot {}) }
     let gid = face.glyph(cp)
     let vertical = mode & LOOK_VERTICAL != 0
-    if vertical && gid != 0 {
+    if gid != 0 && mode & (LOOK_VERTICAL | LOOK_HAN) != 0 {
+        let plain = gid
+        let han: Option<office.font.HanStyle> = if mode & LOOK_HAN != 0 { .Some(han_from(mode >> 3)) } else { .None }
+        let tag = if script_key(cp) == script_key(0x4E00) { "hani" } else { "kana" }
         let one: Vec<office.font.GlyphRef> = [.{ gid, cluster: 0 }]
-        face.substitute(.{ vertical: true }, "kana", mut one)
+        face.substitute(.{ vertical, han }, tag, mut one)
         if one.len() == 1 { gid = one[0].gid }
+        if vertical && gid == plain {
+            let form = face.vertical_form(cp)
+            if form != 0 { gid = form }
+        }
     }
     let (shift, change): (f64, f64) = if mode & LOOK_PROPORTIONAL != 0 { face.proportional(gid, vertical) } else { (0.0, 0.0) }
     let look = if vertical {
@@ -121,6 +130,13 @@ priv fn Shaper.look_up(mut s: Shaper, face: office.font.Face, cp: u32, mode: u64
     }
     s.looks[k] = .{ key, look }
     look
+}
+
+fn han_number(h: office.font.HanStyle) -> u64 {
+    match h { .Japanese => 0, .Korean => 1, .Simplified => 2, .Traditional => 3 }
+}
+fn han_from(number: u64) -> office.font.HanStyle {
+    match number & 3 { 0 => .Japanese, 1 => .Korean, 2 => .Simplified, _ => .Traditional }
 }
 
 @inline
