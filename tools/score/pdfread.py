@@ -13,6 +13,8 @@ import pypdfium2.raw as raw
 MAX_RASTER = 1600        # longest side of a page raster, in pixels
 MAX_CHARS = 60_000       # per page
 MAX_OBJECTS = 4_000      # per page
+MAX_TEXTS = 200_000      # text objects per page
+INK = 8                  # change of a pixel, of 255, that shows that a character was drawn
 LINE_GAP = 1.5           # a gap wider than this many ems ends a line, as between table cells
 
 BULLETS = set("•●○◦▪■□▫◆◇❖➢➔✓✔·‣⁃∙⚫◾◼")
@@ -54,10 +56,12 @@ class Text:
     """The characters of a document in reading order, line by line. Parallel lists:
     `s` folded characters; `page`; `x`, `y` origin; `size`; `gap` distance to the next character of the
     line in ems, or for the last one the distance to whatever follows on the same baseline (inf if none);
-    `end` whether the character ends its line; `word` whether it starts a word."""
+    `end` whether the character ends its line; `word` whether it starts a word; `box` its cell (x0, y0, x1, y1) or None;
+    `shown` whether it leaves a mark on the page, True until `Document.mark_shown` has looked."""
 
     def __init__(self):
         self.s, self.page, self.x, self.y, self.size = [], [], [], [], []
+        self.box, self.shown = [], []
         self.gap, self.end, self.word = [], [], []
         self.bad = 0            # characters without a usable Unicode value
         self.lines = []         # (start, end) index ranges
@@ -65,13 +69,54 @@ class Text:
     def string(self):
         return "".join(self.s)
 
+    def pages(self):
+        """Page number -> range of its characters."""
+        out, start = {}, 0
+        for i in range(1, len(self.page) + 1):
+            if i == len(self.page) or self.page[i] != self.page[start]:
+                out[self.page[start]] = range(start, i)
+                start = i
+        return out
+
+    def words(self):
+        """Every word, line by line."""
+        out = []
+        for a, b in self.lines:
+            for k in range(a, b):
+                if k == a or self.word[k]:
+                    out.append(self.s[k])
+                else:
+                    out[-1] += self.s[k]
+        return out
+
+    def seen(self):
+        """The text without the characters that leave no mark: only what `compare_text` needs."""
+        if all(self.shown):
+            return self
+        out = Text()
+        out.bad = self.bad
+        for a, b in self.lines:
+            start = len(out.s)
+            fresh = True
+            for k in range(a, b):
+                fresh = fresh or self.word[k]
+                if self.shown[k]:
+                    out.s.append(self.s[k])
+                    out.word.append(fresh)
+                    fresh = False
+            if len(out.s) > start:
+                out.lines.append((start, len(out.s)))
+        return out
+
 
 class Document:
-    """An open PDF. Raises `pdfium.PdfiumError` when it cannot be opened."""
+    """An open PDF. Raises `pdfium.PdfiumError` when it cannot be opened. `loose_fonts` are the names of the fonts
+    that `mark_shown` met and that are not in the file, so that another machine shows other letters."""
 
     def __init__(self, path):
         self.pdf = pdfium.PdfDocument(path)
         self.n = len(self.pdf)
+        self.loose_fonts = set()
 
     def close(self):
         self.pdf.close()
@@ -79,12 +124,13 @@ class Document:
     def size(self, i):
         return self.pdf.get_page_size(i)
 
-    def text(self, pages=None):
+    def text(self, pages=None, look_at=()):
+        """`look_at` are the pages that `mark_shown` will be asked for; the others get no boxes, which take memory."""
         out = Text()
         for i in (range(self.n) if pages is None else pages):
             page = self.pdf[i]
             try:
-                _page_text(page, i, out)
+                _page_text(page, i, out, i in look_at)
             finally:
                 page.close()
         return out
@@ -93,13 +139,33 @@ class Document:
         """The page as an H x W x 3 array of 8-bit values."""
         page = self.pdf[i]
         try:
-            bitmap = page.render(scale=scale, may_draw_forms=False)
-            a = bitmap.to_numpy()
-            a = np.array(a[:, :, :3] if a.shape[2] >= 3 else np.repeat(a, 3, axis=2))
-            bitmap.close()
-            return a
+            return _render(page, scale)
         finally:
             page.close()
+
+    def mark_shown(self, i, scale, text, span):
+        """The page as rasters with and without its text. Sets `text.shown` for the characters `span` of `text`, which are those of the page: a
+        character is shown when the page looks different in its place without any text. That finds invisible text as
+        well as text that is covered, clipped, transparent or of the colour of its background."""
+        page = self.pdf[i]
+        try:
+            whole = _render(page, scale)
+            if not len(span):
+                return whole, whole
+            _hide_text(page.raw, False, self.loose_fonts, 0, [MAX_TEXTS])
+            bare = _render(page, scale)
+        finally:
+            page.close()
+        changed = np.abs(whole.astype(np.int16) - bare).max(axis=2) >= INK
+        h, w = changed.shape
+        total = np.zeros((h + 1, w + 1), dtype=np.int32)
+        total[1:, 1:] = changed.cumsum(axis=0, dtype=np.int32).cumsum(axis=1)
+        b = np.array([text.box[k] for k in span]) * scale
+        x0, y0 = np.clip(np.floor(b[:, 0]), 0, w).astype(int), np.clip(np.floor(b[:, 1]), 0, h).astype(int)
+        x1, y1 = np.clip(np.ceil(b[:, 2]), 0, w).astype(int), np.clip(np.ceil(b[:, 3]), 0, h).astype(int)
+        x1, y1 = np.maximum(x0, x1), np.maximum(y0, y1)
+        text.shown[span.start:span.stop] = (total[y1, x1] - total[y0, x1] - total[y1, x0] + total[y0, x0] > 0).tolist()
+        return whole, bare
 
     def boxes(self, i):
         """Boxes (kind, x0, y0, x1, y1) of the images and paths of a page, cut to the page."""
@@ -107,7 +173,7 @@ class Document:
         w, h = page.get_size()
         out = []
         try:
-            _object_boxes(page.raw, False, (1, 0, 0, 1, 0, 0), out, 0)
+            _object_boxes(page.raw, False, _placed(page)[0], out, 0)
         finally:
             page.close()
         kept = []
@@ -119,16 +185,56 @@ class Document:
         return kept
 
 
+def _render(page, scale):
+    bitmap = page.render(scale=scale, may_draw_forms=False)
+    a = bitmap.to_numpy()
+    a = np.array(a[:, :, 2::-1] if a.shape[2] >= 3 else       # PDFium has blue first
+                 np.repeat(a, 3, axis=2))
+    bitmap.close()
+    return a
+
+
+def _hide_text(holder, is_form, loose, depth, left):
+    """Makes the text objects of a loaded page invisible, and adds the fonts missing from the file to `loose`."""
+    count = raw.FPDFFormObj_CountObjects(holder) if is_form else raw.FPDFPage_CountObjects(holder)
+    get = raw.FPDFFormObj_GetObject if is_form else raw.FPDFPage_GetObject
+    for i in range(count):
+        o = get(holder, i)
+        kind = raw.FPDFPageObj_GetType(o)
+        if kind == raw.FPDF_PAGEOBJ_FORM and depth < 8:
+            _hide_text(o, True, loose, depth + 1, left)
+        elif kind == raw.FPDF_PAGEOBJ_TEXT:
+            if left[0] <= 0:
+                return
+            left[0] -= 1
+            font = raw.FPDFTextObj_GetFont(o)
+            if font and raw.FPDFTextObj_GetTextRenderMode(o) != raw.FPDF_TEXTRENDERMODE_INVISIBLE and raw.FPDFFont_GetIsEmbedded(font) == 0:
+                size = raw.FPDFFont_GetBaseFontName(font, None, 0)
+                name = ctypes.create_string_buffer(max(size, 1))
+                raw.FPDFFont_GetBaseFontName(font, name, size)
+                loose.add(name.value.decode("utf-8", "replace"))
+            raw.FPDFTextObj_SetTextRenderMode(o, raw.FPDF_TEXTRENDERMODE_INVISIBLE)
+
+
 def raster_scale(w, h):
     return min(1.0, MAX_RASTER / max(w, h, 1.0))
 
 
-def _page_text(page, number, out):
+def _placed(page):
+    """(matrix, quarter turns) from the coordinates of the page's content to points above and right of the lower left
+    corner of the page as it is shown, which may be cropped and turned."""
+    l, b, r, t = page.get_bbox()
+    turns = raw.FPDFPage_GetRotation(page.raw) % 4
+    return ((1, 0, 0, 1, -l, -b), (0, -1, 1, 0, -b, r), (-1, 0, 0, -1, r, t), (0, 1, -1, 0, t, -l))[turns], turns
+
+
+def _page_text(page, number, out, boxes=False):
     tp = raw.FPDFText_LoadPage(page.raw)
     if not tp:
         return
     try:
         width, height = page.get_size()
+        (ma, mb, mc, md, me, mf), turns = _placed(page)
         n = min(raw.FPDFText_CountChars(tp), MAX_CHARS)
         x, y = ctypes.c_double(), ctypes.c_double()
         px, py = ctypes.byref(x), ctypes.byref(y)
@@ -154,7 +260,7 @@ def _page_text(page, number, out):
                 continue
             if not get_origin(tp, i, px, py) or not get_box(tp, i, pbox):
                 continue
-            ox, oy = x.value, y.value
+            ox, oy = ma * x.value + mc * y.value + me, mb * x.value + md * y.value + mf
             size, angle = get_size(tp, i), 0
             if get_matrix(tp, i, pm):
                 a, b, c, d = m.a, m.b, m.c, m.d
@@ -169,7 +275,10 @@ def _page_text(page, number, out):
                 size = min(max(size, 0.5), 5000.0)
             if not (-1 <= ox <= width + 1 and -1 <= oy <= height + 1):
                 continue
-            l, r, t, bt = box.left, box.right, box.top, box.bottom
+            angle = (angle - 90 * turns) % 360
+            xs = ma * box.left + mc * box.bottom + me, ma * box.right + mc * box.top + me
+            ys = mb * box.left + md * box.bottom + mf, mb * box.right + md * box.top + mf
+            (l, r), (bt, t) = sorted(xs), sorted(ys)
             if angle == 0:
                 u0, u1, v = ox, max(r, ox), oy
             else:
@@ -183,7 +292,7 @@ def _page_text(page, number, out):
                 else:
                     adv = size * (1.0 if is_cjk(f[0]) else 0.5)
                 u1 = u0 + max(adv, 0.0)
-            chars.append((f, angle, u0, u1, v, size, ox, height - oy, space))
+            chars.append((f, angle, u0, u1, v, size, ox, height - oy, space, (l, height - t, r, height - bt) if boxes else None))
             space = False
     finally:
         raw.FPDFText_ClosePage(tp)
@@ -212,7 +321,7 @@ def _group(chars, number, out):
     for idx, after in lines:
         start = len(out.s)
         for k, i in enumerate(idx):
-            f, _, u0, u1, _, size, x, y, space = chars[i]
+            f, _, u0, u1, _, size, x, y, space, box = chars[i]
             is_last = k + 1 == len(idx)
             gap = after if is_last else (chars[idx[k + 1]][2] - u1) / size
             if k == 0:
@@ -226,6 +335,8 @@ def _group(chars, number, out):
                 out.x.append(x)
                 out.y.append(y)
                 out.size.append(size)
+                out.box.append(box)
+                out.shown.append(True)
                 tail = j + 1 == len(f)
                 out.gap.append(gap if tail else 0.0)
                 out.end.append(is_last and tail)

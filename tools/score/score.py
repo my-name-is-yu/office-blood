@@ -27,7 +27,7 @@ MIN_PRIVATE = 20        # files per format, below which an aggregate would descr
 
 # ---- one file ------------------------------------------------------------------------------------------
 
-def score_file(item, engine, pdf, work):
+def score_file(item, engine, pdf, work, png=False):
     import metrics
     import pdfread
     import source
@@ -42,8 +42,8 @@ def score_file(item, engine, pdf, work):
         if "error" in report:
             rec["error"] = report["error"]
         else:
-            found = [w for w in report.get("warnings", ()) if isinstance(w, dict)]
-            counted = [w for w in found if w.get("level") != "Info"]
+            found = [w if isinstance(w, dict) else {"kind": str(w)} for w in report.get("warnings") or ()]
+            counted = [w for w in found if w.get("level") != "Info" or w.get("kind") not in judge.INFORMATION]
             rec["report"] = {"clean": report.get("clean") is True and not counted, "kinds": sorted({str(w.get("kind")) for w in counted}),
                              "warnings": found[:40]}
     src = None
@@ -66,11 +66,17 @@ def score_file(item, engine, pdf, work):
             rec["compare"], text, ref_text = metrics.compare(cand, ref)
             ref.close()
         else:
-            text = cand.text(range(min(cand.n, metrics.TEXT_PAGES)))
+            text = metrics.look(cand)
+            rec["loose_fonts"] = sorted(cand.loose_fonts)[:20]
         if src is not None:
             rec["text"] = source.compare_text(src, text, pdfread.fold_text, ref_text)
         elif item["ref"]:
             rec["text"] = {"recall": round(rec["compare"]["aligned"], 4), "extra": 0.0, "bad_share": 0.0, "lost": []}
+        if png and hasattr(engine, "png"):
+            made = engine.png(item["source"], work)
+            rec["png"] = {"outcome": made["outcome"], "pages": len(made["files"]), "expected": cand.n}
+            if made["outcome"] == "ok":
+                rec["png"]["difference"] = round(metrics.compare_png(cand, made["files"]), 4)
     finally:
         cand.close()
     return rec
@@ -86,7 +92,7 @@ def worker(conn, cfg, run_dir, keep):
                 break
             pdf = os.path.join(run_dir, "pdf", item["id"] + ".pdf") if keep else os.path.join(work, "out.pdf")
             try:
-                rec = score_file(item, engine, pdf, work)
+                rec = score_file(item, engine, pdf, work, cfg.get("png", False))
             except Exception as e:
                 import traceback
                 rec = {"id": item["id"], "ext": item["ext"], "name": item["name"], "has_ref": item["ref"] is not None, "foreign": False,
@@ -249,12 +255,20 @@ def cmd_run(a):
         shutil.rmtree(run_dir)
     os.makedirs(os.path.join(run_dir, "pdf"))
     dump(os.path.join(run_dir, "run.json"), {"private": private, "engine": cfg["kind"], "finished": False})
+    cfg["png"] = not a.no_png
     began = time.monotonic()
     records = run_all(items, cfg, run_dir, a.jobs, not private, not a.quiet)
     engine_name = "soffice" if a.pdf_dir and a.as_soffice else cfg["kind"] if cfg["kind"] != "folder" else "office-blood"
     base = None
-    if a.baseline:
+    if a.baseline == "soffice":
+        # Only in memory, so that item 6 can be judged on a private set as well.
+        room = tempfile.mkdtemp(prefix="score-base-")
+        base = {r["id"]: r for r in run_all(items, {"kind": "soffice", "limit": a.time_limit}, room, a.jobs, False, not a.quiet)}
+        shutil.rmtree(room, ignore_errors=True)
+    elif a.baseline:
         meta = load_run(a.baseline)
+        if not meta["finished"]:
+            sys.exit("score: the baseline run did not finish")
         if not meta["private"]:
             base = {r["id"]: r for r in meta["records"]}
         else:
@@ -425,10 +439,12 @@ def cmd_speed(a):
                 walls, rss, good = [], [], []
                 engine.convert(some[0], some[0]["source"], os.path.join(room, "one.pdf"), room)     # profile and file cache
                 for i in some:
-                    r = min((engine.convert(i, i["source"], os.path.join(room, "one.pdf"), room) for _ in range(a.repeat)), key=lambda r: r["wall"])
+                    tries = [engine.convert(i, i["source"], os.path.join(room, "one.pdf"), room) for _ in range(a.repeat)]
+                    r = min(tries, key=lambda r: (r["outcome"] != "ok", r["wall"]))
+                    # Giving up is not fast: a file without output takes the whole time limit.
+                    walls.append(r["wall"] if r["outcome"] == "ok" else max(r["wall"], a.time_limit))
+                    rss.append(r["rss"])
                     if r["outcome"] == "ok":
-                        walls.append(r["wall"])
-                        rss.append(r["rss"])
                         good.append(i)
                 d[prefix + "converted"] = len(good)
                 d[prefix + "one"], d[prefix + "rss"] = judge.median(walls), judge.median(rss)
@@ -439,8 +455,8 @@ def cmd_speed(a):
                         shutil.copyfile(i["source"], c)
                         copies.append(c)
                     r = engine.batch(copies, os.path.join(room, "out"), room)
-                    made = sum(os.path.exists(os.path.join(room, "out", "%03d.pdf" % k)) for k in range(len(good)))
-                    d[prefix + "batch"], d[prefix + "batch_made"] = r["wall"] / len(good) if made else None, made
+                    made = sum(engines.is_pdf(os.path.join(room, "out", "%03d.pdf" % k)) for k in range(len(good)))
+                    d[prefix + "batch"], d[prefix + "batch_made"] = (r["wall"] + a.time_limit * (len(good) - made)) / len(good), made
                     d[prefix + "batch_rss"] = r["rss"]
                     shutil.rmtree(os.path.join(room, "out"))
                     for c in copies:
@@ -483,7 +499,8 @@ def main(argv=None):
     s = sub.add_parser("run", help="convert and score a set")
     choosing(s)
     s.add_argument("--jobs", type=int, default=4)
-    s.add_argument("--baseline", help="a run of LibreOffice against the same references, for item 6")
+    s.add_argument("--baseline", help="for item 6: a run of LibreOffice against the same references, or `soffice` to make one now, which a private set needs")
+    s.add_argument("--no-png", action="store_true", help="skip the check that PNG output looks like the PDF")
     s.add_argument("--speed", help="a run made by the speed command, for items 8 and 9")
     s.add_argument("--as-soffice", action="store_true", help="with --pdf-dir: the PDFs come from LibreOffice")
     s.add_argument("--worst", type=int, default=20)

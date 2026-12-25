@@ -1,5 +1,6 @@
 {
-  "about": "Features outside v1 of SCOPE.md. A file that uses one must bring one of the warning kinds, unless the program draws the feature: then its value for that program is true. Set a value to true only together with the code that draws it.",
+  "about": "Features outside v1 of SCOPE.md. A file that uses one must bring one of the warning kinds, unless the program draws the feature: then its value for that program is true. Set a value to true only together with the code that draws it. `information` lists the warning kinds that may have the level Info; any other kind counts as a warning whatever its level.",
+  "information": ["FontSubstituted", "EmfPlusRecord", "MetafileMalformed"],
   "features": {
     "math":                  {"kinds": ["Math"], "office-blood": false, "soffice": true},
     "wrap-contour":          {"kinds": ["WrapContour"], "office-blood": false, "soffice": true},

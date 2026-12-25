@@ -2,6 +2,7 @@
 import collections
 
 import numpy as np
+from PIL import Image
 
 import pdfread
 
@@ -42,11 +43,8 @@ def align(a, b):
             ys = lb.get(text)
             if not ys:
                 continue
-            if len(xs) == len(ys):
-                for (s, e), (s2, _) in zip(xs, ys):
-                    pair(s, s2, e - s)
-            else:
-                _nearest(a, b, xs, ys, pair)
+            for (s, e), (s2, _) in _partners(a, b, xs, ys):
+                pair(s, s2, e - s)
 
     def extend(i, j):
         while i < len(sa) and j < len(sb) and m[i] < 0 and back[j] < 0 and sa[i] == sb[j]:
@@ -99,23 +97,44 @@ def _grams(s, taken, k):
     return out
 
 
-def _nearest(a, b, xs, ys, pair):
-    """Pairs equal lines that occur a different number of times, closest places first."""
-    if len(xs) * len(ys) > 40_000:
-        for (s, e), (s2, _) in zip(xs, ys):
-            pair(s, s2, e - s)
-        return
-    order = []
-    for p, (s, _) in enumerate(xs):
-        for q, (t, _) in enumerate(ys):
-            order.append((abs(a.page[s] - b.page[t]) * 1e4 + abs(a.x[s] - b.x[t]) + abs(a.y[s] - b.y[t]), p, q))
-    order.sort()
+def _partners(a, b, xs, ys):
+    """Pairs of equal lines. Those at the same place belong together, whatever their order in the file. The rest
+    pairs in reading order if as many are left on both sides, else the closest first."""
+    if len(xs) == len(ys) == 1:
+        return [(xs[0], ys[0])]
+    cell = lambda t, k, dx=0, dy=0: (t.page[k], int(t.x[k] // 4) + dx, int(t.y[k] // 4) + dy)
+    there = collections.defaultdict(list)
+    for y in ys:
+        there[cell(b, y[0])].append(y)
+    out, used, left = [], set(), []
+    for x in xs:
+        s, best = x[0], None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for y in there.get(cell(a, s, dx, dy), ()):
+                    far = max(abs(a.x[s] - b.x[y[0]]), abs(a.y[s] - b.y[y[0]]))
+                    if far <= 4 and y not in used and (best is None or far < best[0]):
+                        best = (far, y)
+        if best:
+            used.add(best[1])
+            out.append((x, best[1]))
+        else:
+            left.append(x)
+    rest = [y for y in ys if y not in used]
+    place = lambda t: lambda v: (t.page[v[0]], round(t.y[v[0]] / 3), t.x[v[0]])
+    left.sort(key=place(a))
+    rest.sort(key=place(b))
+    if len(left) == len(rest) or len(left) * len(rest) > 40_000:
+        return out + list(zip(left, rest))
+    order = sorted((abs(a.page[x[0]] - b.page[y[0]]) * 1e4 + abs(a.x[x[0]] - b.x[y[0]]) + abs(a.y[x[0]] - b.y[y[0]]), p, q)
+                   for p, x in enumerate(left) for q, y in enumerate(rest))
     ua, ub = set(), set()
     for _, p, q in order:
         if p not in ua and q not in ub:
             ua.add(p)
             ub.add(q)
-            pair(xs[p][0], ys[q][0], xs[p][1] - xs[p][0])
+            out.append((left[p], rest[q]))
+    return out
 
 
 def _split_by_gap(t, i):
@@ -124,7 +143,8 @@ def _split_by_gap(t, i):
 
 def line_breaks(cand, ref, m):
     """F1 of the line ends. A line end agrees when the aligned character also ends its line. Gaps close to the
-    width that separates two table cells from two words count neither way."""
+    width that separates two table cells from two words count neither way, nor do ends in text that the reference
+    has but does not show, such as the end of a cell that is cut off."""
     back = {j: i for i, j in enumerate(m) if j >= 0}
     tp = fn = fp = 0
     for i, end in enumerate(ref.end):
@@ -133,13 +153,15 @@ def line_breaks(cand, ref, m):
         j = m[i]
         if j >= 0 and cand.end[j]:
             tp += 1
+        elif not ref.shown[i]:
+            continue
         elif not (j >= 0 and _split_by_gap(ref, i) and cand.gap[j] > 1.0):
             fn += 1
     for j, end in enumerate(cand.end):
         if not end:
             continue
         i = back.get(j, -1)
-        if i >= 0 and ref.end[i]:
+        if i >= 0 and (ref.end[i] or not ref.shown[i + 1]):
             continue
         if not (i >= 0 and _split_by_gap(cand, j) and ref.gap[i] > 1.0):
             fp += 1
@@ -159,12 +181,15 @@ def word_starts(t):
 
 
 def text_places(cand, ref, m):
-    starts = word_starts(ref)
+    """(elements, at their place and of about the right size, absent) for the text that the reference shows."""
+    starts = [i for i in word_starts(ref) if ref.shown[i]]
     hit = lost = 0
     for i in starts:
         j = m[i]
         if j < 0:
             lost += 1
+        elif not 0.8 <= cand.size[j] / ref.size[i] <= 1.25:
+            continue
         elif cand.page[j] == ref.page[i] and abs(cand.x[j] - ref.x[i]) <= TOLERANCE and abs(cand.y[j] - ref.y[i]) <= TOLERANCE:
             hit += 1
     return len(starts), hit, lost
@@ -175,7 +200,7 @@ def text_places(cand, ref, m):
 def shape_places(cand_boxes, ref_boxes, page):
     """(elements, within tolerance) for the visible images and paths of a reference page.
 
-    A reference box agrees when the candidate has an object with the same four edges, or when both pages look the
+    A reference box agrees when the candidate has an object with the same four edges and shows something there, or when both pages look the
     same along its outline and mostly inside: programs cut the same drawing into different objects.
     """
     unique = []
@@ -197,7 +222,7 @@ def shape_places(cand_boxes, ref_boxes, page):
         if total < 4:
             continue        # nothing to see there: the same colour as its surroundings, clipped, or covered
         seen += 1
-        if boxes.size and bool((np.abs(boxes - np.array(u)).max(axis=1) <= TOLERANCE).any()):
+        if boxes.size and bool((np.abs(boxes - np.array(u)).max(axis=1) <= TOLERANCE).any()) and (page is None or page.draws(u)):
             hit += 1
         elif bad <= 0.1 * total and page is not None:
             # The outline may only have crossed something else, so most of the area has to be right as well.
@@ -287,20 +312,37 @@ def _regions(mask, least):
     return out
 
 
+def _paper(a):
+    """The most frequent colour of a page."""
+    v = (a[::2, ::2] >> 2).astype(np.uint32).reshape(-1, 3)
+    counts = np.bincount(v[:, 0] << 12 | v[:, 1] << 6 | v[:, 2], minlength=1)
+    k = int(counts.argmax())
+    return np.array([(k >> 12) * 4 + 2, (k >> 6 & 63) * 4 + 2, (k & 63) * 4 + 2], dtype=np.int16)
+
+
+def _ink(a, paper):
+    """Which pixels are not paper."""
+    return np.abs(a.astype(np.int16) - paper).max(axis=2) > 24
+
+
 class PageImages:
     """Compares two rasters of one page. `difference` is 0 for pages that look alike and 1 for unrelated ones."""
 
-    def __init__(self, cand, ref, scale):
+    def __init__(self, cand, ref, scale, bare=None):
+        """`bare` holds both pages without their text, which are counted in pixels of pictures: `ink` and `ref_ink`
+        on each page, `unmatched` those of the reference where the candidate has paper, `lost` those of them in
+        missing regions and in solid areas."""
         h, w = max(cand.shape[0], ref.shape[0]), max(cand.shape[1], ref.shape[1])
         self.scale = scale
         self.same_size = abs(cand.shape[0] - ref.shape[0]) <= 2 and abs(cand.shape[1] - ref.shape[1]) <= 2
         a, b = _fit(cand, h, w), _fit(ref, h, w)
         if np.array_equal(a, b):
             lo, hi = _spread(_soften(b))
-            self.content = self.ref_content = (hi - lo).max(axis=2) > 12
+            self.content = self.ref_content = self.cand_content = (hi - lo).max(axis=2) > 12
             self.distance = np.zeros((h, w), dtype=np.uint8)
             self.fine = self.coarse = self.difference = 0.0
             self.blank, self.missing, self.added = False, [], []
+            self.lost = self.unmatched = self.ink = self.ref_ink = 0
             return
         a, b = _soften(_trim(a)), _soften(_trim(b))
         alo, ahi = _spread(a)
@@ -309,7 +351,7 @@ class PageImages:
         self.distance = d
         ca, cb = (ahi - alo).max(axis=2) > 12, (bhi - blo).max(axis=2) > 12
         severity = np.clip((d.astype(np.float32) - 8) / 48, 0, 1)
-        self.ref_content = cb
+        self.ref_content, self.cand_content = cb, ca
         self.content = ca | cb | (d > 8)
         weight = _tiles(self.content.astype(np.float32), np.sum)
         lost = _tiles(severity, np.sum)
@@ -325,6 +367,19 @@ class PageImages:
         near = min(2, max(h, w) // TILE)
         self.missing = _regions(((tb & differs) | (flat & ~ta)) & ~_dilate(ta, near), 6)
         self.added = _regions(ta & differs & ~_dilate(tb, near), 6)
+        if bare is None:
+            bare = (cand, ref)
+        paper = _paper(bare[0])
+        mine, theirs = _ink(_fit(bare[0], h, w), paper), _ink(_fit(bare[1], h, w), paper)
+        self.ink, self.ref_ink = int(mine.sum()), int(theirs.sum())
+        theirs &= ~mine
+        self.unmatched = int(theirs.sum())
+# A picture may be gone from a frame or a grid that is still there, so solid areas count wherever they are.
+        area = np.zeros((h, w), dtype=bool)
+        solid = [q for q in _regions(_tiles(theirs.astype(np.float32), np.mean) > 0.9, 4) if min(q[2] - q[0], q[3] - q[1]) > 1]
+        for r0, c0, r1, c1 in self.missing + solid:
+            area[r0 * TILE:r1 * TILE, c0 * TILE:c1 * TILE] = True
+        self.lost = int((theirs & area).sum())
 
     @staticmethod
     def _coarse(a, b, active):
@@ -337,6 +392,12 @@ class PageImages:
         exact = np.abs(ma - mb).max(axis=2)
         d = np.clip((0.5 * near + 0.5 * exact) / 48, 0, 1)
         return float(d[active].mean())
+
+    def draws(self, box):
+        """Whether the candidate shows anything in the box or along its outline."""
+        h, w = self.distance.shape
+        x0, y0, x1, y1 = (int(round(v * self.scale)) for v in box)
+        return int(self.cand_content[max(0, y0 - 2):min(h, y1 + 2), max(0, x0 - 2):min(w, x1 + 2)].sum()) >= 4
 
     def outline(self, box):
         """(pixels with content, of these different) along the outline of a box in points, 2 pt either way.
@@ -356,7 +417,6 @@ class PageImages:
             bad += int((c & (self.distance[t:bb, l:rr] > 24)).sum())
         return total, bad
 
-
     def inside(self, box):
         """The same as `outline` for the whole area of the box."""
         h, w = self.distance.shape
@@ -373,48 +433,109 @@ def spread_pages(n, limit):
     return sorted({round(k * (n - 1) / (limit - 1)) for k in range(limit)})
 
 
+def page_scale(*sizes):
+    """Pixels per point at which pages of these sizes are compared."""
+    return SCALE * min(pdfread.raster_scale(*(v * SCALE for v in s)) for s in sizes)
+
+
+def look(doc):
+    """The text of a document without a reference, with `shown` set for up to `IMAGE_PAGES` pages."""
+    chosen = spread_pages(doc.n, IMAGE_PAGES)
+    t = doc.text(range(min(doc.n, TEXT_PAGES)), chosen)
+    spans = t.pages()
+    for i in chosen:
+        if i in spans:
+            doc.mark_shown(i, page_scale(doc.size(i)), t, spans[i])
+    # There is no saying which text ought to be hidden, unless most of it is.
+    return t if 2 * sum(t.shown) >= len(t.shown) else t.seen()
+
+
+def compare_png(cand, files):
+    """The largest difference between the PNG files of a document and its PDF, on up to three pages."""
+    worst = 0.0
+    for i in spread_pages(min(cand.n, len(files)), 3):
+        if max(cand.size(i)) * SCALE > 5000:
+            continue
+        with Image.open(files[i]) as f:
+            drawn = Image.new("RGBA", f.size, (255, 255, 255, 255))
+            drawn.alpha_composite(f.convert("RGBA"))
+        worst = max(worst, PageImages(np.asarray(drawn)[:, :, :3], cand.raster(i, SCALE), SCALE).difference)
+    return worst
+
+
 def compare(cand, ref):
-    """Compares two open documents. Returns a dictionary for the report and the text of both."""
+    """Compares two open documents. Returns a dictionary for the report and the text of both as far as it is shown."""
     out = {"pages": cand.n, "ref_pages": ref.n}
-    tc, tr = cand.text(range(min(cand.n, TEXT_PAGES))), ref.text(range(min(ref.n, TEXT_PAGES)))
-    m = align(tr, tc)
-    out["lines"] = line_breaks(tc, tr, m)
-    out["aligned"] = sum(j >= 0 for j in m) / len(m) if m else 1.0
-    elements, within, lost = text_places(tc, tr, m)
-    out["text_elements"], out["text_within"], out["text_lost"] = elements, within, lost
+    chosen = spread_pages(max(cand.n, ref.n), IMAGE_PAGES)
+    tc, tr = cand.text(range(min(cand.n, TEXT_PAGES)), chosen), ref.text(range(min(ref.n, TEXT_PAGES)), chosen)
+    sc, sr = tc.pages(), tr.pages()
+    none = range(0)
 
     both = min(cand.n, ref.n)
-    shown = spread_pages(max(cand.n, ref.n), IMAGE_PAGES)
     pages, shapes, shape_hits = [], 0, 0
-    for i in shown:
-        if i >= both:
-            pages.append({"page": i + 1, "difference": 1.0, "absent": "candidate" if i >= cand.n else "reference"})
-            if i >= cand.n:
-                n = sum(min(b[3] - b[1], b[4] - b[2]) >= MIN_SHAPE for b in ref.boxes(i))
-                shapes += min(n, 400)
+    lost = unmatched = ink = ref_ink = 0        # pixels of pictures
+    pictures = {}                   # reference pages of which nothing came out -> pixels of their pictures
+    for i in chosen:
+        if i >= ref.n:
+            _, bare = cand.mark_shown(i, page_scale(cand.size(i)), tc, sc.get(i, none))
+            ink += int(_ink(bare, _paper(bare)).sum())
+            pages.append({"page": i + 1, "difference": 1.0, "absent": "reference"})
             continue
-        scale = SCALE * pdfread.raster_scale(*(v * SCALE for v in ref.size(i)))
-        p = PageImages(cand.raster(i, scale), ref.raster(i, scale), scale)
+        if i >= cand.n:
+            _, bare = ref.mark_shown(i, page_scale(ref.size(i)), tr, sr.get(i, none))
+            pictures[i] = int(_ink(bare, _paper(bare)).sum())
+            ref_ink += pictures[i]
+            n = sum(min(b[3] - b[1], b[4] - b[2]) >= MIN_SHAPE for b in ref.boxes(i))
+            shapes += min(n, 400)
+            pages.append({"page": i + 1, "difference": 1.0, "absent": "candidate"})
+            continue
+        scale = page_scale(ref.size(i), cand.size(i))
+        a, bare_a = cand.mark_shown(i, scale, tc, sc.get(i, none))
+        b, bare_b = ref.mark_shown(i, scale, tr, sr.get(i, none))
+        p = PageImages(a, b, scale, (bare_a, bare_b))
         s, h = shape_places(cand.boxes(i), ref.boxes(i), p)
         shapes, shape_hits = shapes + s, shape_hits + h
+        lost, unmatched, ink, ref_ink = lost + p.lost, unmatched + p.unmatched, ink + p.ink, ref_ink + p.ref_ink
         e = {"page": i + 1, "difference": round(p.difference, 4), "fine": round(p.fine, 4), "coarse": round(p.coarse, 4)}
         if not p.same_size:
             e["size"], e["ref_size"] = [round(v, 1) for v in cand.size(i)], [round(v, 1) for v in ref.size(i)]
         if p.blank:
             e["blank"] = True
+            pictures[i] = int(_ink(bare_b, _paper(bare_b)).sum())
         t = TILE / scale
         if p.missing:
             e["missing"] = [[round(v * t) for v in (c0, r0, c1, r1)] for r0, c0, r1, c1 in p.missing[:20]]
         if p.added:
             e["added"] = [[round(v * t) for v in (c0, r0, c1, r1)] for r0, c0, r1, c1 in p.added[:20]]
         pages.append(e)
+
+    m = align(tr, tc)
+    hidden = [i for i, j in enumerate(m) if j >= 0 and tr.shown[i] and not tc.shown[j]]
+    for i in hidden:
+        m[i] = -1
+    visible = sum(tr.shown)
+    out["hidden_text"] = round(len(hidden) / visible, 4) if visible else 0.0
+    out["lines"] = line_breaks(tc, tr, m)
+    out["aligned"] = sum(j >= 0 for i, j in enumerate(m) if tr.shown[i]) / visible if visible else 1.0
+    elements, within, gone = text_places(tc, tr, m)
+    out["text_elements"], out["text_within"], out["text_lost"] = elements, within, gone
     out["shapes"], out["shapes_within"] = shapes, shape_hits
     total = elements + shapes
     out["within"] = (within + shape_hits) / total if total else 1.0
     out["difference"] = sum(p["difference"] for p in pages) / len(pages) if pages else 0.0
-    out["blank_pages"] = sum(1 for p in pages if p.get("blank") or p.get("absent") == "candidate")
+    out["blank_pages"] = 0
+    for p in pages:
+        if p.get("blank") or p.get("absent") == "candidate":
+            # A page is no loss when all it has is text that stands on another page of the output.
+            chars = [k for k in sr.get(p["page"] - 1, none) if tr.shown[k]]
+            if chars and pictures[p["page"] - 1] < 200 and sum(m[k] >= 0 for k in chars) >= 0.9 * len(chars):
+                p["moved"] = True
+            else:
+                out["blank_pages"] += 1
     out["missing_regions"] = sum(len(p.get("missing", ())) for p in pages)
+    # Pictures that only moved are drawn somewhere, so the output has about as many of their pixels as the reference;
+    # and those that came out a little smaller miss pixels everywhere, not mainly in the missing regions.
+    out["lost_pictures"] = bool(lost >= 200 and ref_ink - ink >= 0.5 * lost and lost >= 0.5 * unmatched)
+    out["loose_fonts"] = sorted(cand.loose_fonts)[:20]
     out["images"] = pages
-    return out, tc, tr
-
-
+    return out, tc.seen(), tr.seen()

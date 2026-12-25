@@ -25,7 +25,8 @@ Runs go to `out/score/NAME`: `run.json` (summary), `records.json`, `files/ID.jso
 | `--src-dir DIR --ref-dir DIR` | Any Office files with PDFs of the same name (`a.pdf`, `a.docx.pdf` or `a-docx.pdf`), such as those that Office exports |
 | `--candidate soffice` | Scores LibreOffice itself |
 | `--pdf-dir DIR` | Scores PDFs made elsewhere, `ID.pdf`, with an optional report `ID.json` |
-| `--baseline RUN` | A run of LibreOffice against the same references. Item 6 has no verdict without it |
+| `--baseline RUN` | A run of LibreOffice against the same references. Item 6 has no verdict without it, nor when files are missing from it. `--baseline soffice` makes the run on the spot and keeps it in memory, which is how a private set gets a verdict |
+| `--no-png` | Skips the second conversion, to PNG |
 | `--speed RUN` | Takes items 8 and 9 from a run of the `speed` command |
 
 **The LibreOffice references are not the correct result.** They are what is at hand until Office PDFs exist. Where
@@ -40,20 +41,41 @@ accident; it is no protection against someone who opens the files directly.
 ## How each item is measured
 
 The denominator is every file of the format. A file without output fails every item. Two exceptions are counted
-in the table: files that are not Office Open XML at all (ODF, RTF or encrypted files with an Office extension) only have
-to be refused without a crash, and items 3 to 6 leave out files that have no reference PDF.
+in the table: files that are not Office Open XML at all (ODF, RTF or encrypted files with an Office extension), and
+files so damaged that they have no reference, that the scorer cannot read them and that the program refuses, only have
+to be refused without a crash; and items 3 to 6 leave out files that have no reference PDF.
 
 | # | Measure |
 |---|---|
 | 1 | A crash is a signal, a trap (status 101), no output with status 0, or status 1 without an error in the report. More than 60 s or 1 GB of resident memory also fails |
-| 2 | The report is clean, and is believed: a feature outside v1 that `source.py` finds in the package needs one of its warning kinds in `features.json`, less than 10% of the text may be lost, and no page may be blank that has content in the reference |
+| 2 | The report is there, clean, and believed. See below |
 | 3 | Number of pages |
-| 4 | Characters are grouped into lines by geometry, both texts are aligned, and F1 is taken over the line ends. A gap of 1.5 em ends a line, as between cells; gaps near that width count neither way |
-| 5 | Elements are words (or every tenth character in text without spaces), images, and visible paths of at least 6 pt. A word agrees when its origin is on the same page within 2 pt in x and y. A shape agrees when an object with the same four edges exists, or when its outline and most of its area look the same, since programs cut drawings into objects differently |
+| 4 | Characters are grouped into lines by geometry, both texts are aligned, and F1 is taken over the line ends. A gap of 1.5 em ends a line, as between cells; gaps near that width count neither way. Text counts only where it is shown |
+| 5 | Elements are words (or every tenth character in text without spaces), images, and visible paths of at least 6 pt. A word agrees when its origin is on the same page within 2 pt in x and y, it is shown, and its size is within 20%. A shape agrees when an object with the same four edges exists and shows something there, or when its outline and most of its area look the same, since programs cut drawings into objects differently |
 | 6 | See below |
-| 7 | The visible text is read from the XML. At least 98% of it must be in the PDF, at most 1% of the characters may lack a Unicode value, and at most 20% of the letters may be ones that occur nowhere in the source or the reference. Text that the reference does not show either is not required, and in XLSX the first four characters of a string are enough, because cells cut text off |
-| 8, 9 | Wall time, alone on the machine, best of `--repeat`. Without a measured baseline, the times in `SCOPE.md` are used |
+| 7 | The visible text is read from the XML. At least 98% of it must be in the PDF, at most 1% of the characters may lack a Unicode value, and at most 20% of the letters may be ones that occur nowhere in the source or the reference. Text that the reference does not show either is not required, and in XLSX the first four characters of a string are enough where the reference cuts the string as well. Formatted numbers are taken from the reference: at least 90% of them, up to the number of cells with numbers, must be there |
+| 8, 9 | Wall time, alone on the machine, best of `--repeat`. A file without output counts with the whole time limit. Without a measured baseline, the times in `SCOPE.md` are used |
 | 10 | Peak resident memory of the process. Memory-mapped fonts count |
+
+### Shown text
+
+Both PDFs are drawn a second time with all text made invisible. A character whose place does not change is not shown,
+whether it is invisible, transparent, clipped, covered, or of the colour of its background. Such text in the output counts
+as missing if the reference shows it; such text in the reference is not asked for. This looks at the 24 pages of the page
+image difference; on further pages all text counts as shown.
+
+### When a clean report is not believed
+
+A warning of level `Info` counts in full unless `features.json` lists its kind under `information`. A clean report fails item 2 when
+
+- a feature outside v1 that `source.py` finds in the package has none of its warning kinds in `features.json`;
+- 10% of the source text, 20% of the reference text (without tracked changes) or 10% of the formatted numbers are gone;
+- a page is blank or absent that has content in the reference, unless all it has is text that stands on another page;
+- pictures are gone: solid areas or whole regions of the reference are paper in the output, and the output has fewer such
+  pixels in total, so that they did not just move. Text is left out of this. A chart that is much smaller than it should be can
+  be reported too;
+- a font is not embedded: the page looks right only on machines that have it;
+- the PNG output is absent, short of pages, or more than 0.2 away from the PDF of the same program on one of three pages.
 
 ### Page image difference
 
@@ -78,6 +100,8 @@ feature. The other measures still see what the page looks like, so a false claim
 
 - Speed in a `run` is taken with several processes at once and gives no verdict.
 - Text drawn as outlines counts as missing. Warped text is exempt.
-- Text that is present but covered or clipped in the output counts as shown.
+- A picture that is dropped where another object lies beneath it is seen by the page image difference only.
+- Added objects lower item 6 and, if they are text, item 4. Item 5 does not see them.
+- The program is given the real path of the source, so one that looks for the references there could cheat.
 - Vertical text is recognised by the position of the characters, from three characters up.
 - Right-to-left text is compared by its characters only, not their order.

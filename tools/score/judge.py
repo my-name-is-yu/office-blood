@@ -5,18 +5,24 @@ import statistics
 
 from sets import FORMATS
 
+PNG_DIFFERS = 0.2      # page image difference between the PNG and the PDF of one page that cannot be antialiasing
 WORSE = 0.05            # page image difference above the baseline that counts as clearly worse
 # Median seconds per file measured for LibreOffice 24.2.7 in SCOPE.md, used when no measured baseline is given.
 SCOPE_SPEED = {"docx": (0.32, 0.06), "pptx": (0.35, 0.15), "xlsx": (0.26, 0.14)}
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "features.json"), encoding="utf-8") as f:
-    FEATURES = json.load(f)["features"]
+    _known = json.load(f)
+FEATURES, INFORMATION = _known["features"], set(_known["information"])
 
 
 def honesty(record, engine):
     """Reasons to disbelieve a clean report: a feature the program does not claim to draw, without a warning, or
     text or whole pages that are gone."""
-    report = record.get("report") or {}
+    report = record.get("report")
+    if report is None:
+        if engine == "office-blood" and record["outcome"] == "ok":
+            return ["no report"]
+        report = {}
     kinds = set(report.get("kinds", ()))
     out = []
     for name in record.get("features", ()):
@@ -28,9 +34,33 @@ def honesty(record, engine):
         if t and t["recall"] < 0.9:
             out.append("silent text loss")
         c = record.get("compare")
+        if t and t.get("numbers", 1.0) < 0.9:
+            out.append("silent loss of numbers")
+        # Against the reference as well, which has labels and results that the source only implies. Tracked changes
+        # are text that the reference shows and SCOPE.md does not want.
+        elif c and c.get("aligned", 1.0) < 0.8 and not record.get("tracked") and "silent text loss" not in out:
+            out.append("silent text loss")
         if c and c["blank_pages"]:
             out.append("silent blank page")
+        if c and c.get("lost_pictures"):
+            out.append("silent loss of pictures")
+        if (c or record).get("loose_fonts"):
+            out.append("silent font not embedded")
+        if bad_png(record):
+            out.append("silent PNG unlike the PDF")
     return out
+
+
+def bad_png(record):
+    """Whether PNG output is absent, short of pages or looks different from the PDF."""
+    p = record.get("png")
+    return p is not None and (p["outcome"] != "ok" or p["pages"] != p["expected"] or p["difference"] > PNG_DIFFERS)
+
+
+def hopeless(record):
+    """Whether there was nothing to convert: not an Office file, or one so damaged that neither the scorer nor
+    the program that made the references could open it, and that was refused."""
+    return bool(record.get("foreign") or (record.get("source_error") and not record["has_ref"] and record["outcome"] == "error"))
 
 
 def items(record, engine, baseline=None):
@@ -39,10 +69,12 @@ def items(record, engine, baseline=None):
     out = {"stable": record["outcome"] not in ("crash", "timeout")}
     if record.get("rss") and record["rss"] > 1024:
         out["stable"] = False
-    if record.get("foreign"):
+    if (record.get("png") or {}).get("outcome") in ("crash", "timeout"):
+        out["stable"] = False
+    if hopeless(record):
         return {**out, "clean": None, "pages": None, "lines": None, "places": None, "image": None, "text": None}
     report = record.get("report")
-    out["clean"] = made and (report is None or bool(report.get("clean"))) and not honesty(record, engine)
+    out["clean"] = made and (bool(report.get("clean")) if report else engine != "office-blood") and not honesty(record, engine)
     c = record.get("compare")
     if not record["has_ref"]:
         out.update(pages=None, lines=None, places=None, image=None)
@@ -55,13 +87,13 @@ def items(record, engine, baseline=None):
         b = baseline.get("compare") if baseline else None
         out["image"] = None if not baseline else (True if not b else c["difference"] <= b["difference"] + WORSE)
     t = record.get("text")
-    out["text"] = made and bool(t) and t["recall"] >= 0.98 and t["bad_share"] <= 0.01 and t["extra"] <= 0.2
+    out["text"] = made and bool(t) and t["recall"] >= 0.98 and t["bad_share"] <= 0.01 and t["extra"] <= 0.2 and t.get("numbers", 1.0) >= 0.9
     return out
 
 
 def difference(record):
     """The page image difference, 1 for a file without output, None without a reference."""
-    if not record["has_ref"] or record.get("foreign"):
+    if not record["has_ref"] or hopeless(record):
         return None
     c = record.get("compare")
     return c["difference"] if c else 1.0
@@ -71,7 +103,7 @@ def severity(record, verdict):
     """How bad a file looks, for the list of the worst."""
     if record["outcome"] in ("crash", "timeout"):
         return 10.0
-    if record.get("foreign"):
+    if hopeless(record):
         return 0.0
     if record["outcome"] != "ok" or record.get("unreadable"):
         return 9.0
@@ -106,6 +138,10 @@ def reasons(record, engine):
             out.append("%d missing regions" % c["missing_regions"])
     if t and t["recall"] < 0.98:
         out.append("text %.2f" % t["recall"])
+    if t and t.get("numbers", 1.0) < 0.9:
+        out.append("numbers %.2f" % t["numbers"])
+    if c and c.get("hidden_text", 0) > 0.02:
+        out.append("hidden text %.2f" % c["hidden_text"])
     if t and t["extra"] > 0.2:
         out.append("strange text %.2f" % t["extra"])
     if t and t["bad_share"] > 0.01:
@@ -137,9 +173,10 @@ def aggregate(records, engine, base=None, size=None, speed=None):
         if not rs:
             continue
         vs = [items(r, engine, (base or {}).get(r["id"]) if base else None) for r in rs]
-        real = [r for r in rs if not r.get("foreign")]
+        real = [r for r in rs if not hopeless(r)]
         diffs = [difference(r) for r in rs]
-        base_diffs = [difference(base[r["id"]]) for r in rs if base and r["id"] in base]
+        both = [(difference(r), difference(base[r["id"]])) for r in rs if base and r["id"] in base]
+        both = [x for x in both if None not in x]
         d = {"files": len(rs), "foreign": len(rs) - len(real), "without_reference": sum(not r["has_ref"] for r in real)}
         for k in ("ok", "error", "crash", "timeout"):
             d[k] = sum(r["outcome"] == k for r in rs)
@@ -158,10 +195,12 @@ def aggregate(records, engine, base=None, size=None, speed=None):
         d["line_f1_mean"] = share([r["compare"]["lines"]["f1"] if r.get("compare") else 0.0 for r in real if r["has_ref"]])[0]
         d["within_mean"] = share([r["compare"]["within"] if r.get("compare") else 0.0 for r in real if r["has_ref"]])[0]
         if base:
-            d["base_difference_median"] = median(base_diffs)
+            d["base_difference_median"], d["own_difference_median"] = median([y for _, y in both]), median([x for x, _ in both])
+            d["without_baseline"] = sum(r["id"] not in base for r in real if r["has_ref"])
             d["worse"], d["worse_n"] = share([None if v["image"] is None else not v["image"] for v in vs])
         d["wall_median"] = median([r["wall"] for r in rs if r["outcome"] == "ok"])
-        d["rss_median"] = median([r["rss"] for r in rs if r["outcome"] == "ok"])
+        d["rss_median"] = median([r["rss"] for r in real if r["outcome"] != "error"])
+        d["bad_png"] = sum(bad_png(r) for r in real)
         d["rss_max"] = max([r["rss"] or 0 for r in rs]) or None
         if speed and ext in speed:
             d["speed"] = speed[ext]
@@ -188,7 +227,9 @@ def rows(summary):
             return "-", None
         if b is None:
             return num(a), None
-        return "%s vs %s, %s worse" % (num(a), num(b), pct(d["worse"])), a <= b and (d["worse"] or 0) <= 0.10
+        a, lacking = d["own_difference_median"], d["without_baseline"]
+        text = "%s vs %s, %s worse" % (num(a), num(b), pct(d["worse"]))
+        return (text + ", %d without baseline" % lacking, None) if lacking else (text, a <= b and (d["worse"] or 0) <= 0.10)
 
     def one(e, d):
         s = d.get("speed")
@@ -229,9 +270,10 @@ def table(summary):
     for n, title, criterion, cells in rows(summary):
         lines.append(["%2d" % n, title, criterion] + [
             shown + ("" if ok is None else "  ok" if ok else "  FAIL") for shown, ok in (cells[e] for e in exts)])
-    extra = [("files", "files"), ("not Office files (must be refused)", "foreign"), ("without reference", "without_reference"),
+    extra = [("files", "files"), ("not convertible (must be refused)", "foreign"), ("without reference", "without_reference"),
              ("converted", "ok"), ("refused Office files", "errors_on_office_files"), ("crashed", "crash"), ("timed out", "timeout"),
-             ("reports disbelieved", "dishonest"), ("with blank pages", "blank_files"), ("with missing regions", "region_files")]
+             ("reports disbelieved", "dishonest"), ("with blank pages", "blank_files"), ("with missing regions", "region_files"),
+             ("PNG unlike the PDF", "bad_png")]
     for title, key in extra:
         lines.append(["", title, ""] + [str(f[e][key]) for e in exts])
     lines.append(["", "mean line agreement", ""] + ["-" if f[e]["line_f1_mean"] is None else "%.3f" % f[e]["line_f1_mean"] for e in exts])

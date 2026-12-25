@@ -30,9 +30,9 @@ import sets
 import source
 
 
-def write_pdf(path, pages, size=(595, 842)):
+def write_pdf(path, pages, size=(595, 842), page=""):
     """A PDF whose pages are lists of ("text", x, y, size, string), ("box", x, y, w, h, rgb), ("line", x0, y0, x1, y1, width)
-    or ("image", x, y, w, h), with y down."""
+    ("image", x, y, w, h), `page` more entries for the page dictionaries; all with y down, or ("raw", operators)."""
     objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
                b"<</Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Length 12>>stream\n"
                + bytes([200, 30, 30, 30, 200, 30, 30, 30, 200, 90, 90, 90]) + b"\nendstream"]
@@ -50,13 +50,15 @@ def write_pdf(path, pages, size=(595, 842)):
             elif op[0] == "line":
                 _, x0, y0, x1, y1, w = op
                 c.append("0 G %g w %g %g m %g %g l S" % (w, x0, size[1] - y0, x1, size[1] - y1))
+            elif op[0] == "raw":
+                c.append(op[1])
             else:
                 _, x, y, w, h = op
                 c.append("q %g 0 0 %g %g %g cm /I Do Q" % (w, h, x, size[1] - y - h))
         data = "\n".join(c).encode("cp1252")
         objects.append(b"<</Length %d>>stream\n" % len(data) + data + b"\nendstream")
-        objects.append(b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %g %g]/Contents %d 0 R/Resources<</Font<</F 3 0 R>>/XObject<</I 4 0 R>>>>>>"
-                       % (*size, len(objects)))
+        objects.append(b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %g %g]/Contents %d 0 R%s/Resources<</Font<</F 3 0 R>>/XObject<</I 4 0 R>>>>>>"
+                       % (*size, len(objects), page.encode()))
         kids.append(b"%d 0 R" % len(objects))
     objects[1] = b"<</Type/Pages/Count %d/Kids[%s]>>" % (len(kids), b" ".join(kids))
     out, at = io.BytesIO(), []
@@ -205,6 +207,81 @@ class Drawn(unittest.TestCase):
         self.assertEqual(["".join(t.s[a:b]) for a, b in t.lines], ["item", "price", "pen"])
         d.close()
 
+    def test_hidden_text_is_missing_text(self):
+        """Invisible, white, covered, clipped and transparent text could all be searched for but not read."""
+        page = prose(6)
+        cover = ("box", 0, 0, 595, 842, (1, 1, 1))
+        drawn = lambda before, ops, after="": [("raw", "q " + before)] + ops + [("raw", after + " Q")]
+        white = [("raw", "1 g BT /F %g Tf %g %g Td (%s) Tj ET" % (o[3], o[1], 842 - o[2], o[4])) for o in page]
+        for name, ops in (("invisible", drawn("3 Tr", page)), ("covered", page + [cover]), ("clipped", drawn("0 0 1 1 re W n", page)),
+                          ("white", white), ("picture of the page", drawn("3 Tr", page) + [cover, ("image", 72, 70, 400, 90)])):
+            r = self.compare([ops], [page])
+            self.assertEqual((r["lines"]["f1"], r["text_within"], r["aligned"], r["hidden_text"]), (0.0, 0, 0.0, 1.0), name)
+        self.assertPerfect(self.compare([page + CHART], [page + CHART]))
+
+    def test_text_hidden_in_the_reference_is_not_asked_for(self):
+        cut = [("raw", "q 0 0 200 842 re W n")] + prose(6) + [("raw", "Q")]
+        self.assertPerfect(self.compare([cut], [cut]))
+        # A program that leaves out what is clipped away anyway.
+        r = self.compare([prose(6)[:3]], [prose(6)[:3] + [("raw", "3 Tr"), ("text", 72, 700, 11, "secret notes nobody sees"), ("raw", "0 Tr")]])
+        self.assertEqual((r["lines"]["f1"], r["within"], r["aligned"]), (1.0, 1.0, 1.0))
+
+    def test_text_of_the_wrong_size(self):
+        r = self.compare([prose(1, size=5)], [prose(1)])
+        self.assertEqual(r["text_within"], 0)
+
+    def test_equal_cells_written_in_another_order(self):
+        cells = [("text", 72 + 60 * c, 80 + 15 * k, 10, "100") for k in range(12) for c in range(6)]
+        self.assertPerfect(self.compare([sorted(cells, key=lambda o: (o[1], -o[2]))], [cells]))
+
+    def test_box_that_shows_nothing_is_not_in_place(self):
+        ghost = ("raw", "q 0 0 1 1 re W n .2 .4 .8 rg 72 322 200 120 re f Q")
+        self.assertEqual(self.compare([[ghost]], [[CHART[0]]])["shapes_within"], 0)
+
+    def test_dropped_pictures(self):
+        frame = [("line", *p, 1) for p in ((60, 390, 460, 390), (60, 530, 460, 530), (60, 390, 60, 530), (460, 390, 460, 530), (60, 460, 460, 460))]
+        whole = prose(6) + CHART[:2] + frame
+        self.assertTrue(self.compare([prose(6) + frame], [whole])["lost_pictures"])
+        self.assertTrue(self.compare([prose(6) + CHART[:1] + frame], [whole])["lost_pictures"])
+        self.assertFalse(self.compare([whole], [whole])["lost_pictures"])
+        moved = [(o[0], o[1], o[2] + 200) + o[3:] for o in CHART[:2]]
+        self.assertFalse(self.compare([prose(6) + moved], [prose(6) + CHART[:2]])["lost_pictures"])
+
+    def test_page_whose_text_moved_is_not_lost(self):
+        last = [("text", 72, 300, 11, "one more short paragraph of closing remarks")]
+        r = self.compare([prose(6) + last], [prose(6), last])
+        self.assertEqual((r["pages"], r["ref_pages"], r["blank_pages"]), (1, 2, 0))
+        self.assertEqual(self.compare([prose(6) + last], [prose(6), last + CHART])["blank_pages"], 1)
+
+    def test_huge_candidate_page(self):
+        a = pdfread.Document(write_pdf(os.path.join(self.d, "a.pdf"), [prose(6)], (14400, 14400)))
+        b = pdfread.Document(write_pdf(os.path.join(self.d, "b.pdf"), [prose(6)]))
+        self.assertGreater(metrics.compare(a, b)[0]["difference"], 0.5)
+        a.close()
+        b.close()
+
+    def test_turned_and_cropped_pages(self):
+        """A landscape page may be a portrait page that is turned, and a page may have more paper than it shows."""
+        ops = prose(6) + CHART
+        b = pdfread.Document(write_pdf(os.path.join(self.d, "b.pdf"), [ops]))
+        within = lambda matrix: [("raw", "q %s cm" % matrix)] + ops + [("raw", "Q")]
+        # write_pdf counts y from the top of `size`, hence the extra shifts by the difference in height.
+        for size, more, content in (((842, 595), "/Rotate 90", within("0 1 -1 0 595 0")),
+                                    ((675, 902), "/CropBox[40 0 635 842]", within("1 0 0 1 40 -60"))):
+            a = pdfread.Document(write_pdf(os.path.join(self.d, "a.pdf"), [content], size, more))
+            r = metrics.compare(a, b)[0]
+            a.close()
+            self.assertPerfect(r)
+            self.assertLess(r["difference"], 0.02, more)
+        b.close()
+
+    def test_colours_and_fonts_of_a_page(self):
+        d = pdfread.Document(write_pdf(os.path.join(self.d, "a.pdf"), [[("box", 0, 0, 595, 842, (1, 0, 0)), ("text", 72, 80, 10, "Text")]]))
+        metrics.look(d)
+        self.assertEqual(d.raster(0, 0.1)[40, 30].tolist(), [255, 0, 0])
+        self.assertEqual(d.loose_fonts, {"Helvetica"})
+        d.close()
+
 
 W = 'xmlns:w="%s" xmlns:mc="%s" xmlns:m="%s"' % (source.NS["w"], source.NS["mc"], source.NS["m"])
 RELS = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>'
@@ -260,6 +337,24 @@ class Sources(unittest.TestCase):
                          % (x, cell("A1", 0), cell("B1", 2), cell("A2", 1), cell("A3", 1))}))
         self.assertEqual(s.required, ["in", "ruby"])
 
+    def test_numbers_and_cut_strings_of_a_sheet(self):
+        s = source.Source()
+        s.format, s.required, s.numbers = "xlsx", ["quarterly report"], 3
+        def text(*lines):
+            t = pdfread.Text()
+            for l in lines:
+                start = len(t.s)
+                for w in l.split():
+                    t.s.extend(w)
+                    t.word.extend([True] + [False] * (len(w) - 1))
+                t.lines.append((start, len(t.s)))
+            return t
+        ref = text("quarterly report", "1,234.50", "2026/12/25", "7%")
+        score = lambda *lines: source.compare_text(s, text(*lines), pdfread.fold_text, ref)
+        self.assertEqual((score("quarterly report", "1,234.50", "2026/12/25", "7%")["numbers"], score("quarterly report")["numbers"]), (1.0, 0.0))
+        self.assertLess(score("quar", "1,234.50", "2026/12/25", "7%")["recall"], 0.9)
+        self.assertEqual(source.compare_text(s, text("quar"), pdfread.fold_text, text("quart"))["recall"], 1.0)
+
     def test_other_formats_are_foreign(self):
         self.assertTrue(source.is_foreign(self.package({"mimetype": "application/vnd.oasis.opendocument.text", "content.xml": "<a/>"})))
         self.assertFalse(source.is_foreign(self.package({"[Content_Types].xml": "<a/>"})))
@@ -299,6 +394,26 @@ class Verdicts(unittest.TestCase):
         r = {**self.good, "compare": {**self.good["compare"], "blank_pages": 1}}
         self.assertFalse(judge.items(r, "office-blood")["clean"])
 
+    def test_clean_reports_that_are_not_believed(self):
+        for change in ({"report": None}, {"compare": {**self.good["compare"], "lost_pictures": True}}, {"compare": {**self.good["compare"], "aligned": 0.5}},
+                       {"compare": {**self.good["compare"], "loose_fonts": ["Arial"]}}, {"text": {**self.good["text"], "numbers": 0.1}},
+                       {"png": {"outcome": "ok", "pages": 1, "expected": 2, "difference": 0.0}},
+                       {"png": {"outcome": "ok", "pages": 1, "expected": 1, "difference": 0.9}}):
+            v = judge.items({**self.good, **change}, "office-blood")
+            self.assertFalse(v["clean"], change)
+        self.assertTrue(judge.items({**self.good, "report": None}, "soffice")["clean"])
+
+    def test_baseline_without_the_file_gives_no_verdict(self):
+        self.assertIsNone(judge.items(self.good, "office-blood", None)["image"])
+        d = judge.aggregate([self.good], "office-blood", {"other": self.good})
+        shown, ok = judge.rows(d)[5][3]["docx"]
+        self.assertIsNone(ok)
+
+    def test_damaged_file_that_nobody_can_open(self):
+        r = {**self.good, "has_ref": False, "source_error": "no main part", "outcome": "error", "report": None, "compare": None, "text": None}
+        self.assertEqual({k for k, v in judge.items(r, "office-blood").items() if v is not None}, {"stable"})
+        self.assertFalse(judge.items({**r, "has_ref": True}, "office-blood")["text"])
+
     def test_foreign_files_only_have_to_be_refused(self):
         r = {**self.good, "foreign": True, "outcome": "error", "compare": None, "text": None}
         self.assertEqual({k for k, v in judge.items(r, "office-blood").items() if v is not None}, {"stable"})
@@ -317,6 +432,54 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(j(101, None, True), "crash")
         self.assertEqual(j(-9, None, False), "crash")
         self.assertEqual(j("timeout", None, True), "timeout")
+        self.assertEqual(engines.Blood.judge({"status": 1, "report": {"error": "gave up"}, "wall": 60.1, "limit": 60}, False), "timeout")
+
+
+class Program(unittest.TestCase):
+    """The scorer with a program that behaves badly in ways that only the run as a whole can see."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="score-test-")
+        self.addCleanup(shutil.rmtree, self.d)
+        write_pdf(os.path.join(self.d, "made.pdf"), [prose(6) + CHART])
+        d = pdfread.Document(os.path.join(self.d, "made.pdf"))
+        from PIL import Image
+        Image.fromarray(d.raster(0, metrics.SCALE)).save(os.path.join(self.d, "good.png"))
+        Image.new("RGB", (793, 1123), "white").save(os.path.join(self.d, "bad.png"))
+        d.close()
+        self.source = os.path.join(self.d, "in.docx")
+        with zipfile.ZipFile(self.source, "w") as z:
+            z.writestr("_rels/.rels", RELS % OFFICE % "word/document.xml")
+            z.writestr("word/document.xml", "<w:document %s><w:body><w:p><w:r><w:t>%s</w:t></w:r></w:p></w:body></w:document>" % (W, " ".join(WORDS)))
+
+    def score(self, png="good.png", report='{"clean":true,"warnings":[]}'):
+        program = os.path.join(self.d, "program")
+        with open(program, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\nfor out; do :; done\nfor a; do [ \"$last\" = --warnings ] && printf '%%s' '%s' > \"$a\"; last=$a; done\n"
+                    "case $out in *.png) cp '%s' \"$out\";; *) cp '%s' \"$out\";; esac\n"
+                    % (report, os.path.join(self.d, png), os.path.join(self.d, "made.pdf")))
+        os.chmod(program, 0o755)
+        import score
+        engine = engines.make({"kind": "office-blood", "bin": program})
+        self.addCleanup(engine.close)
+        item = {"id": "in", "ext": "docx", "name": "in.docx", "source": self.source, "ref": os.path.join(self.d, "made.pdf")}
+        r = score.score_file(item, engine, os.path.join(self.d, "out.pdf"), self.d, True)
+        self.assertEqual(r["compare"].pop("loose_fonts"), ["Helvetica"])     # that of the made file
+        return judge.items(r, "office-blood"), r
+
+    def test_good_program(self):
+        v, r = self.score()
+        self.assertNotIn(False, v.values(), r)
+
+    def test_png_that_is_blank(self):
+        v, r = self.score(png="bad.png")
+        self.assertFalse(v["clean"])
+        self.assertTrue(judge.bad_png(r))
+
+    def test_reports_that_play_down(self):
+        for report in ('{"clean":true,"warnings":[{"kind":"ImageMissing","level":"Info"}]}', '{"clean":true,"warnings":["odd"]}', "{}", "no JSON"):
+            self.assertFalse(self.score(report=report)[0]["clean"], report)
+        self.assertTrue(self.score(report='{"clean":true,"warnings":[{"kind":"FontSubstituted","level":"Info"}]}')[0]["clean"])
 
 
 class Processes(unittest.TestCase):

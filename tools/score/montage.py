@@ -31,8 +31,7 @@ def make(cand_path, ref_path, stem, pages, record):
     os.makedirs(os.path.dirname(stem), exist_ok=True)
     out = []
     for i in wanted:
-        side = next(d for d in (ref, cand) if d and i < d.n)
-        scale = metrics.SCALE * pdfread.raster_scale(*(v * metrics.SCALE for v in side.size(i)))
+        scale = metrics.page_scale(*(d.size(i) for d in (ref, cand) if d and i < d.n))
         a = cand.raster(i, scale) if cand and i < cand.n else None
         b = ref.raster(i, scale) if ref and i < ref.n else None
         note = "page %d" % (i + 1)

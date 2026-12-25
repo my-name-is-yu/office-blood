@@ -135,6 +135,7 @@ class Source:
         self.format = None
         self.required, self.optional = [], []
         self.features = {}
+        self.numbers = 0        # shown spreadsheet cells with a number, whose text depends on the format
         self.tracked = False    # tracked changes, which some references draw as marked-up text
 
     def note(self, feature, where):
@@ -622,6 +623,8 @@ def _sheet(pkg, part, root, s, strings, formats, area, name):
                 shown = shown and any(a <= col <= c1 and r0 <= row_number <= r1 for a, r0, c1, r1 in area)
             if shown and covered and any(a <= col <= c1 and r0 <= row_number <= r1 and (col, row_number) != (a, r0) for a, r0, c1, r1 in covered):
                 shown = False
+            if shown and t in (None, "n") and v is not None and (v.text or "").strip():
+                s.numbers += 1
             if text:
                 (s.required if shown and t != "e" and f is None else s.optional).append(text)
                 if shown and BIDI.search(text):
@@ -695,7 +698,8 @@ def compare_text(source, text, fold, reference=None):
     by its runs of four characters. In a spreadsheet the beginning of a string is enough, since a neighbouring cell
     cuts it off. Text that the reference does not show either, such as text clipped by its shape, is not required;
     `unseen` is its share. `source_recall` is the recall without that allowance. `extra` is the share of extracted
-    letters that occur neither in the source nor in the reference. `bad_share` is the share of characters without a
+    letters that occur neither in the source nor in the reference. `numbers` is the share of the spreadsheet cells with
+    numbers whose text, as the reference writes it, is there. `bad_share` is the share of characters without a
     Unicode value."""
     mine, ref = _Index(text), _Index(reference) if reference is not None else None
     want = collections.Counter(f for f in map(fold, source.required) if f)
@@ -706,7 +710,11 @@ def compare_text(source, text, fold, reference=None):
     for w, n in want.items():
         size = n * len(w)
         whole += size
-        share = mine.share(w, n, cut)
+        # A reference that shows all of a string leaves no excuse for cutting it, but for a few characters at the end.
+        whole_there = cut and ref is not None and ref.share(w, n, False) >= 0.98
+        share = mine.share(w, n, cut and not whole_there)
+        if whole_there and share >= 0.8:
+            share = 1.0
         plain += share * size
         top = ref.share(w, n, cut) if ref else 1.0
         if top < 0.3:
@@ -722,6 +730,12 @@ def compare_text(source, text, fold, reference=None):
         need = need & ref.chars
     needed = sum(need.values())
     chars = sum(min(c, mine.chars[ch]) for ch, c in need.items()) / needed if needed else 1.0
+    # Formatted numbers are only known from the reference. It may show more of them than there are cells, as in charts.
+    numbers = 1.0
+    if ref and source.numbers:
+        theirs = collections.Counter(w for w in reference.words() if any(c.isdigit() for c in w))
+        due = min(source.numbers, sum(theirs.values()))
+        numbers = min(1.0, sum((theirs & collections.Counter(text.words())).values()) / due) if due else 1.0
     known = set("".join(want)) | set("".join(map(fold, source.optional))) | (set(ref.chars) if ref else set())
     letters = sum(c for ch, c in mine.chars.items() if ch.isalpha())
     strange = sum(c for ch, c in mine.chars.items() if ch.isalpha() and ch not in known)
@@ -729,6 +743,7 @@ def compare_text(source, text, fold, reference=None):
         "required": total, "unseen": round(1 - total / whole, 4) if whole else 0.0, "extracted": len(mine.text),
         "recall": round(min(found / total if total else 1.0, chars), 4),
         "source_recall": round(plain / whole, 4) if whole else 1.0,
+        "numbers": round(numbers, 4),
         "extra": round(strange / letters, 4) if letters >= 5 else 0.0,
         "bad_share": round(text.bad / max(1, len(mine.text) + text.bad), 4),
         "lost": [w for _, w in sorted(lost, reverse=True)[:8]],
