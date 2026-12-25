@@ -30,6 +30,7 @@ import pairs  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KEPT, TRIED = 3, 10             # files of a format from one repository
+WORKBOOKS = 5                   # the same as KEPT for workbooks, which are scarce
 CLASSES = {"office": "", "mac": "-mac", "acrobat": "-acrobat", "print": "-print"}
 FOLDERS = [half + end for half in ("dev", "private") for end in CLASSES.values()]
 LICENCES = (("GNU AFFERO", "AGPL"), ("GNU LESSER", "LGPL"), ("GNU GENERAL PUBLIC", "GPL"), ("Apache License", "Apache-2.0"),
@@ -269,7 +270,7 @@ def collect(work, out, most):
                 with tempfile.TemporaryDirectory(dir=work) as room:
                     results[keep(out, repo, commit, ext, names, room)] += 1
             # A repository whose first PDFs all come from other programs is left early.
-            if results["kept"] >= KEPT or results["PDF of another program"] + results["not fetched"] >= 4 and not results["kept"]:
+            if results["kept"] >= (WORKBOOKS if ext == "xlsx" else KEPT) or results["PDF of another program"] + results["not fetched"] >= 4 and not results["kept"]:
                 break
         append(log, {"repo": repo, "ext": ext, "results": results})
     in_threads(8, todo, one)

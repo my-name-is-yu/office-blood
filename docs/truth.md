@@ -19,13 +19,14 @@ The files are never added to this repository. They belong to others, mostly with
 **What counts as a pair**
 
 - The PDF names Word, Excel or PowerPoint for Windows as its producer. Exports of Office for Mac, which Quartz writes, and those through
-  Adobe PDFMaker, which lays out for the printer of Adobe, are kept apart (`dev-mac`, `dev-acrobat`).
+  Adobe PDFMaker, which lays out for the printer of Adobe, are kept apart (`dev-mac`, `dev-acrobat`), and so are
+  workbooks that went through the PDF printer of Windows (`dev-print`).
 - At least 96% of the words of the file are in the PDF, and the other way round, in the same order and amount.
 - The file was not saved after the export, or on the same day and with 99% of the words.
 - Presentations: a page of the same shape for each visible slide, which leaves out handouts and notes.
 - Workbooks: Excel exports the selected sheets, mostly the one on top. Which ones they were shows in the words that only one sheet
   has; the others are hidden in our copy. Where that is not clear, the pair does not count.
-- At most three pairs of a format from one repository. A hash of the name of the repository decides whether it belongs to the
+- At most three pairs of a format from one repository, and five workbooks. A hash of the name of the repository decides whether it belongs to the
   development half or to the private one, of which only aggregates are ever seen.
 
 **Fonts.** Office drew with the real fonts. `pairs.py fonts` takes the widths of all characters from the PDF and measures the font that

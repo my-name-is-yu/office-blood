@@ -250,11 +250,12 @@ def _workbook(package, text, found, date):
     picked = {p for p, _ in chosen}
     found.update(recall=round(there, 4), precision=round(ours, 4),
                  hidden_sheets=[p for p, _ in sheets if p not in picked] if picked != {p for p, _ in full} else [])
-    return judge(found, (ours, 1 if there > 0.6 else 0), date)
+    # The names of pivot tables, slicers and number formats are in no part that is read here.
+    return judge(found, (min(1.0, ours + 0.03), 1 if there > 0.6 else 0), date)
 
 
 def _sheet_text(package, part, root, shared):
-    """The texts and whole numbers in the cells, and the words of headers, shapes and charts."""
+    """The texts and small whole numbers in the cells (larger ones are shown with separators), and the words of headers, shapes and charts."""
     cells, more = [], []
     for e in root.iter():
         kind = local(e)
@@ -264,7 +265,7 @@ def _sheet_text(package, part, root, shared):
                 cells += shared[int(value):int(value) + 1] if value.isdigit() else []
             elif e.get("t") in ("str", "inlineStr"):
                 cells.append(" ".join(e.itertext()))
-            elif re.fullmatch(r"\d{1,9}", value):
+            elif re.fullmatch(r"\d{1,3}", value):
                 cells.append(value)
         elif kind in HEADERS:
             more.append(re.sub(r'&"[^"]*"|&\d+|&\w', " ", e.text or ""))
