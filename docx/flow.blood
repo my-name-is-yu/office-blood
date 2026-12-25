@@ -295,8 +295,9 @@ priv fn Engine.place_box(
         k += 1
         if (ends == .PageBreak || ends == .ColumnBreak) && f.body { break }
     }
-    // A page break alone in its line needs no room at the end of a page.
-    if k == start && f.body && b.lines[k].ends == .PageBreak && b.lines[k].to == b.lines[k].from + 1 {
+    // A page break alone in its line needs no room at the end of a page, but after a table it does.
+    let tabled = start == 0 && pos.block > 0 && blocks[pos.block - 1] is .Table(t) && t.float.is_none()
+    if k == start && f.body && !tabled && b.lines[k].ends == .PageBreak && b.lines[k].to == b.lines[k].from + 1 {
         f.floats.truncate(floats)
         f.outs.truncate(outs)
         f.prev = .None

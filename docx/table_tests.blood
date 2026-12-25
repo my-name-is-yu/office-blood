@@ -284,3 +284,14 @@ test "cells of a fixed table that fall short of its width are stretched to the g
     let t = page_texts(lay(m)?.pages[0])
     assert (t[1].1 - t[0].1 - 50.0).abs() < 0.1
 }
+test "a page break in a paragraph after a table needs the room of its line" {
+    let p = words("\u{2028}next", 0)
+    p.runs = [.{ end: 3, props: 0, kind: .PageBreak }, .{ end: 7, props: 0 }]
+    let body = lines(7, 0)
+    body.push(.Table(Table { grid: [80.0], rows: [.{ cells: [Cell { width: .Points(80.0), blocks: lines(1, 0) }] }] }))
+    body.push(.Paragraph(move p))
+    let m = sample(move body)
+    m.paras[0] = even_lines()
+    let d = lay(m)?
+    assert d.pages.len() == 3 && page_texts(d.pages[1]).is_empty() && page_texts(d.pages[2])[0].0 == "next"
+}

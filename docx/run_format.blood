@@ -277,8 +277,8 @@ fn read_border(t: office.opc.Tree, n: office.opc.Node, themed: Themed) -> Border
     let size = (t.attr_f64(n, "w:sz") ?? if t.attr(n, "w:val").is_some() { 2.0 } else { 0.0 }).max(0.0)
     Border {
         style,
-        // Lines count in eighths of a point, from a quarter to 12 points; pictures in points.
-        width: if art { size.max(1.0).min(31.0) } else { (size / 8.0).max(0.25).min(12.0) },
+        // Lines count in eighths of a point, up to 12 points; pictures in points.
+        width: if art { size.max(1.0).min(31.0) } else { (if size > 0.0 { size / 8.0 } else { 0.25 }).min(12.0) },
         color: read_word_color(t, n, "w:color", "w:theme", themed),
         space: (measure(t, n, "w:space", 1.0) ?? 0.0).max(0.0).min(31.0),
         shadow: t.attr_bool(n, "w:shadow") ?? false,
