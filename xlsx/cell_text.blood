@@ -9,6 +9,8 @@ const PAD_RIGHT: f64 = 1.5
 /// scales from 56 to 100% alike for widths at natural size, before the printer rounds those of letters.
 priv const WRAP_REST: f64 = 0.4
 priv const WRAP_REST_INDENT: f64 = 2.4
+/// Between letters that stand one below the other, in sizes of the text: 0.12 for MS Mincho and 0.10 for Yu Gothic in two workbooks that Excel exported.
+priv const STACK_GAP: f64 = 0.115
 priv const PAD_TOP: f64 = 1.1
 priv const PAD_BOTTOM: f64 = 0.2
 
@@ -120,9 +122,9 @@ fn CellWriter.load(
     w.marks.push(f.marks(w.color))
     let options = cell_options(look.align)
     if w.stacked {
-        // Every letter is a line of its own, as high as lines of the font are.
+        // Every letter is a line of its own, a little higher than lines of the font are.
         let style = f.runs[0].style.clone()
-        style.letter_spacing = ((style.east_asian.line.height() - 1.0) * style.size).max(0.0)
+        style.letter_spacing = ((style.east_asian.line.height() + STACK_GAP - 1.0) * style.size).max(0.0)
         kit.shaper.shape(fonts, shown.text, [.{ end: 0, style: move style }], options, mut w.shaped, mut kit.warnings)
         w.snap()
     } else if wraps || !shown.text.contains("\n") {
