@@ -218,7 +218,10 @@ priv fn fit_shrunk(s: office.text.Shaped, from: u64, room: f64, force: bool) -> 
     let space = 0.0
     for i in from..plain.visible_end { if s.clusters[i].kind == .Space { space = s.clusters[i].advance.to_f64(); break } }
     if space <= 0.0 { return plain }
-    let more = s.fit(from, room + (1.0 - LEAST_SPACE) * space * (spaces + 1).to_f64(), force)
+    // All the spaces before the next word count, as many as there are.
+    let ahead: u64 = 0
+    while plain.visible_end + ahead < s.len() && s.clusters[plain.visible_end + ahead].kind == .Space { ahead += 1 }
+    let more = s.fit(from, room + (1.0 - LEAST_SPACE) * space * (spaces + std.num.max(ahead, 1)).to_f64(), force)
     // One word more, or the part of it before a hyphen, and not several short ones.
     for _ in 0..64 {
         let less = s.fit(from, more.width - 0.01, force)
