@@ -49,11 +49,13 @@ class Tables(unittest.TestCase):
         self.assertNotIn("a", guessed["f", True, False])
 
     def test_kerning_that_documents_agree_on(self):
-        text = {"Te": [4, 80], "ra": [3, 20], "ab": [9, 1], "x ": [2, 30]}
+        text = {"Te": [4, 80], "ra": [3, 20], "ab": [9, 1], "x ": [2, 30], **{"a" + c: [1, 0] for c in "cdefghijklmnop"}}
         spaced = {**text, "x ": [2, -90]}
         records = [{"program": "Word", "font": "Some", "kern": k} for k in (text, dict(text), spaced, {**text, "x ": [1, 300]}, {p: [3, 0] for p in text})]
         self.assertEqual(fa.kerning(records), {("some", False, False): {"Te": 80, "ra": 20}})
         self.assertEqual(fa.kerning(records[3:]), {})
+        rounded = [{**r, "kern": {p: [n, x + 7 * (ord(p[0]) % 2)] for p, (n, x) in r["kern"].items()}} for r in records]
+        self.assertEqual(fa.kerning(rounded), {})
 
 
 if __name__ == "__main__":

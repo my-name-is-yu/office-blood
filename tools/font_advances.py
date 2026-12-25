@@ -338,7 +338,9 @@ def kerning(records):
         k = family_among(r["font"], names)
         # Excel puts every letter on a dot of the printer, which hides the kerning, and macOS kerns by itself.
         if k and r.get("kern") and r["program"] in ("Word", "PowerPoint"):
-            by[k].append({p: v for p, v in r["kern"].items() if max(p) < "\u2100"})
+            pairs = {p: v for p, v in r["kern"].items() if max(p) < "\u2100"}
+            if not is_uneven(pairs):
+                by[k].append(pairs)
     out = {}
     for k, some in by.items():
         seen = collections.defaultdict(list)
@@ -356,9 +358,16 @@ def kerning(records):
         if len(kerned) >= KERNED:
             pairs = agreed(kerned)
             # Real kerning mostly draws together: other gaps go both ways.
-            if sum(v < 0 for v in pairs.values()) <= 0.3 * len(pairs):
+            if sum(v < 0 for v in pairs.values()) <= 0.4 * len(pairs):
                 out[k] = pairs
     return out
+
+
+def is_uneven(pairs):
+    """Whether the text is set at widths rounded for a printer, which moves most letters and not only the pairs that are kerned; or too
+    short to tell."""
+    small = [space for p, (_, space) in pairs.items() if p.isalpha() and p.islower()]
+    return len(small) < 15 or sum(abs(x) >= 6 for x in small) > 0.33 * len(small)
 
 
 def agreed(kerned):
@@ -371,6 +380,8 @@ def agreed(kerned):
     for p, v in values.items():
         middle = statistics.median(x for n, x in v for _ in range(min(n, 3)))
         near = [n for n, x in v if abs(x - middle) <= 5]
+        if " " in p and middle < 0:     # justified lines, not kerning
+            continue
         if abs(middle) >= 7 and len(near) >= 0.6 * len(v) and (len(near) > 1 or sum(near) >= 4):
             out[p] = round(middle)
     return out

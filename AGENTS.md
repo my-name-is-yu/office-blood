@@ -37,7 +37,8 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
 
 - `python3 -I tools/samples/check.py` converts eight ordinary files kept in the repository and compares pages, warnings and the place of
   every line with `tools/samples/expected.json`. After a change that is meant to move them, look at the pages and run it with `--write`.
-- `tools/font_advances.py` learns the widths of characters in fonts that are not here from PDFs that Office exported (`font/advances_data.blood`).
+- `tools/font_advances.py` learns the widths and the kerning of fonts that are not here from PDFs that Office exported (`font/advances_data.blood`), and `check` compares
+  the tables with documents that were left out. Its records are not kept in the repository: `write` replaces the tables, so give it all records, old and new.
 
 ## Speed and memory
 

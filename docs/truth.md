@@ -32,6 +32,13 @@ The files are never added to this repository. They belong to others, mostly with
 **Fonts.** Office drew with the real fonts. `pairs.py fonts` takes the widths of all characters from the PDF and measures the font that
 stands in for each here. Only pairs in which 99.5% of the characters have the same width can be judged by their line breaks.
 
+**Widths of fonts that are not here** come from some 5,000 PDFs of Office in public repositories, which need no source beside them; repositories of the private half
+were left out. Tables made from four fifths of the documents have 92% of the characters in the last fifth right to a thousandth of the type size (6,000 fonts in
+documents), 1% wrong and 7% not at all, mostly fonts that no other document has. What a style lacks is taken from another style of its family, times the ratio of the widths of
+both: half of such guesses are exact. Kerning is only seen where a document asks for it: a font needs three documents that kern it, and a pair two that agree.
+Text laid out for a printer moves nearly every letter by a little; such documents say nothing of kerning. Line heights in Word: `font/substitutes.blood` agrees with the distance
+of lines in Word's PDFs for 20 families (2 to 250 documents each).
+
 ### Results against Office
 
 2026-12-25. Files as in the scorer (`tools/score/README.md`), but the references are the PDFs of Office. Documents and workbooks: only pairs whose fonts all have stand-ins of the
