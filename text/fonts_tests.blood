@@ -47,6 +47,16 @@ test "Japanese lines with real fonts" {
             assert f.end == 6 && near(f.squeeze, 0.8) && near(f.width, 48.0) && f.hanging == 0.0
         }
 
+        // Of punctuation that its font already draws narrow there is no blank to take.
+        let gothic = b.style.east_asian
+        b.style.east_asian = fonts.find("MS PGothic", .{})
+        b.shape(fonts, "あ、い", .{ compress_punctuation: true })
+        if b.real {
+            let narrow = (b.style.east_asian.known_advance('、') ?? 1.0) < 0.75
+            assert (b.shaped.clusters[1].blank == 0.0) == narrow && narrow
+        }
+        b.style.east_asian = gothic
+
         // A bracket that starts a line stays where it is, and without kerning neighbours keep their blank.
         b.style.kern = false
         b.shape(fonts, "「あ」「い", .{ compress_punctuation: true, kern_punctuation: true })

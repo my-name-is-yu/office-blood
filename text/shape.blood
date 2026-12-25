@@ -384,13 +384,13 @@ priv fn Shaper.single(
         x += match info.blank_side() { .After => 0.0, .Before => wide - advance, .None => (wide - advance) / 2.0 }
         advance = wide
     }
+    let full = advance > 0.75 * scale
     advance += style.letter_spacing
     let glyph = out.glyphs.len()
     out.glyphs.push(.{
         gid: look.gid, x: x.to_f32(), y: (look.y.to_f64() * how.size).to_f32(),
         advance: advance.to_f32(),
     })
-    let full = look.advance > 0.75
     let kind: ClusterKind = if cp == 0x3000 { .WideSpace } else if is_hangul_class(info.line_class()) || !full && info.slot() != .EastAsian {
         .Letter
     } else { .Ideograph }
