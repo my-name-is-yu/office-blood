@@ -1,0 +1,108 @@
+namespace office.dml
+
+/// The light on a solid shape, ready for its surfaces. Office adds up the light in sRGB: what a face takes of each lamp by its
+/// slant, times the colour of the face, plus what it throws back towards the eye. `docs/solids.md` tells how that was found.
+struct SolidLight {
+    /// Towards each lamp, in the space where the lamps stand still.
+    lamps: Vec<Lamp>
+    ambient: f64
+    material: Material
+    /// Towards the reader.
+    eye: Solid3
+    /// From the space of the shape to that of the lamps.
+    turn: SolidTurn
+}
+@derive(Copy)
+priv struct Lamp { to: Solid3, light: Light }
+/// What light does to a colour from 0 to 1: times `gain`, plus `glare`.
+@derive(Copy)
+struct Lit { gain: Solid3, glare: Solid3 }
+
+fn SolidLight.new(scene: SolidScene, material: Material, turn: SolidTurn, eye: Solid3) -> SolidLight {
+    let lamps: Vec<Lamp> = []
+    for i in 0..scene.rig.count {
+        let light = scene.rig.lights[i]
+        lamps.push(.{ to: scene.rig_turn.apply(light.ray).scaled(-1.0).unit(), light })
+    }
+    SolidLight { lamps: move lamps, ambient: scene.rig.ambient, material, eye, turn }
+}
+/// The light on a surface that looks along `normal`, of length 1 in the space of the shape.
+fn SolidLight.on(s: SolidLight, normal: Solid3) -> Lit {
+    let n = s.turn.apply(normal)
+    let m = s.material
+    let gain = Solid3 { x: s.ambient, y: s.ambient, z: s.ambient }
+    let glare = Solid3 {}
+    for l in s.lamps {
+        let slant = n.dot(l.to)
+        let color = Solid3 { x: l.light.r, y: l.light.g, z: l.light.b }
+        if l.light.lights {
+            let part = if l.light.half { slant * 0.5 + 0.5 } else { slant }
+            if part > 0.0 { gain = gain.plus(color.scaled(part)) }
+        }
+        if l.light.shines && m.shine > 0.0 && slant > 0.0 {
+            let mirrored = n.scaled(2.0 * slant).plus(l.to.scaled(-1.0)).dot(s.eye)
+            if mirrored > 0.0 { glare = glare.plus(color.scaled(m.shine * mirrored.pow(m.power))) }
+        }
+    }
+    let k = m.diffuse
+    if m.dark_edge { k *= (0.35 + 0.7 * n.dot(s.eye).abs()).min(1.0) }
+    .{ gain: gain.scaled(k), glare }
+}
+/// Whether the light leaves colours as they are.
+fn Lit.is_plain(l: Lit) -> bool {
+    let off = (l.gain.x - 1.0).abs().max((l.gain.y - 1.0).abs()).max((l.gain.z - 1.0).abs())
+    off.max(l.glare.x.abs()).max(l.glare.y.abs()).max(l.glare.z.abs()) < 0.006
+}
+fn Lit.recolor(l: Lit) -> office.scene.Recolor { .{ light: .Some(.{ gain: (l.gain.x, l.gain.y, l.gain.z), glare: (l.glare.x, l.glare.y, l.glare.z) }) } }
+
+/// Where the camera shows the points of a shape. The middle of the shape at the height of the page is at the origin of both spaces.
+@derive(Copy)
+struct SolidView {
+    turn: SolidTurn
+    /// How far the eye is from the page, or 0 for parallel views.
+    far: f64
+    across: f64
+    down: f64
+    zoom: f64
+    /// The turn of the finished view on the page.
+    spin: SolidTurn
+    /// The normals of the shape in the space of the lamps, and the eye there.
+    lamp_turn: SolidTurn
+    eye: Solid3
+}
+/// A point of the shape on the page, its height above the page towards the reader, and how much larger than life it is there.
+@derive(Copy)
+struct Seen { x: f64, y: f64, z: f64, near: f64 }
+
+/// The view of a shape that is turned by `turn` degrees on the page. Pictures that PowerPoint saved show the order: the camera, the
+/// projection, and then the turn of the shape. The lamps stand still beside the shape. The old cameras turn the shape first, and
+/// their lamps follow only the turn of the camera in its plane; those with perspective have none.
+fn SolidView.new(scene: SolidScene, turn: f64) -> SolidView {
+    let c = scene.camera
+    // The distance that shows the size of the page plane right, as LibreOffice measured it in Office.
+    let far = if scene.field > 0.0 { 452.86 / (scene.field / 2.0 * office.base.RADIANS).tan() } else { 0.0 }
+    let rev = if c.old && far > 0.0 { 0.0 } else { scene.rev }
+    let own = SolidTurn.in_plane(turn)
+    let about = SolidTurn.camera(scene.lat, scene.lon, 0.0)
+    let whole = SolidTurn.camera(scene.lat, scene.lon, rev)
+    // Oblique views look along their slant.
+    let eye = Solid3 { x: c.across, y: c.down, z: 1.0 }.unit()
+    if c.old {
+        return .{ turn: whole.after(own), far, across: c.across, down: c.down, zoom: scene.zoom, spin: .{}, lamp_turn: about.after(own), eye: SolidTurn.in_plane(-rev).back(eye) }
+    }
+    .{ turn: whole, far, across: c.across, down: c.down, zoom: scene.zoom, spin: own, lamp_turn: .{}, eye: whole.back(eye) }
+}
+fn SolidView.see(v: SolidView, p: Solid3) -> Seen {
+    let q = v.turn.apply(p)
+    // What comes close to the eye stays before it.
+    let near = if v.far > 0.0 { v.far / (v.far - q.z).max(v.far * 0.05) * v.zoom } else { v.zoom }
+    let on_page = v.spin.apply(.{ x: (q.x - v.across * q.z) * near, y: (q.y - v.down * q.z) * near })
+    .{ x: on_page.x, y: on_page.y, z: q.z, near }
+}
+/// How far the shape is turned, clockwise in degrees, when all that shows of it is its front, seen straight on.
+fn SolidView.straight(v: SolidView, body: SolidBody) -> Option<f64> {
+    if v.turn.z.z < 0.99999 { return .None }
+    if (v.across != 0.0 || v.down != 0.0) && (body.thick > 0.0 || body.z != 0.0) { return .None }
+    let all = v.spin.after(v.turn)
+    .Some(all.y.x.atan2(all.x.x) / office.base.RADIANS)
+}

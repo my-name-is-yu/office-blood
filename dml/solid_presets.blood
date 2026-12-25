@@ -1,0 +1,286 @@
+namespace office.dml
+
+/// How a preset camera of `a:scene3d` sees the shape. Its turns are in 60000ths of a degree.
+@derive(Copy)
+struct CameraPreset {
+    /// One of the cameras of the time before 2007: see `SolidView.new`.
+    old: bool = false
+    lat: f64 = 0.0
+    lon: f64 = 0.0
+    rev: f64 = 0.0
+    /// The angle the camera takes in, in degrees; 0 for parallel views.
+    field: f64 = 0.0
+    /// Oblique views: how far a point behind the shape goes to the right and down, as parts of its depth.
+    across: f64 = 0.0
+    down: f64 = 0.0
+}
+fn camera_preset(name: view str) -> Option<CameraPreset> {
+    for c in CAMERAS { if c.0 == name { return .Some(c.1) } }
+    .None
+}
+priv const CAMERAS: [(str, CameraPreset); 62] = [
+    ("isometricBottomDown", .{ lat: 2124000.0, lon: 18882000.0, rev: 17988000.0 }),
+    ("isometricBottomUp", .{ lat: 2124000.0, lon: 2718000.0, rev: 3612000.0 }),
+    ("isometricLeftDown", .{ lat: 2100000.0, lon: 2700000.0 }),
+    ("isometricLeftUp", .{ lat: 19500000.0, lon: 2700000.0 }),
+    ("isometricOffAxis1Left", .{ lat: 1080000.0, lon: 3840000.0 }),
+    ("isometricOffAxis1Right", .{ lat: 1080000.0, lon: 20040000.0 }),
+    ("isometricOffAxis1Top", .{ lat: 18078000.0, lon: 18390000.0, rev: 3456000.0 }),
+    ("isometricOffAxis2Left", .{ lat: 1080000.0, lon: 1560000.0 }),
+    ("isometricOffAxis2Right", .{ lat: 1080000.0, lon: 17760000.0 }),
+    ("isometricOffAxis2Top", .{ lat: 18078000.0, lon: 3210000.0, rev: 18144000.0 }),
+    ("isometricOffAxis3Bottom", .{ lat: 3522000.0, lon: 18390000.0, rev: 18144000.0 }),
+    ("isometricOffAxis3Left", .{ lat: 20520000.0, lon: 3840000.0 }),
+    ("isometricOffAxis3Right", .{ lat: 20520000.0, lon: 20040000.0 }),
+    ("isometricOffAxis4Bottom", .{ lat: 3522000.0, lon: 3210000.0, rev: 3456000.0 }),
+    ("isometricOffAxis4Left", .{ lat: 20520000.0, lon: 1560000.0 }),
+    ("isometricOffAxis4Right", .{ lat: 20520000.0, lon: 17760000.0 }),
+    ("isometricRightDown", .{ lat: 19500000.0, lon: 18900000.0 }),
+    ("isometricRightUp", .{ lat: 2100000.0, lon: 18900000.0 }),
+    ("isometricTopDown", .{ lat: 19476000.0, lon: 2718000.0, rev: 17988000.0 }),
+    ("isometricTopUp", .{ lat: 19476000.0, lon: 18882000.0, rev: 3612000.0 }),
+    ("legacyObliqueBottom", .{ old: true, down: 0.5000 }),
+    ("legacyObliqueBottomLeft", .{ old: true, across: -0.3536, down: 0.3536 }),
+    ("legacyObliqueBottomRight", .{ old: true, across: 0.3536, down: 0.3536 }),
+    ("legacyObliqueFront", .{ old: true }),
+    ("legacyObliqueLeft", .{ old: true, across: -0.5000 }),
+    ("legacyObliqueRight", .{ old: true, across: 0.5000 }),
+    ("legacyObliqueTop", .{ old: true, down: -0.5000 }),
+    ("legacyObliqueTopLeft", .{ old: true, across: -0.3536, down: -0.3536 }),
+    ("legacyObliqueTopRight", .{ old: true, across: 0.3536, down: -0.3536 }),
+    ("legacyPerspectiveBottom", .{ old: true, field: 65.0 }),
+    ("legacyPerspectiveBottomLeft", .{ old: true, field: 65.0 }),
+    ("legacyPerspectiveBottomRight", .{ old: true, field: 65.0 }),
+    ("legacyPerspectiveFront", .{ old: true, field: 65.0 }),
+    ("legacyPerspectiveLeft", .{ old: true, field: 65.0 }),
+    ("legacyPerspectiveRight", .{ old: true, field: 65.0 }),
+    ("legacyPerspectiveTop", .{ old: true, field: 65.0 }),
+    ("legacyPerspectiveTopLeft", .{ old: true, field: 65.0 }),
+    ("legacyPerspectiveTopRight", .{ old: true, field: 65.0 }),
+    ("obliqueBottom", .{ down: 0.3000 }),
+    ("obliqueBottomLeft", .{ across: -0.2121, down: 0.2121 }),
+    ("obliqueBottomRight", .{ across: 0.2121, down: 0.2121 }),
+    ("obliqueLeft", .{ across: -0.3000 }),
+    ("obliqueRight", .{ across: 0.3000 }),
+    ("obliqueTop", .{ down: -0.3000 }),
+    ("obliqueTopLeft", .{ across: -0.2121, down: -0.2121 }),
+    ("obliqueTopRight", .{ across: 0.2121, down: -0.2121 }),
+    ("orthographicFront", .{}),
+    ("perspectiveAbove", .{ lat: 20400000.0, field: 45.0 }),
+    ("perspectiveAboveLeftFacing", .{ lat: 2358000.0, lon: 858000.0, rev: 20466000.0, field: 45.0 }),
+    ("perspectiveAboveRightFacing", .{ lat: 2358000.0, lon: 20742000.0, rev: 1134000.0, field: 45.0 }),
+    ("perspectiveBelow", .{ lat: 1200000.0, field: 45.0 }),
+    ("perspectiveContrastingLeftFacing", .{ lat: 624000.0, lon: 2634000.0, rev: 21384000.0, field: 45.0 }),
+    ("perspectiveContrastingRightFacing", .{ lat: 624000.0, lon: 18966000.0, rev: 216000.0, field: 45.0 }),
+    ("perspectiveFront", .{ field: 45.0 }),
+    ("perspectiveHeroicExtremeLeftFacing", .{ lat: 486000.0, lon: 2070000.0, rev: 21426000.0, field: 80.0 }),
+    ("perspectiveHeroicExtremeRightFacing", .{ lat: 486000.0, lon: 19530000.0, rev: 174000.0, field: 80.0 }),
+    ("perspectiveHeroicLeftFacing", .{ lat: 20940000.0, lon: 858000.0, rev: 156000.0, field: 45.0 }),
+    ("perspectiveHeroicRightFacing", .{ lat: 20940000.0, lon: 20742000.0, rev: 21444000.0, field: 45.0 }),
+    ("perspectiveLeft", .{ lon: 1200000.0, field: 45.0 }),
+    ("perspectiveRelaxed", .{ lat: 18576000.0, field: 45.0 }),
+    ("perspectiveRelaxedModerately", .{ lat: 19488000.0, field: 45.0 }),
+    ("perspectiveRight", .{ lon: 20400000.0, field: 45.0 }),
+]
+
+/// One light of a rig: its colour, where its rays go, and what it adds to. Rays run in the space of the shape: x to the right,
+/// y down, z towards the reader.
+@derive(Copy)
+struct Light { r: f64, g: f64, b: f64, ray: Solid3, shines: bool, lights: bool, half: bool = false }
+@derive(Copy)
+struct RigPreset { ambient: f64, count: u64, lights: [Light; 4] }
+fn rig_preset(name: view str) -> Option<RigPreset> {
+    for r in RIGS { if r.0 == name { return .Some(r.1) } }
+    .None
+}
+priv const DARK: Light = Light { r: 0.0, g: 0.0, b: 0.0, ray: Solid3 { x: 0.0, y: 0.0, z: -1.0 }, shines: false, lights: false }
+priv const RIGS: [(str, RigPreset); 27] = [
+    ("balanced", .{ ambient: 0.130, count: 3, lights: [
+        .{ r: 1.05, g: 1.05, b: 1.05, ray: .{ x: 0.4092, y: -0.5263, z: -0.7453 }, shines: true, lights: true },
+        .{ r: 1.0, g: 1.0, b: 1.0, ray: .{ x: -0.3426, y: 0.9386, z: -0.0410 }, shines: true, lights: true },
+        .{ r: 0.5, g: 0.5, b: 0.5, ray: .{ x: -0.7630, y: -0.0934, z: 0.6396 }, shines: true, lights: true },
+        DARK,
+    ] }),
+    ("brightRoom", .{ ambient: 1.500, count: 4, lights: [
+        .{ r: 1.0, g: 1.0, b: 1.0, ray: .{ x: 1.0000, y: 0.0000, z: 0.0000 }, shines: false, lights: true },
+        .{ r: 1.0, g: 1.0, b: 1.0, ray: .{ x: 0.1882, y: -0.8227, z: -0.5364 }, shines: true, lights: false },
+        .{ r: -0.5, g: -0.5, b: -0.5, ray: .{ x: 0.0000, y: 0.0000, z: -1.0000 }, shines: false, lights: true },
+        .{ r: 0.5, g: 0.5, b: 0.5, ray: .{ x: -1.0000, y: 0.0000, z: 0.0000 }, shines: false, lights: true },
+    ] }),
+    ("chilly", .{ ambient: 0.110, count: 4, lights: [
+        .{ r: 0.31, g: 0.32, b: 0.32, ray: .{ x: 0.7316, y: -0.6574, z: -0.1806 }, shines: true, lights: true },
+        .{ r: 0.45, g: 0.45, b: 0.45, ray: .{ x: 0.1505, y: 0.3539, z: -0.9231 }, shines: false, lights: true },
+        .{ r: 1.03, g: 1.02, b: 1.15, ray: .{ x: 0.6185, y: -0.6720, z: -0.4073 }, shines: false, lights: true },
+        .{ r: 0.41, g: 0.45, b: 0.48, ray: .{ x: -0.7976, y: 0.5781, z: 0.1722 }, shines: true, lights: true },
+    ] }),
+    ("contrasting", .{ ambient: 1.000, count: 2, lights: [
+        .{ r: 1.0, g: 1.0, b: 1.0, ray: .{ x: 1.0000, y: 0.0000, z: 0.0000 }, shines: true, lights: false },
+        .{ r: 1.0, g: 1.0, b: 1.0, ray: .{ x: -1.0000, y: 0.0000, z: 0.0000 }, shines: true, lights: false },
+        DARK, DARK,
+    ] }),
+    ("flat", .{ ambient: 1.000, count: 3, lights: [
+        .{ r: 0.821, g: 0.821, b: 0.821, ray: .{ x: 0.1619, y: 0.9546, z: -0.2502 }, shines: true, lights: false },
+        .{ r: 2.072, g: 2.54, b: 2.91, ray: .{ x: -0.8605, y: -0.0009, z: 0.5095 }, shines: true, lights: false },
+        .{ r: 3.843, g: 3.843, b: 3.843, ray: .{ x: 0.7316, y: -0.6574, z: -0.1806 }, shines: true, lights: false },
+        DARK,
+    ] }),
+    ("flood", .{ ambient: 0.130, count: 3, lights: [
+        .{ r: 1.1, g: 1.1, b: 1.1, ray: .{ x: 0.7651, y: -0.5685, z: -0.3022 }, shines: true, lights: true },
+        .{ r: 1.1, g: 1.1, b: 1.1, ray: .{ x: 0.9595, y: 0.2366, z: -0.1531 }, shines: true, lights: true },
+        .{ r: 0.55, g: 0.55, b: 0.55, ray: .{ x: -0.1386, y: 0.8982, z: -0.4171 }, shines: true, lights: true },
+        DARK,
+    ] }),
+    ("freezing", .{ ambient: 0.000, count: 4, lights: [
+        .{ r: 0.53, g: 0.567, b: 0.661, ray: .{ x: 0.7316, y: -0.6574, z: -0.1806 }, shines: true, lights: true },
+        .{ r: 0.37, g: 0.461, b: 0.461, ray: .{ x: 0.4509, y: 0.2781, z: -0.8482 }, shines: false, lights: true },
+        .{ r: 0.649, g: 0.638, b: 0.904, ray: .{ x: 0.6185, y: -0.6720, z: -0.4073 }, shines: false, lights: true },
+        .{ r: 0.971, g: 1.19, b: 1.363, ray: .{ x: -0.9680, y: 0.1825, z: 0.1722 }, shines: true, lights: true },
+    ] }),
+    ("glow", .{ ambient: 1.000, count: 2, lights: [
+        .{ r: 1.0, g: 1.0, b: 1.0, ray: .{ x: 1.0000, y: 0.0000, z: 0.0000 }, shines: true, lights: true },
+        .{ r: 0.7, g: 0.7, b: 0.7, ray: .{ x: -1.0000, y: 0.0000, z: 0.0000 }, shines: true, lights: true },
+        DARK, DARK,
+    ] }),
+    ("harsh", .{ ambient: 0.280, count: 2, lights: [
+        .{ r: 0.88, g: 0.88, b: 0.88, ray: .{ x: 0.6755, y: -0.6689, z: -0.3104 }, shines: true, lights: true },
+        .{ r: 0.88, g: 0.88, b: 0.88, ray: .{ x: 0.7371, y: 0.5920, z: -0.3260 }, shines: true, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyFlat1", .{ ambient: 0.305, count: 2, lights: [
+        .{ r: 0.58, g: 0.58, b: 0.58, ray: .{ x: 0.0000, y: 0.0000, z: -1.0000 }, shines: true, lights: true },
+        .{ r: 0.29, g: 0.29, b: 0.29, ray: .{ x: 0.0000, y: 0.0000, z: -1.0000 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyFlat2", .{ ambient: 0.305, count: 2, lights: [
+        .{ r: 0.58, g: 0.58, b: 0.58, ray: .{ x: 0.7001, y: 0.7001, z: -0.1400 }, shines: true, lights: true },
+        .{ r: 0.29, g: 0.29, b: 0.29, ray: .{ x: -0.9806, y: 0.0000, z: -0.1961 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyFlat3", .{ ambient: 0.305, count: 2, lights: [
+        .{ r: 0.58, g: 0.58, b: 0.58, ray: .{ x: 0.9806, y: 0.0000, z: -0.1961 }, shines: true, lights: true },
+        .{ r: 0.29, g: 0.29, b: 0.29, ray: .{ x: -0.9806, y: 0.0000, z: -0.1961 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyFlat4", .{ ambient: 0.305, count: 2, lights: [
+        .{ r: 0.58, g: 0.58, b: 0.58, ray: .{ x: 0.7001, y: -0.7001, z: -0.1400 }, shines: true, lights: true },
+        .{ r: 0.29, g: 0.29, b: 0.29, ray: .{ x: -0.9806, y: 0.0000, z: -0.1961 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyHarsh1", .{ ambient: 0.061, count: 2, lights: [
+        .{ r: 0.793, g: 0.793, b: 0.793, ray: .{ x: 0.0000, y: 0.0000, z: -1.0000 }, shines: true, lights: true },
+        .{ r: 0.214, g: 0.214, b: 0.214, ray: .{ x: 0.0000, y: 0.0000, z: -1.0000 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyHarsh2", .{ ambient: 0.061, count: 2, lights: [
+        .{ r: 0.793, g: 0.793, b: 0.793, ray: .{ x: 0.7001, y: 0.7001, z: -0.1400 }, shines: true, lights: true },
+        .{ r: 0.214, g: 0.214, b: 0.214, ray: .{ x: -0.9806, y: 0.0000, z: -0.1961 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyHarsh3", .{ ambient: 0.061, count: 2, lights: [
+        .{ r: 0.793, g: 0.793, b: 0.793, ray: .{ x: 0.9806, y: 0.0000, z: -0.1961 }, shines: true, lights: true },
+        .{ r: 0.214, g: 0.214, b: 0.214, ray: .{ x: -0.9806, y: 0.0000, z: -0.1961 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyHarsh4", .{ ambient: 0.061, count: 2, lights: [
+        .{ r: 0.793, g: 0.793, b: 0.793, ray: .{ x: 0.7001, y: -0.7001, z: -0.1400 }, shines: true, lights: true },
+        .{ r: 0.214, g: 0.214, b: 0.214, ray: .{ x: -0.9806, y: 0.0000, z: -0.1961 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyNormal1", .{ ambient: 0.153, count: 2, lights: [
+        .{ r: 0.671, g: 0.671, b: 0.671, ray: .{ x: 0.0000, y: 0.0000, z: -1.0000 }, shines: true, lights: true },
+        .{ r: 0.183, g: 0.183, b: 0.183, ray: .{ x: 0.0000, y: 0.0000, z: -1.0000 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyNormal2", .{ ambient: 0.153, count: 2, lights: [
+        .{ r: 0.671, g: 0.671, b: 0.671, ray: .{ x: 0.7001, y: 0.7001, z: -0.1400 }, shines: true, lights: true },
+        .{ r: 0.183, g: 0.183, b: 0.183, ray: .{ x: -0.9806, y: 0.0000, z: -0.1961 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyNormal3", .{ ambient: 0.153, count: 2, lights: [
+        .{ r: 0.671, g: 0.671, b: 0.671, ray: .{ x: 0.9806, y: 0.0000, z: -0.1961 }, shines: true, lights: true },
+        .{ r: 0.183, g: 0.183, b: 0.183, ray: .{ x: -0.9806, y: 0.0000, z: -0.1961 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("legacyNormal4", .{ ambient: 0.153, count: 2, lights: [
+        .{ r: 0.671, g: 0.671, b: 0.671, ray: .{ x: 0.7001, y: -0.7001, z: -0.1400 }, shines: true, lights: true },
+        .{ r: 0.183, g: 0.183, b: 0.183, ray: .{ x: -0.9806, y: 0.0000, z: -0.1961 }, shines: false, lights: true },
+        DARK, DARK,
+    ] }),
+    ("morning", .{ ambient: 0.000, count: 4, lights: [
+        .{ r: 0.669, g: 0.648, b: 0.596, ray: .{ x: 0.7316, y: -0.6574, z: -0.1806 }, shines: true, lights: true },
+        .{ r: 0.459, g: 0.454, b: 0.385, ray: .{ x: 0.4509, y: 0.2781, z: -0.8482 }, shines: false, lights: true },
+        .{ r: 0.9, g: 0.86, b: 0.83, ray: .{ x: 0.6185, y: -0.6720, z: -0.4073 }, shines: false, lights: true },
+        .{ r: 0.911, g: 0.846, b: 0.728, ray: .{ x: -0.9680, y: 0.1825, z: 0.1722 }, shines: true, lights: true },
+    ] }),
+    ("soft", .{ ambient: 0.300, count: 1, lights: [
+        .{ r: 0.8, g: 0.8, b: 0.8, ray: .{ x: -0.2484, y: 0.6897, z: -0.6802 }, shines: true, lights: true, half: true },
+        DARK, DARK, DARK,
+    ] }),
+    ("sunrise", .{ ambient: 0.000, count: 4, lights: [
+        .{ r: 0.667, g: 0.63, b: 0.527, ray: .{ x: 0.7316, y: -0.6574, z: -0.1806 }, shines: true, lights: true },
+        .{ r: 0.459, g: 0.459, b: 0.371, ray: .{ x: 0.4509, y: 0.2781, z: -0.8482 }, shines: false, lights: true },
+        .{ r: 0.826, g: 0.712, b: 0.638, ray: .{ x: 0.6185, y: -0.6720, z: -0.4073 }, shines: false, lights: true },
+        .{ r: 1.511, g: 1.319, b: 0.994, ray: .{ x: -0.9680, y: 0.1825, z: 0.1722 }, shines: false, lights: true },
+    ] }),
+    ("sunset", .{ ambient: 0.000, count: 4, lights: [
+        .{ r: 0.672, g: 0.169, b: 0.169, ray: .{ x: 0.7316, y: -0.6574, z: -0.1806 }, shines: true, lights: true },
+        .{ r: 0.459, g: 0.448, b: 0.327, ray: .{ x: 0.3551, y: -0.0922, z: -0.9303 }, shines: false, lights: true },
+        .{ r: 0.775, g: 0.612, b: 0.502, ray: .{ x: 0.6185, y: -0.6720, z: -0.4073 }, shines: false, lights: true },
+        .{ r: 0.761, g: 0.69, b: 0.397, ray: .{ x: -0.8891, y: 0.4240, z: 0.1722 }, shines: false, lights: true },
+    ] }),
+    ("threePt", .{ ambient: 0.000, count: 3, lights: [
+        .{ r: 1.141, g: 1.141, b: 1.141, ray: .{ x: 0.2693, y: 0.6515, z: -0.7093 }, shines: true, lights: true },
+        .{ r: 0.5, g: 0.5, b: 0.5, ray: .{ x: -0.2469, y: -0.8482, z: -0.4686 }, shines: true, lights: true },
+        .{ r: 1.0, g: 1.0, b: 1.0, ray: .{ x: 0.2812, y: -0.5634, z: 0.7769 }, shines: true, lights: true },
+        DARK,
+    ] }),
+    ("twoPt", .{ ambient: 0.250, count: 2, lights: [
+        .{ r: 0.84, g: 0.84, b: 0.84, ray: .{ x: 0.4089, y: -0.5266, z: -0.7454 }, shines: true, lights: true },
+        .{ r: 0.3, g: 0.3, b: 0.3, ray: .{ x: -0.2365, y: 0.8983, z: -0.3704 }, shines: true, lights: true },
+        DARK, DARK,
+    ] }),
+]
+
+/// How a surface answers to light. `dark_edge` darkens what is seen at a slant.
+@derive(Copy)
+struct Material { diffuse: f64 = 1.0, shine: f64 = 0.0, power: f64 = 1.0, dark_edge: bool = false, clear: bool = false }
+fn material(name: view str) -> Material {
+    for m in MATERIALS { if m.0 == name { return m.1 } }
+    MATERIALS[0].1
+}
+/// The first one holds where the file names none.
+priv const MATERIALS: [(str, Material); 14] = [
+    ("warmMatte", .{ shine: 0.3, power: 8.0 }), ("matte", .{ }), ("legacyMatte", .{ }), ("plastic", .{ shine: 0.6, power: 12.0 }),
+    ("metal", .{ shine: 1.0, power: 12.0 }), ("dkEdge", .{ shine: 1.0, power: 35.0, dark_edge: true }), ("softEdge", .{ shine: 1.0, power: 35.0 }),
+    ("flat", .{ shine: 0.8, power: 50.0 }), ("softmetal", .{ shine: 1.0, power: 8.0 }), ("powder", .{ shine: 0.3, power: 10.0 }),
+    ("legacyPlastic", .{ shine: 1.22, power: 32.0 }), ("legacyMetal", .{ diffuse: 0.7, shine: 1.22, power: 32.0 }),
+    ("translucentPowder", .{ shine: 0.3, power: 10.0, clear: true }), ("clear", .{ shine: 0.6, power: 20.0, clear: true }),
+]
+
+/// The rim of a relaxed inset is highest at this part of its width, and then falls towards the front.
+priv const INSET_CREST: f64 = 0.4
+priv const INSET_FALL: f64 = 1.3
+/// How high a bevel stands at the part `u` of its width, from 0 at the edge of the shape to 1. The relaxed inset is fitted to a
+/// picture that PowerPoint saved.
+fn SolidBevelKind.height(k: SolidBevelKind, u: f64) -> f64 {
+    let at = u.max(0.0).min(1.0)
+    let rest = 1.0 - at
+    match k {
+        .Round | .Guessed => (1.0 - rest * rest).max(0.0).sqrt(),
+        .Angle => at,
+        .RelaxedInset => if at < INSET_CREST { 3.0 * at * (1.0 - at / (2.0 * INSET_CREST)) } else {
+            let turn = 180.0 * (at - INSET_CREST) / (1.0 - INSET_CREST) * office.base.RADIANS
+            1.5 * INSET_CREST - INSET_FALL * (1.0 - INSET_CREST) * (1.0 - turn.cos()) / (180.0 * office.base.RADIANS)
+        },
+    }
+}
+/// How steep it rises there, in heights to a width. The round one starts upright.
+fn SolidBevelKind.slope(k: SolidBevelKind, u: f64) -> f64 {
+    let at = u.max(0.0).min(1.0)
+    let rest = 1.0 - at
+    match k {
+        .Round | .Guessed => rest / (1.0 - rest * rest).max(1e-4).sqrt(),
+        .Angle => 1.0,
+        .RelaxedInset => if at < INSET_CREST { 3.0 * (1.0 - at / INSET_CREST) } else { -INSET_FALL * (180.0 * (at - INSET_CREST) / (1.0 - INSET_CREST) * office.base.RADIANS).sin() },
+    }
+}

@@ -23,6 +23,7 @@ sys.path.insert(0, HERE)
 import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as raw
+from PIL import Image
 
 import cache
 import causes
@@ -33,6 +34,7 @@ import onefile
 import pdfread
 import sets
 import source
+import thumbnail
 from raster import Raster
 
 
@@ -630,6 +632,30 @@ class Verdicts(unittest.TestCase):
             v = judge.items({**self.good, **change}, "office-blood")
             self.assertFalse(v["clean"], change)
         self.assertTrue(judge.items({**self.good, "report": None}, "soffice")["clean"])
+
+    def test_picture_saved_by_powerpoint_outweighs_the_reference(self):
+        def clean(output, reference, **change):
+            r = {**self.good, "thumbnail": {"output": output, "reference": reference}, "compare": {**self.good["compare"], "lost_pictures": True, **change}}
+            return judge.items(r, "office-blood")["clean"]
+        self.assertTrue(clean(0.02, 0.4))
+        self.assertFalse(clean(0.3, 0.6))           # the picture may show an older slide
+        self.assertFalse(clean(0.05, 0.05))         # both look like it, so it says nothing
+        self.assertFalse(clean(0.02, 0.4, lost_pictures_later=True))
+        self.assertFalse(clean(0.02, 0.4, loose_fonts=["Arial"]))
+
+    def test_picture_of_a_changed_file_is_not_used(self):
+        def package(date):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as z:
+                picture = io.BytesIO()
+                Image.new("RGB", (16, 9), (200, 0, 0)).save(picture, "JPEG")
+                app = b"<Properties><Application>Microsoft Office PowerPoint</Application></Properties>"
+                for name, body in (("[Content_Types].xml", b"<Types/>"), ("docProps/app.xml", app), ("docProps/thumbnail.jpeg", picture.getvalue())):
+                    z.writestr(zipfile.ZipInfo(name, date), body)
+            data.seek(0)
+            return data
+        self.assertEqual(thumbnail.saved(package((1980, 1, 1, 0, 0, 0))).shape, (9, 16, 3))
+        self.assertIsNone(thumbnail.saved(package((2025, 1, 1, 0, 0, 0))))
 
     def test_baseline_without_the_file_gives_no_verdict(self):
         self.assertIsNone(judge.items(self.good, "office-blood", None)["image"])

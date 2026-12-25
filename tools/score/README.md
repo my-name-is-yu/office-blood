@@ -112,6 +112,10 @@ A warning of level `Info` counts in full unless `features.json` lists its kind u
 - a font is not embedded: the page looks right only on machines that have it;
 - the PNG output is absent, short of pages, or more than 0.2 away from the PDF of the same program on one of three pages.
 
+What the reference has on the first slide of a presentation is no loss when PowerPoint does not draw it: where PowerPoint wrote the
+file last and saved a picture of that slide, the picture decides if the output looks like it (difference up to 0.12) and the
+reference is more than 1.5 times as far away.
+
 ### Page image difference
 
 Both pages are drawn at 96 dpi and smoothed with a 3 x 3 box. A pixel differs by its distance from the range of values

@@ -1,0 +1,77 @@
+namespace office.dml
+
+priv fn solid_of(xml: str) -> Solid fails { office.base.Error } {
+    let t = test_tree(xml)?
+    read_solid(t, t.root(), test_palette())
+}
+priv fn solid_corner(x: f64, y: f64, z: f64) -> SolidCorner { .{ seen: .{ x, y, z, near: 1.0 } } }
+priv fn solid_near(a: f64, b: f64) -> bool { (a - b).abs() < 0.03 }
+
+test "a shape is raised when its body or its camera shows" {
+    assert !solid_of("<sp3d/><scene3d><camera prst='orthographicFront'><rot lat='0' lon='0' rev='5400000'/></camera></scene3d>")?.is_raised()
+    assert !solid_of("<scene3d><camera prst='orthographicFront'><rot lat='10800000' lon='10800000' rev='0'/></camera></scene3d>")?.is_raised()
+    assert solid_of("<sp3d><bevelT w='12700'/></sp3d>")?.is_raised()
+    assert solid_of("<scene3d><camera prst='isometricTopUp'/></scene3d>")?.is_raised()
+    assert solid_of("<sp3d extrusionH='12700'/>")?.is_raised()
+}
+test "a camera about the axis of the page turns the shape in its plane" {
+    let s = solid_of("<scene3d><camera prst='orthographicFront'><rot lat='0' lon='0' rev='5400000'/></camera></scene3d>")?
+    let .Some(turn) = s.view(30.0).straight(.{}) else { assert false; return }
+    assert solid_near(turn, -60.0)
+}
+test "the depth of oblique views goes where their name says" {
+    let s = solid_of("<sp3d extrusionH='1270000'/><scene3d><camera prst='obliqueTopLeft'/></scene3d>")?
+    let back = s.view(0.0).see(.{ z: -100.0 })
+    assert solid_near(back.x, -21.21) && solid_near(back.y, -21.21)
+}
+test "lamps light faces as in the pictures that PowerPoint saved" {
+    // Three faces of an isometric box, and one with the lamps turned: the sums of the light on them.
+    let front = Solid3 { z: 1.0 }
+    let matte = "<sp3d extrusionH='12700' prstMaterial='matte'/>"
+    let harsh = solid_of("$matte<scene3d><camera prst='isometricOffAxis1Right'/><lightRig rig='harsh' dir='t'/></scene3d>")?
+    let view = harsh.view(0.0)
+    let light = SolidLight.new(harsh.scene ?? { return }, (harsh.body ?? SolidBody {}).material, view.lamp_turn, view.eye)
+    assert solid_near(light.on(front).gain.x, 0.838)
+    assert solid_near(light.on(.{ x: -1.0 }).gain.x, 1.53)
+    assert solid_near(light.on(.{ y: -1.0 }).gain.x, 0.80)
+}
+test "an outline knows its inside, its way out and its round corners" {
+    let p = office.base.Path.new()
+    p.rect(.{ w: 40.0, h: 40.0 })
+    p.ellipse(.{ x: 10.0, y: 10.0, w: 20.0, h: 20.0 })
+    let o = SolidOutline.new(p) ?? { assert false; return }
+    assert o.rings.len() == 2 && o.contains(.{ x: 5.0, y: 5.0 }) && !o.contains(.{ x: 20.0, y: 20.0 })
+    for i in o.rings[0].from..o.rings[0].end {
+        let q = o.points[i]
+        // Out of the square, and corners stay sharp.
+        assert (q.at.x - 20.0) * q.after.x + (q.at.y - 20.0) * q.after.y > 0.0 && q.before.x != q.after.x
+    }
+    for i in o.rings[1].from..o.rings[1].end {
+        let q = o.points[i]
+        assert (q.at.x - 20.0) * q.after.x + (q.at.y - 20.0) * q.after.y < 0.0 && q.before.x == q.after.x
+    }
+    let f = EdgeField.new(o, 40, 40, .{ x: 0.5, y: 0.5 }, 1.0, 5.0, office.base.Limits.starting_now(10))?
+    assert f.inside[20 * 40 + 2] && solid_near(f.far[20 * 40 + 2].to_f64(), 2.5) && f.out_x[20 * 40 + 2] < -0.99f32 && !f.inside[20 * 40 + 20]
+}
+test "the nearest triangle stays on top" {
+    let c = SolidCanvas.new(4, 4)
+    let usual = Solid {}
+    let light = SolidLight.new(usual.lit_scene(), .{}, .{}, .{ z: 1.0 })
+    let plain = Lit { gain: .{ x: 1.0, y: 1.0, z: 1.0 }, glare: .{} }
+    for e in [(1.0f64, 255u8), (0.0f64, 9u8)] {
+        let (z, red) = e
+        let skin = Skin.Colors { a: [red, 0, 0, 255], b: [red, 0, 0, 255] }
+        c.triangle(solid_corner(0.0, 0.0, z), solid_corner(8.0, 0.0, z), solid_corner(0.0, 8.0, z), skin, light, .Some(plain))
+    }
+    let (w, h, pixels) = c.halved()
+    assert w == 2 && h == 2 && pixels[0] == 255 && pixels[3] == 255
+}
+test "bevels rise from the edge, and the slope is that of the height" {
+    for k in [SolidBevelKind.Round, SolidBevelKind.Angle, SolidBevelKind.RelaxedInset] {
+        assert k.height(0.0) == 0.0
+        for i in 2u64..10 {
+            let u = i.to_f64() / 10.0
+            assert ((k.height(u + 0.001) - k.height(u - 0.001)) / 0.002 - k.slope(u)).abs() < 0.01
+        }
+    }
+}

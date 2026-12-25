@@ -636,6 +636,10 @@ def compare_png(cand, files):
     return worst
 
 
+def _are_lost(lost, unmatched, ink, ref_ink):
+    return bool(lost >= 200 and ref_ink - ink >= 0.5 * lost and lost >= 0.5 * unmatched)
+
+
 def compare(cand, ref):
     """Compares two open documents. Returns a dictionary for the report and the text of both as far as it is shown."""
     out = {"pages": cand.n, "ref_pages": ref.n}
@@ -647,6 +651,7 @@ def compare(cand, ref):
     both = min(cand.n, ref.n)
     pages, shapes, shape_hits, out_of_place = [], 0, 0, []
     lost = unmatched = ink = ref_ink = 0        # pixels of pictures
+    first = (0, 0, 0, 0)            # those of the first page
     pictures = {}                   # reference pages of which nothing came out -> pixels of their pictures
     for i in chosen:
         if i >= ref.n:
@@ -670,6 +675,8 @@ def compare(cand, ref):
         out_of_place += [(i, *o) for o in others]
         shapes, shape_hits = shapes + s, shape_hits + h
         lost, unmatched, ink, ref_ink = lost + p.lost, unmatched + p.unmatched, ink + p.ink, ref_ink + p.ref_ink
+        if i == 0:
+            first = (p.lost, p.unmatched, p.ink, p.ref_ink)
         e = {"page": i + 1, "difference": round(p.difference, 4), "fine": round(p.fine, 4), "coarse": round(p.coarse, 4)}
         if not p.same_size:
             e["size"], e["ref_size"] = [round(v, 1) for v in cand.size(i)], [round(v, 1) for v in ref.size(i)]
@@ -709,10 +716,13 @@ def compare(cand, ref):
                 p["moved"] = True
             else:
                 out["blank_pages"] += 1
+                if p["page"] > 1:
+                    out["blank_pages_later"] = out.get("blank_pages_later", 0) + 1
     out["missing_regions"] = sum(len(p.get("missing", ())) for p in pages)
     # Pictures that only moved are drawn somewhere, so the output has about as many of their pixels as the reference;
     # and those that came out a little smaller miss pixels everywhere, not mainly in the missing regions.
-    out["lost_pictures"] = bool(lost >= 200 and ref_ink - ink >= 0.5 * lost and lost >= 0.5 * unmatched)
+    out["lost_pictures"] = _are_lost(lost, unmatched, ink, ref_ink)
+    out["lost_pictures_later"] = _are_lost(*(a - b for a, b in zip((lost, unmatched, ink, ref_ink), first)))
     out["loose_fonts"] = sorted(cand.loose_fonts)[:20]
     out["images"] = pages
     why = causes.explain(tc, tr, m, disputed, starts, out_of_place)

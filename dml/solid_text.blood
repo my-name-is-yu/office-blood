@@ -1,0 +1,106 @@
+namespace office.dml
+
+/// Draws text that is solid itself, from a page where it stands flat, as `a:sp3d` in its `bodyPr` asks. It turns about its own
+/// middle.
+fn DrawingKit.draw_solid_text(
+    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, solid: Solid, move drawn: office.scene.Page,
+) fails { office.base.Error } {
+    let outline = page_outline(drawn, part.fonts)
+    let .Some(box) = outline.bounds() else { return page.append(drawn) }
+    let middle = box.center()
+    let view = solid.view(0.0)
+    let body = solid.body ?? SolidBody {}
+    let to_box = office.base.Matrix.translation(-box.x, -box.y)
+    let own = office.scene.PageBuilder.new(1.0, 1.0)
+    own.concat(to_box)
+    own.append(drawn)
+    outline.transform(to_box)
+    page.translate(middle.x, middle.y)
+    kit.draw_solid(mut page, part, solid, .{ drawing: own.finish(), outline: move outline, w: box.w, h: box.h, line: .None }, 0.0)?
+    if view.straight(body).is_none() {
+        // The picture of the letters cannot be searched.
+        for r in mut drawn.runs { r.paint = .None; r.outline = .None }
+        drawn.ops.retain { o => o is .Glyphs { .. } }
+        append_seen(mut page, drawn, to_box, view, body, .{ x: box.w / 2.0, y: box.h / 2.0 })
+    }
+}
+/// The outlines of everything filled on a page: its letters and its shapes.
+priv fn page_outline(page: office.scene.Page, fonts: office.font.Db) -> office.base.Path {
+    let out = office.base.Path.new()
+    for op in page.ops {
+        match op {
+            .Fill { path, paint, .. } => if !paint.is_invisible() { out.append_range(page.geometry, page.range(path), .{}) },
+            .Glyphs { run } => {
+                let r = page.runs[run.to_u64()]
+                if r.paint.is_invisible() { continue }
+                let face = fonts.face(r.font)
+                for g in page.glyphs_of(r) { let _ = face.outline(g.id, glyph_matrix(r, g), mut out) }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+/// Draws a flat page as it lies on the front of a solid shape. `place` maps it to the box of the shape, whose middle is `middle`.
+/// Letters keep their form; with perspective each has the size and the slant of its place.
+fn append_seen(
+    mut page: office.scene.PageBuilder, drawn: office.scene.Page, place: office.base.Matrix, view: SolidView, body: SolidBody, middle: office.base.Point,
+) {
+    // Nothing on the front shows when the back is towards the reader, unless there is no back.
+    if view.turn.z.z <= 0.0 && body.thick > 0.0 { return }
+    let z = body.z + (if body.top is .Some(b) { b.front() } else { 0.0 })
+    let on_page = office.base.Matrix.translation(middle.x, middle.y)
+    if view.far <= 0.0 {
+        page.concat(on_page.concat(view.slant(.{}, z)).concat(office.base.Matrix.translation(-middle.x, -middle.y)).concat(place))
+        page.append(drawn)
+        return
+    }
+    page.concat(on_page)
+    let to_shape = office.base.Matrix.translation(-middle.x, -middle.y).concat(place)
+    for op in drawn.ops {
+        match op {
+            .Glyphs { run } => {
+                let r = drawn.runs[run.to_u64()]
+                let text = drawn.text_of(r)
+                let glyphs = drawn.glyphs_of(r)
+                let m = to_shape.concat(r.matrix)
+                for i in 0..glyphs.len() {
+                    let g = glyphs[i]
+                    let from = g.cluster.to_u64()
+                    let to = text.len()
+                    for other in glyphs { if other.cluster > g.cluster && other.cluster.to_u64() < to { to = other.cluster.to_u64() } }
+                    let slant = view.slant(m.apply(.{ x: g.x.to_f64(), y: g.y.to_f64() }), z)
+                    let own = r.outline
+                    if own is .Some(o) { own = .Some(.{ style: page.add_stroke(drawn.strokes[o.style.index.to_u64()]), paint: plain_paint(o.paint) }) }
+                    page.glyphs(.{ matrix: slant.concat(m), paint: plain_paint(r.paint), outline: own, ..r }, [.{ cluster: 0, ..g }], text[from..std.num.max(to, from)].clone())
+                }
+            },
+            .Fill { path, rule, paint } => page.fill(view.bent(drawn.geometry, drawn.range(path), to_shape, z), rule, plain_paint(paint)),
+            .FillRect { rect, paint } => {
+                let p = office.base.Path.new()
+                p.rect(rect.to_rect())
+                page.fill(view.bent(p, office.base.PathRange.all(p), to_shape, z), .NonZero, plain_paint(paint))
+            },
+            .Stroke { path, style, paint } => page.stroke(view.bent(drawn.geometry, drawn.range(path), to_shape, z), drawn.strokes[style.index.to_u64()], plain_paint(paint)),
+            _ => {},
+        }
+    }
+}
+/// Gradients belong to the page they were made for.
+priv fn plain_paint(p: office.scene.Paint) -> office.scene.Paint { match p { .Solid(_) | .None => p, _ => .Solid(office.base.BLACK) } }
+/// The map from the plane of the shape at the height `z` to the page that is right at `p` and near it.
+priv fn SolidView.slant(v: SolidView, p: office.base.Point, z: f64) -> office.base.Matrix {
+    let at = v.see(.{ x: p.x, y: p.y, z })
+    let (dx, dy) = (v.see(.{ x: p.x + 1.0, y: p.y, z }), v.see(.{ x: p.x, y: p.y + 1.0, z }))
+    let (a, b, c, d) = (dx.x - at.x, dx.y - at.y, dy.x - at.x, dy.y - at.y)
+    .{ a, b, c, d, e: at.x - a * p.x - c * p.y, f: at.y - b * p.x - d * p.y }
+}
+priv fn SolidView.bent(v: SolidView, path: office.base.Path, range: office.base.PathRange, m: office.base.Matrix, z: f64) -> office.base.Path {
+    let out = office.base.Path.new()
+    out.append_range(path, range, m)
+    for p in mut out.points {
+        let q = v.see(.{ x: p.x.to_f64(), y: p.y.to_f64(), z })
+        p = .{ x: q.x.to_f32(), y: q.y.to_f32() }
+    }
+    out
+}

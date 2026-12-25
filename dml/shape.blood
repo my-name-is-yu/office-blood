@@ -143,6 +143,7 @@ priv fn SourcedLook.put(mut s: SourcedLook, mut kit: DrawingKit, part: DrawingPa
         if from.fill.is_some() { s.look.fill = from.fill.clone(); s.source = part.theme.part.clone() }
         s.look.line = from.line.over(s.look.line)
         s.look.effects = from.effects
+        s.look.solid = from.solid
         if from.text_color.is_some() { s.look.text_color = from.text_color }
         if from.text_font.is_some() { s.look.text_font = from.text_font }
     }
@@ -162,9 +163,10 @@ priv fn draw_shape<H: DrawingHost>(
     let frame = TextFrame.new()
     for b in bases { frame.apply(b.part.tree, body_properties(b.part.tree, b.node)) }
     frame.apply(t, body_properties(t, node))
-    warn_depth(t, body_properties(t, node), mut kit.warnings)
-
-    let own = Placement { turn: given.turn + camera_turn(t, child_named(t, node, "spPr")), ..given }
+    // A camera that only turns the shape in the plane of the page turns its text and its shadow too.
+    let view = look.solid.view(given.turn)
+    let straight = view.straight(look.solid.body ?? SolidBody {})
+    let own = Placement { turn: straight ?? given.turn, ..given }
     let geometry = geometry_of(mut kit, part, node, bases, own.box.w, own.box.h)
     let place = TextPlace.new(t, node, own, geometry.text, frame, around)
     let text: Option<TextLayout> = .None
@@ -183,20 +185,55 @@ priv fn draw_shape<H: DrawingHost>(
         }
     }
 
-    let layer = draw_outside(mut kit, mut page, part, node, own, geometry, look, source, around)
-    page.save()
-    page.concat(place.matrix)
+    let layer = draw_outside(mut kit, mut page, part, node, own, given.turn, geometry, look, source, around)?
+    let text_solid = read_solid(t, body_properties(t, node), part.palette)
+    if text_solid.is_raised() { frame.view_turn = 0.0 }
+    let set = TextToDraw { text: move text, body, frame: move frame, box: place.box }
     // Text without a shape around it casts the shadow itself.
-    if layer is .Some(l) { page.push_layer(l) }
-    if !host.text(mut kit, mut page, part, node, frame, place.box)? {
-        if text is .Some(set) { set.draw(mut kit, mut page, part, place.box) } else if !frame.warp.is_empty() && has_text(t, body) {
-            let style = host.text_style(part, node)
-            style.push_look(look)
-            draw_warped(mut kit, mut page, part, body, style, frame, place.box)?
-        }
+    if straight.is_some() && !text_solid.is_raised() {
+        page.save()
+        page.concat(place.matrix)
+        if layer is .Some(l) { page.push_layer(l) }
+        set.draw(mut kit, mut host, mut page, part, node, look)?
+        if layer.is_some() { page.pop_layer() }
+        page.restore()
+        return
     }
-    if layer.is_some() { page.pop_layer() }
+    let alone = office.scene.PageBuilder.new(1.0, 1.0)
+    set.draw(mut kit, mut host, mut alone, part, node, look)?
+    let drawn = alone.finish()
+    if drawn.ops.is_empty() {
+        // Word lays out the text of its shapes by itself, and flat.
+        if text_solid.is_raised() && child_named(t, node, "txbx").exists() { kit.warnings.add(.Shape3d, "text") }
+        return
+    }
+    if layer is .Some(l) { page.push_layer(l) }
+    page.save()
+    if straight.is_some() {
+        page.concat(place.matrix)
+        kit.draw_solid_text(mut page, part, text_solid, move drawn)?
+    } else {
+        if text_solid.is_raised() { kit.warnings.add(.Shape3d, "text") }
+        let flat = Placement { box: .{ w: own.box.w, h: own.box.h }, turn: 0.0, ..own }
+        let place = TextPlace.new(t, node, flat, geometry.text, set.frame, around)
+        let c = own.box.center()
+        page.translate(c.x - own.box.w / 2.0, c.y - own.box.h / 2.0)
+        append_seen(mut page, drawn, place.matrix, view, look.solid.body ?? SolidBody {}, .{ x: own.box.w / 2.0, y: own.box.h / 2.0 })
+    }
     page.restore()
+    if layer.is_some() { page.pop_layer() }
+}
+/// The text of a shape, laid out unless it is bent, with the box that it goes into.
+priv struct TextToDraw { text: Option<TextLayout>, body: office.opc.Node, frame: TextFrame, box: office.base.Rect }
+priv fn TextToDraw.draw<H: DrawingHost>(
+    s: TextToDraw, mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node, look: Look,
+) fails { office.base.Error } {
+    if host.text(mut kit, mut page, part, node, s.frame, s.box)? { return }
+    if s.text is .Some(set) { set.draw(mut kit, mut page, part, s.box) } else if !s.frame.warp.is_empty() && has_text(part.tree, s.body) {
+        let style = host.text_style(part, node)
+        style.push_look(look)
+        draw_warped(mut kit, mut page, part, s.body, style, s.frame, s.box)?
+    }
 }
 /// The text colour of a shape in a saved diagram: that of the diagram's own colours, if they are known.
 priv fn diagram_text_color(kit: DrawingKit, look: Look, id: view str, palette: Palette) -> Option<office.base.Color> {
@@ -214,11 +251,31 @@ priv fn has_text(t: office.opc.Tree, body: office.opc.Node) -> bool {
     for p in t.each(body, "a:p") { for c in t.children(p) { match t.name(c) { "a:pPr" | "a:endParaRPr" => {}, _ => return true } } }
     false
 }
+/// The outside of a shape: what is painted, and in what part of the group.
+priv struct Outside { geometry: view Geometry, look: view Look, source: view str, picture: office.opc.Node, area: Area }
+priv fn Outside.paint(o: Outside, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart) {
+    if o.look.fill is .Some(f) { fill_geometry(mut kit, mut page, part, o.geometry, f, o.source.to_owned(), o.area) }
+    if o.picture.exists() { draw_picture(mut kit, mut page, part, o.picture, o.geometry, o.area) }
+    stroke_geometry(mut kit, mut page, o.geometry, o.look.line, o.area)
+}
+/// The outline of what is filled: that of the first path when the others lie within it.
+priv fn Outside.outline(o: Outside) -> office.base.Path {
+    let all = office.base.Path.new()
+    for g in o.geometry.paths {
+        if g.fill == .None { continue }
+        if all.bounds() is .Some(have) && g.path.bounds() is .Some(more) {
+            let grown = have.union(more)
+            if (grown.w - have.w).abs() < 0.1 && (grown.h - have.h).abs() < 0.1 { continue }
+        }
+        all.append(g.path, .{})
+    }
+    all
+}
 /// Draws the fill, picture and line of a shape with its effects. A shape without any of them gives the effects back.
 priv fn draw_outside(
-    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node, own: Placement, geometry: Geometry,
+    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node, own: Placement, given_turn: f64, geometry: Geometry,
     look: Look, source: str, around: Surroundings,
-) -> Option<office.scene.Layer> {
+) -> Option<office.scene.Layer> fails { office.base.Error } {
     let t = part.tree
     let (w, h) = (own.box.w, own.box.h)
     let picture = if local_name(t.name(node)) == "pic" { child_named(t, node, "blipFill") } else { office.opc.NIL }
@@ -232,9 +289,25 @@ priv fn draw_outside(
     if seen {
         if layer is .Some(l) { page.push_layer(l) }
         let area = Area { box: .{ w, h }, turn: own.turn, group: around.fill }
-        if through { show_background(kit, mut page, geometry) } else if look.fill is .Some(f) { fill_geometry(mut kit, mut page, part, geometry, f, source, area) }
-        if picture.exists() { draw_picture(mut kit, mut page, part, picture, geometry, area) }
-        stroke_geometry(mut kit, mut page, geometry, look.line, area)
+        let outside = Outside { geometry, look, source, picture, area }
+        if look.solid.is_raised() && !through {
+            page.restore()
+            page.save()
+            let c = own.box.center()
+            page.translate(c.x, c.y)
+            let mirror = Placement { box: .{ w, h }, turn: 0.0, ..own }.matrix()
+            let alone = office.scene.PageBuilder.new(1.0, 1.0)
+            alone.concat(mirror)
+            // Fills of the group stay behind: their paints belong to the page.
+            Outside { area: .{ group: match area.group { .Solid(_) => area.group, _ => .None }, ..area }, ..outside }.paint(mut kit, mut alone, part)
+            let outline = outside.outline()
+            outline.transform(mirror)
+            let line: Option<office.base.Color> = if look.line.is_visible() { if look.line.fill is .Some(.Solid(c)) { .Some(c) } else { .None } } else { .None }
+            kit.draw_solid(mut page, part, look.solid, .{ drawing: alone.finish(), outline: move outline, w, h, line }, given_turn)?
+        } else if through {
+            show_background(kit, mut page, geometry)
+            stroke_geometry(mut kit, mut page, geometry, look.line, area)
+        } else { outside.paint(mut kit, mut page, part) }
         if layer.is_some() { page.pop_layer() }
     }
     page.restore()
@@ -243,10 +316,7 @@ priv fn draw_outside(
         // The shape again, without the rest of its effects, on a page of its own.
         let alone = office.scene.PageBuilder.new(1.0, 1.0)
         alone.concat(own.matrix())
-        let area = Area { box: .{ w, h }, turn: own.turn, group: .None }
-        if look.fill is .Some(f) { fill_geometry(mut kit, mut alone, part, geometry, f, source, area) }
-        if picture.exists() { draw_picture(mut kit, mut alone, part, picture, geometry, area) }
-        stroke_geometry(mut kit, mut alone, geometry, look.line, area)
+        Outside { geometry, look, source, picture, area: .{ box: .{ w, h }, turn: own.turn, group: .None } }.paint(mut kit, mut alone, part)
         draw_reflection(mut page, alone.finish(), own.matrix().apply_rect(geometry.bounds() ?? office.base.Rect { w, h }), r)
     }
     if seen { .None } else { layer }

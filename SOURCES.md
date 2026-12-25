@@ -126,3 +126,8 @@ Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. N
 
 - `src/lzcomp/{ahuff,lzcomp,liblzcomp}.c`, `src/ctf/parseCTF.c` and `src/triplet_encodings.c` of
   [libeot](https://github.com/umanwizard/libeot) (MPL-2.0): the MicroType Express format of fonts in presentations
+
+## Solid shapes (`a:scene3d`, `a:sp3d`)
+
+- `oox/source/drawingml/scene3dhelper.cxx` and the comments of `oox/qa/unit/testscene3d.cxx` of LibreOffice (MPL-2.0): the
+  preset cameras as measured in Office, and the light rigs and materials of [MS-OI29500] that it copies

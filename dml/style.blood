@@ -224,6 +224,8 @@ pub struct Look {
     pub fill: Option<Fill>
     pub line: LineStyle
     pub effects: Effects
+    /// What makes the shape stand out of the page.
+    pub solid: Solid
     /// The text colour and theme font of the style.
     pub text_color: Option<office.base.Color>
     pub text_font: Option<ThemeFont>
@@ -231,7 +233,7 @@ pub struct Look {
 @derive(Copy, Eq, Show)
 pub enum ThemeFont { Major, Minor }
 
-pub fn Look.empty() -> Look { Look { fill: .None, line: LineStyle.empty(), effects: Effects {}, text_color: .None, text_font: .None } }
+pub fn Look.empty() -> Look { Look { fill: .None, line: LineStyle.empty(), effects: Effects {}, solid: Solid {}, text_color: .None, text_font: .None } }
 /// Reads a `p:style`, `xdr:style`, `wps:style` or `cdr:style`. A missing node gives an empty look.
 pub fn Look.from_style(t: office.opc.Tree, node: office.opc.Node, theme: Theme, palette: Palette, mut warnings: office.base.Warnings) -> Look {
     let out = Look.empty()
@@ -242,7 +244,10 @@ pub fn Look.from_style(t: office.opc.Tree, node: office.opc.Node, theme: Theme, 
         match local_name(t.name(c)) {
             "lnRef" => out.line = theme.line(index, palette.with_placeholder(color), mut warnings),
             "fillRef" => out.fill = .Some(theme.fill(index, palette.with_placeholder(color), mut warnings)),
-            "effectRef" => out.effects = theme.effects(index, palette.with_placeholder(color), mut warnings),
+            "effectRef" => {
+                out.effects = theme.effects(index, palette.with_placeholder(color), mut warnings)
+                out.solid = theme.solid(index, palette.with_placeholder(color))
+            },
             "fontRef" => {
                 out.text_color = color
                 out.text_font = match t.attr(c, "idx") ?? "" { "major" => .Some(.Major), "minor" => .Some(.Minor), _ => .None }
@@ -260,28 +265,11 @@ pub fn camera_turn(t: office.opc.Tree, properties: office.opc.Node) -> f64 {
     if (t.attr_i64(turn, "lat") ?? 0) != 0 || (t.attr_i64(turn, "lon") ?? 0) != 0 { return 0.0 }
     -angle_attr(t, turn, "rev", 0.0)
 }
-/// Adds a warning when `a:sp3d` or `a:scene3d` below `node` would change how a shape looks.
-fn warn_depth(t: office.opc.Tree, node: office.opc.Node, mut warnings: office.base.Warnings) {
-    let shape = t.child(node, "a:sp3d")
-    if shape.exists() {
-        for name in ["extrusionH", "contourW", "z"] { if (t.attr_i64(shape, name) ?? 0) != 0 { warnings.add(.Shape3d, name) } }
-        if t.has(shape, "a:bevelT") || t.has(shape, "a:bevelB") { warnings.add(.Shape3d, "bevel") }
-    }
-    let camera = t.child(t.child(node, "a:scene3d"), "a:camera")
-    if camera.exists() {
-        let kind = t.attr(camera, "prst") ?? "orthographicFront"
-        let turn = t.child(camera, "a:rot")
-        let turned = false
-        for name in ["lat", "lon"] { turned = turned || (t.attr_i64(turn, name) ?? 0) != 0 }
-        // A front view that is only turned in its plane is drawn: see `camera_turn`.
-        if kind != "orthographicFront" && kind != "perspectiveFront" || turned { warnings.add(.Shape3d, "camera $kind") }
-    }
-}
 /// Puts the fill, line and effects of an `spPr` node, or another with such children, over the look.
 pub fn Look.apply(mut look: Look, t: office.opc.Tree, properties: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) {
     if read_fill(t, properties, palette, mut warnings) is .Some(f) { look.fill = .Some(move f) }
     let line = t.child(properties, "a:ln")
     if line.exists() { look.line = LineStyle.read(t, line, palette, mut warnings).over(look.line) }
     if read_effects(t, properties, palette, mut warnings) is .Some(e) { look.effects = e }
-    warn_depth(t, properties, mut warnings)
+    look.solid = read_solid(t, properties, palette).over(look.solid)
 }

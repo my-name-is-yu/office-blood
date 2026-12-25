@@ -131,7 +131,13 @@ pub struct Recolor {
     pub contrast: f64 = 0.0
     /// Black to the first colour, white to the second, by luma.
     pub duotone: Option<(office.base.Color, office.base.Color)> = .None
+    /// Light on the surface, last of all.
+    pub light: Option<Lighting> = .None
 }
+/// Red, green and blue times `gain`, plus `glare`, with 1 for the brightest.
+@derive(Copy, Eq, Show)
+pub struct Lighting { pub gain: (f64, f64, f64), pub glare: (f64, f64, f64) }
+priv fn Lighting.byte(v: u8, gain: f64, glare: f64) -> u8 { office.base.unit_to_byte(v.to_f64() / 255.0 * gain + glare) }
 /// Whether the pixels stay as they are.
 pub fn Recolor.is_identity(r: Recolor) -> bool { r == Recolor {} }
 /// Recolours straight RGBA pixels in place.
@@ -159,6 +165,9 @@ pub fn Recolor.apply(r: Recolor, mut pixels: [u8]) {
             let (dark, light) = pair
             p = .{ a: p.a, ..dark.lerp(light, p.luma() / 255.0) }
         }
+        if r.light is .Some(l) {
+            p = .{ r: Lighting.byte(p.r, l.gain.0, l.glare.0), g: Lighting.byte(p.g, l.gain.1, l.glare.1), b: Lighting.byte(p.b, l.gain.2, l.glare.2), a: p.a }
+        }
         pixels[i] = p.r
         pixels[i + 1] = p.g
         pixels[i + 2] = p.b
@@ -171,7 +180,8 @@ pub fn Recolor.color(r: Recolor, c: office.base.Color) -> office.base.Color {
     r.apply(mut p.slice_mut(0, 4))
     office.base.Color.rgba(p[0], p[1], p[2], p[3])
 }
-/// Recolours everything on a page: paints, gradients, patterns and images that have no changes of their own.
+/// Recolours everything on a page: paints, gradients, patterns and images that have no changes of their own. Light falls on
+/// those that have some too.
 pub fn Page.recolor(mut page: Page, r: Recolor) {
     if r.is_identity() { return }
     for op in mut page.ops {
@@ -188,7 +198,7 @@ pub fn Page.recolor(mut page: Page, r: Recolor) {
         t.paint = r.paint(t.paint)
         if t.outline is .Some(o) { t.outline = .Some(.{ paint: r.paint(o.paint), ..o }) }
     }
-    for i in mut page.images { if i.recolor.is_identity() { i.recolor = r } }
+    for i in mut page.images { i.recolor = if i.recolor.is_identity() { r } else { .{ light: r.light, ..i.recolor } } }
 }
 priv fn Recolor.paint(r: Recolor, p: Paint) -> Paint { match p { .Solid(c) => .Solid(r.color(c)), _ => p } }
 priv fn scene_luma(c: office.base.Color) -> u8 { (c.luma() + 0.5).to_u8() }

@@ -9,12 +9,13 @@ from PIL import Image
 import metrics
 import office
 import pdfread
+import thumbnail as saved_pictures
 from source import on, q
 
 EMU = 12700
 LINE = 1.2117           # height of a line in type sizes; the baseline is about 0.95 below its top
 ASCENT = 0.95
-PICTURE_SLACK = 0.12    # difference of two pictures of a slide that still look alike at the size of a thumbnail
+PICTURE_SLACK = saved_pictures.ALIKE
 TEXT_SLACK = 2.5        # points
 FINE = 8                # steps in a pixel of the saved picture when a line is looked for
 REACH = 9.0             # points around the place of a line in which it is looked for
@@ -44,11 +45,7 @@ def slides(file):
     return out
 
 
-def picture_difference(pdf, picture):
-    """How far the first page is from a picture of it: 0 alike, 1 unrelated."""
-    scale = picture.shape[1] / pdf.size(0)[0]
-    drawn = Image.fromarray(pdf.raster(0, scale * 4).array()).resize((picture.shape[1], picture.shape[0]), Image.LANCZOS)
-    return round(metrics.PageImages(np.asarray(drawn), picture, scale).difference, 3)
+picture_difference = saved_pictures.difference
 
 
 def _best_shift(fine, picture, box):

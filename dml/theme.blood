@@ -188,12 +188,13 @@ pub fn Theme.line(theme: Theme, index: u64, palette: Palette, mut warnings: offi
     out.fill = .Some(if index == 0 || palette.placeholder.is_none() { Fill.None } else { .Solid(palette.placeholder ?? office.base.BLACK) })
     out
 }
-/// The effects with the number of an `a:effectRef`; 0 is none. A bevel in the style gives a warning.
+/// The effects with the number of an `a:effectRef`; 0 is none.
 pub fn Theme.effects(theme: Theme, index: u64, palette: Palette, mut warnings: office.base.Warnings) -> Effects {
     let node = theme.entry("a:effectStyleLst", index)
-    warn_depth(theme.tree, node, mut warnings)
     read_effects(theme.tree, node, palette, mut warnings) ?? Effects {}
 }
+/// What makes shapes with that style stand out of the page.
+pub fn Theme.solid(theme: Theme, index: u64, palette: Palette) -> Solid { read_solid(theme.tree, theme.entry("a:effectStyleLst", index), palette) }
 /// The fill of a `p:bg` node, from `p:bgPr` or `p:bgRef`; `.None` when there is none.
 pub fn read_background(t: office.opc.Tree, node: office.opc.Node, theme: Theme, palette: Palette, mut warnings: office.base.Warnings) -> Option<Fill> {
     let own = t.child(node, "p:bgPr")

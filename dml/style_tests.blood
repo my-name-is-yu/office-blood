@@ -186,13 +186,3 @@ test "lines read every attribute and tolerate nonsense" {
     let b = LineStyle.read(t, child_after(t, first), test_palette(), mut w)
     assert b.width == .Some(0.0) && !b.is_visible() && b.stroke().dash.is_empty() && b.over(a).width == .Some(0.0) && b.over(a).cap == .Some(.Square)
 }
-
-test "depth that changes the look gives a warning" {
-    let t = test_tree("<sp3d/><scene3d><camera prst='orthographicFront'><rot lat='0' lon='0' rev='0'/></camera></scene3d>")?
-    let w = office.base.Warnings.new()
-    warn_depth(t, t.root(), mut w)
-    assert w.items.is_empty()
-    let t = test_tree("<sp3d contourW='12700'><bevelT w='1'/></sp3d><scene3d><camera prst='isometricTopUp'/></scene3d>")?
-    warn_depth(t, t.root(), mut w)
-    assert w.items.len() == 3 && w.items.any { x => x.kind == .Shape3d }
-}

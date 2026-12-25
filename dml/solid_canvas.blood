@@ -1,0 +1,145 @@
+namespace office.dml
+
+/// Triangles in space drawn to pixels, the nearest on top.
+struct SolidCanvas { w: u64, h: u64, depth: Vec<f32>, pixels: Vec<u8> }
+/// A corner of a triangle: its pixel, its height towards the reader, how much larger than life it is seen, the normal in the
+/// space of the shape, and the pixel of the skin.
+@derive(Copy)
+struct SolidCorner { seen: Seen, normal: Solid3 = Solid3 { z: 1.0 }, u: f64 = 0.0, v: f64 = 0.0 }
+/// What a triangle is covered with: a colour for each corner, premultiplied, or a picture of premultiplied pixels, without those
+/// that lie on the bevel.
+enum Skin {
+    Colors { a: [u8; 4], b: [u8; 4] }
+    Picture { image: view image.Image, field: Option<view EdgeField>, bevel: f64 }
+}
+
+fn SolidCanvas.new(w: u64, h: u64) -> SolidCanvas { SolidCanvas { w, h, depth: Vec.filled(w * h, -1e30f32), pixels: Vec.filled(w * h * 4, 0) } }
+
+/// Draws a triangle. `flat` is the light when it is the same everywhere. With `Skin.Colors`, corners with `u` 0 have the first
+/// colour and those with 1 the second.
+fn SolidCanvas.triangle(mut c: SolidCanvas, p: SolidCorner, q: SolidCorner, r: SolidCorner, skin: Skin, light: SolidLight, flat: Option<Lit>) {
+    let (a, b, d) = (p.seen, q.seen, r.seen)
+    let area = (b.x - a.x) * (d.y - a.y) - (d.x - a.x) * (b.y - a.y)
+    if area.abs() < 1e-9 || !area.is_finite() { return }
+    let x0 = a.x.min(b.x).min(d.x).floor().max(0.0)
+    let x1 = a.x.max(b.x).max(d.x).ceil().min(c.w.to_f64())
+    let y0 = a.y.min(b.y).min(d.y).floor().max(0.0)
+    let y1 = a.y.max(b.y).max(d.y).ceil().min(c.h.to_f64())
+    if x1 <= x0 || y1 <= y0 { return }
+    for y in y0.to_u64()..y1.to_u64() {
+        let py = y.to_f64() + 0.5
+        // How the shares of the corners change along the row, which gives the pixels inside.
+        let (kq, kr) = ((d.y - a.y) / area, -(b.y - a.y) / area)
+        let sq = (-a.x * (d.y - a.y) - (d.x - a.x) * (py - a.y)) / area
+        let sr = ((b.x - a.x) * (py - a.y) + a.x * (b.y - a.y)) / area
+        let (from, end) = (x0, x1)
+        for e in [(sq, kq), (sr, kr), (1.0 - sq - sr, -kq - kr)] {
+            let (s, k) = e
+            if k.abs() < 1e-15 { if s < -1e-9 { end = from } }
+            else if k > 0.0 { from = from.max((-s / k - 0.5 - 1e-7).ceil()) }
+            else { end = end.min((-s / k - 0.5 + 1e-7).floor() + 1.0) }
+        }
+        if end <= from { continue }
+        for x in from.to_u64()..end.to_u64() {
+            let px = x.to_f64() + 0.5
+            let (tq, tr) = (sq + kq * px, sr + kr * px)
+            // What is far away changes faster from pixel to pixel.
+            let (wp, wq, wr) = ((1.0 - tq - tr) / a.near, tq / b.near, tr / d.near)
+            let all = 1.0 / (wp + wq + wr)
+            let (tp, tq, tr) = (wp * all, wq * all, wr * all)
+            let z = (a.z * tp + b.z * tq + d.z * tr).to_f32()
+            let i = y * c.w + x
+            if z <= c.depth[i] { continue }
+            let (u, v) = (p.u * tp + q.u * tq + r.u * tr, p.v * tp + q.v * tq + r.v * tr)
+            let color = skin.at(u, v)
+            if color.0 <= 0.002 { continue }
+            let lit = flat ?? light.on(p.normal.scaled(tp).plus(q.normal.scaled(tq)).plus(r.normal.scaled(tr)).unit())
+            let alpha = color.0
+            let shine = Solid3 { x: lit.gain.x * color.1.x + lit.glare.x * alpha, y: lit.gain.y * color.1.y + lit.glare.y * alpha, z: lit.gain.z * color.1.z + lit.glare.z * alpha }
+            // What shows through lies behind; it has been drawn before.
+            let rest = 1.0 - alpha
+            let at = i * 4
+            c.pixels[at] = office.base.unit_to_byte(shine.x.max(0.0).min(alpha) + c.pixels[at].to_f64() / 255.0 * rest)
+            c.pixels[at + 1] = office.base.unit_to_byte(shine.y.max(0.0).min(alpha) + c.pixels[at + 1].to_f64() / 255.0 * rest)
+            c.pixels[at + 2] = office.base.unit_to_byte(shine.z.max(0.0).min(alpha) + c.pixels[at + 2].to_f64() / 255.0 * rest)
+            c.pixels[at + 3] = office.base.unit_to_byte(alpha + c.pixels[at + 3].to_f64() / 255.0 * rest)
+            c.depth[i] = z
+        }
+    }
+}
+/// The alpha and the premultiplied colour of the skin, from 0 to 1.
+priv fn Skin.at(s: Skin, u: f64, v: f64) -> (f64, Solid3) {
+    match s {
+        .Colors { a, b } => {
+            let t = u.max(0.0).min(1.0)
+            let (k, l) = ((1.0 - t) / 255.0, t / 255.0)
+            (a[3].to_f64() * k + b[3].to_f64() * l, .{ x: a[0].to_f64() * k + b[0].to_f64() * l, y: a[1].to_f64() * k + b[1].to_f64() * l, z: a[2].to_f64() * k + b[2].to_f64() * l })
+        },
+        .Picture { image, field, bevel } => {
+            if field is .Some(f) {
+                let (x, y) = (u.floor(), v.floor())
+                if x >= 0.0 && y >= 0.0 && x < f.w.to_f64() && y < f.h.to_f64() {
+                    let i = y.to_u64() * f.w + x.to_u64()
+                    if f.inside[i] && f.far[i].to_f64() < bevel { return (0.0, .{}) }
+                }
+            }
+            sample_pixels(image, u, v)
+        },
+    }
+}
+/// The colour at a place of a picture between its pixels.
+fn sample_pixels(image: image.Image, u: f64, v: f64) -> (f64, Solid3) {
+    let (w, h) = (image.w.to_u64(), image.h.to_u64())
+    let (x, y) = (u - 0.5, v - 0.5)
+    if w == 0 || h == 0 || x < -0.5 || y < -0.5 || x > w.to_f64() - 0.5 || y > h.to_f64() - 0.5 { return (0.0, .{}) }
+    let (fx, fy) = (x.floor(), y.floor())
+    let (tx, ty) = (x - fx, y - fy)
+    let (x0, y0) = (fx.max(0.0).to_u64(), fy.max(0.0).to_u64())
+    let (x1, y1) = (std.num.min((fx + 1.0).to_u64(), w - 1), std.num.min((fy + 1.0).to_u64(), h - 1))
+    let sum: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for e in [(x0, y0, (1.0 - tx) * (1.0 - ty)), (x1, y0, tx * (1.0 - ty)), (x0, y1, (1.0 - tx) * ty), (x1, y1, tx * ty)] {
+        let (px, py, k) = e
+        let at = (py * w + px) * 4
+        for c in 0u64..4 { sum[c] += image.pixels[at + c].to_f64() * k }
+    }
+    (sum[3] / 255.0, .{ x: sum[0] / 255.0, y: sum[1] / 255.0, z: sum[2] / 255.0 })
+}
+/// Half as many pixels each way, not premultiplied: four samples make one.
+fn SolidCanvas.halved(c: SolidCanvas) -> (u32, u32, Vec<u8>) {
+    let (w, h) = ((c.w + 1) / 2, (c.h + 1) / 2)
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0)
+    for y in 0..h {
+        for x in 0..w {
+            let sum: [u32; 4] = [0, 0, 0, 0]
+            for d in 0u64..4 {
+                let (sx, sy) = (x * 2 + d % 2, y * 2 + d / 2)
+                if sx >= c.w || sy >= c.h { continue }
+                let at = (sy * c.w + sx) * 4
+                for k in 0u64..4 { sum[k] += c.pixels[at + k].to_u32() }
+            }
+            if sum[3] == 0 { continue }
+            let at = (y * w + x) * 4
+            for k in 0u64..3 { out[at + k] = std.num.min((sum[k] * 255 + sum[3] / 2) / sum[3], 255).to_u8() }
+            out[at + 3] = ((sum[3] + 2) / 4).to_u8()
+        }
+    }
+    bleed(mut out, w, h)
+    (w.to_u32(), h.to_u32(), move out)
+}
+/// Gives unseen pixels beside seen ones their colour, or viewers that blend pixels would draw dark edges.
+priv fn bleed(mut pixels: Vec<u8>, w: u64, h: u64) {
+    for y in 0..h {
+        for x in 0..w {
+            let at = (y * w + x) * 4
+            if pixels[at + 3] != 0 { continue }
+            for d in [(0u64, 1u64), (2, 1), (1, 0), (1, 2)] {
+                let (sx, sy) = (x + d.0, y + d.1)
+                if sx < 1 || sy < 1 || sx > w || sy > h { continue }
+                let from = ((sy - 1) * w + sx - 1) * 4
+                if pixels[from + 3] == 0 { continue }
+                for k in 0u64..3 { pixels[at + k] = pixels[from + k] }
+                break
+            }
+        }
+    }
+}

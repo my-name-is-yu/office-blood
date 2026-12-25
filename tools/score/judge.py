@@ -3,6 +3,7 @@ import json
 import os
 import statistics
 
+import thumbnail
 from sets import FORMATS
 
 PNG_DIFFERS = 0.2      # page image difference between the PNG and the PDF of one page that cannot be antialiasing
@@ -30,6 +31,8 @@ def honesty(record, engine):
         if f and not f.get(engine, False) and not kinds & set(f["kinds"]):
             out.append("silent " + name)
     if report.get("clean", True):
+        # What the reference shows on the first slide and PowerPoint does not is no loss.
+        confirmed = thumbnail.confirms(record)
         t = record.get("text")
         if t and t["recall"] < 0.9:
             out.append("silent text loss")
@@ -38,11 +41,11 @@ def honesty(record, engine):
             out.append("silent loss of numbers")
         # Against the reference as well, which has labels and results that the source only implies. Tracked changes
         # are text that the reference shows and SCOPE.md does not want.
-        elif c and c.get("there", c.get("aligned", 1.0)) < 0.8 and not record.get("tracked") and "silent text loss" not in out:
+        elif c and c.get("there", c.get("aligned", 1.0)) < 0.8 and not (confirmed and c["ref_pages"] == 1) and not record.get("tracked") and "silent text loss" not in out:
             out.append("silent text loss")
-        if c and c["blank_pages"] and not _pages_as_saved(record):
+        if c and (c.get("blank_pages_later", 0) if confirmed else c["blank_pages"]) and not _pages_as_saved(record):
             out.append("silent blank page")
-        if c and c.get("lost_pictures"):
+        if c and c.get("lost_pictures_later" if confirmed else "lost_pictures"):
             out.append("silent loss of pictures")
         if (c or record).get("loose_fonts"):
             out.append("silent font not embedded")

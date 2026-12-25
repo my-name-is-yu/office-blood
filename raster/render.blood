@@ -40,6 +40,23 @@ priv fn render_with(
     let Surface { pixels, .. } = move surface
     .{ w: area.width().to_u32(), h: area.height().to_u32(), pixels: move pixels }
 }
+/// `page` on nothing, at `dpi`: premultiplied pixels, transparent where the page draws nothing. For pictures that are worked on
+/// further, such as the skin of a solid shape. Fails like `render`.
+pub fn render_layer(
+    page: office.scene.Page,
+    images: office.scene.ImageStore,
+    fonts: office.font.Db,
+    dpi: f64,
+    options: office.base.Options,
+    mut warnings: office.base.Warnings,
+) -> image.Image fails { office.base.Error } {
+    let Sheet { area, scale_x, scale_y } = Sheet.of(page, dpi)?
+    let canvas = Canvas.new(area, 0, scale_x, scale_y)
+    canvas.draw(.{ page, images, placed: [] }, fonts, 0, page.ops.len(), options.limits, mut warnings)?
+    let Canvas { surface, .. } = move canvas
+    let Surface { pixels, .. } = move surface
+    .{ w: area.width().to_u32(), h: area.height().to_u32(), pixels: move pixels }
+}
 /// The pixels of a page and how many there are to a point.
 @derive(Copy)
 priv struct Sheet { area: Area, scale_x: f64, scale_y: f64 }

@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 UNUSED_DAYS = 3         # after which the entries of another version of the scorer are deleted
 # The code that each kind of entry depends on.
 PARTS = {"source": ("source.py",), "reference": ("pdfread.py", "metrics.py", "raster.py", "cache.py")}
-PARTS["result"] = PARTS["reference"] + PARTS["source"] + ("onefile.py", "causes.py")
+PARTS["result"] = PARTS["reference"] + PARTS["source"] + ("onefile.py", "causes.py", "thumbnail.py")
 
 
 def default_dir(data=None):

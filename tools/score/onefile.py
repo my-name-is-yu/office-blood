@@ -4,6 +4,7 @@ import judge
 import metrics
 import pdfread
 import source
+import thumbnail
 
 
 def score_file(item, engine, pdf, work, store, png=False):
@@ -81,6 +82,11 @@ def compare_pdf(cand, item, src, ref):
     record, ref_text = {}, None
     if ref is not None:
         record["compare"], text, ref_text = metrics.compare(cand, ref)
+        picture = thumbnail.saved(item["source"]) if item["ext"] == "pptx" and cand.n and ref.n else None
+        if picture is not None:
+            whole = pdfread.Document(item["ref"])
+            record["thumbnail"] = {"output": thumbnail.difference(cand, picture), "reference": thumbnail.difference(whole, picture)}
+            whole.close()
         ref.close()
     else:
         text = metrics.look(cand)

@@ -1,0 +1,133 @@
+namespace office.dml
+
+/// A point or a direction in space: x to the right, y down, z towards the reader.
+@derive(Copy)
+struct Solid3 { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+@inline
+fn Solid3.dot(a: Solid3, b: Solid3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline
+fn Solid3.scaled(a: Solid3, k: f64) -> Solid3 { .{ x: a.x * k, y: a.y * k, z: a.z * k } }
+@inline
+fn Solid3.plus(a: Solid3, b: Solid3) -> Solid3 { .{ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+/// The direction with length 1; that towards the reader when it has none.
+fn Solid3.unit(a: Solid3) -> Solid3 {
+    let long = a.dot(a).sqrt()
+    if long > 1e-12 { a.scaled(1.0 / long) } else { .{ z: 1.0 } }
+}
+
+/// A turn in space, as the images of the three axes, by rows.
+@derive(Copy)
+struct SolidTurn { x: Solid3 = Solid3 { x: 1.0 }, y: Solid3 = Solid3 { y: 1.0 }, z: Solid3 = Solid3 { z: 1.0 } }
+@inline
+fn SolidTurn.apply(t: SolidTurn, p: Solid3) -> Solid3 { .{ x: t.x.dot(p), y: t.y.dot(p), z: t.z.dot(p) } }
+/// The turn the other way.
+@inline
+fn SolidTurn.back(t: SolidTurn, p: Solid3) -> Solid3 { t.x.scaled(p.x).plus(t.y.scaled(p.y)).plus(t.z.scaled(p.z)) }
+/// `inner` first, then `outer`.
+fn SolidTurn.after(outer: SolidTurn, inner: SolidTurn) -> SolidTurn { .{ x: inner.back(outer.x), y: inner.back(outer.y), z: inner.back(outer.z) } }
+priv fn cos_sin(degrees: f64) -> (f64, f64) { let a = degrees * office.base.RADIANS; (a.cos(), a.sin()) }
+/// Clockwise on the page.
+fn SolidTurn.in_plane(degrees: f64) -> SolidTurn { let (c, s) = cos_sin(degrees); .{ x: .{ x: c, y: -s }, y: .{ x: s, y: c } } }
+/// A camera of these angles, in degrees: first about the upright axis by `lon`, then about the level one by `lat`, then in the plane by `rev`.
+fn SolidTurn.camera(lat: f64, lon: f64, rev: f64) -> SolidTurn {
+    let (clat, slat) = cos_sin(lat)
+    let (clon, slon) = cos_sin(lon)
+    let upright = SolidTurn { x: .{ x: clon, z: -slon }, y: .{ y: 1.0 }, z: .{ x: slon, z: clon } }
+    let level = SolidTurn { x: .{ x: 1.0 }, y: .{ y: clat, z: slat }, z: .{ y: -slat, z: clat } }
+    SolidTurn.in_plane(-rev).after(level.after(upright))
+}
+
+/// An `a:scene3d`: the camera and the lights.
+@derive(Copy)
+pub struct SolidScene {
+    priv camera: CameraPreset
+    priv lat: f64
+    priv lon: f64
+    priv rev: f64
+    priv field: f64
+    priv zoom: f64
+    priv rig: RigPreset
+    priv rig_turn: SolidTurn
+}
+/// An `a:sp3d`: how thick the shape is, in points, and what it is made of.
+@derive(Copy)
+pub struct SolidBody {
+    priv z: f64 = 0.0
+    priv thick: f64 = 0.0
+    priv top: Option<SolidBevel> = .None
+    priv bottom: Option<SolidBevel> = .None
+    priv contour: f64 = 0.0
+    priv contour_color: Option<office.base.Color> = .None
+    priv side_color: Option<office.base.Color> = .None
+    priv material: Material = Material { shine: 0.3, power: 8.0 }
+    priv wires: bool = false
+}
+@derive(Copy)
+struct SolidBevel { w: f64, h: f64, kind: SolidBevelKind }
+/// The outlines of bevels that are known. `Guessed` stands for the others, which are drawn round.
+@derive(Copy, Eq)
+enum SolidBevelKind { Round, Angle, RelaxedInset, Guessed }
+
+/// What makes a shape stand out of the page. Each part replaces that of the style below it.
+@derive(Copy)
+pub struct Solid { pub scene: Option<SolidScene> = .None, pub body: Option<SolidBody> = .None }
+/// Reads `a:scene3d` and `a:sp3d` below `parent`. What is not drawn as it should be gives a warning when the shape is drawn.
+pub fn read_solid(t: office.opc.Tree, parent: office.opc.Node, palette: Palette) -> Solid {
+    let (scene, body) = (t.child(parent, "a:scene3d"), t.child(parent, "a:sp3d"))
+    .{ scene: if scene.exists() { .Some(read_scene(t, scene)) } else { .None }, body: if body.exists() { .Some(read_body(t, body, palette)) } else { .None } }
+}
+pub fn Solid.over(s: Solid, below: Solid) -> Solid {
+    .{ scene: if s.scene.is_some() { s.scene } else { below.scene }, body: if s.body.is_some() { s.body } else { below.body } }
+}
+priv fn read_scene(t: office.opc.Tree, node: office.opc.Node) -> SolidScene {
+    let camera = t.child(node, "a:camera")
+    let preset = camera_preset(t.attr(camera, "prst") ?? "") ?? CameraPreset {}
+    let turn = t.child(camera, "a:rot")
+    let lights = t.child(node, "a:lightRig")
+    let rot = t.child(lights, "a:rot")
+    let rig_turn = if rot.exists() {
+        let (clat, slat) = cos_sin(angle_attr(t, rot, "lat", 0.0))
+        let (clon, slon) = cos_sin(angle_attr(t, rot, "lon", 0.0))
+        let level = SolidTurn { x: .{ x: 1.0 }, y: .{ y: clat, z: -slat }, z: .{ y: slat, z: clat } }
+        let upright = SolidTurn { x: .{ x: clon, z: slon }, y: .{ y: 1.0 }, z: .{ x: -slon, z: clon } }
+        upright.after(level.after(SolidTurn.in_plane(angle_attr(t, rot, "rev", 0.0))))
+    } else {
+        SolidTurn.in_plane(match t.attr(lights, "dir") ?? "t" {
+            "tr" => 45.0, "r" => 90.0, "br" => 135.0, "b" => 180.0, "bl" => 225.0, "l" => 270.0, "tl" => 315.0, _ => 0.0,
+        })
+    }
+    let own = turn.exists()
+    let field = angle_attr(t, camera, "fov", 0.0)
+    SolidScene {
+        camera: preset,
+        lat: if own { angle_attr(t, turn, "lat", 0.0) } else { preset.lat / 60000.0 },
+        lon: if own { angle_attr(t, turn, "lon", 0.0) } else { preset.lon / 60000.0 },
+        rev: if own { angle_attr(t, turn, "rev", 0.0) } else { preset.rev / 60000.0 },
+        field: if preset.field > 0.0 && field > 0.0 { field.max(0.5).min(179.5) } else { preset.field },
+        zoom: percent_attr(t, camera, "zoom", 1.0).max(0.01).min(20.0),
+        rig: rig_preset(t.attr(lights, "rig") ?? "") ?? RigPreset { ambient: 1.0, count: 0, lights: [DARK, DARK, DARK, DARK] },
+        rig_turn,
+    }
+}
+priv fn read_body(t: office.opc.Tree, node: office.opc.Node, palette: Palette) -> SolidBody {
+    let kind = t.attr(node, "prstMaterial") ?? "warmMatte"
+    SolidBody {
+        z: emu_attr(t, node, "z", 0.0),
+        thick: emu_attr(t, node, "extrusionH", 0.0).max(0.0),
+        top: read_bevel(t, t.child(node, "a:bevelT")),
+        bottom: read_bevel(t, t.child(node, "a:bevelB")),
+        contour: emu_attr(t, node, "contourW", 0.0).max(0.0),
+        contour_color: read_color(t, t.child(node, "a:contourClr"), palette),
+        side_color: read_color(t, t.child(node, "a:extrusionClr"), palette),
+        material: material(kind),
+        wires: kind == "legacyWireframe",
+    }
+}
+/// A bevel is 6 pt wide and high when the file does not say.
+priv fn read_bevel(t: office.opc.Tree, node: office.opc.Node) -> Option<SolidBevel> {
+    if !node.exists() { return .None }
+    let (w, h) = (emu_attr(t, node, "w", 6.0).max(0.0), emu_attr(t, node, "h", 6.0).max(0.0))
+    if !(w > 0.0) || !(h > 0.0) { return .None }
+    let kind = match t.attr(node, "prst") ?? "circle" { "circle" => SolidBevelKind.Round, "angle" => SolidBevelKind.Angle, "relaxedInset" => SolidBevelKind.RelaxedInset, _ => SolidBevelKind.Guessed }
+    .Some(.{ w, h, kind })
+}
