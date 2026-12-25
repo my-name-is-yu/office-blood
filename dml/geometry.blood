@@ -498,7 +498,7 @@ priv fn geometry_words(s: view str) -> Vec<str> {
     }
     out
 }
-priv fn geometry_number(s: view str) -> Option<f64> {
+fn geometry_number(s: view str) -> Option<f64> {
     let v = std.num.parse_f64(s) ?? { return .None }
     if v.is_finite() { .Some(v) } else { .None }
 }

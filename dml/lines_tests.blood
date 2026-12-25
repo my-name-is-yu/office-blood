@@ -1,0 +1,112 @@
+namespace office.dml
+
+priv fn line_path(points: [(f64, f64)]) -> office.base.Path {
+    let p = office.base.Path.new()
+    for i in 0..points.len() {
+        let (x, y) = points[i]
+        if i == 0 { p.move_to(.{ x, y }) } else { p.line_to(.{ x, y }) }
+    }
+    p
+}
+priv fn close_to(a: f64, b: f64) -> bool { (a - b).abs() < 0.01 }
+
+test "a triangle ends at the tip and the line stops inside it" {
+    let end = LineEnd.from_names("triangle", "med", "lg")
+    let h = add_line_ends(line_path([(0.0, 0.0), (100.0, 0.0)]), 2.0, .{}, end)
+    let head = h.heads.bounds() ?? office.base.Rect {}
+    // Medium is 3 line widths across, large is 5 line widths long.
+    assert close_to(head.x, 90.0) && close_to(head.right(), 100.0) && close_to(head.y, -3.0) && close_to(head.h, 6.0)
+    let line = h.line.bounds() ?? office.base.Rect {}
+    assert close_to(line.x, 0.0) && line.right() > 90.0 && line.right() < 100.0
+}
+
+test "thin lines get the head of a two point line" {
+    let end = LineEnd.from_names("oval", "", "")
+    let h = add_line_ends(line_path([(10.0, 0.0), (10.0, 50.0)]), 0.5, end, .{})
+    let head = h.heads.tight_bounds() ?? office.base.Rect {}
+    assert close_to(head.w, 6.0) && close_to(head.y, -3.0) && close_to(head.x, 7.0)
+    assert h.line.bounds() == .Some(.{ x: 10.0, y: 0.0, w: 0.0, h: 50.0 })
+}
+
+test "every head on lines short, curved, closed and empty stays finite" {
+    let curve = office.base.Path.new()
+    curve.move_to(.{ x: 0.0, y: 0.0 })
+    curve.cubic_to(.{ x: 50.0, y: 0.0 }, .{ x: 50.0, y: 50.0 }, .{ x: 100.0, y: 50.0 })
+    let square = line_path([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)])
+    square.close()
+    let paths = [curve, line_path([(0.0, 0.0), (1.0, 1.0)]), line_path([(5.0, 5.0), (5.0, 5.0)]), square, office.base.Path.new(), line_path([(1.0, 2.0)])]
+    for kind in ["none", "triangle", "stealth", "diamond", "oval", "arrow"] {
+        for size in ["sm", "med", "lg"] {
+            let e = LineEnd.from_names(kind, size, size)
+            for i in 0..paths.len() {
+                let h = add_line_ends(paths[i], 3.0, e, e)
+                for q in h.line.points { assert q.x.is_finite() && q.y.is_finite() }
+                for q in h.heads.points { assert q.x.is_finite() && q.y.is_finite() }
+                if i == 0 { assert h.heads.is_empty() == (kind == "none") }
+                if i == 3 { assert h.heads.is_empty() && h.line == paths[3] }
+            }
+        }
+    }
+}
+
+test "dashes follow the line width and the cap" {
+    assert preset_dash("solid", 2.0, .Butt).len() == 0
+    assert preset_dash("dashDot", 2.0, .Butt) == [8.0, 6.0, 2.0, 6.0]
+    assert preset_dash("sysDot", 2.0, .Round) == [0.0, 4.0]
+    assert custom_dash([1.0, 0.0], 2.0, .Butt).len() == 0
+    assert dash_percent("200%") == 2.0 && dash_percent("300000") == 3.0 && dash_percent("x") == 0.0
+}
+
+test "compound lines share out the width" {
+    let box = office.base.Path.new()
+    box.rect(.{ x: 0.0, y: 0.0, w: 100.0, h: 50.0 })
+    let parts = compound_line(box, 10.0, .ThickThin)
+    assert parts.len() == 2 && close_to(parts[0].width, 6.0) && close_to(parts[1].width, 2.0)
+    // The thick line is outside: its middle is 2 points out, that of the thin one 4 points in.
+    assert parts[0].path.bounds() == .Some(.{ x: -2.0, y: -2.0, w: 104.0, h: 54.0 })
+    assert parts[1].path.bounds() == .Some(.{ x: 4.0, y: 4.0, w: 92.0, h: 42.0 })
+    assert compound_line(box, 6.0, .Triple).len() == 3
+    assert compound_line(box, 6.0, .Single)[0].path == box
+}
+
+test "warps map the corners of the text to their lines" {
+    let count: u64 = 0
+    for name in warp_names() {
+        count += 1
+        let .Some(w) = text_warp(name, 200.0, 100.0, []) else { assert false; continue }
+        let text = office.base.Path.new()
+        text.rect(.{ x: 10.0, y: 5.0, w: 40.0, h: 20.0 })
+        for band in 0..w.bands() {
+            let out = office.base.Path.new()
+            w.bend(band, text, .{ x: 10.0, y: 5.0, w: 40.0, h: 20.0 }, mut out)
+            assert out.is_empty() == w.follows
+            if out.bounds() is .Some(b) {
+                assert b.x > -60.0 && b.y > -60.0 && b.right() < 260.0 && b.bottom() < 160.0
+            }
+            if w.follows {
+                assert w.length(band, 0.0) > 100.0
+                let m = w.place(band, 50.0, 3.0)
+                assert m.is_finite() && close_to(m.determinant(), 1.0)
+            }
+        }
+        let _ = text_warp(name, 0.0, 0.0, [])
+        let _ = text_warp(name, 100.0, 0.0, [])
+    }
+    assert count == 40
+    let .Some(plain) = text_warp("textPlain", 200.0, 100.0, []) else { assert false; return }
+    let text = line_path([(0.0, 0.0), (50.0, 25.0)])
+    let out = office.base.Path.new()
+    plain.bend(0, text, .{ x: 0.0, y: 0.0, w: 100.0, h: 50.0 }, mut out)
+    let end = out.current() ?? office.base.Point {}
+    assert close_to(end.x, 100.0) && close_to(end.y, 50.0)
+    assert text_warp("textNoShape", 10.0, 10.0, []).is_none()
+}
+
+test "text on an arch stands on it" {
+    let .Some(w) = text_warp("textArchUp", 200.0, 200.0, []) else { assert false; return }
+    let m = w.place(0, w.length(0, 0.0) / 2.0, 0.0)
+    // The middle of the arch is the top of the circle and the text runs to the right there.
+    assert close_to(m.e, 100.0) && m.f.abs() < 0.05 && (m.a - 1.0).abs() < 0.01
+    let up = w.place(0, w.length(0, 10.0) / 2.0, 10.0)
+    assert (up.f + 10.0).abs() < 0.05 && w.length(0, 10.0) > w.length(0, 0.0)
+}

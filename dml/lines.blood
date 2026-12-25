@@ -1,0 +1,406 @@
+namespace office.dml
+
+/// `ST_LineEndType`.
+@derive(Copy, Eq, Show)
+pub enum LineEndKind { None, Triangle, Stealth, Diamond, Oval, Arrow }
+@derive(Copy, Eq, Show)
+pub enum LineEndSize { Small, Medium, Large }
+/// `a:headEnd` or `a:tailEnd`.
+@derive(Copy, Eq, Show)
+pub struct LineEnd {
+    pub kind: LineEndKind = .None
+    pub width: LineEndSize = .Medium
+    pub length: LineEndSize = .Medium
+}
+/// From the `type`, `w` and `len` attributes; missing or unknown sizes are medium.
+pub fn LineEnd.from_names(kind: view str, width: view str, length: view str) -> LineEnd {
+    LineEnd {
+        kind: match kind {
+            "triangle" => .Triangle, "stealth" => .Stealth, "diamond" => .Diamond, "oval" => .Oval, "arrow" => .Arrow,
+            _ => .None,
+        },
+        width: line_end_size(width),
+        length: line_end_size(length),
+    }
+}
+priv fn line_end_size(s: view str) -> LineEndSize { match s { "sm" => .Small, "lg" => .Large, _ => .Medium } }
+/// Reads an `a:headEnd` or `a:tailEnd` node; a missing node gives no line end.
+pub fn read_line_end(tree: office.opc.Tree, node: office.opc.Node) -> LineEnd {
+    LineEnd.from_names(tree.attr(node, "type") ?? "", tree.attr(node, "w") ?? "", tree.attr(node, "len") ?? "")
+}
+/// The size in line widths.
+priv fn LineEndSize.factor(s: LineEndSize, open: bool) -> f64 {
+    let k: f64 = match s { .Small => 2.0, .Medium => 3.0, .Large => 5.0 }
+    if open { k + 0.5 } else { k }
+}
+/// How wide and long the head is on a line of `width` points. Lines under 2 points get the head of 2 points.
+pub fn LineEnd.size(e: LineEnd, width: f64) -> (f64, f64) {
+    let base = width.max(2.0)
+    (e.width.factor(e.kind == .Arrow) * base, e.length.factor(e.kind == .Arrow) * base)
+}
+
+/// A line with heads: stroke `line` and fill `heads` (non-zero rule) with the paint of the line.
+pub struct HeadedLine { pub line: office.base.Path, pub heads: office.base.Path }
+
+/// Puts `start` and `end` on every open subpath of `path`, drawn `width` points wide, and shortens the line so
+/// that it does not show beyond the tips. Closed subpaths have no ends and stay as they are.
+pub fn add_line_ends(path: office.base.Path, width: f64, start: LineEnd, end: LineEnd) -> HeadedLine {
+    let line = office.base.Path.new()
+    let heads = office.base.Path.new()
+    if start.kind == .None && end.kind == .None {
+        line.append(path, office.base.Matrix.identity())
+        return HeadedLine { line: move line, heads: move heads }
+    }
+    let part: Vec<Bend> = []
+    let from = office.base.Point {}
+    let first = from
+    let closed = false
+    let segs = path.segs()
+    for s in segs {
+        match s {
+            .Move { p } => {
+                line_part_out(part, closed, width, start, end, mut line, mut heads)
+                part.clear()
+                closed = false
+                from = p
+                first = p
+            },
+            .Line { p } => { part.push(Bend.straight(from, p)); from = p },
+            .Quad { c, p } => {
+                part.push(.{ a: from, b: from.lerp(c, 2.0 / 3.0), c: p.lerp(c, 2.0 / 3.0), d: p, curved: true })
+                from = p
+            },
+            .Cubic { c1, c2, p } => { part.push(.{ a: from, b: c1, c: c2, d: p, curved: true }); from = p },
+            .Close => {
+                line_part_out(part, true, width, start, end, mut line, mut heads)
+                part.clear()
+                closed = false
+                from = first
+            },
+        }
+    }
+    line_part_out(part, closed, width, start, end, mut line, mut heads)
+    HeadedLine { line: move line, heads: move heads }
+}
+
+/// A straight or cubic piece of a path.
+@derive(Copy)
+priv struct Bend { a: office.base.Point, b: office.base.Point, c: office.base.Point, d: office.base.Point, curved: bool }
+priv fn Bend.straight(a: office.base.Point, d: office.base.Point) -> Bend { Bend { a, b: a, c: d, d, curved: false } }
+priv fn Bend.at(s: Bend, t: f64) -> office.base.Point {
+    if !s.curved { return s.a.lerp(s.d, t) }
+    let (p, q, r) = (s.a.lerp(s.b, t), s.b.lerp(s.c, t), s.c.lerp(s.d, t))
+    p.lerp(q, t).lerp(q.lerp(r, t), t)
+}
+priv fn Bend.split(s: Bend, t: f64) -> (Bend, Bend) {
+    if !s.curved { let m = s.a.lerp(s.d, t); return (Bend.straight(s.a, m), Bend.straight(m, s.d)) }
+    let (p, q, r) = (s.a.lerp(s.b, t), s.b.lerp(s.c, t), s.c.lerp(s.d, t))
+    let (u, v) = (p.lerp(q, t), q.lerp(r, t))
+    let m = u.lerp(v, t)
+    (.{ a: s.a, b: p, c: u, d: m, curved: true }, .{ a: m, b: v, c: r, d: s.d, curved: true })
+}
+priv fn Bend.reversed(s: Bend) -> Bend { .{ a: s.d, b: s.c, c: s.b, d: s.a, curved: s.curved } }
+priv const BEND_STEPS: u64 = 32
+priv fn Bend.length(s: Bend) -> f64 {
+    if !s.curved { return s.a.distance(s.d) }
+    let sum: f64 = 0.0
+    let last = s.a
+    for i in 1..=BEND_STEPS { let p = s.at(i.to_f64() / BEND_STEPS.to_f64()); sum += last.distance(p); last = p }
+    sum
+}
+/// The parameter at `distance` along the piece.
+priv fn Bend.parameter(s: Bend, distance: f64) -> f64 {
+    let left = distance
+    if !s.curved { let n = s.a.distance(s.d); return if n > 0.0 { (left / n).min(1.0) } else { 1.0 } }
+    let last = s.a
+    let step = 1.0 / BEND_STEPS.to_f64()
+    for i in 0..BEND_STEPS {
+        let p = s.at((i + 1).to_f64() * step)
+        let n = last.distance(p)
+        if n >= left && n > 0.0 { return (i.to_f64() + left / n) * step }
+        left -= n
+        last = p
+    }
+    1.0
+}
+
+priv fn line_part_out(
+    part: Vec<Bend>, closed: bool, width: f64, start: LineEnd, end: LineEnd,
+    mut line: office.base.Path, mut heads: office.base.Path,
+) {
+    if part.len() == 0 { return }
+    let pieces: Vec<Bend> = [b for b in part]
+    if !closed {
+        let total: f64 = 0.0
+        for b in pieces { total += b.length() }
+        if total > 0.0 {
+            // Work on the end first, then turn the line round and do the same with the start.
+            let end_cut = place_line_end(pieces, true, width, end, mut heads)
+            let start_cut = place_line_end(pieces, false, width, start, mut heads)
+            let k = if end_cut + start_cut > total { total / (end_cut + start_cut) } else { 1.0 }
+            cut_line(mut pieces, end_cut * k, true)
+            cut_line(mut pieces, start_cut * k, false)
+        }
+    }
+    if pieces.len() == 0 { return }
+    line.move_to(pieces[0].a)
+    for b in pieces { if b.curved { line.cubic_to(b.b, b.c, b.d) } else { line.line_to(b.d) } }
+    if closed { line.close() }
+}
+/// Removes `distance` from one end.
+priv fn cut_line(mut pieces: Vec<Bend>, distance: f64, at_end: bool) {
+    let left = distance
+    if !(left > 0.0) { return }
+    let skip: u64 = 0
+    let n = pieces.len()
+    while skip < n {
+        let i = if at_end { n - 1 - skip } else { skip }
+        let b = if at_end { pieces[i].reversed() } else { pieces[i] }
+        let size = b.length()
+        if size > left {
+            let (_, rest) = b.split(b.parameter(left))
+            pieces[i] = if at_end { rest.reversed() } else { rest }
+            break
+        }
+        left -= size
+        skip += 1
+    }
+    if at_end { pieces.truncate(n - skip) } else {
+        let kept: Vec<Bend> = [pieces[i] for i in skip..n]
+        pieces = move kept
+    }
+}
+/// The point `distance` before an end, on a straight continuation when the line is shorter.
+priv fn line_point_back(pieces: Vec<Bend>, distance: f64, at_end: bool) -> office.base.Point {
+    let left = distance
+    let n = pieces.len()
+    for k in 0..n {
+        let b = if at_end { pieces[n - 1 - k].reversed() } else { pieces[k] }
+        let size = b.length()
+        if size >= left && size > 0.0 { return b.at(b.parameter(left)) }
+        left -= size
+    }
+    if at_end { pieces[0].a } else { pieces[n - 1].d }
+}
+/// Adds the head at one end and tells how much shorter the line gets.
+priv fn place_line_end(pieces: Vec<Bend>, at_end: bool, width: f64, e: LineEnd, mut heads: office.base.Path) -> f64 {
+    if e.kind == .None { return 0.0 }
+    let (w, l) = e.size(width)
+    let tip = if at_end { pieces[pieces.len() - 1].d } else { pieces[0].a }
+    let back = line_point_back(pieces, l, at_end)
+    let n = tip.distance(back)
+    if !(n > 0.0) { return 0.0 }
+    let dir = office.base.Point { x: (tip.x - back.x) / n, y: (tip.y - back.y) / n }
+    // Head space: the tip at the origin, x across, y back along the line.
+    let m = office.base.Matrix { a: -dir.y, b: dir.x, c: -dir.x, d: -dir.y, e: tip.x, f: tip.y }
+    let r = w / 2.0
+    // Half the line, for the parts that must hide its square end.
+    let half = width / 2.0
+    match e.kind {
+        .Triangle => { polygon(mut heads, m, [(0.0, 0.0), (r, l), (-r, l)]); l * 0.8 },
+        .Stealth => {
+            polygon(mut heads, m, [(0.0, 0.0), (r, l), (0.0, l * 0.6), (-r, l)])
+            // The sides are wide enough to cover the line from here on.
+            std.num.clamp(half * l / r, l * 0.3, l * 0.55)
+        },
+        .Diamond => { polygon(mut heads, m, [(0.0, -l / 2.0), (r, 0.0), (0.0, l / 2.0), (-r, 0.0)]); 0.0 },
+        .Oval => {
+            let circle = office.base.Path.new()
+            circle.ellipse(.{ x: -r, y: -l / 2.0, w, h: l })
+            heads.append(circle, m)
+            0.0
+        },
+        .Arrow => {
+            // The arms are strokes as wide as the line, cut square at their ends.
+            let arm = r.hypot(l)
+            let (ux, uy) = (r / arm, l / arm)
+            let t = width.max(0.75)
+            let (ix, iy) = (uy * t, ux * t)
+            let depth = t * arm / r
+            polygon(mut heads, m, [(0.0, 0.0), (r, l), (r - ix, l + iy), (0.0, depth), (ix - r, l + iy), (-r, l)])
+            // Where the arms are as wide as the line.
+            (half * l / r).min(depth)
+        },
+        .None => 0.0,
+    }
+}
+priv fn polygon(mut out: office.base.Path, m: office.base.Matrix, points: [(f64, f64)]) {
+    for i in 0..points.len() {
+        let (x, y) = points[i]
+        let p = m.apply(.{ x, y })
+        if i == 0 { out.move_to(p) } else { out.line_to(p) }
+    }
+    out.close()
+}
+
+/// The dash lengths, in points, of `a:prstDash` (`ST_PresetLineDashVal`) on a line of `width` points; empty for
+/// `solid` and unknown names. Give the cap the line is drawn with: round and square caps lengthen every dash by
+/// the line width, which this takes off, as Office does.
+pub fn preset_dash(name: view str, width: f64, cap: office.scene.LineCap) -> Vec<f64> {
+    let units: Vec<f64> = match name {
+        "dot" => [1.0, 3.0],
+        "dash" => [4.0, 3.0],
+        "lgDash" => [8.0, 3.0],
+        "dashDot" => [4.0, 3.0, 1.0, 3.0],
+        "lgDashDot" => [8.0, 3.0, 1.0, 3.0],
+        "lgDashDotDot" => [8.0, 3.0, 1.0, 3.0, 1.0, 3.0],
+        "sysDash" => [3.0, 1.0],
+        "sysDot" => [1.0, 1.0],
+        "sysDashDot" => [3.0, 1.0, 1.0, 1.0],
+        "sysDashDotDot" => [3.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        _ => [],
+    }
+    scale_dash(units, width, cap)
+}
+/// The dash lengths of `a:custDash`: `d` and `sp` of every `a:ds` as fractions of the line width, in turn.
+pub fn custom_dash(stops: [f64], width: f64, cap: office.scene.LineCap) -> Vec<f64> { scale_dash(stops, width, cap) }
+/// The dashes of an `a:ln` node, from `a:prstDash` or `a:custDash`.
+pub fn read_dash(tree: office.opc.Tree, line: office.opc.Node, width: f64, cap: office.scene.LineCap) -> Vec<f64> {
+    if tree.child_val(line, "a:prstDash") is .Some(name) { return preset_dash(name, width, cap) }
+    let stops: Vec<f64> = []
+    for ds in tree.each(tree.child(line, "a:custDash"), "a:ds") {
+        if stops.len() >= 64 { break }
+        stops.push(dash_percent(tree.attr(ds, "d") ?? "0"))
+        stops.push(dash_percent(tree.attr(ds, "sp") ?? "0"))
+    }
+    custom_dash(stops, width, cap)
+}
+/// `200%` or `200000` as 2.0.
+priv fn dash_percent(s: view str) -> f64 {
+    let n = s.len()
+    if n > 1 && s.byte(n - 1) == '%' { return (geometry_number(s[0..n - 1]) ?? 0.0) / 100.0 }
+    (geometry_number(s) ?? 0.0) / 100000.0
+}
+priv fn scale_dash(units: [f64], width: f64, cap: office.scene.LineCap) -> Vec<f64> {
+    let k = width.max(0.75)
+    let out: Vec<f64> = []
+    let total: f64 = 0.0
+    let gaps: f64 = 0.0
+    let i: u64 = 0
+    while i + 1 < units.len() {
+        let (d, s) = (units[i].max(0.0) * k, units[i + 1].max(0.0) * k)
+        let cut = if cap == .Butt { 0.0 } else { d.min(k) }
+        out.push(d - cut)
+        out.push(s + cut)
+        total += d + s
+        gaps += s
+        i += 2
+    }
+    if total.is_finite() && gaps > 0.0 { out } else { [] }
+}
+
+/// `ST_CompoundLine`.
+@derive(Copy, Eq, Show)
+pub enum CompoundKind { Single, Double, ThickThin, ThinThick, Triple }
+/// From the `cmpd` attribute; anything unknown is a single line.
+pub fn CompoundKind.from_name(s: view str) -> CompoundKind {
+    match s { "dbl" => .Double, "thickThin" => .ThickThin, "thinThick" => .ThinThick, "tri" => .Triple, _ => .Single }
+}
+/// One of the parallel lines of a compound line: stroke `path` with `width`.
+pub struct CompoundPart { pub path: office.base.Path, pub width: f64 }
+
+/// The parallel lines that make up a compound line of `width` points along `path`, outer line first on shapes
+/// drawn clockwise. Curves become polylines, except in a single line, which is `path` itself.
+pub fn compound_line(path: office.base.Path, width: f64, kind: CompoundKind) -> Vec<CompoundPart> {
+    // Lines and gaps in turn, as fractions of the width.
+    let bands: Vec<f64> = match kind {
+        .Single => { let copy = office.base.Path.new(); copy.append(path, office.base.Matrix.identity()); return [.{ path: move copy, width }] },
+        .Double => [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+        .ThickThin => [0.6, 0.2, 0.2],
+        .ThinThick => [0.2, 0.2, 0.6],
+        .Triple => [1.0 / 6.0, 1.0 / 6.0, 1.0 / 3.0, 1.0 / 6.0, 1.0 / 6.0],
+    }
+    let out: Vec<CompoundPart> = []
+    let at = -0.5
+    for i in 0..bands.len() {
+        if i % 2 == 0 { out.push(.{ path: offset_path(path, (at + bands[i] / 2.0) * width), width: bands[i] * width }) }
+        at += bands[i]
+    }
+    out
+}
+
+/// A path parallel to `path`, `distance` points to the right of its direction (inside a clockwise shape), as
+/// polylines with mitred corners.
+pub fn offset_path(path: office.base.Path, distance: f64) -> office.base.Path {
+    let out = office.base.Path.new()
+    for line in flatten_path(path, 0.05) { offset_polyline(line, distance, mut out) }
+    out
+}
+/// A subpath as points. The last point of a closed one is not the first again.
+struct Polyline { points: Vec<office.base.Point>, closed: bool }
+fn flatten_path(path: office.base.Path, tolerance: f64) -> Vec<Polyline> {
+    let out: Vec<Polyline> = []
+    let now: Vec<office.base.Point> = []
+    let from = office.base.Point {}
+    let first = from
+    for s in path.segs() {
+        match s {
+            .Move { p } => { push_polyline(mut out, std.mem.take(mut now), false); now.push(p); from = p; first = p },
+            .Line { p } => { if now.len() == 0 { now.push(from) }; push_apart(mut now, p); from = p },
+            .Quad { c, p } => {
+                if now.len() == 0 { now.push(from) }
+                flatten_bend(.{ a: from, b: from.lerp(c, 2.0 / 3.0), c: p.lerp(c, 2.0 / 3.0), d: p, curved: true }, tolerance, mut now)
+                from = p
+            },
+            .Cubic { c1, c2, p } => {
+                if now.len() == 0 { now.push(from) }
+                flatten_bend(.{ a: from, b: c1, c: c2, d: p, curved: true }, tolerance, mut now)
+                from = p
+            },
+            .Close => { push_polyline(mut out, std.mem.take(mut now), true); from = first },
+        }
+    }
+    push_polyline(mut out, move now, false)
+    out
+}
+priv fn push_polyline(mut out: Vec<Polyline>, move points: Vec<office.base.Point>, closed: bool) {
+    let n = points.len()
+    if closed && n > 1 && points[0].distance(points[n - 1]) < 1e-6 { points.truncate(n - 1) }
+    if points.len() > 1 { out.push(.{ points: move points, closed }) }
+}
+priv fn push_apart(mut points: Vec<office.base.Point>, p: office.base.Point) {
+    let n = points.len()
+    if n == 0 || points[n - 1].distance(p) > 1e-6 { points.push(p) }
+}
+/// Adds points along the curve, its start left out, that stay within `tolerance` of it.
+priv fn flatten_bend(b: Bend, tolerance: f64, mut out: Vec<office.base.Point>) {
+    // The bound on the second difference of a cubic gives the number of equal steps.
+    let ddx = (b.a.x - 2.0 * b.b.x + b.c.x).abs().max((b.b.x - 2.0 * b.c.x + b.d.x).abs())
+    let ddy = (b.a.y - 2.0 * b.b.y + b.c.y).abs().max((b.b.y - 2.0 * b.c.y + b.d.y).abs())
+    let n = (0.75 * ddx.hypot(ddy) / tolerance).sqrt().ceil().max(1.0).min(256.0).to_u64()
+    for i in 1..=n { push_apart(mut out, b.at(i.to_f64() / n.to_f64())) }
+}
+priv fn offset_polyline(line: Polyline, d: f64, mut out: office.base.Path) {
+    let n = line.points.len()
+    for i in 0..n {
+        let p = line.points[i]
+        let has_before = line.closed || i > 0
+        let has_after = line.closed || i + 1 < n
+        let before = if has_before { line_normal(line.points[(i + n - 1) % n], p) } else { line_normal(p, line.points[i + 1]) }
+        let after = if has_after { line_normal(p, line.points[(i + 1) % n]) } else { before }
+        // The mitre vector; at very sharp turns it is cut to four times the distance.
+        let sum = before.add(after)
+        let k = (sum.x * sum.x + sum.y * sum.y) / 2.0
+        let move_by = if k > 0.125 { sum.scale(d / k) } else { after.scale(d) }
+        let q = p.add(move_by)
+        if i == 0 { out.move_to(q) } else { out.line_to(q) }
+    }
+    if line.closed { out.close() }
+}
+/// The unit vector to the right of the direction from `a` to `b`, y down.
+priv fn line_normal(a: office.base.Point, b: office.base.Point) -> office.base.Point {
+    let n = a.distance(b)
+    if n > 0.0 { .{ x: -(b.y - a.y) / n, y: (b.x - a.x) / n } } else { .{} }
+}
+
+/// The join of an `a:ln` node: `a:round`, `a:bevel` or `a:miter`; round when none is given.
+pub fn read_join(tree: office.opc.Tree, line: office.opc.Node) -> (office.scene.LineJoin, f64) {
+    if tree.has(line, "a:bevel") { return (.Bevel, 10.0) }
+    let miter = tree.child(line, "a:miter")
+    if !miter.exists() { return (.Round, 10.0) }
+    (.Miter, dash_percent(tree.attr(miter, "lim") ?? "800000").max(1.0))
+}
+/// The `cap` attribute of an `a:ln` node; flat when missing, as Office draws it.
+pub fn read_cap(tree: office.opc.Tree, line: office.opc.Node) -> office.scene.LineCap {
+    match tree.attr(line, "cap") ?? "" { "rnd" => .Round, "sq" => .Square, _ => .Butt }
+}

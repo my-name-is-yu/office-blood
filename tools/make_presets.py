@@ -71,6 +71,9 @@ def compile_shape(shape):
         pos = c.find(NS + "pos")
         out += [operand(c.get("ang")), operand(pos.get("x")), operand(pos.get("y"))]
     paths = shape.findall(NS + "pathLst/" + NS + "path")
+    # The chart marks list their lines before the fill that would hide them.
+    if len(paths) > 1 and paths[0].get("fill") == "none" and not flag(paths[-1].get("stroke", "true")):
+        paths.insert(0, paths.pop())
     out.append(str(len(paths)))
     for p in paths:
         out += [p.get("w", "0"), p.get("h", "0"), FILL[p.get("fill", "norm")], str(int(flag(p.get("stroke", "true"))))]

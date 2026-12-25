@@ -1,0 +1,126 @@
+namespace office.dml
+
+/// A preset text warp (`a:prstTxWarp`) at one size, in points, with the text box's corner at the origin.
+///
+/// Warps come in two kinds. Envelopes have one or more bands, each between an upper and a lower line; the text
+/// lines are shared out over the bands and their outlines are bent by `bend`. The others `follow` one line each:
+/// whole glyphs are set along it with `place` and keep their size, unless the text is longer than the line.
+pub struct TextWarp { priv lines: Vec<WarpLine>, pub follows: bool }
+priv struct WarpLine {
+    points: Vec<office.base.Point>
+    /// The length of the line up to each point.
+    lengths: Vec<f64>
+}
+
+/// The warp `name` (`ST_TextShapeType`) for a box of `w` by `h` points; `.None` for `textNoShape` and unknown
+/// names. Warn with `TextWarp` for the latter.
+pub fn text_warp(name: view str, w: f64, h: f64, adjust: [Adjust]) -> Option<TextWarp> {
+    let code = find_geometry(PRESET_WARPS, name)?
+    let program = GuideProgram.decode(code)
+    program.set_adjust(adjust)
+    let g = program.run(w, h)
+    let lines: Vec<WarpLine> = []
+    for p in g.paths {
+        for l in flatten_path(p.path, 0.02) {
+            lines.push(WarpLine.new(l.points))
+            // One line to a path.
+            break
+        }
+    }
+    // A flat box collapses lines to points; then there is nothing to bend.
+    if lines.len() != g.paths.len() || lines.len() == 0 { return .None }
+    let follows = lines.len() % 2 == 1
+    .Some(.{ lines: move lines, follows })
+}
+/// The names `text_warp` knows, sorted.
+pub fn warp_names() -> Vec<str> { [r.name.clone() for r in PRESET_WARPS] }
+
+priv fn WarpLine.new(points: Vec<office.base.Point>) -> WarpLine {
+    let lengths: Vec<f64> = Vec.with_capacity(points.len())
+    let sum: f64 = 0.0
+    for i in 0..points.len() {
+        if i > 0 { sum += points[i - 1].distance(points[i]) }
+        lengths.push(sum)
+    }
+    WarpLine { points: points.clone(), lengths: move lengths }
+}
+priv fn WarpLine.total(l: WarpLine) -> f64 { l.lengths[l.lengths.len() - 1] }
+/// The point at `distance` and the unit direction there. Beyond the ends it goes on straight.
+priv fn WarpLine.at(l: WarpLine, distance: f64) -> (office.base.Point, office.base.Point) {
+    let (lo, hi) = (0u64, l.points.len() - 1)
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if l.lengths[mid] <= distance { lo = mid } else { hi = mid }
+    }
+    let (a, b) = (l.points[lo], l.points[hi])
+    let n = (l.lengths[hi] - l.lengths[lo]).max(1e-9)
+    (a.lerp(b, (distance - l.lengths[lo]) / n), .{ x: (b.x - a.x) / n, y: (b.y - a.y) / n })
+}
+
+/// How many parts the text lines are shared out over: line `i` of `n` belongs to band `i * bands / n`.
+pub fn TextWarp.bands(w: TextWarp) -> u64 { if w.follows { w.lines.len() } else { w.lines.len() / 2 } }
+
+/// Adds `path`, whose text lies in `box`, bent into an envelope band: the top of `box` onto the upper line and
+/// the bottom onto the lower one. Curves and long lines become short lines. A warp that follows a line adds
+/// nothing.
+pub fn TextWarp.bend(w: TextWarp, band: u64, path: office.base.Path, box: office.base.Rect, mut out: office.base.Path) {
+    if w.follows || band >= w.bands() || box.is_empty() { return }
+    let top = w.lines[band * 2]
+    let bottom = w.lines[band * 2 + 1]
+    // Fine enough that a step on the page stays near half a point.
+    let step = (box.w / top.total().max(bottom.total()).max(1.0)).max(box.w / 512.0)
+    for l in flatten_path(path, step * 0.1) {
+        let n = l.points.len()
+        out.move_to(w.bend_point(top, bottom, l.points[0], box))
+        for i in 1..(if l.closed { n + 1 } else { n }) {
+            let (a, b) = (l.points[i - 1], l.points[i % n])
+            let parts = (a.distance(b) / step).ceil().max(1.0).min(512.0).to_u64()
+            for k in 1..=parts {
+                if l.closed && i == n && k == parts { break }
+                out.line_to(w.bend_point(top, bottom, a.lerp(b, k.to_f64() / parts.to_f64()), box))
+            }
+        }
+        if l.closed { out.close() }
+    }
+}
+priv fn TextWarp.bend_point(w: TextWarp, top: WarpLine, bottom: WarpLine, p: office.base.Point, box: office.base.Rect) -> office.base.Point {
+    let u = (p.x - box.x) / box.w
+    let v = (p.y - box.y) / box.h
+    let (a, _) = top.at(u * top.total())
+    let (b, _) = bottom.at(u * bottom.total())
+    a.lerp(b, v)
+}
+
+/// The length of the line that text of band `band` follows when it runs `rise` points above it. 0 for envelopes.
+pub fn TextWarp.length(w: TextWarp, band: u64, rise: f64) -> f64 {
+    if !w.follows || band >= w.lines.len() { return 0.0 }
+    let l = w.lines[band]
+    if rise == 0.0 { return l.total() }
+    let sum: f64 = 0.0
+    let last = office.base.Point {}
+    for i in 0..l.points.len() {
+        let q = l.raised(i, rise)
+        if i > 0 { sum += last.distance(q) }
+        last = q
+    }
+    sum
+}
+/// Point `i` moved to the left of the direction of travel, which is up for text.
+priv fn WarpLine.raised(l: WarpLine, i: u64, rise: f64) -> office.base.Point {
+    let n = l.points.len()
+    let a = l.points[if i > 0 { i - 1 } else { i }]
+    let b = l.points[if i + 1 < n { i + 1 } else { i }]
+    let d = a.distance(b).max(1e-9)
+    let p = l.points[i]
+    .{ x: p.x + (b.y - a.y) / d * rise, y: p.y - (b.x - a.x) / d * rise }
+}
+/// Where a glyph goes whose middle is `distance` along the line, `rise` points above it: maps the glyph's space,
+/// x from its middle and y down from the baseline, to the box. The identity for envelopes.
+pub fn TextWarp.place(w: TextWarp, band: u64, distance: f64, rise: f64) -> office.base.Matrix {
+    if !w.follows || band >= w.lines.len() { return .{} }
+    let l = w.lines[band]
+    // Distances count along the raised line; on the original they shrink or grow alike.
+    let whole = w.length(band, rise)
+    let (p, d) = l.at(if whole > 0.0 { distance * l.total() / whole } else { distance })
+    .{ a: d.x, b: d.y, c: -d.y, d: d.x, e: p.x + d.y * rise, f: p.y - d.x * rise }
+}
