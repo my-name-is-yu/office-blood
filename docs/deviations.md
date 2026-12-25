@@ -75,3 +75,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX `w:tblLook`: one flag of its own puts `w:val` out of use, and rows that repeat as a heading take the look of the first row; LibreOffice 24.2 does neither.
 - DOCX objects of VML stand above all DrawingML ones; LibreOffice 24.2 orders both by one number.
 - PDF: photographs are smoothed when enlarged and pictures stored without loss are not, as in the PDF files that Word exports.
+- Text of all formats set in capitals or small capitals reads as capitals in the PDF, as in the files that Word and PowerPoint write.

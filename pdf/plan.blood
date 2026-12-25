@@ -94,9 +94,14 @@ fn next_meant(text: [u8], mut at: u64, end: u64) -> Option<u32> {
     .None
 }
 fn push_meant(mut s: str, c: u32) { s.push_char(std.text.Char.check(c) ?? std.text.Char(0xFFFD)) }
-/// Whether a reader may take one for the other: the same character, or two kinds of space.
+/// Whether a glyph that means `drawn` spells the character `have` of the text: the same character, two kinds of space, or the capital
+/// of a small letter. Text set in capitals reads as capitals, as in the files that Office writes.
 @inline
-fn means_same(a: u32, b: u32) -> bool { a == b || (is_blank(a) && is_blank(b)) }
+fn means_same(have: u32, drawn: u32) -> bool { have == drawn || (is_blank(have) && is_blank(drawn)) || capital(have) == drawn }
+priv fn capital(c: u32) -> u32 {
+    let up: u32 = std.text.upper_char(std.text.Char.check(c) ?? std.text.Char(0))
+    up
+}
 priv fn is_blank(c: u32) -> bool { c == 0x20 || c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F }
 
 fn Plan.new() -> Plan {
@@ -165,7 +170,8 @@ priv fn Plan.add_meanings(mut p: Plan, index: u64, face: office.font.Face, glyph
             if id == 0 || p.faces[index].glyphs[id].text != NO_TEXT { continue }
             let .Some(first) = next_meant(bytes, mut at, c.text_end) else { continue }
             let .Some(second) = next_meant(bytes, mut at, c.text_end) else {
-                p.faces[index].glyphs[id].text = first
+                let up = capital(first)
+                p.faces[index].glyphs[id].text = if up != first && face.glyph(up) == glyphs[c.from].id && face.glyph(first) != glyphs[c.from].id { up } else { first }
                 continue
             }
             let all = ""

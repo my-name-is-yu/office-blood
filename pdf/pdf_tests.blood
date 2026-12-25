@@ -463,6 +463,9 @@ test "text is embedded, spaced and searchable" {
             let run = office.scene.GlyphRun.at(id, 10.0, .{ x: 10.0, y: 80.0 }, red())
             b.glyphs(run, [.{ x: 0.0, y: 0.0, cluster: 0, id: fi }], "fi")
             b.glyphs(.{ matrix: office.base.Matrix.translation(50.0, 80.0), ..run }, [.{ x: 0.0, y: 0.0, cluster: 0, id: fi }], "\u{FB01}")
+            // Small letters set as capitals read as what is drawn.
+            let high = fonts.face(id).glyph('X')
+            b.glyphs(.{ matrix: office.base.Matrix.translation(70.0, 80.0), ..run }, [.{ x: 0.0, y: 0.0, cluster: 0, id: high }], "x")
             // A glyph the font does not have keeps its text.
             b.glyphs(.{ matrix: office.base.Matrix.translation(90.0, 80.0), ..run }, [.{ x: 0.0, y: 0.0, cluster: 0, id: 0 }], "\u{6F22}")
             let d = office.scene.Document.new()
@@ -473,7 +476,7 @@ test "text is embedded, spaced and searchable" {
             let text = unpacked(file)
             assert text.contains("/Subtype/CIDFontType2") && text.contains("+LiberationSerif")
             assert text.contains(" 10 Tf\nBT\n10 80 Td\n") && text.contains("Tj\n2 Tc\n0 -20 Td\n") && text.contains("3 Tr\n")
-            assert text.contains("<00660069>")
+            assert text.contains("<00660069>") && text.contains("<0058>") && !text.contains("<0078>")
             assert count(text, "/ActualText") == 2 && text.contains("<FEFFFB01>") && text.contains("<FEFF6F22>")
         }
         fonts.close()
