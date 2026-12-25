@@ -64,6 +64,13 @@ fn MathBox.append(mut b: MathBox, move inner: MathBox) {
     b.lean = inner.lean
     b.place(move inner, at, 0.0)
 }
+/// Gives a character another width, with its ink in the middle of it.
+fn MathBox.widen(mut b: MathBox, width: f64) {
+    let half = (width - b.width) / 2.0
+    for item in mut b.items { if item is .Glyph(g) { item = .Glyph(.{ x: g.x + half, ..g }) } }
+    b.lean = (b.lean - half).max(0.0)
+    b.width = width
+}
 fn MathBox.rule(mut b: MathBox, rect: office.base.Rect, paint: office.scene.Paint) {
     b.items.push(.Rule { rect, paint })
     b.ascent = b.ascent.max(-rect.y)

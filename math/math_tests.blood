@@ -98,3 +98,10 @@ test "formulas of EQ fields keep their text and take the room that their command
         assert w.items.any { x => x.kind == .Math }
     }
 }
+test "characters of Cambria Math have their own widths" {
+    assert cambria_advance(0x1D465, false) == .Some(0.532) && cambria_advance(0x1D465, true) == .Some(0.591)
+    assert cambria_advance('x', false).is_none() && cambria_advance(0x1D7CF, false) == .Some(0.598)
+    let b = MathBox { width: 4.0, lean: 2.0 }
+    b.widen(6.0)
+    assert b.width == 6.0 && b.lean == 1.0
+}

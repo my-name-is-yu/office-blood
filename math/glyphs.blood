@@ -140,8 +140,26 @@ fn MathWork.character(mut w: MathWork, m: MathInput, c: office.font.MathConstant
         return MathBox {}
     }
     let out = w.glyph(m, face, gid, written, size, p.look.paint)
+    if own.substituted && !style.normal && p.look.family == "Cambria Math" {
+        if cambria_advance(math_letter(cp, style.alphabet, style.bold, style.italic), p.is_script()) is .Some(width) { out.widen(width * size) }
+    }
     out.class = class
     out
+}
+/// The width of a character of Cambria Math, in parts of the type size, for when another font stands in for it.
+fn cambria_advance(cp: u32, script: bool) -> Option<f64> {
+    let (from, to): (u64, u64) = (0, CAMBRIA_ADVANCES.len())
+    while from < to {
+        let middle = (from + to) / 2
+        let (at, plain, small) = CAMBRIA_ADVANCES[middle]
+        if at == cp {
+            // The forms for scripts are wider: by a tenth where only one of them is known.
+            let known = if script && small == 0 { plain.to_f64() * 1.1 } else if !script && plain == 0 { small.to_f64() / 1.1 } else if script { small.to_f64() } else { plain.to_f64() }
+            return .Some(known / 1000.0)
+        }
+        if at < cp { from = middle + 1 } else { to = middle }
+    }
+    .None
 }
 
 /// A character made `height` points high or, when not `upright`, wide: a larger form or a composed one if the font has them,

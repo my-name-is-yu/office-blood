@@ -102,3 +102,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Ink on slides: drawn from its strokes, as wide as the pen was pressed and half transparent for markers, as in PDFs that PowerPoint exported; LibreOffice shows the opaque picture saved beside it.
 - Inner shadows: drawn on the side that `dir` names, as PowerPoint does; LibreOffice leaves them out.
 - A fill or line whose `a:solidFill` names no colour: black, as PowerPoint exports it; LibreOffice draws nothing.
+- Equations on slides: set from their markup, as in PDFs that PowerPoint exported, not shown by the picture saved beside them.

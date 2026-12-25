@@ -90,7 +90,8 @@ def simple(f):
     return out
 
 
-def composite(f):
+def glyph_widths(f):
+    """({glyph: width}, [(glyph, UTF-16 in hex)]) of a composite font."""
     d = f["/DescendantFonts"][0].get_object()
     widths, w, i = {}, [x.get_object() if hasattr(x, "get_object") else x for x in d.get("/W", [])], 0
     while i < len(w):
@@ -100,17 +101,20 @@ def composite(f):
         else:
             widths.update({c: float(w[i + 2]) for c in range(int(w[i]), min(int(w[i + 1]), 65535) + 1)})
             i += 3
-    out, code = {}, f["/ToUnicode"].get_data().decode("latin-1")
+    code = f["/ToUnicode"].get_data().decode("latin-1")
     pairs = [(int(a, 16), u) for b in re.findall(r"beginbfchar(.*?)endbfchar", code, re.S) for a, u in re.findall(r"<(\w+)>\s*<(\w+)>", b)]
     for b in re.findall(r"beginbfrange(.*?)endbfrange", code, re.S):
         for a, z, u in re.findall(r"<(\w+)>\s*<(\w+)>\s*<(\w+)>", b):
-            pairs += [(int(a, 16) + k, "%04X" % (int(u, 16) + k)) for k in range(min(int(z, 16) - int(a, 16), 65535) + 1)]
+            pairs += [(int(a, 16) + k, "%0*X" % (len(u), int(u, 16) + k)) for k in range(min(int(z, 16) - int(a, 16), 65535) + 1)]
         for a, _, many in re.findall(r"<(\w+)>\s*<(\w+)>\s*\[(.*?)\]", b, re.S):
             pairs += [(int(a, 16) + k, u) for k, u in enumerate(re.findall(r"<(\w+)>", many))]
-    for gid, u in pairs:
-        if len(u) == 4:
-            out[chr(int(u, 16))] = widths.get(gid, float(d.get("/DW", 1000)))
-    return out
+    return widths, pairs
+
+
+def composite(f):
+    widths, pairs = glyph_widths(f)
+    missing = float(f["/DescendantFonts"][0].get_object().get("/DW", 1000))
+    return {chr(int(u, 16)): widths.get(gid, missing) for gid, u in pairs if len(u) == 4}
 
 
 def join(lines):
