@@ -123,7 +123,7 @@ fn Args.text_function(a: Args, name: str) -> Option<Value> fails { Fault } {
         },
         "REPT" => {
             let (t, n) = (a.text(0)?, a.count(1, 0.0f64)?)
-            if t.len() * std.num.min(n, MAX_TEXT) > MAX_TEXT { fail BAD_VALUE }
+            if !t.is_empty() && n > MAX_TEXT / t.len() { fail BAD_VALUE }
             let out = ""
             if !t.is_empty() { for _ in 0..n { out.push(t) } }
             .Text(move out)

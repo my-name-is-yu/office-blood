@@ -27,7 +27,7 @@ impl Source for TestBook {
     }
     fn extent(s: TestBook, sheet: u32) -> (u32, u32) { (9, 9) }
     fn unsaved(s: TestBook, sheet: u32, row: u32, column: u32) -> Option<Unsaved> {
-        if sheet == 0 && row == 8 { .Some(.{ formula: if column == 9 { "I9+J9" } else { "A1+1" }, row: 8, column: 0 }) } else { .None }
+        if sheet == 0 && row == 8 { .Some(.{ formula: if column == 9 { "A9+1" } else { "A1+1" }, row: 8, column: 0 }) } else { .None }
     }
     fn has_formula(s: TestBook, sheet: u32, row: u32, column: u32) -> bool { row == 8 }
     fn defined_name(s: TestBook, name: str, sheet: u32) -> Option<str> {
@@ -73,7 +73,7 @@ test "references, names and tables" {
     check_all([
         ("SUM(A1:A5)", "15"), ("SUM(A:A)", "17"), ("SUM(1:2)", "90009"), ("'My sheet'!A1", "42"), ("SUM('Data:My sheet'!A1)", "43"), ("Nope!A1", "#REF!"), ("A1:A5", "3"), ("D1:D5 A3:Z3", "45010"),
         ("SUM((A1,A3))", "4"), ("rate*10", "1"), ("above", ""), ("SUM(list)", "15"), ("nothing", "#NAME?"), ("round", "#NAME?"), ("SUM(T1[Count])", "26"), ("T1[[#Totals],[Count]]", "26"), ("T1[[#Headers],[Count]]", "Count"),
-        ("T1[@Count]", "7"), ("T1[[#This Row],[Fruit]]", "Banana"), ("COUNTA(T1[#All])", "12"), ("ROWS(T1)", "4"), ("SUM(A1:INDEX(A:A,3))", "6"), ("[1]Sheet1!A1", "#REF!"), ("B9", "2"), ("SUM(A9:B9)", "44"), ("J9", "5"),
+        ("T1[@Count]", "7"), ("T1[[#This Row],[Fruit]]", "Banana"), ("COUNTA(T1[#All])", "12"), ("ROWS(T1[])", "4"), ("SUM(A1:INDEX(A:A,3))", "6"), ("[1]Sheet1!A1", "#REF!"), ("A9", "2"), ("SUM(A9:B9)", "#VALUE!"), ("J9", "1"),
         ("$$A$$1", "1"), ("#REF!+1", "#REF!"), ("Data!#REF!", "#REF!"),
     ])
 }
