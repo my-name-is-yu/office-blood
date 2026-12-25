@@ -18,7 +18,7 @@ struct Source {
 struct Printer {
     kit: office.dml.DrawingKit
     drawer: RegionDrawer
-    digit: DigitWidth
+    measures: Measures
     /// How many pages there are in all, and the number of the next one.
     total: u64
     next: i64
@@ -40,7 +40,7 @@ struct SheetJob {
     links: Vec<CellLink>
 }
 
-fn Printer.new(s: Source) -> Printer { Printer { kit: .new(), drawer: .new(), digit: .measure(s.workbook, s.fonts), total: 0, next: 1 } }
+fn Printer.new(s: Source) -> Printer { Printer { kit: .new(), drawer: .new(), measures: .new(s.workbook, s.sheets.view_of(), s.fonts, s.by_excel), total: 0, next: 1 } }
 fn Printer.finish(move p: Printer, mut warnings: office.base.Warnings) -> office.scene.ImageStore {
     let Printer { kit, .. } = move p
     kit.finish(mut warnings)
@@ -65,7 +65,7 @@ priv fn Printer.plan_chart(mut p: Printer, s: Source, index: u64) -> Option<Shee
     draw_chart_sheet(mut p.kit, s.package, rel.target, s.workbook, s.all, setup.body(), s.fonts, s.options, mut page)?
     let headers = Headers.read(s.package, t, sheet.part, s.workbook, mut p.kit, s.options)
     .Some(.{
-        index, setup: move setup, grid: Grid.new(sheet, 15.0, p.digit), merges: Merges.new([]), formats: SheetFormats.new(), headers: move headers,
+        index, setup: move setup, grid: Grid.new(sheet, 15.0, p.measures), merges: Merges.new([]), formats: SheetFormats.new(), headers: move headers,
         objects: [], heading: (0.0, 0.0), scale: 1.0, pages: [], extra: [page.finish()], links: [],
     })
 }
@@ -86,15 +86,15 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     formats.add_parts(s.package, sheet.part, s.workbook, mut p.kit.warnings)
     formats.prepare(s.workbook, s.all.view_of(), index, s.options, mut p.kit.warnings)?
 
-    p.drawer.writer.shelf.begin_sheet()
-    let usual = default_row_height(sheet, s.workbook, s.fonts, s.by_excel)
+    p.drawer.writer.shelf.begin_sheet(0.0)
+    let usual = default_row_height(sheet, s.workbook, s.fonts, s.by_excel, p.measures.pixel)
     let merges = Merges.new(sheet.merges)
-    let grid = Grid.new(sheet, usual, p.digit)
+    let grid = Grid.new(sheet, usual, p.measures)
     let heights = {
         let v = s.view_of(index, grid, merges, setup)
-        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, s.by_excel, limits)?
+        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, s.by_excel, p.measures, limits)?
     }
-    grid.set_heights(cells, heights)
+    grid.set_heights(cells, heights, p.measures)
 
     let objects: Vec<Floating> = []
     let rels = s.package.rels_or_empty(sheet.part, mut p.kit.warnings)
@@ -135,7 +135,7 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     }
     let last_row: u32 = 0
     for a in areas { last_row = std.num.max(last_row, a.bottom) }
-    let heading: (f64, f64) = if setup.headings { (std.num.max("${last_row + 1}".len(), 3).to_f64() * p.digit.printed + 4.0, if usual > 0.0 { usual } else { 15.0 }) } else { (0.0, 0.0) }
+    let heading: (f64, f64) = if setup.headings { (std.num.max("${last_row + 1}".len(), 3).to_f64() * p.measures.digit + 4.0, if usual > 0.0 { usual } else { 15.0 }) } else { (0.0, 0.0) }
     let body = setup.body()
     let paging = Paging {
         width: body.w, height: body.h, heading_width: heading.0, heading_height: heading.1, title_rows, title_columns,
@@ -218,7 +218,7 @@ fn Printer.print(mut p: Printer, s: Source, mut job: SheetJob, mut document: off
     let limits = s.options.limits
     let sheet = s.sheets[job.index]
     p.kit.warnings.set_location(sheet.part)
-    p.drawer.writer.shelf.begin_sheet()
+    p.drawer.writer.shelf.begin_sheet(DOT / job.scale)
     if job.setup.first_page is .Some(n) { p.next = n }
     let first = document.pages.len()
     let body = job.setup.body()

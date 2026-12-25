@@ -177,6 +177,7 @@ fn draw_plain_picture(
     let path = office.base.Path.new()
     path.rect(box)
     let fill = office.dml.read_picture(tree, office.opc.NIL, part.palette, mut kit.warnings)
+    fill.mode = .Stretch(.{})
     kit.fill_with_picture(mut page, part, picture, fill, path, .NonZero, box, 0.0)
 }
 

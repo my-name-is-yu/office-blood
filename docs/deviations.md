@@ -12,8 +12,9 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - PPTX text outlines, text shadows and reflections of shapes are drawn; LibreOffice ignores most of them.
 - PPTX ligatures: PowerPoint does not form them; LibreOffice does.
 - PPTX lines: 1.2 type sizes apart whatever the font, also in table cells, with the baseline where the font divides its height, as the boxes and slide pictures saved by PowerPoint show; LibreOffice uses the heights of the font.
-- XLSX row heights: a height stored in the file counts even when it is not marked as custom; LibreOffice computes it again from its own font metrics, so its rows are up to 0.8 pt lower.
-- XLSX default column width: 8 digits and 5 pixels, widened to a multiple of 8 pixels (64 pixels with Calibri 11); LibreOffice leaves out the last step, so its columns are 2 pt narrower.
+- XLSX row heights: a height stored in the file counts even when it is not marked as custom, times what the standard font asks of the printer over what it asks of the screen (0.968 for Calibri 11: 15 pt prints as 14.52), as PDFs that Excel exported show; LibreOffice computes heights again from its own font metrics.
+- XLSX column widths: the digit counts in whole dots of 1/600 inch (5.64 pt for Calibri 11), and a default column has 8 digits and 5 pixels, widened to a multiple of 8 pixels, on the screen that the widths in the file tell. A default column is 51.6 pt wide, as in PDFs that Excel exported, in LibreOffice 48.4 pt.
+- XLSX text: letters are printed in sizes of whole dots (11 pt as 11.04), text starts 2.4 pt from the left edge, indents take 1.5 digits, and lines are 0.96, 1.92 and 2.88 pt thick, hair lines solid, as in PDFs that Excel exported; LibreOffice has 0.35 mm on both sides, blanks as indents and thinner lines.
 - XLSX objects with "Print object" switched off are not printed; LibreOffice prints them.
 - XLSX fit to pages: the stored scale is used when it agrees with the page count, as Excel saves what it came to.
 - XLSX pivot tables: drawn from the saved cells with the pivot style laid over them; LibreOffice computes them again, renames their labels and draws no style.

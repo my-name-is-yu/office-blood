@@ -65,7 +65,7 @@ priv fn read_book(
 
 /// Where the layout puts the rows and pages of a sheet, for tools that compare it with what Excel saved.
 pub struct SheetMeasure {
-    /// Of rows that the file does not mention, in points.
+    /// Of rows that the file does not mention, in points on the screen, give or take a dot of the printer.
     pub usual_height: f64
     /// The number of each stored row, counted from 0, and its height.
     pub rows: Vec<(u32, f64)>
@@ -85,8 +85,8 @@ pub fn measure(
         if workbook.sheets[i].hidden { out.push(.None); continue }
         let .Some(job) = printer.plan(source, i)? else { out.push(.None); continue }
         let rows: Vec<(u32, f64)> = []
-        for r in all[i].rows { rows.push((r.index, job.grid.height(r.index))) }
-        out.push(.Some(.{ usual_height: job.grid.row_height, rows: move rows, scale: job.scale, pages: job.pages.len() }))
+        for r in all[i].rows { rows.push((r.index, job.grid.screen_height(job.grid.height(r.index)))) }
+        out.push(.Some(.{ usual_height: job.grid.screen_height(job.grid.row_height), rows: move rows, scale: job.scale, pages: job.pages.len() }))
     }
     out
 }

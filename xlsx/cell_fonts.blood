@@ -17,10 +17,16 @@ struct FontShelf {
     /// Index in `fonts` plus one by look, and by the number of a font in the shared strings.
     looks: Vec<u32>
     shared: Vec<u32>
+    /// Font sizes are multiples of this; 0 for any size.
+    step: f64
 }
-fn FontShelf.new() -> FontShelf { FontShelf { fonts: [], known: Map.new(), looks: [], shared: [] } }
-/// Forgets the numbers of looks, which belong to one sheet.
-fn FontShelf.begin_sheet(mut s: FontShelf) { s.looks.clear() }
+fn FontShelf.new() -> FontShelf { FontShelf { fonts: [], known: Map.new(), looks: [], shared: [], step: 0.0 } }
+/// Forgets the numbers of looks, which belong to one sheet. `step` is 0, or the dots of the printer at the scale of the
+/// sheet: Excel prints letters in sizes of whole dots, 11 points as 11.04.
+fn FontShelf.begin_sheet(mut s: FontShelf, step: f64) {
+    s.looks.clear()
+    if s.step != step { s.shared.clear(); s.step = step }
+}
 
 fn FontShelf.of_look(mut s: FontShelf, fonts: office.font.Db, look: u32, font: CellFont, mut warnings: office.base.Warnings) -> u64 {
     let i = look.to_u64()
@@ -35,11 +41,12 @@ fn FontShelf.of_shared(mut s: FontShelf, fonts: office.font.Db, number: u32, fon
     s.shared[i].to_u64() - 1
 }
 fn FontShelf.of(mut s: FontShelf, fonts: office.font.Db, font: CellFont, mut warnings: office.base.Warnings) -> u64 {
-    let key = "$font"
+    let key = "$font ${s.step}"
     if s.known.lookup_str(key) is .Some(i) { return i.to_u64() }
     // Superscripts and subscripts are two thirds as large.
     let small = font.script != .Baseline
     let size = std.num.clamp(font.size, 1.0, 409.0)
+    if s.step > 0.0 { size = (size / s.step).round().max(1.0) * s.step }
     let style = office.text.RunStyle.new(
         fonts, .{ latin: font.name.clone(), east_asian: font.name.clone() }, .new(font.bold, font.italic),
         if small { size * 2.0 / 3.0 } else { size }, mut warnings,

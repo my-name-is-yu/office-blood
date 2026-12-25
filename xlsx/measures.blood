@@ -1,0 +1,96 @@
+namespace office.xlsx
+
+/// How the standard font of a workbook measures its cells. Excel keeps columns and rows in pixels of the screen, and lays
+/// out pages with the same font on a printer of 600 dots per inch, where cells have other proportions.
+@derive(Copy, Show)
+pub struct Measures {
+    /// The widest digit in print, in whole dots: printed columns are this many times as wide as the file says.
+    pub digit: f64
+    /// The widest digit in pixels of the screen.
+    pub digit_pixels: f64
+    /// Each step of an indent takes one and a half digits.
+    pub indent: f64
+    /// The size of a pixel in points on the screen for which the workbook was saved.
+    pub pixel: f64
+    /// How many times as high rows are in print as on the screen.
+    pub rows: f64
+}
+
+/// The points in a dot of the printer.
+const DOT: f64 = 0.12
+/// How much larger than at 96 dots per inch Windows draws, by the scaling that people choose.
+priv const ZOOMS: [f64; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5]
+
+/// Measures the font of the default cell style. `by_excel` says that Excel saved the workbook: then its widths and
+/// heights tell the scaling of the screen it ran on.
+pub fn Measures.new(workbook: Workbook, sheets: [Sheet], fonts: office.font.Db, by_excel: bool) -> Measures {
+    let font = workbook.styles.normal_font
+    let found = fonts.find_latin(font.name, .new(font.bold, font.italic))
+    let face = fonts.face(found.id)
+    let widest: f64 = 0.0
+    for c in 48u32..58 { widest = widest.max(face.advance(face.glyph(c))) }
+    if widest <= 0.0 { widest = 0.5 }
+    let scale = found.width_scale
+    if found.substituted { if office.font.digit_advance(font.name) is .Some(known) { widest = known / scale } }
+    let size = font.size.max(1.0)
+    let line = found.line.height()
+    Measures.of(widest * scale, line, size, if by_excel { screen_zoom(sheets, widest * scale, line, size) } else { 1.0 })
+}
+/// For a font of `size` points with digits `advance` and lines `line` times as large, on a screen scaled by `zoom`.
+fn Measures.of(advance: f64, line: f64, size: f64, zoom: f64) -> Measures {
+    let digit = (advance * (size / DOT).round()).round().max(1.0) * DOT
+    let pixel = 0.75 / zoom
+    Measures {
+        digit, digit_pixels: digit_on_screen(advance, size, zoom), indent: (digit * 1.5 / DOT).floor() * DOT, pixel,
+        rows: printed_row(line, size) / row_height_for(line, size, pixel),
+    }
+}
+/// Letters of the screen are fitted to its pixels; without rounding the size first this gives the 7, 9, 11 and 15 pixels of
+/// Calibri 11 at 100, 125, 150 and 200%.
+priv fn digit_on_screen(advance: f64, size: f64, zoom: f64) -> f64 { (advance * size * zoom / 0.75).round().max(1.0) }
+/// The height that the printer gives a row with a line of a font. Measured for Calibri and Arial of 10 and 11 points; what
+/// Excel does with fonts of much higher lines is not known, and they keep the height of the screen.
+priv fn printed_row(line: f64, size: f64) -> f64 {
+    if line >= 1.5 { return row_height_for(line, size, 0.75) }
+    ((size / DOT).round() * line * 1.07 + 1.25).floor() * DOT
+}
+
+/// The scaling at which the widths of columns and the usual heights of rows come to whole pixels. Excel stores a width as
+/// pixels divided by the pixels of a digit, cut off at the 256th part.
+fn screen_zoom(sheets: [Sheet], digit: f64, line: f64, size: f64) -> f64 {
+    let best: (f64, f64) = (1.0, 0.0)
+    for zoom in ZOOMS {
+        let pixels = digit_on_screen(digit, size, zoom)
+        let (fits, all): (f64, f64) = (0.0, 0.0)
+        for i in 0..std.num.min(sheets.len(), 20) {
+            let s = sheets[i]
+            for j in 0..std.num.min(s.columns.len(), 50) {
+                let w = s.columns[j].width ?? continue
+                // Whole numbers fit any screen.
+                if (w - w.round()).abs() < 0.001 { continue }
+                all += 1.0
+                let short = (w * pixels).ceil() - w * pixels
+                if short <= pixels / 256.0 + 0.0005 { fits += 1.0 }
+            }
+            let usual = s.tree.attr_f64(s.element("x:sheetFormatPr"), "defaultRowHeight") ?? continue
+            let natural = row_height_for(line, size, 0.75 / zoom)
+            all += 1.0
+            if (usual - natural).abs() < 0.026 { fits += 1.0 }
+        }
+        if all > 0.0 && fits / all > best.1 + 0.01 { best = (zoom, fits / all) }
+    }
+    best.0
+}
+
+/// The width in characters of a column that no `x:col` describes: `baseColWidth` digits and five pixels, widened to
+/// the next multiple of eight pixels.
+pub fn default_column_width(sheet: Sheet, m: Measures) -> f64 {
+    let format = sheet.element("x:sheetFormatPr")
+    if sheet.tree.attr_f64(format, "defaultColWidth") is .Some(w) { if w > 0.0 { return w.min(255.0) } }
+    let base = std.num.clamp(sheet.tree.attr_i64(format, "baseColWidth") ?? 8, 0, 255).to_f64()
+    ((base * m.digit_pixels + 5.0) / 8.0).ceil() * 8.0 / m.digit_pixels
+}
+/// How many times as wide columns are in print as on the screen.
+pub fn Measures.widening(m: Measures) -> f64 { m.digit / (m.digit_pixels * m.pixel) }
+/// The height in print, in whole dots, of a row by its height on the screen.
+pub fn Measures.printed_height(m: Measures, height: f64) -> f64 { (height * m.rows / DOT + 1e-6).floor() * DOT }

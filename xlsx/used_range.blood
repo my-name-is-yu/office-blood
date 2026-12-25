@@ -94,7 +94,7 @@ fn SpillEnds.reaches(
     if s.ends.lookup(key) is .Some(end) { return end > edge }
     let look = formats.look(formats.cell(v.workbook, v.all, v.index, row, c.column.to_u32(), c.style).look)
     // Most texts are far too short, and need not be measured.
-    if v.grid.x(c.column.to_u32()) + look.align.indent.to_f64() * 3.0 * v.grid.space + 1.5 + v.longest(look, c) <= edge { return false }
+    if v.grid.x(c.column.to_u32()) + look.align.indent.to_f64() * v.grid.indent + PAD_LEFT + v.longest(look, c) <= edge { return false }
     let end = v.spill_end(mut formats, mut writer, mut kit, fonts, row, c, 0.0)
     s.ends.insert(key, end)
     end > edge
@@ -109,7 +109,7 @@ fn SheetView.spill_end(
     if v.grid.width(column) <= 0.0 { return 0.0 }
     let paint = formats.cell(v.workbook, v.all, v.index, row, column, c.style)
     let look = formats.look(paint.look)
-    let left = v.grid.x(column) + look.align.indent.to_f64() * 3.0 * v.grid.space + 1.5
+    let left = v.grid.x(column) + look.align.indent.to_f64() * v.grid.indent + PAD_LEFT
     if left + v.longest(look, c) <= edge { return 0.0 }
     let a = look.align
     if a.wraps() || a.shrink || a.stacked || a.rotation != 0 { return 0.0 }
@@ -119,6 +119,6 @@ fn SheetView.spill_end(
     if !writer.load(mut kit, fonts, v.workbook, cells, c, paint.look, look, 11, .Displayed, .None) { return 0.0 }
     writer.break_lines(.None)
     if a.horizontal == .General && writer.usual != .Left { return 0.0 }
-    let end = if centered { v.grid.x(column) + (v.grid.width(column) + writer.width) / 2.0 } else { left + writer.width }
+    let end = if centered { v.grid.x(column) + (v.grid.width(column) + PAD_LEFT - PAD_RIGHT + writer.width) / 2.0 } else { left + writer.width }
     if end > edge { end } else { 0.0 }
 }

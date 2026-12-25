@@ -5,20 +5,21 @@ fn BorderLine.over(a: BorderLine, b: BorderLine) -> BorderLine {
     if a.kind != b.kind { return if a.kind > b.kind { a } else { b } }
     if b.color.luma() < a.color.luma() { b } else { a }
 }
-/// The thickness on the page of all lines of a border together, in points at natural size.
+/// The thickness on the page of all lines of a border together, in points at natural size. Lines of PDFs that Excel exported
+/// are 8, 16 and 24 dots of 1/600 inch thick, and hair lines, which are not broken there, one dot.
 fn BorderKind.width(k: BorderKind) -> f64 {
     match k {
         .None => 0.0,
-        .Hair => 0.25,
-        .Dotted | .DashDotDot | .DashDot | .Dashed | .Thin => 0.75,
-        .MediumDashDotDot | .SlantDashDot | .MediumDashDot | .MediumDashed | .Medium => 1.5,
-        .Thick | .Double => 2.25,
+        .Hair => DOT,
+        .Dotted | .DashDotDot | .DashDot | .Dashed | .Thin => THIN,
+        .MediumDashDotDot | .SlantDashDot | .MediumDashDot | .MediumDashed | .Medium => 2.0 * THIN,
+        .Thick | .Double => 3.0 * THIN,
     }
 }
+priv const THIN: f64 = 8.0 * DOT
 /// Dashes and gaps in points; none for a solid line.
 priv fn BorderKind.dashes(k: BorderKind) -> Vec<f64> {
     let px: Vec<f64> = match k {
-        .Hair => [1.0, 1.0],
         .Dotted => [2.0, 2.0],
         .Dashed => [3.0, 1.0],
         .DashDot | .MediumDashDot => [9.0, 3.0, 3.0, 3.0],
@@ -60,9 +61,12 @@ fn BorderNet.add(mut n: BorderNet, column: u64, row: u64, b: Borders, open: (boo
     if open.1 && b.top.kind != .None { let i = row * w + column; n.across[i] = n.across[i].over(b.top) }
     if open.3 && b.bottom.kind != .None { let i = (row + 1) * w + column; n.across[i] = n.across[i].over(b.bottom) }
 }
-/// Draws the net. `xs` and `ys` are the edges of the columns and rows. `ink` replaces every colour.
+/// Draws the net. `xs` and `ys` are the edges of the columns and rows. `ink` replaces every colour. A thin line begins at
+/// the edge, and heavier ones have the same middle.
 fn BorderNet.draw(n: BorderNet, mut page: office.scene.PageBuilder, xs: [f64], ys: [f64], ink: Option<office.base.Color>) {
     if !n.used { return }
+    page.save()
+    page.translate(THIN / 2.0, THIN / 2.0)
     for row in 0..n.rows + 1 {
         let start: u64 = 0
         while start < n.columns {
@@ -84,6 +88,7 @@ fn BorderNet.draw(n: BorderNet, mut page: office.scene.PageBuilder, xs: [f64], y
             start = end
         }
     }
+    page.restore()
 }
 /// Draws a border along a line, a little longer than it, so that borders close at the corners.
 fn draw_border(mut page: office.scene.PageBuilder, line: BorderLine, from: office.base.Point, to: office.base.Point, ink: Option<office.base.Color>) {
@@ -93,10 +98,10 @@ fn draw_border(mut page: office.scene.PageBuilder, line: BorderLine, from: offic
     let width = line.kind.width()
     let level = from.y == to.y
     if line.kind == .Double {
-        let (dx, dy): (f64, f64) = if level { (0.0, 0.75) } else { (0.75, 0.0) }
+        let (dx, dy): (f64, f64) = if level { (0.0, THIN) } else { (THIN, 0.0) }
         for side in [-1.0f64, 1.0] {
             let shift = office.base.Point { x: dx * side, y: dy * side }
-            draw_solid(mut page, from.add(shift), to.add(shift), 0.75, 1.125, paint)
+            draw_solid(mut page, from.add(shift), to.add(shift), THIN, 1.5 * THIN, paint)
         }
         return
     }
@@ -117,9 +122,9 @@ fn draw_slant(mut page: office.scene.PageBuilder, line: BorderLine, from: office
     let paint = office.scene.Paint.solid(ink ?? line.color)
     if line.kind != .Double { return page.line(from, to, .{ width: line.kind.width(), dash: line.kind.dashes() }, paint) }
     let length = from.distance(to).max(0.01)
-    let across = office.base.Point { x: (to.y - from.y) / length * 0.75, y: (from.x - to.x) / length * 0.75 }
-    page.line(from.add(across), to.add(across), .{ width: 0.75 }, paint)
-    page.line(from.sub(across), to.sub(across), .{ width: 0.75 }, paint)
+    let across = office.base.Point { x: (to.y - from.y) / length * THIN, y: (from.x - to.x) / length * THIN }
+    page.line(from.add(across), to.add(across), .{ width: THIN }, paint)
+    page.line(from.sub(across), to.sub(across), .{ width: THIN }, paint)
 }
 /// Draws the diagonal borders of a cell.
 fn draw_diagonals(mut page: office.scene.PageBuilder, b: Borders, area: office.base.Rect, ink: Option<office.base.Color>) {

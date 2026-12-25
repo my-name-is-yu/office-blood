@@ -130,3 +130,10 @@ make of the rest. LibreOffice has no column of its own here.
   14, 18 give 20, 21, 25, 31 pixels; Arial 10 and Times New Roman 10 give 17; Consolas 12 gives 21.
 - A row with two or three lines is two or three times as high as one with one line (30 and 45 pt with Calibri 11).
 - Empty cells with a font of their own count for the height of their row (`tdf91332.xlsx`: 36.75 pt for empty Arial Black 24).
+- **Pages** are laid out for a printer of 600 dots per inch, with measures of their own (from ten PDFs that Excel 2010 to 365 exported, by
+  the places of borders and text; `xlsx/measures.blood`). The widest digit of the standard font at `round(size * 600 / 72)` pixels per em, rounded to whole dots, is what widths count:
+  47 dots for Calibri 11, 46 for Arial 10, 51 for Arial 11. All rows shrink or grow by one factor, custom heights too: the height of a row of the
+  standard font on the printer (121 dots for Calibri 11, 103 for Arial 10) over that on the screen, cut to whole dots. So the same workbook gives rows of 14.52 pt
+  whether the screen made them 15, 14.4 or 14.5 pt. The scale of the sheet multiplies both afterwards. PDFs made through a printer driver of 300 or 1200 dots differ by up to a percent.
+- Text is set in sizes of whole dots at the scale of the sheet: 11 pt is 11.04, and 9.96 at 90%.
+- Baselines: 11.57 pt below the top of the cell for Calibri 11 at the top, 3.3 pt above the bottom at the bottom.

@@ -1,38 +1,40 @@
 namespace office.xlsx
 
-/// The height in points of a row with one line of a font.
-fn row_height_for(line: office.font.LineMetrics, size: f64) -> f64 { row_height_of((size * 96.0 / 72.0).round() * line.height(), line.height()) }
-/// The same for a line as high as so many pixels on the screen, `ratio` times its type size. Excel leaves some room
+/// The height in points of a row with one line of a font, `line` times its type size high, on a screen with pixels of
+/// `pixel` points.
+fn row_height_for(line: f64, size: f64, pixel: f64) -> f64 { row_pixels((size / pixel).round() * line, line) * pixel }
+/// The pixels of a row with a line as high as so many pixels on the screen, `ratio` times its type size. Excel leaves some room
 /// around the line, by a rule of its own; this one gives the heights that Excel stores for rows of Calibri, Arial, Times New
 /// Roman, MS Gothic and Yu Gothic in common sizes, but for a pixel here and there.
-priv fn row_height_of(pixels: f64, ratio: f64) -> f64 {
+fn row_pixels(pixels: f64, ratio: f64) -> f64 {
     let whole = if ratio >= 1.5 { (pixels - 0.1).ceil() } else if ratio <= 1.02 { (pixels * 1.11 + 1.7).floor() }
         else if ratio <= 1.17 { (pixels * 1.07 + 1.25).floor() } else { (pixels * 1.055 + 1.0).floor() }
-    whole.max(1.0) * 0.75
+    whole.max(1.0)
 }
 /// A height from the file. Excel shows rows in whole pixels and cuts off what is left; `whole` says that Excel wrote it.
-fn stored_height(points: f64, whole: bool) -> f64 {
+fn stored_height(points: f64, whole: bool, pixel: f64) -> f64 {
     let h = points.min(409.5)
-    if whole { (h / 0.75 + 1e-6).floor() * 0.75 } else { h }
+    // The file gives two decimals.
+    if whole { (h / pixel + 0.02).floor() * pixel } else { h }
 }
 /// The height of rows that say nothing else.
-fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db, whole: bool) -> f64 {
+fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db, whole: bool, pixel: f64) -> f64 {
     let format = sheet.element("x:sheetFormatPr")
     if sheet.tree.attr_bool(format, "zeroHeight") ?? false { return 0.0 }
-    if sheet.tree.attr_f64(format, "defaultRowHeight") is .Some(h) { if h > 0.0 { return stored_height(h, whole) } }
-    normal_row_height(workbook, fonts)
+    if sheet.tree.attr_f64(format, "defaultRowHeight") is .Some(h) { if h > 0.0 { return stored_height(h, whole, pixel) } }
+    normal_row_height(workbook, fonts, pixel)
 }
 /// The height of a row with one line in the standard font.
-priv fn normal_row_height(workbook: Workbook, fonts: office.font.Db) -> f64 {
+priv fn normal_row_height(workbook: Workbook, fonts: office.font.Db, pixel: f64) -> f64 {
     let font = workbook.styles.normal_font
-    row_height_for(fonts.find_latin(font.name, .new(font.bold, font.italic)).line, font.size)
+    row_height_for(fonts.find_latin(font.name, .new(font.bold, font.italic)).line.height(), font.size, pixel)
 }
 
 /// The heights of the stored rows, in their order. Rows whose height the file does not give are as high as their content
 /// asks, as when Excel opens the file; text that wraps in merged cells does not count.
 fn stored_row_heights(
     v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db,
-    usual: f64, whole: bool, limits: office.base.Limits,
+    usual: f64, whole: bool, m: Measures, limits: office.base.Limits,
 ) -> Vec<f64> fails { office.base.Error } {
     let cells = v.all[v.index]
     let out = Vec.with_capacity<f64>(cells.rows.len())
@@ -40,11 +42,11 @@ fn stored_row_heights(
     let single: Map<u32, f64> = Map.new()
     // A machine with smaller pixels gives rows of the standard font a slightly lower height, such as 14.4 for 15: then the
     // usual height of the sheet stands for them.
-    let normal = normal_row_height(v.workbook, fonts)
+    let normal = normal_row_height(v.workbook, fonts, m.pixel)
     if usual < normal * 0.93 { normal = usual }
     for row in cells.rows {
         if row.hidden { out.push(0.0); continue }
-        if row.height >= 0.0 { out.push(stored_height(row.height.to_f64(), whole)); continue }
+        if row.height >= 0.0 { out.push(stored_height(row.height.to_f64(), whole, m.pixel)); continue }
         limits.check_time()?
         let height = usual
         for i in row.first.to_u64()..(row.first + row.count).to_u64() {
@@ -58,7 +60,7 @@ fn stored_row_heights(
             // The font of an empty cell counts too.
             if c.kind == .Empty || !rich && !turned && !look.align.wraps() {
                 let one = single.lookup(id) ?? {
-                    let h = row_height_for(fonts.find_latin(look.font.name, .new(look.font.bold, look.font.italic)).line, look.font.size)
+                    let h = row_height_for(fonts.find_latin(look.font.name, .new(look.font.bold, look.font.italic)).line.height(), look.font.size, m.pixel)
                     single.insert(id, h)
                     h
                 }
@@ -67,17 +69,18 @@ fn stored_row_heights(
             }
             if v.merges.at(row.index, column).is_some() { continue }
             if !writer.load(mut kit, fonts, v.workbook, cells, c, id, look, 11, v.setup.errors, .None) { continue }
-            let wanted = writer.wanted_height(look.align, v.grid.width(column), v.grid.space)
+            let wanted = writer.wanted_height(m.pixel, look.align, v.grid.width(column) / v.grid.widening, v.grid.indent / v.grid.widening)
             if wanted > normal { height = height.max(wanted) }
         }
         out.push(height.min(409.5))
     }
     out
 }
-/// The height of a row that shows the loaded text in full.
-fn CellWriter.wanted_height(mut w: CellWriter, a: Alignment, width: f64, space: f64) -> f64 {
+/// The height on the screen of a row that shows the loaded text in full; `width` is that of the cell there, and `step` that
+/// of an indent.
+fn CellWriter.wanted_height(mut w: CellWriter, pixel: f64, a: Alignment, width: f64, step: f64) -> f64 {
     let upright = a.stacked || a.rotation == 90 || a.rotation == -90
-    let room = (width - 3.0 - a.indent.to_f64() * 3.0 * space).max(1.0)
+    let room = (width - 3.0 - a.indent.to_f64() * step).max(1.0)
     w.break_lines(if a.wraps() && !upright && a.rotation == 0 { .Some(room) } else { .None })
     // Letters on the screen, which decide here, are a little wider than in print.
     let along = w.width * 1.06 + 4.0
@@ -89,7 +92,7 @@ fn CellWriter.wanted_height(mut w: CellWriter, a: Alignment, width: f64, space: 
     let total: f64 = 0.0
     let size = w.shelf.fonts[w.font].runs[0].style.size
     // The screen has fonts of whole pixels only.
-    let pixels = (size * 96.0 / 72.0).round().max(1.0)
-    for l in w.lines { total += row_height_of(pixels * l.height / size, l.height / size) }
+    let pixels = (size / pixel).round().max(1.0)
+    for l in w.lines { total += row_pixels(pixels * l.height / size, l.height / size) * pixel }
     total
 }

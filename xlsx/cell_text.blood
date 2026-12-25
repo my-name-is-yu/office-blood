@@ -1,8 +1,11 @@
 namespace office.xlsx
 
-/// The blank between the text of a cell and its edges, in points at natural size.
-priv const PAD_X: f64 = 1.5
-priv const PAD_Y: f64 = 0.75
+/// The blank between the text of a cell and its edges, in points at natural size, as PDFs that Excel exported have it with
+/// Calibri 11 and Arial 10 as the standard font.
+const PAD_LEFT: f64 = 2.4
+const PAD_RIGHT: f64 = 1.5
+priv const PAD_TOP: f64 = 1.1
+priv const PAD_BOTTOM: f64 = 0.2
 
 /// Sets the text of cells, one at a time: `load` shapes what a cell shows, `break_lines` cuts it into lines, and `place`
 /// draws it. It keeps its memory from cell to cell.
@@ -26,6 +29,8 @@ struct CellWriter {
     /// The width of all text on one line, and the sums of the lines.
     width: f64
     height: f64
+    /// The external leading below the last line.
+    gap: f64
     stacked: bool
     /// Where the first line started when it was drawn upright.
     start: Option<office.base.Point>
@@ -43,7 +48,7 @@ struct Reach { left: f64, right: f64 }
 fn CellWriter.new() -> CellWriter {
     CellWriter {
         shelf: .new(), shaped: .new(), text: "", runs: [], paints: [], marks: [], lines: [], font: 0, color: office.base.BLACK,
-        usual: .Left, is_number: false, fill: .None, width: 0.0, height: 0.0, stacked: false, start: .None, window: .None,
+        usual: .Left, is_number: false, fill: .None, width: 0.0, height: 0.0, stacked: false, start: .None, window: .None, gap: 0.0,
     }
 }
 
@@ -194,6 +199,7 @@ fn CellWriter.break_lines(mut w: CellWriter, room: Option<f64>) {
         let m = w.shaped.line_metrics(from, line.to)
         line.ascent = m.ascent
         line.height = m.height()
+        w.gap = m.line_gap
         if w.stacked { line.ascent = line.height / 2.0 }
         w.lines.push(line)
         w.width = w.width.max(line.width)
@@ -213,15 +219,15 @@ fn CellWriter.place(
     let turn = if a.stacked { 0 } else { a.rotation }
     let upright = turn == 90 || turn == -90
     let how = if a.horizontal == .General { w.usual } else { a.horizontal }
-    let indent = if how == .Left || how == .Right || how == .Distributed { a.indent.to_f64() * 3.0 * grid.space } else { 0.0 }
-    let (across, down) = ((area.w - 2.0 * PAD_X - indent).max(0.0), (area.h - 2.0 * PAD_Y).max(0.0))
+    let indent = if how == .Left || how == .Right || how == .Distributed { a.indent.to_f64() * grid.indent } else { 0.0 }
+    let (across, down) = ((area.w - PAD_LEFT - PAD_RIGHT - indent).max(0.0), (area.h - PAD_TOP - PAD_BOTTOM).max(0.0))
     // The room along the lines.
     if how == .Distributed { across = (across - indent).max(0.0) }
     let along = if a.stacked || upright { down } else { across }
     let wraps = a.wraps() && (turn == 0 || upright)
     w.break_lines(if wraps { .Some(along) } else { .None })
     if w.is_number && turn == 0 && !a.stacked && !a.shrink && w.fill.is_none() && w.lines[0].width > area.w - 1.0 {
-        w.load_hashes(mut kit, fonts, across + PAD_X)
+        w.load_hashes(mut kit, fonts, across + PAD_RIGHT)
         w.break_lines(.None)
     }
     let scale: f64 = 1.0
@@ -233,12 +239,12 @@ fn CellWriter.place(
     let clip_box = office.base.Rect.from_edges(area.x - reach.left, area.y, area.right() + reach.right, area.bottom())
     let clipped = height > area.h || width > (if w.fill.is_some() { area.w } else { across.min(clip_box.w) })
     if clipped { page.push_clip_rect(clip_box) }
-    let left = area.x + PAD_X + (if how == .Left || how == .Distributed { indent } else { 0.0 })
+    let left = area.x + PAD_LEFT + (if how == .Left || how == .Distributed { indent } else { 0.0 })
     if a.stacked {
         w.place_stacked(mut page, a, how, area, scale)
     } else {
         let spreads = (a.vertical == .Distributed || a.vertical == .Justify) && w.lines.len() > 1
-        let y = top_of(if spreads { .Top } else { a.vertical }, area, height)
+        let y = top_of(if spreads { .Top } else { a.vertical }, area, height - w.gap * scale)
         let spread = if spreads { (down - height).max(0.0) / (w.lines.len() - 1).to_f64() } else { 0.0 }
         w.draw_lines(mut page, fonts, a, how, left, y, across, spread, scale)
     }
@@ -264,23 +270,23 @@ fn CellWriter.draw_reading(w: CellWriter, mut kit: office.dml.DrawingKit, mut pa
     }
 }
 /// How far to the left and right the lines of the loaded text go when they are not clipped.
-fn CellWriter.extent(w: CellWriter, a: Alignment, area: office.base.Rect, space: f64) -> (f64, f64) {
-    let indent = a.indent.to_f64() * 3.0 * space
+fn CellWriter.extent(w: CellWriter, a: Alignment, area: office.base.Rect, step: f64) -> (f64, f64) {
+    let indent = a.indent.to_f64() * step
     // The box of turned text is no wider than text and lines together.
     let width = if a.rotation == 0 { w.width } else { w.width + w.height }
-    let c = area.x + area.w / 2.0
+    let c = area.x + (area.w + PAD_LEFT - PAD_RIGHT) / 2.0
     match if a.horizontal == .General { w.usual } else { a.horizontal } {
-        .Right => (area.right() - PAD_X - indent - width, area.right()),
+        .Right => (area.right() - PAD_RIGHT - indent - width, area.right()),
         .Center | .CenterContinuous => if a.rotation == 0 { (c - width / 2.0, c + width / 2.0) } else { (c - width, c + width) },
-        _ => (area.x, area.x + PAD_X + indent + width),
+        _ => (area.x, area.x + PAD_LEFT + indent + width),
     }
 }
 /// The top edge of a block of lines `height` high.
 priv fn top_of(v: VerticalAlign, area: office.base.Rect, height: f64) -> f64 {
     match v {
-        .Top | .Justify => area.y + PAD_Y,
-        .Center | .Distributed => area.y + (area.h - height) / 2.0,
-        .Bottom => area.bottom() - PAD_Y - height,
+        .Top | .Justify => area.y + PAD_TOP,
+        .Center | .Distributed => area.y + (area.h + PAD_TOP - PAD_BOTTOM - height) / 2.0,
+        .Bottom => area.bottom() - PAD_BOTTOM - height,
     }
 }
 /// Draws the lines between `left` and `left + room`, the first with its top at `y`.
@@ -382,14 +388,14 @@ priv fn CellWriter.draw_accounting(w: CellWriter, mut page: office.scene.PageBui
 }
 /// Repeats the text as often as it fits.
 priv fn CellWriter.place_fill(w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, a: Alignment, area: office.base.Rect) {
-    let room = area.w - 2.0 * PAD_X
+    let room = area.w - PAD_LEFT - PAD_RIGHT
     let count = std.num.clamp(room / w.width + 0.01, 1.0, 1000.0).to_u64()
-    let y = top_of(a.vertical, area, w.height)
+    let y = top_of(a.vertical, area, w.height - w.gap)
     let clipped = w.width > room || w.height > area.h
     if clipped { page.push_clip_rect(area) }
     for i in 0..count {
         for l in w.lines[0..1] {
-            let at = office.base.Point { x: area.x + PAD_X + i.to_f64() * w.width, y: y + l.ascent }
+            let at = office.base.Point { x: area.x + PAD_LEFT + i.to_f64() * w.width, y: y + l.ascent }
             w.shaped.draw(mut page, l.from, l.to, at, .{}, w.paints)
             w.shaped.draw_lines(mut page, fonts, l.from, l.to, at, .{}, w.marks)
         }
@@ -400,17 +406,17 @@ priv fn CellWriter.place_fill(w: CellWriter, mut page: office.scene.PageBuilder,
 priv fn CellWriter.place_stacked(w: CellWriter, mut page: office.scene.PageBuilder, a: Alignment, how: HorizontalAlign, area: office.base.Rect, scale: f64) {
     let total = w.height * scale
     let right = match how {
-        .Left => area.x + PAD_X + total,
-        .Right => area.right() - PAD_X,
+        .Left => area.x + PAD_LEFT + total,
+        .Right => area.right() - PAD_RIGHT,
         _ => area.x + (area.w + total) / 2.0,
     }
-    let room = (area.h - 2.0 * PAD_Y).max(0.0)
+    let room = (area.h - PAD_TOP - PAD_BOTTOM).max(0.0)
     for l in w.lines {
         let length = l.width * scale
         let gaps = office.text.Gaps {}
         let y = top_of(a.vertical, area, length)
         if a.vertical == .Distributed || a.vertical == .Justify && !l.last {
-            y = area.y + PAD_Y
+            y = area.y + PAD_TOP
             gaps = w.shaped.justify(l.from, .{ end: l.end, visible_end: l.to, width: l.width, reason: .Full }, room / scale, .Distributed)
         }
         let x = right - l.height * scale / 2.0
@@ -435,8 +441,8 @@ priv fn CellWriter.place_turned(
     // The box around the turned block.
     let (box_w, box_h) = if upright { (height, width) } else { (width * cos + height * sin, width * sin + height * cos) }
     let center = match how {
-        .Right => area.right() - PAD_X - indent - box_w / 2.0,
-        .Left | .Fill => area.x + PAD_X + indent + box_w / 2.0,
+        .Right => area.right() - PAD_RIGHT - indent - box_w / 2.0,
+        .Left | .Fill => area.x + PAD_LEFT + indent + box_w / 2.0,
         // A slanted text stands in the middle with the end that touches the edge of the cell.
         _ => {
             let middle = area.x + area.w / 2.0
@@ -460,7 +466,7 @@ priv fn CellWriter.place_turned(
             .Top => if turn > 0 { .Right } else { .Left },
         }
     }
-    let room = if side == .Distributed || side == .Justify { (area.h - 2.0 * PAD_Y).max(width) } else { width }
+    let room = if side == .Distributed || side == .Justify { (area.h - PAD_TOP - PAD_BOTTOM).max(width) } else { width }
     w.draw_lines(mut page, fonts, a, side, -room / 2.0, -height / 2.0, room, 0.0, scale)
     page.restore()
     if clipped { page.pop_clip() }

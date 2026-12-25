@@ -369,15 +369,15 @@ priv fn RegionDrawer.draw_text(
     if !merged && !d.writer.is_number && !look.align.wraps() && !look.align.shrink && look.align.horizontal != .Fill {
         if look.align.horizontal == .CenterContinuous { area = v.grid.area(.{ right: v.centered_end(range) - 1, ..range }) }
         d.writer.break_lines(.None)
-        if d.writer.width > area.w - 3.0 || look.align.indent > 0 || look.align.rotation != 0 { reach = v.reach(range.top, range.left) }
-        if v.setup.gridlines && d.writer.width > area.w - 3.0 {
-            let (from, to) = d.writer.extent(look.align, area, v.grid.space)
+        if d.writer.width > area.w - PAD_LEFT - PAD_RIGHT || look.align.indent > 0 || look.align.rotation != 0 { reach = v.reach(range.top, range.left) }
+        if v.setup.gridlines && d.writer.width > area.w - PAD_LEFT - PAD_RIGHT {
+            let (from, to) = d.writer.extent(look.align, area, v.grid.indent)
             let (left, right) = (from.max(area.x - reach.left), to.min(area.right() + reach.right))
             let (first, last) = (d.place_at(left), d.place_at(right))
             d.spills.push((place_from(d.rows, range.top), std.num.min(first, last), std.num.max(first, last) + 1))
         }
         if seen is .Some(block) {
-            let (from, to) = d.writer.extent(look.align, area, v.grid.space)
+            let (from, to) = d.writer.extent(look.align, area, v.grid.indent)
             if from.max(area.x - reach.left) >= block.right() || to.min(area.right() + reach.right) <= block.x { return }
         }
     }

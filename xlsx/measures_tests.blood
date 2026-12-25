@@ -1,0 +1,29 @@
+namespace office.xlsx
+
+/// Calibri and Arial by the digits and lines of the fonts themselves.
+priv fn calibri(zoom: f64) -> Measures { .of(0.5068, 1.2207, 11.0, zoom) }
+priv fn arial(size: f64) -> Measures { .of(0.5562, 1.149, size, 1.0) }
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.005 }
+
+test "columns and rows are printed as in the PDFs of Excel" {
+    assert near(calibri(1.0).digit, 5.64) && near(arial(10.0).digit, 5.52) && near(arial(11.0).digit, 6.12)
+    // The same 14.52 points for a line of Calibri 11, whatever the screen makes of it.
+    for (zoom, height) in [(1.0f64, 15.0f64), (1.25, 14.4), (1.5, 14.5), (2.0, 14.25)] { assert near(calibri(zoom).printed_height(height), 14.52) }
+    assert near(calibri(1.0).printed_height(12.75), 12.24) && near(arial(10.0).printed_height(15.0), 14.52)
+    assert calibri(1.0).printed_height(0.0) == 0.0
+}
+
+priv fn sheet_of(columns: str, usual: str) -> Sheet fails { office.base.Error } {
+    let cells = Cells.new()
+    let warnings = office.base.Warnings.new()
+    Sheet.parse("<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetFormatPr $usual/><cols>$columns</cols><sheetData/></worksheet>", "s", "One", mut cells, .{}, mut warnings)?
+}
+test "the widths in a file tell the screen on which it was saved" {
+    let wide = [sheet_of("<col min='1' max='1' width='9.109375'/><col min='2' max='2' width='14.33203125'/><col min='3' max='3' width='20'/>", "defaultRowHeight='14.4'")?]
+    assert screen_zoom(wide, 0.5068, 1.2207, 11.0) == 1.25
+    let plain = [sheet_of("<col min='1' max='1' width='9.140625'/><col min='2' max='2' width='14.28515625'/>", "defaultRowHeight='15'")?]
+    assert screen_zoom(plain, 0.5068, 1.2207, 11.0) == 1.0 && screen_zoom([], 0.5068, 1.2207, 11.0) == 1.0
+    // 64, 80 and 96 pixels.
+    assert near(default_column_width(plain[0], calibri(1.0)), 9.1429) && near(default_column_width(wide[0], calibri(1.25)), 8.8889)
+        && near(default_column_width(wide[0], calibri(1.5)), 8.7273)
+}
