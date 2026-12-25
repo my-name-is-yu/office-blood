@@ -100,7 +100,7 @@ priv fn Series.pull_of(s: Series, source: Source, i: u64) -> f64 {
 /// Draws pie, doughnut and of-pie charts. `fixed` says that `room` is the pie itself and not the space for it and
 /// its labels.
 fn draw_pies(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: office.base.Rect, fixed: bool) fails { office.base.Error } {
-    pen.shape_rect(source, room, looks.of(.PlotArea, chart.plot_shape, mut pen.warnings))
+    pen.shape_rect(source, room, looks.of(if chart.groups[0].solid { .Plain } else { .PlotArea }, chart.plot_shape, mut pen.warnings))
     for g in chart.groups {
         if !g.is_round() || g.series.is_empty() { continue }
         if g.kind == .OfPie { draw_of_pie(mut pen, source, looks, chart, g, room, fixed)?; continue }

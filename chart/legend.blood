@@ -102,6 +102,8 @@ priv fn Legend.entry_style(l: Legend, looks: Looks, i: u64, base: TextStyle, mut
 struct LegendBox {
     width: f64
     height: f64
+    /// What the legend takes from the plot: its box, or with a box from the file that of one row.
+    taken: (f64, f64)
     priv cells: Vec<LegendCell>
     priv key_width: f64
     priv key_height: f64
@@ -167,7 +169,8 @@ fn LegendBox.lay(
         pad_x = spread(width - total(widths), pad_x, gap_x, columns)
         gap_x = pad_x
     }
-    let out = LegendBox { width: 0.0, height: 0.0, cells: [], key_width, key_height }
+    let usual = (gap_x + key + widest, gap_y + tallest + 2.83f64.max(font * 0.2))
+    let out = LegendBox { width: 0.0, height: 0.0, taken: (0.0, 0.0), cells: [], key_width, key_height }
     let taken = std.mem.take(mut blocks)
     let i: u64 = 0
 
@@ -183,6 +186,7 @@ fn LegendBox.lay(
     }
     out.width = if size.is_some() { width } else { pad_x * 2.0 + total(widths) + gap_x * (columns - 1).to_f64() }
     out.height = if size.is_some() { height } else { pad_y * 2.0 + total(heights) + gap_y * (rows - 1).to_f64() }
+    out.taken = if size.is_some() { usual } else { (out.width, out.height) }
     .Some(out)
 }
 /// The space around and between `n` things when `free` points are left for all of it.

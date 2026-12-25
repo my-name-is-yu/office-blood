@@ -88,8 +88,24 @@ priv const MAX_TEXT_BYTES: u64 = 20_000
 struct TextBlock {
     width: f64
     height: f64
+    /// Lines run down the page, the first one on the right.
+    upright: bool = false
     priv paragraphs: Vec<BlockParagraph>
     priv lines: Vec<BlockLine>
+}
+/// How the letters of a text body run, apart from its turn.
+@derive(Copy, Eq, Show)
+enum TextRunway {
+    Level
+    /// Down the page: East Asian characters stand, others lie on their side.
+    Down
+    /// Down the page, every character upright.
+    Stacked
+}
+fn body_runway(source: Source, body: office.opc.Node) -> TextRunway {
+    match source.tree.attr(source.tree.child(body, "a:bodyPr"), "vert") {
+        .Some("eaVert" | "mongolianVert") => .Down, .Some("wordArtVert" | "wordArtVertRtl") => .Stacked, _ => .Level,
+    }
 }
 priv struct BlockParagraph {
     shaped: office.text.Shaped
@@ -106,7 +122,12 @@ fn TextBlock.is_empty(b: TextBlock) -> bool { b.lines.is_empty() }
 fn TextBlock.line_count(b: TextBlock) -> u64 { b.lines.len() }
 /// Shapes the paragraphs and breaks them at `wrap` points; no limit when that is not above 0.
 fn TextBlock.lay(mut pen: Pen, source: Source, paragraphs: [TextParagraph], wrap: f64) -> TextBlock {
+    TextBlock.lay_along(mut pen, source, paragraphs, wrap, .Level)
+}
+/// `lay` for any runway; `wrap` limits the length of the lines.
+fn TextBlock.lay_along(mut pen: Pen, source: Source, paragraphs: [TextParagraph], wrap: f64, runway: TextRunway) -> TextBlock {
     let block = TextBlock.empty()
+    block.upright = runway != .Level
     let left = MAX_TEXT_BYTES
     for p in paragraphs {
         let text = ""
@@ -126,7 +147,9 @@ fn TextBlock.lay(mut pen: Pen, source: Source, paragraphs: [TextParagraph], wrap
             marks.push(.{ underline: r.style.underline, underline_paint: paint, strike: r.style.strike, strike_paint: paint, raise })
         }
         let shaped = office.text.Shaped.new()
-        let options = office.text.ShapeOptions { right_to_left: office.text.is_right_to_left(text) }
+        let options = office.text.ShapeOptions {
+            right_to_left: office.text.is_right_to_left(text), vertical: runway != .Level, stacked: runway == .Stacked,
+        }
         pen.shaper.shape(pen.fonts, text, runs, options, mut shaped, mut pen.warnings)
         block.paragraphs.push(.{ shaped, paints, marks, align: p.align, spacing: p.spacing })
     }
@@ -149,16 +172,20 @@ fn TextBlock.wrap(mut b: TextBlock, width: f64) {
             let m = b.paragraphs[i].shaped.line_metrics(from, f.visible_end)
             let spacing = b.paragraphs[i].spacing
             let line = f.width - f.hanging
-            b.lines.push(.{ paragraph: i, from, to: f.visible_end, gaps: .{ squeeze: f.squeeze }, width: line, baseline: y + m.ascent * spacing })
+            // Of a column it is the centre line that counts.
+            let base = if b.upright { m.height() / 2.0 } else { m.ascent }
+            b.lines.push(.{ paragraph: i, from, to: f.visible_end, gaps: .{ squeeze: f.squeeze }, width: line, baseline: y + base * spacing })
             y += m.height() * spacing
             b.width = b.width.max(line)
             from = end
         }
     }
     b.height = y
+    if b.upright { b.height = b.width; b.width = y }
 }
 /// The width of the widest part that cannot be broken.
 fn TextBlock.widest_word(b: TextBlock) -> f64 {
+    if b.upright { return b.width }
     let out = 0.0
     for p in b.paragraphs { out = out.max(p.shaped.content_widths().0) }
     out
@@ -173,7 +200,8 @@ fn TextBlock.first_line(b: TextBlock) -> f64 {
 fn TextBlock.draw_in(b: TextBlock, mut pen: Pen, at: office.base.Point, width: f64) {
     for line in b.lines {
         let p = b.paragraphs[line.paragraph]
-        let start = office.base.Point { x: at.x + (width - line.width) * p.align, y: at.y + line.baseline }
+        let start = if b.upright { office.base.Point { x: at.x + (width + b.width) / 2.0 - line.baseline, y: at.y + (b.height - line.width) * p.align } }
+            else { office.base.Point { x: at.x + (width - line.width) * p.align, y: at.y + line.baseline } }
         p.shaped.draw(mut pen.page, line.from, line.to, start, line.gaps, p.paints)
         p.shaped.draw_lines(mut pen.page, pen.fonts, line.from, line.to, start, line.gaps, p.marks)
     }
@@ -199,7 +227,10 @@ fn turned_size(w: f64, h: f64, turn: f64) -> (f64, f64) {
 /// The turn of a text body in degrees, clockwise. `.None` when it leaves the angle to the program.
 fn body_turn(source: Source, body: office.opc.Node) -> Option<f64> {
     let props = source.tree.child(body, "a:bodyPr")
-    match source.tree.attr(props, "vert") { .Some("vert" | "eaVert" | "wordArtVert") => return .Some(90.0), .Some("vert270") => return .Some(-90.0), _ => {} }
+    match source.tree.attr(props, "vert") {
+        .Some("vert") => return .Some(90.0), .Some("vert270") => return .Some(-90.0),
+        .Some("eaVert" | "mongolianVert" | "wordArtVert" | "wordArtVertRtl") => return .Some(0.0), _ => {},
+    }
     let turn = source.tree.attr_f64(props, "rot")? / 60000.0
     // -1000 degrees is what Office writes for its own choice.
     if turn.abs() > 360.0 { .None } else { .Some(turn) }

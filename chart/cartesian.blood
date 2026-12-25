@@ -14,10 +14,11 @@ fn TitleBlock.lay(mut pen: Pen, source: Source, looks: Looks, title: Title, part
     let paragraphs = if rich.exists() { rich_text(source, rich, style, { _ => .None }, mut pen.warnings) } else { plain_text(title.text, style, 0.5) }
     if text_of(paragraphs).trim().is_empty() { return .None }
     let own_turn = body_turn(source, body) ?? turn
+    let runway = body_runway(source, body)
     // Beside an upright axis, level text gets a fifth of the width only.
     let wrap = if turn != 0.0 && own_turn.abs() < 15.0 { source.width * 0.2 } else { wrap }
     .Some(.{
-        block: TextBlock.lay(mut pen, source, paragraphs, wrap), look: looks.of(.Plain, title.node, mut pen.warnings),
+        block: TextBlock.lay_along(mut pen, source, paragraphs, if runway == .Level { wrap } else { source.height * 0.8 }, runway), look: looks.of(.Plain, title.node, mut pen.warnings),
         turn: own_turn, font: if paragraphs[0].runs.is_empty() { style.size } else { paragraphs[0].runs[0].style.size },
     })
 }
@@ -157,7 +158,7 @@ priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart:
     let range = p.set.value_range(chart)
     range.steps = steps_for(p.field.is_flat(.Up), p.field.length(.Up), p.y_view, line)
     p.field.y = value_scale(p.set.y_axis, range)
-    let reach = if !p.field.is_flat(.Across) { room.w * 0.5 } else if fixed { (source.height - p.field.box.bottom() - LABEL_GAP * 2.0).max(room.h * 0.1) } else { room.h * 0.4 }
+    let reach = if !p.field.is_flat(.Across) { if fixed { p.field.side_room(p.set.x_axis, source.width) } else { room.w * 0.5 } } else if fixed { (source.height - p.field.box.bottom() - LABEL_GAP * 2.0).max(room.h * 0.1) } else { room.h * 0.4 }
     p.x_view.arrange(mut pen, source, p.set.x_axis, p.field, p.categories, chart.date_1904, reach)
     p.y_view.arrange(mut pen, source, p.set.y_axis, p.field, p.categories, chart.date_1904, room.w * 0.5)
 }

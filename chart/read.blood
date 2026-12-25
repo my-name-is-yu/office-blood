@@ -58,6 +58,9 @@ fn read_chart(source: Source, cells: [CellRange], limits: office.base.Limits, mu
         for a in mut out.axes { if a.kind == .Category || a.kind == .Date { a.label_place = .None; a.major_mark = .None; a.minor_mark = .None } }
     }
 
+    // The turn of a pie with depth is that of its first slice.
+    for g in mut out.groups { if g.kind == .Pie && g.solid { g.first_angle = t.attr_f64(t.child(t.child(chart, "c:view3D"), "c:rotY"), "val") ?? 0.0 } }
+
     let title = t.child(chart, "c:title")
     let lone = lone_series(out.groups)
     if title.exists() {

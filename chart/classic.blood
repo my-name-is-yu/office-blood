@@ -61,16 +61,17 @@ priv fn legend_place(l: Legend, box: LegendBox, room: office.base.Rect, page: of
     .{ x, y, w, h }
 }
 priv fn room_beside(side: Side, box: LegendBox, room: office.base.Rect) -> office.base.Rect {
+    let (width, height) = box.taken
     match side {
-        .Left => .{ x: room.x + box.width + LEGEND_SIDE, w: room.w - box.width - LEGEND_SIDE, ..room },
-        .Right => .{ w: room.w - box.width - LEGEND_SIDE, ..room },
-        .Top => .{ y: room.y + box.height + LEGEND_EDGE, h: room.h - box.height - LEGEND_EDGE, ..room },
-        .Bottom => .{ h: room.h - box.height - LEGEND_EDGE, ..room },
+        .Left => .{ x: room.x + width + LEGEND_SIDE, w: room.w - width - LEGEND_SIDE, ..room },
+        .Right => .{ w: room.w - width - LEGEND_SIDE, ..room },
+        .Top => .{ y: room.y + height + LEGEND_EDGE, h: room.h - height - LEGEND_EDGE, ..room },
+        .Bottom => .{ h: room.h - height - LEGEND_EDGE, ..room },
     }
 }
 
 /// An axis title on its way to the page.
-priv struct AxisTitle { set: u64, run: Run, block: TitleBlock, layout: Layout, flat: bool, far: bool }
+priv struct AxisTitle { set: u64, run: Run, block: TitleBlock, layout: Layout, flat: bool, far: bool, unit: bool }
 
 /// Draws the plot area with its axes and their titles into what the legend and the title leave.
 priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, space: office.base.Rect) fails { office.base.Error } {
@@ -86,21 +87,24 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
             for run in [Run.Across, Run.Up] {
                 let axis = if run == .Across { sets[i].x_axis } else { sets[i].y_axis }
                 let flat = (run == .Across) != sets[i].swap
-                let t = axis.title ?? { continue }
                 if axis.deleted { continue }
-                let block = TitleBlock.lay(mut pen, source, looks, t, .AxisTitle, if flat { 0.0 } else { -90.0 }, if flat { w * 0.8 } else { h * 0.8 }) ?? { continue }
-                let far = (axis.crossing == .Max) != (if run == .Across { sets[i].y_axis.reversed } else { sets[i].x_axis.reversed })
-                if !t.overlay {
-                    let (bw, bh) = block.size()
-                    if flat {
-                        room.h -= bh + 11.9
-                        if far { room.y += bh + 11.9 }
-                    } else {
-                        room.w -= bw + 12.75
-                        if !far { room.x += bw + 12.75 }
+                // The name of the display units stands beside the labels, and the title beyond it.
+                for unit in [true, false] {
+                    let t = (if unit { axis.unit_label } else { axis.title }) ?? { continue }
+                    let block = TitleBlock.lay(mut pen, source, looks, t, .AxisTitle, if flat { 0.0 } else { -90.0 }, if flat { w * 0.8 } else { h * 0.8 }) ?? { continue }
+                    let far = (axis.crossing == .Max) != (if run == .Across { sets[i].y_axis.reversed } else { sets[i].x_axis.reversed })
+                    if !t.overlay {
+                        let (bw, bh) = block.size()
+                        if flat {
+                            room.h -= bh + 11.9
+                            if far { room.y += bh + 11.9 }
+                        } else {
+                            room.w -= bw + 12.75
+                            if !far { room.x += bw + 12.75 }
+                        }
                     }
+                    titles.push(.{ set: i, run, block, layout: t.layout, flat, far, unit })
                 }
-                titles.push(.{ set: i, run, block, layout: t.layout, flat, far })
             }
         }
     }
@@ -153,6 +157,7 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
         }
         below = d.height
     }
+    let beyond = 0.0
     for t in titles {
         let p = placed[t.set]
         let axis = if t.run == .Across { p.set.x_axis } else { p.set.y_axis }
@@ -161,9 +166,11 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
         let edge = p.field.label_edge(t.run, axis)
         let (bw, bh) = t.block.size()
         let c = p.field.box.center()
+        if t.unit { if t.flat { c.x = p.field.box.right() - bw / 2.0 } else { c.y = p.field.box.y + bh / 2.0 } }
         let at: office.base.Point = if edge.out.y > 0.0 { .{ x: c.x, y: bounds.bottom() + below + h * 0.02 + bh / 2.0 } }
             else if edge.out.y < 0.0 { .{ x: c.x, y: bounds.y - h * 0.02 - bh / 2.0 } }
             else if edge.out.x < 0.0 { .{ x: bounds.x - w * 0.02 - bw / 2.0, y: c.y } } else { .{ x: bounds.right() + w * 0.02 + bw / 2.0, y: c.y } }
+        if t.unit { beyond = if t.flat { bh } else { bw } } else { at = at.add(edge.out.scale(beyond)); beyond = 0.0 }
         t.block.draw(mut pen, source, t.layout, at)
     }
 }

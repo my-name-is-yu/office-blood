@@ -12,6 +12,7 @@ struct AxisView {
     style: TextStyle
     /// The turn that the file asks for.
     asked_turn: Option<f64>
+    runway: TextRunway = .Level
     turn: f64 = 0.0
     format: NumberLook
     labels: Vec<AxisLabel> = []
@@ -34,6 +35,7 @@ fn AxisView.new(looks: Looks, axis: Axis, run: Run, format: str, mut warnings: o
     AxisView {
         run, line: looks.of(.Axis, axis.shape, mut warnings).line, style: looks.text_of(.Other, axis.text, mut warnings),
         asked_turn: if axis.text.exists() { body_turn(looks.source, axis.text) } else { .None },
+        runway: if axis.text.exists() { body_runway(looks.source, axis.text) } else { .Level },
         format: NumberLook.parse(format),
     }
 }
@@ -47,8 +49,13 @@ fn AxisView.arrange(
     if v.turn == 0.0 || !field.is_flat(v.run) || field.scale(v.run).kind != .Category { return }
     let sine = (v.turn * office.base.RADIANS).sin().abs()
     if sine < 0.3 { return }
-    let limit = (room / sine).max(v.style.size * 3.0)
+    let edge = field.label_edge(v.run, axis)
+    let lean = (v.turn * office.base.RADIANS).cos().abs()
     for l in mut v.labels {
+        let limit = room / sine
+        // Slanted labels that end at their tick must not run off the chart on the left.
+        if lean > 0.1 && (v.turn < 0.0) == (edge.out.y > 0.0) { limit = limit.min(field.on(v.run, field.scale(v.run).at(l.at), edge.at).x / lean) }
+        let limit = limit.max(v.style.size * 3.0)
         if l.block.width <= limit * 1.02 || l.block.width <= 0.0 { continue }
         let keep = (l.text.len().to_f64() * limit / l.block.width - 3.0).max(1.0).to_u64()
         let cut = "${l.text[0..l.text.floor_char_boundary(std.num.min(keep, l.text.len()))]}..."
@@ -73,6 +80,13 @@ priv fn AxisView.settle(mut v: AxisView, mut pen: Pen, source: Source, axis: Axi
     for l in mut v.labels { l.block.wrap(0.0) }
     let (widest, word, line) = v.extents()
     let free = axis.label_skip.is_none()
+    if v.runway != .Level {
+        v.turn = 0.0
+        for l in mut v.labels { if l.block.height > room { l.block.wrap(room) } }
+        let wide = if flat { v.extents().0 } else { v.greatest_height() }
+        if free && step > 0.0 && wide > step { v.thin((wide / step).ceil()) }
+        return
+    }
     if !flat {
         v.turn = v.asked_turn ?? 0.0
         if text && v.turn == 0.0 { for l in mut v.labels { l.block.wrap(room) } }
@@ -90,8 +104,11 @@ priv fn AxisView.settle(mut v: AxisView, mut pen: Pen, source: Source, axis: Axi
     v.turn = 0.0
     let slot = step * 0.95
     if text && word <= slot && v.labels.len() <= 100 {
-        if widest > slot { for l in mut v.labels { l.block.wrap(slot) } }
-        return
+        let lines: u64 = 1
+        if widest > slot { for l in mut v.labels { l.block.wrap(slot); lines = std.num.max(lines, l.block.line_count()) } }
+        // Long names that can break anywhere read better on a slant than in a narrow column.
+        if lines <= 3 || v.asked_turn.is_some() { return }
+        for l in mut v.labels { l.block.wrap(0.0) }
     }
     let gap = line * 0.25
     let level = ((widest + gap) / step).ceil()
@@ -127,10 +144,16 @@ priv fn AxisView.extents(v: AxisView) -> (f64, f64, f64) {
     let (a, b, c): (f64, f64, f64) = (0.0, 0.0, 0.0)
     for l in v.labels {
         a = a.max(l.block.width)
-        b = b.max(l.block.widest_word())
+        // A date or a number breaks at none of its hyphens.
+        b = b.max(if is_one_word(l.text) || v.runway != .Level { l.block.width } else { l.block.widest_word() })
         c = c.max(l.block.height)
     }
     (a, b, c)
+}
+priv fn is_one_word(text: str) -> bool {
+    let bytes: [u8] = text
+    for c in bytes { if c == ' ' || c == 10 || c > 126 { return false } }
+    true
 }
 priv fn AxisView.greatest_height(v: AxisView) -> f64 {
     let h = 0.0
@@ -162,7 +185,7 @@ priv fn AxisView.make_labels(
         while scale.min + i <= scale.max {
             let at = scale.min + i
             let text = categories.label(at.to_u64() - 1, v.format, axis.format.is_some(), date_1904)
-            v.labels.push(.{ at, block: TextBlock.lay(mut pen, source, plain_text(text, v.style, 0.5), 0.0), text, style: v.style.clone() })
+            v.labels.push(.{ at, block: TextBlock.lay_along(mut pen, source, plain_text(text, v.style, 0.5), 0.0, v.runway), text, style: v.style.clone() })
             i += skip
         }
         if !axis.flat { v.make_groups(mut pen, source, categories) }
@@ -174,7 +197,7 @@ priv fn AxisView.make_labels(
         let shown = v.format.show(value, date_1904)
         let style = v.style.clone()
         if v.format.color(value) is .Some(c) { style.color = c }
-        v.labels.push(.{ at, block: TextBlock.lay(mut pen, source, plain_text(shown, style, 0.5), 0.0), text: shown, style })
+        v.labels.push(.{ at, block: TextBlock.lay_along(mut pen, source, plain_text(shown, style, 0.5), 0.0, v.runway), text: shown, style })
     }
 }
 priv fn AxisView.make_groups(mut v: AxisView, mut pen: Pen, source: Source, categories: Categories) {
