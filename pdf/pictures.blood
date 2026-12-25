@@ -134,7 +134,7 @@ priv fn jpeg_objects(b: [u8]) -> Option<Vec<Object>> {
     out.push_bytes([0xFFu8, 0xD9u8])
     let body = image_body(w, h)
     body.push_str(if count == 1 { "/ColorSpace/DeviceGray" } else if count == 3 { "/ColorSpace/DeviceRGB" } else { "/ColorSpace/DeviceCMYK" })
-    body.push_str("/BitsPerComponent 8/Filter/DCTDecode")
+    body.push_str("/BitsPerComponent 8/Filter/DCTDecode/Interpolate true")
     // Adobe programs store CMYK inverted.
     if count == 4 && adobe { body.push_str("/Decode[1 0 1 0 1 0 1 0]") }
     if named_rgb && !jfif && !adobe { body.push_str("/DecodeParms<</ColorTransform 0>>") }

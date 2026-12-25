@@ -15,8 +15,9 @@ struct ParaBox {
     label_x: f64 = 0.0
     /// The line that it stands before.
     label_line: u32 = 0
-    /// The list that the label belongs to.
+    /// The list that the label belongs to, and its level there.
     list: Option<u32> = .None
+    level: u32 = 0
     objects: Vec<ObjectBox> = []
     /// Boxes with a text of their own in the line: ruby and two lines in one.
     minis: Vec<MiniBox> = []

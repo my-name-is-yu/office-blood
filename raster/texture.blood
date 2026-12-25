@@ -1,7 +1,12 @@
 namespace office.raster
 
 /// Premultiplied RGBA pixels to draw from.
-struct Texture { width: u64, height: u64, pixels: Vec<u8>, opaque: bool }
+struct Texture {
+    width: u64, height: u64, pixels: Vec<u8>, opaque: bool
+    /// Its pixels stay squares when they become much larger. PDF readers do that with the pictures that Office stores without loss;
+    /// photographs are smoothed.
+    sharp: bool = false
+}
 
 /// Takes straight RGBA pixels. `.None` unless there are four bytes for every pixel, and at least one pixel.
 fn Texture.from_straight(width: u64, height: u64, move pixels: Vec<u8>) -> Option<Texture> {
@@ -53,7 +58,7 @@ fn Texture.reduce(t: Texture, fx: u64, fy: u64) -> Texture {
             for c in 0..4 { row[x * 4 + c] = ((sums[x * 4 + c] + count / 2) / count).to_u8() }
         }
     }
-    .{ width: w, height: h, pixels: move out, opaque: t.opaque }
+    .{ width: w, height: h, pixels: move out, opaque: t.opaque, sharp: t.sharp }
 }
 @overflow(wrap)
 priv fn add_blocks(mut sums: [u32], row: [u8], fx: u64) {
@@ -92,16 +97,17 @@ fn Texture.transpose(t: Texture) -> Texture {
         }
         top = bottom
     }
-    .{ width: h, height: w, pixels: move out, opaque: t.opaque }
+    .{ width: h, height: w, pixels: move out, opaque: t.opaque, sharp: t.sharp }
 }
 
 /// Which source samples make up each pixel along one axis: `taps` weights from `start[i]` on, 1 being 16384.
 priv struct Axis { taps: u64, start: Vec<u32>, weights: Vec<i32> }
 
 /// `count` pixels, the centre of the first at `first` in the source and `step` between them. Samples outside
-/// `low..high` are taken from its edge. Enlarging interpolates; reducing averages the area of each pixel.
-priv fn Axis.new(count: u64, first: f64, step: f64, low: u64, high: u64) -> Axis {
-    let size = step.abs().max(1.0).min(1e9)
+/// `low..high` are taken from its edge. Enlarging interpolates, or shows every sample as a block when `sharp`; reducing averages the area
+/// of each pixel.
+priv fn Axis.new(count: u64, first: f64, step: f64, low: u64, high: u64, sharp: bool) -> Axis {
+    let size = if sharp && step.abs() < 0.5 { step.abs().max(1e-6) } else { step.abs().max(1.0).min(1e9) }
     let taps = std.num.min(size.ceil().to_u64() + 1, high - low)
     let start: Vec<u32> = Vec.with_capacity(count)
     let weights: Vec<i32> = Vec.filled(count * taps, 0)
@@ -158,8 +164,8 @@ priv fn Texture.resample_near(t: Texture, width: u64, height: u64, at: Window) -
     if at.left >= right || at.top >= bottom || width == 0 || height == 0 {
         return .{ width, height, pixels: move out, opaque: false }
     }
-    let across = Axis.new(width, at.x, at.step_x, at.left, right)
-    let down = Axis.new(height, at.y, at.step_y, at.top, bottom)
+    let across = Axis.new(width, at.x, at.step_x, at.left, right, t.sharp)
+    let down = Axis.new(height, at.y, at.step_y, at.top, bottom, t.sharp)
     // Only the columns some pixel needs.
     let (first, last) = (across.start[0].to_u64(), across.start[0].to_u64())
     for s in across.start { first = std.num.min(first, s.to_u64()); last = std.num.max(last, s.to_u64()) }

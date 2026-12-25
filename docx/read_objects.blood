@@ -227,6 +227,8 @@ fn DocReader.chain(mut r: DocReader, s: StoryPart, id: view str) -> u32 {
     i
 }
 
+/// Word takes 0, 1 and what is beyond its largest height for the largest.
+priv fn drawing_order(height: i64) -> i64 { if height < 2 || height > 0x1DFFFFFF { 0x1DFFFFFF } else { height } }
 /// The place of a `wp:anchor`.
 priv fn read_anchor(t: office.opc.Tree, node: office.opc.Node) -> Anchor {
     let a = Anchor {
@@ -234,7 +236,7 @@ priv fn read_anchor(t: office.opc.Tree, node: office.opc.Node) -> Anchor {
         vertical: read_position(t, t.child(node, "wp:positionV"), false),
         distance: read_emu_edges(t, node, ["distL", "distT", "distR", "distB"]),
         behind: t.attr_bool(node, "behindDoc") ?? false,
-        order: t.attr_i64(node, "relativeHeight") ?? 0,
+        order: drawing_order(t.attr_i64(node, "relativeHeight") ?? 0),
         allow_overlap: t.attr_bool(node, "allowOverlap") ?? true,
         layout_in_cell: t.attr_bool(node, "layoutInCell") ?? true,
     }
@@ -326,6 +328,10 @@ priv fn DocReader.push_equation(mut r: DocReader, s: StoryPart, node: office.opc
     let w = office.base.Warnings.new()
     let layout = set_equation(r.themed, r.fonts, s.tree, node, r.model.runs[props.to_u64()], display, r.options.limits, mut w)?
     r.warnings.merge(w)
+    r.push_math(move layout, props, mut f)
+}
+/// Puts an equation into the line.
+fn DocReader.push_math(mut r: DocReader, move layout: office.math.MathLayout, props: u32, mut f: RunFlow) {
     let (width, height, descent) = (layout.width, layout.ascent + layout.descent, layout.descent)
     if !(width > 0.0) || !height.is_finite() { return }
     let art = r.media.add(.Math(move layout))

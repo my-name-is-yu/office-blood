@@ -39,7 +39,7 @@ fn MathWork.delimited<H: MathHost>(
     out
 }
 /// A bracket or bar that covers `reach` above and below the middle line. Nothing for the character 0.
-priv fn MathWork.fence(
+fn MathWork.fence(
     mut w: MathWork, m: MathInput, c: office.font.MathConstants, p: MathPlace, character: u32, reach: f64, class: MathClass,
 ) -> MathBox {
     if character == 0 { return MathBox {} }
@@ -59,7 +59,7 @@ priv fn MathWork.fence(
 
 /// Rows and columns of boxes around the middle line. `gaps` gives the space before each column but the first, and `sides` where
 /// the boxes of a column stand: 0 left, 0.5 in the middle, 1 right.
-priv fn lay_grid(move rows: Vec<Vec<MathBox>>, gaps: [f64], sides: [f64], leading: f64, least: f64, axis: f64) -> MathBox {
+fn lay_grid(move rows: Vec<Vec<MathBox>>, gaps: [f64], sides: [f64], leading: f64, least: f64, axis: f64) -> MathBox {
     let columns = gaps.len()
     let widths: Vec<f64> = Vec.filled(columns, 0.0)
     let (heights, depths): (Vec<f64>, Vec<f64>) = ([], [])

@@ -1,0 +1,275 @@
+/// The formulas of `EQ` fields: ` EQ \f(1,2) `. They are older than Office Math and set all text in the font of the field.
+namespace office.math
+
+/// Reads and sets one formula. `at` goes through the text of the field.
+priv struct EqReader { text: view str, at: u64 }
+/// The look of a part of the code, up to byte `end`; a part starts where the one before ends.
+pub struct EqPart { pub end: u64, pub look: MathLook, pub italic: bool = false }
+/// An option such as `\up8` or `\lc\{`: its name, the number and the character after it.
+priv struct EqOption { name: str, number: Option<f64>, sign: u32 }
+
+/// Sets what follows the name of the field, the switches after `\*` left out. Every character has the look of its part, of which there is
+/// at least one.
+pub fn layout_eq_field(
+    text: view str, parts: [EqPart], fonts: office.font.Db, limits: office.base.Limits, mut warnings: office.base.Warnings,
+) -> MathLayout fails { office.base.Error } {
+    if parts.is_empty() { return .{ width: 0.0, ascent: 0.0, descent: 0.0, box: .{} } }
+    let nothing = office.opc.Tree.empty()
+    let m = MathInput.new(fonts, nothing, limits)
+    let w = MathWork { warnings: .new(), outline: .new(), variants: [], parts: [] }
+    w.warnings.set_location(warnings.location())
+    let r = EqReader { text, at: 0 }
+    let box = w.eq_sequence(m, parts, mut r, false, 0)?
+    warnings.merge(w.warnings)
+    let look = parts[0].look
+    let family = fonts.find_latin(look.text_latin, office.font.Style.new(look.bold, parts[0].italic))
+    MathLayout {
+        width: box.width + box.lean, ascent: box.ascent.max(family.line.ascent * look.size), descent: box.descent.max(family.line.descent * look.size),
+        box: move box,
+    }
+}
+priv fn eq_part(parts: [EqPart], at: u64) -> u64 {
+    let i: u64 = 0
+    while i + 1 < parts.len() && parts[i].end <= at { i += 1 }
+    i
+}
+priv fn EqReader.peek(r: EqReader) -> u32 { if r.at < r.text.len() { std.text.decode_char(r.text, r.at).c } else { 0 } }
+priv fn EqReader.take(mut r: EqReader) -> u32 {
+    if r.at >= r.text.len() { return 0 }
+    let c = std.text.decode_char(r.text, r.at)
+    r.at += std.num.max(c.len, 1)
+    c.c
+}
+priv fn EqReader.skip_spaces(mut r: EqReader) { while r.at < r.text.len() && r.text.byte(r.at) <= ' ' { r.at += 1 } }
+/// The letters after a backslash, in lower case; empty for an escaped sign, which stays.
+priv fn EqReader.command(mut r: EqReader) -> str {
+    let start = r.at
+    let i = r.at + 1
+    while i < r.text.len() && eq_letter(r.text.byte(i)) { i += 1 }
+    if i == start + 1 { return "" }
+    r.at = i
+    r.text[start + 1..i].lower()
+}
+priv fn eq_letter(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+/// The options up to the opening bracket.
+priv fn EqReader.options(mut r: EqReader) -> Vec<EqOption> {
+    let out: Vec<EqOption> = []
+    loop {
+        r.skip_spaces()
+        if r.peek() != '\\' || out.len() >= 32 { return out }
+        let name = r.command()
+        if name.is_empty() { return out }
+        let o = EqOption { name: move name, number: .None, sign: 0 }
+        if o.name == "lc" || o.name == "rc" || o.name == "bc" || o.name == "fc" || o.name == "vc" {
+            if r.peek() == '\\' { let _ = r.take() }
+            o.sign = r.take()
+        } else {
+            r.skip_spaces()
+            let start = r.at
+            while r.at < r.text.len() && (r.text.byte(r.at) >= '0' && r.text.byte(r.at) <= '9' || r.text.byte(r.at) == '.' || r.text.byte(r.at) == '-') { r.at += 1 }
+            o.number = (try std.num.parse_f64(r.text[start..r.at])).ok()
+        }
+        out.push(move o)
+    }
+}
+priv fn eq_option(options: [EqOption], name: str) -> bool { options.any { o => o.name == name } }
+priv fn eq_number(options: [EqOption], name: str, default: f64) -> f64 {
+    for o in options { if o.name == name { return (o.number ?? default).max(-1584.0).min(1584.0) } }
+    default
+}
+priv fn eq_sign(options: [EqOption], name: str, default: u32) -> u32 {
+    for o in options { if o.name == name && o.sign != 0 { return o.sign } }
+    default
+}
+
+/// Sets text and commands up to the end or, inside brackets, up to the next separator or the closing bracket, which stays.
+priv fn MathWork.eq_sequence(mut w: MathWork, m: MathInput, parts: [EqPart], mut r: EqReader, inside: bool, depth: u64) -> MathBox fails { office.base.Error } {
+    m.limits.check_depth(depth)?
+    let part = eq_part(parts, r.at)
+    let p = MathPlace { look: parts[part].look.clone(), level: .Text }
+    let c = m.constants(p)
+    let out = MathBox {}
+    // Brackets within the text have to close before the argument ends.
+    let open: u64 = 0
+    let steps: u64 = 0
+    while r.at < r.text.len() {
+        steps += 1
+        if steps % 256 == 0 { m.limits.check_time()? }
+        let next = r.peek()
+        if inside && open == 0 && (next == ',' || next == ';' || next == ')') { break }
+        if next == '\\' {
+            let name = r.command()
+            if !name.is_empty() {
+                out.append(w.eq_command(m, parts, mut r, name, depth + 1)?)
+                continue
+            }
+            r.at += 1
+            next = r.peek()
+        } else if next == '(' { open += 1 } else if next == ')' && open > 0 { open -= 1 }
+        let here = eq_part(parts, r.at)
+        if here != part { part = here; p.look = parts[part].look.clone() }
+        let _ = r.take()
+        if next < 0x20 { continue }
+        let box = w.character(m, c, p, next, LetterStyle { bold: p.look.bold, italic: parts[part].italic, normal: true })
+        box.class = .Ordinary
+        out.append(move box)
+    }
+    out
+}
+/// The arguments in brackets behind a command; none without brackets.
+priv fn MathWork.eq_arguments(mut w: MathWork, m: MathInput, parts: [EqPart], mut r: EqReader, depth: u64) -> Vec<MathBox> fails { office.base.Error } {
+    let out: Vec<MathBox> = []
+    r.skip_spaces()
+    if r.peek() != '(' { return out }
+    let _ = r.take()
+    loop {
+        out.push(w.eq_sequence(m, parts, mut r, true, depth)?)
+        let end = r.take()
+        if end != ',' && end != ';' || out.len() >= 4096 { return out }
+    }
+}
+priv fn eq_side(options: [EqOption]) -> f64 { if eq_option(options, "al") { 0.0 } else if eq_option(options, "ar") { 1.0 } else { 0.5 } }
+
+priv fn MathWork.eq_command(mut w: MathWork, m: MathInput, parts: [EqPart], mut r: EqReader, name: str, depth: u64) -> MathBox fails { office.base.Error } {
+    let options = r.options()
+    let part = eq_part(parts, r.at)
+    let p = MathPlace { look: parts[part].look.clone(), level: .Text }
+    let c = m.constants(p)
+    let size = p.size(c)
+    let axis = c.axis_height * size
+    let rule = c.rule * size
+    let args = w.eq_arguments(m, parts, mut r, depth)?
+    let count = args.len()
+    let out = MathBox {}
+    match name {
+        "f" => {
+            args.reverse()
+            let top = args.pop() ?? .{}
+            let bottom = args.pop() ?? .{}
+            let wide = top.width.max(bottom.width) + 0.1 * size
+            out.width = wide + 0.1 * size
+            let gap = 0.12 * size
+            let (a, b) = (top.width, bottom.width)
+            let (up, down) = (axis + gap + top.descent.max(0.2 * size), axis - gap - bottom.ascent.max(0.6 * size))
+            out.place(move top, (out.width - a) / 2.0, -up)
+            out.place(move bottom, (out.width - b) / 2.0, -down)
+            out.rule(.{ x: 0.05 * size, y: -axis - rule / 2.0, w: wide, h: rule }, p.look.paint)
+        },
+        "r" => {
+            let inner = args.pop() ?? .{}
+            let height = (inner.ascent + inner.descent).max(0.6 * size) + 0.15 * size + rule
+            let sign = w.stretched(m, c, p, 0x221A, height, true)
+            let reach = sign.ascent.max(height)
+            let low = inner.descent + (reach - height) / 2.0
+            if count > 1 {
+                let degree = args.pop() ?? .{}
+                let room = degree.width
+                out.place(move degree, 0.0, low - 0.55 * reach)
+                out.width = (room - 0.4 * sign.width).max(0.0)
+            }
+            let at = out.width + sign.width
+            let wide = inner.width
+            out.place(move sign, out.width, low)
+            out.place(move inner, at + 0.05 * size, 0.0)
+            out.rule(.{ x: at - rule * 0.3, y: low - reach, w: wide + 0.1 * size + rule * 0.3, h: rule }, p.look.paint)
+            out.width = at + wide + 0.15 * size
+        },
+        "s" => {
+            // Every argument moves by the option before it; the plain form raises a little.
+            let by = if eq_option(options, "do") { -eq_number(options, "do", 2.0) } else { eq_number(options, "up", 2.0) }
+            let (above, below) = (eq_number(options, "ai", 0.0), eq_number(options, "di", 0.0))
+            for i in 0..count { out.width = out.width.max(args[i].width) }
+            let y = -by
+            for a in move args {
+                let step = a.ascent.max(0.7 * size) + a.descent.max(0.2 * size)
+                out.place(move a, 0.0, y)
+                y += step
+            }
+            out.ascent += above
+            out.descent += below
+        },
+        "o" => {
+            let side = eq_side(options)
+            for i in 0..count { out.width = out.width.max(args[i].width) }
+            let wide = out.width
+            for a in move args { let own = a.width; out.place(move a, (wide - own) * side, 0.0) }
+        },
+        "a" => {
+            let columns = std.num.max(eq_number(options, "co", 1.0).max(1.0).min(63.0).to_u64(), 1)
+            let rows: Vec<Vec<MathBox>> = []
+            for a in move args {
+                if rows.is_empty() || rows[rows.len() - 1].len() >= columns { rows.push([]) }
+                let last = rows.len() - 1
+                rows[last].push(move a)
+            }
+            let (gaps, sides): (Vec<f64>, Vec<f64>) = ([], [])
+            for i in 0..columns { gaps.push(if i == 0 { 0.0 } else { eq_number(options, "hs", 0.0).max(0.0) }); sides.push(eq_side(options)) }
+            out = lay_grid(move rows, gaps, sides, 1.15 * size + eq_number(options, "vs", 0.0).max(0.0), 0.1 * size, axis)
+        },
+        "b" => {
+            let both = eq_sign(options, "bc", 0)
+            let left = eq_sign(options, "lc", if both != 0 { both } else if eq_option(options, "rc") { 0u32 } else { 0x28u32 })
+            let right = eq_sign(options, "rc", if both != 0 { closing_sign(both) } else if eq_option(options, "lc") { 0u32 } else { 0x29u32 })
+            let inner = args.pop() ?? .{}
+            let reach = (inner.ascent - axis).max(inner.descent + axis)
+            out.append(w.fence(m, c, p, left, reach, .Opening))
+            out.append(move inner)
+            out.append(w.fence(m, c, p, right, reach, .Closing))
+        },
+        "i" => {
+            args.reverse()
+            let below = args.pop() ?? .{}
+            let above = args.pop() ?? .{}
+            let inner = args.pop() ?? .{}
+            let shown = if eq_option(options, "su") { 0x2211u32 } else if eq_option(options, "pr") { 0x220Fu32 } else { eq_sign(options, "vc", eq_sign(options, "fc", 0x222B)) }
+            let height = if eq_option(options, "fc") { 1.0 } else { (1.4 * size).max(inner.ascent + inner.descent) }
+            let sign = w.stretched(m, c, p, shown, height, true)
+            let half = sign.ascent / 2.0
+            sign = raised(move sign, axis - half)
+            if eq_option(options, "in") {
+                let (up, down) = (sign.ascent - 0.5 * size, sign.descent)
+                out.append(move sign)
+                let at = out.width
+                let wide = above.width.max(below.width)
+                out.place(move above, at, -up)
+                out.place(move below, at, down)
+                out.width += wide
+            } else { out.append(stack_limits(c, size, move sign, move above, move below)) }
+            out.width += 0.1 * size
+            out.append(move inner)
+        },
+        "l" => {
+            let first = true
+            for a in move args {
+                if !first { out.append(w.character(m, c, p, ',', LetterStyle { bold: p.look.bold, italic: parts[part].italic, normal: true })) }
+                first = false
+                out.append(move a)
+            }
+        },
+        "x" => {
+            let inner = args.pop() ?? .{}
+            let all = !(eq_option(options, "to") || eq_option(options, "bo") || eq_option(options, "le") || eq_option(options, "ri"))
+            let pad = 0.1 * size
+            let (up, down) = (inner.ascent.max(0.7 * size) + pad, inner.descent.max(0.2 * size) + pad)
+            out.width = inner.width + 2.0 * pad
+            let wide = out.width
+            out.place(move inner, pad, 0.0)
+            if all || eq_option(options, "to") { out.rule(.{ x: 0.0, y: -up, w: wide, h: rule }, p.look.paint) }
+            if all || eq_option(options, "bo") { out.rule(.{ x: 0.0, y: down - rule, w: wide, h: rule }, p.look.paint) }
+            if all || eq_option(options, "le") { out.rule(.{ x: 0.0, y: -up, w: rule, h: up + down }, p.look.paint) }
+            if all || eq_option(options, "ri") { out.rule(.{ x: wide - rule, y: -up, w: rule, h: up + down }, p.look.paint) }
+        },
+        "d" => {
+            let by = eq_number(options, "fo", 0.0) - eq_number(options, "ba", 0.0)
+            if eq_option(options, "li") { out.rule(.{ x: by.min(0.0), y: 0.15 * size, w: by.abs(), h: rule }, p.look.paint) }
+            out.width = by
+        },
+        _ => {
+            w.warnings.add(.Math, "EQ \\$name")
+            for a in move args { out.append(move a) }
+        },
+    }
+    out
+}
+/// The sign that closes what a sign opens.
+priv fn closing_sign(c: u32) -> u32 { match c { '(' => ')', '[' => ']', '{' => '}', '<' => '>', _ => c } }

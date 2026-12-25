@@ -123,7 +123,8 @@ priv fn read_vml_form(v: VmlNode, width: f64, height: f64, line_width: f64, mut 
     if path.is_empty() {
         let number = v.number()
         let name = if number == 0 { "" } else { vml_listed(VML_TYPES, number - 1) }
-        if name == "-" || number > 0 && name.is_empty() { warnings.add(.VmlShape, "shape type $number") }
+        // Type 100 is a shape with a path of its own; without one it only holds a picture.
+        if (name == "-" || number > 0 && name.is_empty()) && !(number == 100 && v.child_attr("v:imagedata", "r:id").is_some()) { warnings.add(.VmlShape, "shape type $number") }
         return if name.is_empty() || name == "-" || name == "rect" { .Rect } else if name == "ellipse" { .Oval } else { .Preset(move name) }
     }
     let (sx, sy) = vml_pair(v.attr("coordsize") ?? "")

@@ -44,6 +44,7 @@ pub fn ImageStore.new() -> ImageStore { ImageStore { items: [], by_hash: Map.new
 /// readable format or the image is too large: the caller then warns with `ImageFormat` or `ImageMalformed`.
 /// Only the header is read, so `decode` can still fail later.
 pub fn ImageStore.add(mut s: ImageStore, move bytes: Vec<u8>) -> Option<office.base.ImageId> {
+    bytes.truncate(png_end(bytes))
     let hash = std.hash.xxh64(bytes, 0)
     if s.find(hash, bytes, .None) is .Some(id) { return .Some(id) }
     let .Some(h) = image.probe(bytes, scene_image_caps()) else {
@@ -61,6 +62,19 @@ pub fn ImageStore.add(mut s: ImageStore, move bytes: Vec<u8>) -> Option<office.b
         dpi_y,
         bytes: move bytes,
     }))
+}
+/// The end of a PNG file, behind which some programs leave other bytes; the length of anything else.
+priv fn png_end(bytes: [u8]) -> u64 {
+    let n = bytes.len()
+    if n < 8 || !std.slice.eq(bytes[..8], b"\x89PNG\r\n\x1a\n") { return n }
+    let at: u64 = 8
+    while at + 12 <= n {
+        let size = bytes[at].to_u64() << 24 | bytes[at + 1].to_u64() << 16 | bytes[at + 2].to_u64() << 8 | bytes[at + 3].to_u64()
+        let last = std.slice.eq(bytes[at + 4..at + 8], b"IEND")
+        at += 12 + size
+        if last { return std.num.min(at, n) }
+    }
+    n
 }
 /// Stores straight RGBA pixels, such as a metafile bitmap. `.None` unless there are `width * height * 4` bytes,
 /// or when the store has too many already.

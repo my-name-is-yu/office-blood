@@ -60,6 +60,7 @@ LibreOffice files consulted, by module.
 - `oox/source/vml/vmlformatting.cxx`: units, gradients and washed out pictures
 - `sw/qa/extras/{ooxmlexport,ooxmlimport,layout}`, `sw/qa/core/layout` and `sw/qa/writerfilter`: what Word does with their test documents
 - `sw/source/writerfilter/dmapper/ConversionHelper.cxx`: names of number formats
+- `sw/source/writerfilter/dmapper/{DomainMapperTableManager,GraphicHelpers}.cxx`: what a table look without all flags says, and the order of objects of VML and DrawingML
 
 ## dml tables
 

@@ -121,7 +121,10 @@ test "images are stored once" {
     let px: Vec<u8> = [255, 0, 0, 255, 0, 0, 255, 128]
     let png = image.png_encode(.{ w: 2, h: 1, pixels: px.clone() })?
     let .Some(a) = s.add(png.clone()) else { assert false; return }
-    assert s.add(move png) == .Some(a)
+    // Bytes behind the end of the file do no harm.
+    let longer = png.clone()
+    longer.push_bytes(b"trailing")
+    assert s.add(move longer) == .Some(a) && s.add(move png) == .Some(a)
     let .Some(raw) = s.add_rgba(2, 1, px.clone()) else { assert false; return }
     assert raw != a && s.items.len() == 2
     assert s.add_rgba(1, 1, px.clone()).is_none()

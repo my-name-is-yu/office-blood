@@ -100,9 +100,12 @@ pub enum PageField {
     Section { format: FieldFormat }
     /// The page of a bookmark.
     PageRef { bookmark: str }
-    /// The text of the nearest paragraph of a style on the page: `STYLEREF`. `last` looks from the bottom up.
-    StyleRef { style: u32, last: bool }
+    /// The nearest text in a style on the page: `STYLEREF`. `last` looks from the bottom up.
+    StyleRef { style: u32, last: bool, part: StyleRefPart }
 }
+/// What a `STYLEREF` field shows of a paragraph: its text or its number, or only the digits and dots of the number.
+@derive(Copy, Eq, Show)
+pub enum StyleRefPart { Text, Number, Digits }
 pub struct Ruby {
     pub text: str
     /// Index in `Model.runs`; its size is that of the ruby.
@@ -129,8 +132,9 @@ pub struct Label {
     /// The tab stop of the level in old documents (`w:lvl/w:pPr/w:tabs`) is among those of the paragraph. `w:legacy` numbers have a
     /// width and a distance of their own.
     pub legacy: Option<LegacyLabel> = .None
-    /// The list it belongs to (`w:numId`).
+    /// The list it belongs to (`w:numId`), and its level, 0 being the highest.
     pub list: u32 = 0
+    pub level: u32 = 0
 }
 @derive(Copy, Eq, Show)
 pub struct LegacyLabel { pub space: f64, pub indent: f64 }
@@ -321,6 +325,8 @@ pub struct RunProps {
     pub upright: bool = false
     /// `w14:textFill` and `w14:textOutline`, when they say more than `color` and `outline`.
     pub outline_line: Option<TextLine> = .None
+    /// The character style, numbered as in `PageField.StyleRef`.
+    pub style: Option<u32> = .None
 }
 @derive(Copy, Eq, Show)
 pub enum RunPosition { Baseline, Superscript, Subscript }
@@ -349,6 +355,8 @@ pub enum NumberFormat {
     ChineseCounting, ChineseLegalSimplified, ChineseCountingThousand, KoreanDigital, KoreanCounting, KoreanLegal, KoreanDigital2
     VietnameseCounting, RussianLower, RussianUpper, NumberInDash, Hebrew1, Hebrew2, ArabicAlpha, ArabicAbjad
     HindiVowels, HindiConsonants, HindiNumbers, HindiCounting, ThaiLetters, ThaiNumbers, ThaiCounting
+    /// Custom formats that name their first letters.
+    GreekLower, GreekUpper
 }
 
 // Tables

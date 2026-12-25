@@ -570,7 +570,9 @@ fn decode_texture(images: office.scene.ImageStore, id: office.base.ImageId, reco
     let .Some(p) = images.decode(id) else { return .None }
     let image.Image { w, h, pixels } = move p
     recolor.apply(mut pixels)
-    Texture.from_straight(w.to_u64(), h.to_u64(), move pixels)
+    let t = Texture.from_straight(w.to_u64(), h.to_u64(), move pixels) ?? return .None
+    t.sharp = images.items[id.index.to_u64()].format != .Jpeg
+    .Some(move t)
 }
 /// Whether rectangles stay upright under `m`, give or take rounding, and whether by a quarter turn.
 fn upright_turn(m: office.base.Matrix) -> Option<bool> {

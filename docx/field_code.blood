@@ -21,6 +21,8 @@ pub fn FieldCode.parse(text: view str) -> FieldCode {
     let words = field_words(text)
     let out = FieldCode {}
     let i: u64 = 0
+    // A backslash before the name does no harm: `\SYMBOL`.
+    if text.trim_view().starts_with("\\") && words.len() > 0 && words[0].switch && words[0].text.len() == 1 { return FieldCode.parse(text.trim_view()[1..]) }
     if words.len() > 0 && !words[0].switch && !words[0].quoted {
         out.name = words[0].text.upper()
         i = 1

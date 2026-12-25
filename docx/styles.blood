@@ -82,8 +82,21 @@ fn Styles.by_name(s: Styles, name: view str) -> Option<u32> {
     for i in 0..s.rows.len() { if s.rows[i].name == full && (s.rows[i].kind == .Paragraph || s.rows[i].kind == .Character) { return .Some(i.to_u32()) } }
     // The name on the screen can be a translated one, whose id often is the same without spaces.
     if s.by_id.lookup_str(name.trim()) is .Some(i) { return .Some(i) }
-    let translated = heading_number(wanted)?
-    s.by_name("$translated")
+    if heading_number(wanted) is .Some(n) { return s.by_name("$n") }
+    s.by_name(built_in_name(wanted)?)
+}
+/// The name in the file of a built-in style that has another one on the screen.
+priv fn built_in_name(name: str) -> Option<str> {
+    .Some(match name {
+        "titel" | "titre" | "título" | "titolo" | "表題" | "标题" | "標題" | "제목" => "title",
+        "untertitel" | "sous-titre" | "subtítulo" | "sottotitolo" | "ondertitel" | "underrubrik" | "副題" | "副标题" | "副標題" | "부제" => "subtitle",
+        "hervorhebung" | "accentuation" | "énfasis" | "enfasi" | "強調斜体" => "emphasis",
+        "intensive hervorhebung" | "accentuation intense" | "énfasis intenso" | "enfasi intensa" | "強調斜体 2" => "intense emphasis",
+        "fett" | "élevé" | "texto en negrita" | "強調太字" => "strong",
+        "beschriftung" | "légende" | "leyenda" | "descripción" | "didascalia" | "図表番号" => "caption",
+        "standard" | "標準" => "normal",
+        _ => return .None,
+    })
 }
 /// 1 to 9 from a translated heading name such as `Überschrift 1`.
 priv fn heading_number(name: str) -> Option<u64> {

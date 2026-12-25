@@ -57,6 +57,10 @@ priv fn DrawingKit.open_picture(mut kit: DrawingKit, package: office.opc.Package
     .Some(.Image(id))
 }
 priv fn is_svg(bytes: [u8]) -> bool {
+    // Pictures of other formats can hold drawings in their metadata.
+    let i: u64 = 0
+    while i < bytes.len() && (bytes[i] <= ' ' || i < 3 && bytes[i] >= 0xBB) { i += 1 }
+    if i >= bytes.len() || bytes[i] != '<' { return false }
     let head = bytes[0..std.num.min(bytes.len(), 1024)]
     std.bytes.find(head, 0, head.len(), b"<svg") < head.len()
 }

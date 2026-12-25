@@ -136,7 +136,7 @@ fn DocReader.read_inline(mut r: DocReader, s: StoryPart, node: office.opc.Node, 
                     r.separate_field(s, mut f)
                     r.read_inline(s, c, place, depth + 1, mut f)?
                 }
-                r.end_field(s, mut f)
+                r.end_field(s, mut f)?
             },
             "w:bookmarkStart" => f.bookmark(t.attr(c, "w:name") ?? ""),
             "m:oMath" | "m:oMathPara" => r.read_math(s, c, f.props, mut f)?,
@@ -180,7 +180,7 @@ priv fn DocReader.read_run(mut r: DocReader, s: StoryPart, node: office.opc.Node
                 match t.attr(c, "w:fldCharType") {
                     .Some("begin") => r.begin_field(s, c, props, mut f),
                     .Some("separate") => r.separate_field(s, mut f),
-                    .Some("end") => r.end_field(s, mut f),
+                    .Some("end") => r.end_field(s, mut f)?,
                     _ => {},
                 }
                 continue
@@ -214,7 +214,11 @@ priv fn DocReader.read_run(mut r: DocReader, s: StoryPart, node: office.opc.Node
                 })
             },
             "w:drawing" => for d in t.children(c) { r.push_drawing(s, d, look_of(place), depth, props, mut f)? },
-            "w:pict" | "w:object" => r.push_vml(s, c, look_of(place), depth, props, mut f)?,
+            "w:pict" | "w:object" => {
+                // Controls bring a picture of themselves, but not from every program.
+                if t.has(c, "w:control") && !has_picture(t, c) && f.is_visible() { r.warnings.add(.ActiveXControl, "without a picture") }
+                r.push_vml(s, c, look_of(place), depth, props, mut f)?
+            },
             "w:footnoteReference" | "w:endnoteReference" => {
                 let ends = name == "w:endnoteReference"
                 let id = t.attr_i64(c, "w:id") ?? -1

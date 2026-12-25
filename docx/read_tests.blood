@@ -78,6 +78,32 @@ test "fields keep their results unless pages, dates or forms decide" {
     // A field that never ends, one that never begins, and a result over two paragraphs.
     assert text_of("${p("<w:r><w:fldChar w:fldCharType='end'/></w:r>${run("a")}")}${p("<w:r><w:fldChar w:fldCharType='begin'/></w:r>${run("b")}")}")? == "a||"
 }
+test "locked fields stay, built-in lists count, and formulas and ruby come out of EQ fields" {
+    let locked = field(" DATE ", "7/24/14").replace("w:fldCharType='begin'", "w:fldCharType='begin' w:fldLock='true'")
+    assert text_of(p(locked))? == "7/24/14|"
+    let number = field(" LISTNUM OutlineDefault \\l 3 ", "")
+    assert text_of(p("$number$number${field(" LISTNUM OutlineDefault \\l 4 ", "")}$number"))? == "1.2.a)3.|"
+    let (m, w) = read(p(field(" EQ \\* jc0 \\* \"Font:A\" \\* hps16 \\o(\\s\\up 19(xy),ab)", "")), [])?
+    let .Paragraph(line) = m.body[0] else { assert false; return }
+    let .Ruby(ruby) = line.runs[0].kind else { assert false; return }
+    assert line.text == "ab" && ruby.text == "xy" && ruby.raise == 19.0 && ruby.align == .Center && m.runs[ruby.props.to_u64()].size == 8.0
+    assert !w.items.any { x => x.kind == .Math }
+    let (m, _) = read(p("${field(" EQ \\f(1,2) ", "old")}${field("\\SYMBOL 65", "")}"), [])?
+    assert m.drawings.len() == 1 && dump(m).contains("A") && !dump(m).contains("old")
+}
+test "one flag of a table look puts its number out of use, and rows that repeat look like the first" {
+    let row = "<w:tr><w:tc>${p(run("a"))}</w:tc><w:tc>${p(run("b"))}</w:tc></w:tr>"
+    let head = "<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc>${p(run("a"))}</w:tc><w:tc>${p(run("b"))}</w:tc></w:tr>"
+    let shade: str = "<w:tcPr><w:shd w:fill='"
+    let styles = part("styles", "<w:style w:type='table' w:styleId='T'><w:name w:val='T'/><w:tblStylePr w:type='firstRow'>${shade}FF0000'/></w:tcPr></w:tblStylePr><w:tblStylePr w:type='lastCol'>${shade}00FF00'/></w:tcPr></w:tblStylePr></w:style>")
+    let fills = ""
+    for rows in ["$row$row", "$head$row"] {
+        let (m, _) = read("<w:tbl><w:tblPr><w:tblStyle w:val='T'/><w:tblLook w:val='04A0' w:firstRow='0'/></w:tblPr>$rows</w:tbl>", [("styles", styles.clone())])?
+        let .Table(t) = m.body[0] else { assert false; return }
+        for r in t.rows { for c in r.cells { fills.push(if c.shade is .Some(s) { if s.r == 255 { "r" } else { "g" } } else { "-" }) } }
+    }
+    assert fills == "-g-grr-g"
+}
 test "links lead out and to bookmarks" {
     let s = seen(p("<w:bookmarkStart w:name='here'/><w:hyperlink r:id='web' w:anchor='x'>${run("a")}</w:hyperlink><w:hyperlink w:anchor='here'>${run("b")}</w:hyperlink>${field("HYPERLINK \\l &quot;here&quot;", "c")}${run("d")}"))?
     assert s.contains("#here@0") && s.contains("-> http://a.test/#x|a]") && s.contains("-> #here|bc]") && s.contains("10.0|d]")

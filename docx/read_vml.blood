@@ -202,6 +202,8 @@ priv fn vml_anchor(t: office.opc.Tree, node: office.opc.Node, style: VmlStyle, b
         part_width: vml_part(style, "mso-width-percent", "mso-width-relative"), part_height: vml_part(style, "mso-height-percent", "mso-height-relative"),
     }
     a.behind = a.order < 0
+    // All that stands in the order of VML is above all that has the height of a DrawingML object.
+    a.order += VML_ORDER
     a.wrap = match t.attr(wrap, "type") { .Some("square") => .Square, .Some("tight") => .Tight, .Some("through") => .Through, .Some("topAndBottom") => .TopAndBottom, _ => .None }
     a.side = match t.attr(wrap, "side") { .Some("left") => .Left, .Some("right") => .Right, .Some("largest") => .Largest, _ => .Both }
     if style.get("mso-position-horizontal-relative").is_none() { if t.attr(wrap, "anchorx") is .Some(v) { a.horizontal.from = vml_relative(v, .Column) } }
@@ -233,7 +235,7 @@ priv fn vml_part(style: VmlStyle, name: str, relative: str) -> Option<PartOf> {
     .Some(.{ from: vml_relative(style.get(relative) ?? "page", .Page), part: v / 1000.0 })
 }
 
-priv fn has_picture(t: office.opc.Tree, node: office.opc.Node) -> bool { for _ in t.descendants(node, "v:imagedata") { return true }; false }
+fn has_picture(t: office.opc.Tree, node: office.opc.Node) -> bool { for _ in t.descendants(node, "v:imagedata") { return true }; false }
 /// Reads the pictures that stand for bullets. `s` is `numbering.xml`.
 fn DocReader.read_bullets(mut r: DocReader, s: StoryPart) fails { office.base.Error } {
     for node in s.tree.each(s.tree.root(), "w:numPicBullet") {
@@ -250,3 +252,4 @@ fn DocReader.read_bullets(mut r: DocReader, s: StoryPart) fails { office.base.Er
         }
     }
 }
+const VML_ORDER: i64 = 0x100000000

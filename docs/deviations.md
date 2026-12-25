@@ -66,3 +66,11 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX files without a type size in the document defaults: text has 10 pt, as the format says; LibreOffice starts from 11 pt.
 - DOCX lines in a font that a similar one stands in for are as high as the font that the file names makes them, such as Cambria; LibreOffice takes the height of the similar font.
 - DOCX sections that begin inside a page keep their own left and right margins, as in Word; LibreOffice gives the last one those of the page.
+- DOCX first page without a header or footer of its own (`w:titlePg`): it has none; LibreOffice shows that of the other pages.
+- DOCX objects in hidden text (`w:vanish`) and VML shapes with `visibility:hidden` are not drawn; LibreOffice shows them.
+- DOCX text boxes of VML that fit their text (`mso-fit-shape-to-text`) are as high as the text; LibreOffice keeps the height of the file when that is larger.
+- DOCX tables without column widths of their own are as wide as their contents or the cells ask; LibreOffice stretches them to the grid or the page.
+- DOCX fields: the result that Word saved stands, also of REF, IF and formulas; LibreOffice works them out again and prints `Error: Reference source not found`.
+- DOCX `w:tblLook`: one flag of its own puts `w:val` out of use, and rows that repeat as a heading take the look of the first row; LibreOffice 24.2 does neither.
+- DOCX objects of VML stand above all DrawingML ones; LibreOffice 24.2 orders both by one number.
+- PDF: photographs are smoothed when enlarged and pictures stored without loss are not, as in the PDF files that Word exports.

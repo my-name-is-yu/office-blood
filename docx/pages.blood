@@ -584,7 +584,7 @@ priv fn Engine.endnotes(mut e: Engine, cx: Context, move page: OpenPage, section
 /// Notes the bookmarks and the heading that start in some lines.
 fn Engine.record(mut e: Engine, cx: Context, page: office.scene.PageBuilder, b: ParaBox, x: f64, y: f64, from: u64, to: u64) {
     let index = e.page.index.to_u32()
-    if from == 0 && e.wants_seen { e.seen.push(.{ page: e.page.index, style: cx.para(b.props).style, text: b.shaped.text.trim() }) }
+    if e.wants_seen { e.note_styles(cx, b, from, to) }
     for n in b.notes { if !n.end && n.index.to_u64() < e.note_pages.len() && n.cluster >= b.lines[from].from && n.cluster <= b.lines[std.num.min(to, b.lines.len()) - 1].to { e.note_pages[n.index.to_u64()] = e.page.index.to_i64() } }
     if from == 0 && b.outline is .Some(level) {
         let title = ""
@@ -602,5 +602,29 @@ fn Engine.record(mut e: Engine, cx: Context, page: office.scene.PageBuilder, b: 
                 break
             }
         }
+    }
+}
+/// Keeps the text of the paragraph that starts in some lines, and of its character styles there, for fields that repeat it.
+priv fn Engine.note_styles(mut e: Engine, cx: Context, b: ParaBox, from: u64, to: u64) {
+    let page = e.page.index
+    let (list, level) = (b.list ?? 0, b.level)
+    let number = if b.label is .Some(l) { l.shaped.text.trim() } else { "" }
+    if from == 0 { e.seen.push(.{ page, style: cx.para(b.props).style, text: b.shaped.text.trim(), number: number.clone(), list, level }) }
+    if from >= to || to > b.lines.len() { return }
+    let (first, last) = (b.lines[from].from, b.lines[to - 1].to)
+    let start = 0u32
+    let i: u64 = 0
+    while i < b.runs.len() {
+        let style = cx.run(b.runs[i].props).style
+        let end = b.runs[i].end
+        i += 1
+        while i < b.runs.len() && cx.run(b.runs[i].props).style == style { end = b.runs[i].end; i += 1 }
+        let at = b.shaped.cluster_at(start.to_u64()).to_u32()
+        if style is .Some(s) && at >= first && at < last {
+            let text = b.shaped.text[start.to_u64()..end.to_u64()].trim()
+            // The style of a paragraph holds for its words as well.
+            if !text.is_empty() { e.seen.push(.{ page, style: s, text: text, number: number.clone(), list, level }) }
+        }
+        start = end
     }
 }

@@ -4,19 +4,20 @@ namespace office.docx
 /// dates and the state of form fields, and those that never save a result.
 fn DocReader.begin_field(mut r: DocReader, s: StoryPart, node: office.opc.Node, props: u32, mut f: RunFlow) {
     if f.fields.len() >= 100 { r.warnings.add(.LimitReached, "nested fields"); return }
-    f.fields.push(.{ props, outer_link: f.link, form: s.tree.child(node, "w:ffData") })
+    f.fields.push(.{ props, outer_link: f.link, form: s.tree.child(node, "w:ffData"), locked: s.tree.attr_bool(node, "w:fldLock") ?? false })
 }
 fn DocReader.separate_field(mut r: DocReader, s: StoryPart, mut f: RunFlow) {
     let n = f.fields.len()
     if n == 0 || f.fields[n - 1].in_result { return }
     let code = FieldCode.parse(f.fields[n - 1].code)
     let form = f.fields[n - 1].form
-    let mode = r.field_mode(s, code, form, f.fields[n - 1].props, true)
+    // A locked field keeps its result.
+    let mode = if f.fields[n - 1].locked { FieldMode.Show } else { r.field_mode(s, code, form, f.fields[n - 1].props, true) }
     if field_link(mut r, s, code) is .Some(l) { f.link = .Some(l) }
     f.fields[n - 1].mode = move mode
     f.fields[n - 1].in_result = true
 }
-fn DocReader.end_field(mut r: DocReader, s: StoryPart, mut f: RunFlow) {
+fn DocReader.end_field(mut r: DocReader, s: StoryPart, mut f: RunFlow) fails { office.base.Error } {
     let field = f.fields.try_pop() ?? return
     let props = field.result_props ?? field.props
     if !field.in_result {
@@ -28,6 +29,7 @@ fn DocReader.end_field(mut r: DocReader, s: StoryPart, mut f: RunFlow) {
             .Show | .Hide => {},
             .Page { field: p } => f.push_run("1", props, .Field(move p)),
             .Text { text } => r.field_text(code, text, props, mut f),
+            .Equation => r.equation_field(field.code, field.code_runs, props, mut f)?,
         }
         f.link = field.outer_link
         return
@@ -36,6 +38,7 @@ fn DocReader.end_field(mut r: DocReader, s: StoryPart, mut f: RunFlow) {
         .Show | .Hide => {},
         .Page { field: p } => f.push_run(if field.result.is_empty() { "1" } else { field.result }, props, .Field(p.clone())),
         .Text { text } => r.field_text(FieldCode.parse(field.code), text, props, mut f),
+        .Equation => r.equation_field(field.code, field.code_runs, field.props, mut f)?,
     }
     f.link = field.outer_link
 }
@@ -79,13 +82,12 @@ priv fn DocReader.field_mode(mut r: DocReader, s: StoryPart, code: FieldCode, fo
         "PAGEREF" if !saved => return .Page(.PageRef { bookmark: code.arg(0).to_owned() }),
         "DATE" | "TIME" => return .Text(r.date_text(code, Moment.from_seconds(r.options.now), code.name == "TIME", props)),
         "STYLEREF" => {
-            // Paragraph numbers and positions are not the text of a paragraph: `\n`, `\p`, `\r`, `\s`, `\t` and `\w`.
-            let text = !(code.has("n") || code.has("p") || code.has("r") || code.has("s") || code.has("w"))
-            if (s.running || !saved) && text {
-                let style = r.styles.by_name(code.arg(0))
-                if style is .Some(i) && r.styles.rows[i.to_u64()].kind == .Paragraph { return .Page(.StyleRef { style: i, last: code.has("l") }) }
+            // `\p` says whether the paragraph stands above or below.
+            if s.running || !saved {
+                let part: StyleRefPart = if !(code.has("n") || code.has("r") || code.has("s") || code.has("w")) { .Text } else if code.has("t") { .Digits } else { .Number }
+                if r.styles.by_name(code.arg(0)) is .Some(style) && !code.has("p") { return .Page(.StyleRef { style, last: code.has("l"), part }) }
+                r.warnings.add(.Field, "STYLEREF ${code.arg(0)}")
             }
-            if s.running { r.warnings.add(.Field, "STYLEREF ${code.arg(0)}") }
             return .Show
         },
         "TC" | "XE" | "TA" | "RD" | "SET" | "ASK" | "PRIVATE" | "FILLIN" if code.name != "FILLIN" || !saved => return .Hide,
@@ -108,8 +110,10 @@ priv fn DocReader.field_mode(mut r: DocReader, s: StoryPart, code: FieldCode, fo
             let n = r.next_number("\u{1}AUTONUM", .None, false)
             return .Text(if code.has("e") { "$n" } else { "${format.write_in(n, .Decimal, "", mut r.warnings)}${code.value("s") ?? "."}" })
         },
-        "LISTNUM" => { r.warnings.add(.Field, "LISTNUM"); return .Show },
-        "EQ" => return r.equation_field(code, saved),
+        "LISTNUM" => return .Text(r.list_number(code, language_of(r, props))),
+        "EQ" => return .Equation,
+        // Reports of a printer, marks of other programs and the direction of the text give no text.
+        "ADDIN" | "PRINT" | "BIDIOUTLINE" if !saved => return .Hide,
         _ => {},
     }
     if saved { return .Show }
@@ -177,6 +181,33 @@ priv fn DocReader.next_number(mut r: DocReader, name: view str, reset: Option<i6
     r.sequences.insert(name.to_owned(), n)
     n
 }
+priv fn language_of(r: DocReader, props: u32) -> str { r.run_notes[props.to_u64()].latin_language.clone() }
+/// The number of a `LISTNUM` field in one of the lists that Word has built in: `NumberDefault`, `OutlineDefault` or `LegalDefault`. Other
+/// names count for themselves in the first of them. Each number starts the levels below it again.
+priv fn DocReader.list_number(mut r: DocReader, code: FieldCode, language: str) -> str {
+    let level = std.num.clamp(office.opc.parse_whole(code.value("l") ?? "1") ?? 1, 1, 9)
+    let start: Option<i64> = if code.value("s") is .Some(v) { office.opc.parse_whole(v) } else { .None }
+    let list = code.arg(0).to_owned().lower()
+    let key = "\u{1}LISTNUM $list"
+    let n = r.next_number("$key $level", start, false)
+    for k in level + 1..10 { r.sequences.insert("$key $k", 0) }
+    if list == "legaldefault" {
+        let out = ""
+        for k in 1..level + 1 { out.push("${std.num.max(r.sequences.lookup_str("$key $k") ?? 0, 1)}.") }
+        return out
+    }
+    let i = (level - 1).to_u64()
+    let (format, open, close): (NumberFormat, str, str) = if list == "outlinedefault" {
+        match i {
+            0 => (.UpperRoman, "", "."), 1 => (.UpperLetter, "", "."), 2 => (.Decimal, "", "."), 3 => (.LowerLetter, "", ")"),
+            4 => (.Decimal, "(", ")"), 5 | 7 => (.LowerLetter, "(", ")"), _ => (.LowerRoman, "(", ")"),
+        }
+    } else {
+        let format: NumberFormat = match i % 3 { 0 => .Decimal, 1 => .LowerLetter, _ => .LowerRoman }
+        if i < 3 { (format, "", ")") } else if i < 6 { (format, "(", ")") } else { (format, "", ".") }
+    }
+    "$open${number_or_decimal(format, n, language, mut r.warnings)}$close"
+}
 priv fn form_checked(t: office.opc.Tree, form: office.opc.Node) -> bool {
     let box = t.child(form, "w:checkBox")
     t.flag(box, "w:checked") ?? t.flag(box, "w:default") ?? false
@@ -238,9 +269,84 @@ priv fn if_result(code: FieldCode) -> str {
     }
     code.arg(if holds { 3 } else { 4 }).to_owned()
 }
-/// EQ fields draw formulas. The saved result, when there is one, is a picture of it. Without one, text laid over other text and
-/// lists come out as plain text.
-priv fn DocReader.equation_field(mut r: DocReader, code: FieldCode, saved: bool) -> FieldMode {
-    r.warnings.add(.Math, "EQ field")
-    .Show
+/// Draws the formula of an EQ field. What the file saved as its result is not looked at, as Word does not either.
+priv fn DocReader.equation_field(mut r: DocReader, code: str, runs: [(u64, u32)], props: u32, mut f: RunFlow) fails { office.base.Error } {
+    let look = EqLook.parse(code)
+    let skipped = code.find(look.formula) ?? 0
+    // The text of the field looks like its code.
+    let own = if runs.is_empty() { props } else { runs[runs.len() - 1].1 }
+    for (end, run) in runs { if end > skipped { own = run; break } }
+    if look.ruby is .Some(ruby) {
+        let (raise, text, base) = ruby.clone()
+        let at = code.rfind(base) ?? 0
+        for (end, run) in runs { if end > at { own = run; break } }
+        let p = r.model.runs[own.to_u64()].clone()
+        let size = p.size
+        p.size = look.size ?? size / 2.0
+        if !look.font.is_empty() { p.fonts = .{ latin: look.font.clone(), east_asian: look.font.clone(), complex: look.font.clone() } }
+        r.model.runs.push(move p)
+        r.run_notes.push(r.run_notes[own.to_u64()].clone())
+        f.push_run(base, own, .Ruby(.{ text, props: (r.model.runs.len() - 1).to_u32(), align: look.align, raise }))
+        return
+    }
+    let parts: Vec<office.math.EqPart> = []
+    for (end, i) in runs {
+        if end <= skipped { continue }
+        let run = r.model.runs[i.to_u64()]
+        let math = office.math.MathLook {
+            size: run.size, paint: .Solid(run.color ?? office.base.BLACK), bold: run.bold, text_latin: run.fonts.latin.clone(), text_east_asian: run.fonts.east_asian.clone(),
+        }
+        parts.push(.{ end: end - skipped, look: move math, italic: run.italic })
+    }
+    let w = office.base.Warnings.new()
+    let layout = office.math.layout_eq_field(look.formula, parts, r.fonts, r.options.limits, mut w)?
+    r.warnings.merge(w)
+    r.push_math(move layout, own, mut f)
+}
+struct EqLook {
+    /// The end of the code, behind the name and the switches after `\*`.
+    formula: str = ""
+    /// `\o(\s\up 9(ruby),base)`, which Word writes for ruby: how far it is raised, the ruby and what is below it.
+    ruby: Option<(f64, str, str)> = .None
+    align: RubyAlign = .DistributeSpace
+    size: Option<f64> = .None
+    font: str = ""
+}
+fn EqLook.parse(code: str) -> EqLook {
+    let out = EqLook {}
+    let rest = code.trim()
+    if rest.len() >= 2 && rest[..2].lower() == "eq" { rest = rest[2..].trim() }
+    while rest.starts_with("\\*") {
+        rest = rest[2..].trim()
+        let quoted = rest.starts_with("\"")
+        if quoted { rest = rest[1..].clone() }
+        let end = rest.find(if quoted { "\"" } else { " " }) ?? rest.len()
+        let word = rest[..end].clone()
+        rest = rest[std.num.min(end + 1, rest.len())..].trim()
+        let lower = word.lower()
+        if lower.starts_with("hps") { if parse_measure(lower[3..], 0.5) is .Some(v) { out.size = .Some(v.max(1.0).min(400.0)) } }
+        else if lower.starts_with("jc") {
+            out.align = match lower[2..].clone() { "0" => .Center, "1" => .DistributeLetter, "3" => .Left, "4" | "5" => .Right, _ => .DistributeSpace }
+        } else if lower.starts_with("font:") { out.font = word[5..].clone() }
+    }
+    out.ruby = eq_ruby(rest)
+    out.formula = rest
+    out
+}
+priv fn eq_ruby(formula: str) -> Option<(f64, str, str)> {
+    let s = formula.replace(" ", "")
+    if !s.starts_with("\\o") || !s.ends_with(")") { return .None }
+    let open = s.find("(") ?? return .None
+    match s[2..open].clone() { "" | "\\ad" | "\\ac" | "\\al" | "\\ar" => {}, _ => return .None }
+    let inner = s[open + 1..s.len() - 1].clone()
+    if !inner.starts_with("\\s\\up") { return .None }
+    let from = inner.find("(") ?? return .None
+    let raise = (try std.num.parse_f64(inner[5..from])).ok()?
+    let end = inner.find("),") ?? return .None
+    let text = inner[from + 1..end].clone()
+    let base = inner[end + 2..].clone()
+    // Ruby stands above the text; anything else is a formula. So is what holds formulas itself.
+    for part in [text.clone(), base.clone()] { if part.is_empty() || part.contains("\\") || part.contains("(") || part.contains(",") || part.contains("\u{3000}") { return .None } }
+    if raise < 3.0 || raise > 400.0 { return .None }
+    .Some((raise, text, base))
 }

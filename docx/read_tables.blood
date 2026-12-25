@@ -80,6 +80,8 @@ priv fn read_table_look(t: office.opc.Tree, node: office.opc.Node, mut c: TableC
         let v = if d >= 48 && d <= 57 { d - 48 } else if d >= 65 && d <= 70 { d - 55 } else if d >= 97 && d <= 102 { d - 87 } else { break }
         hex = (hex << 4 | v) & 0xFFFF
     }
+    // One flag of its own puts the number out of use, and those that are not given are on then.
+    for name in ["w:firstRow", "w:lastRow", "w:firstColumn", "w:lastColumn", "w:noHBand", "w:noVBand"] { if t.attr(node, name).is_some() { hex = 0x7E0 } }
     c.first_row = t.attr_bool(node, "w:firstRow") ?? hex & 0x20 != 0
     c.last_row = t.attr_bool(node, "w:lastRow") ?? hex & 0x40 != 0
     c.first_column = t.attr_bool(node, "w:firstColumn") ?? hex & 0x80 != 0
@@ -315,7 +317,8 @@ priv fn DocReader.read_cell(
 /// The conditional formats for a cell, in the order in which they are laid over each other.
 priv fn cell_conditions(row: u64, column: u64, columns: u64, header: bool, c: TableContext) -> Vec<(str, Region)> {
     let out: Vec<(str, Region)> = []
-    let is_first_row = c.first_row && (row == 0 || header)
+    // A row that repeats as a heading looks like the first one, whatever the flags say.
+    let is_first_row = c.first_row && row == 0 || header
     let is_last_row = c.last_row && row + 1 == c.row_count && !is_first_row
     let is_first_column = c.first_column && column == 0
     let is_last_column = c.last_column && column + 1 == columns && !is_first_column

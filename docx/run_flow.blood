@@ -31,6 +31,8 @@ struct RunFlow {
 }
 struct OpenField {
     code: str = ""
+    /// The formats in the code: up to which byte, and an index in `Model.runs`.
+    code_runs: Vec<(u64, u32)> = []
     in_result: bool = false
     mode: FieldMode = .Show
     /// The saved result while `mode` collects it, and the format of its first run.
@@ -42,6 +44,8 @@ struct OpenField {
     outer_link: Option<u32> = .None
     /// `w:ffData` of a form field.
     form: office.opc.Node = office.opc.NIL
+    /// `w:fldLock`: Word does not work it out again.
+    locked: bool = false
 }
 /// What becomes of the saved result of a field.
 enum FieldMode {
@@ -52,6 +56,8 @@ enum FieldMode {
     Page { field: PageField }
     /// The text takes its place.
     Text { text: str }
+    /// The formula in its code is drawn.
+    Equation
 }
 /// Where text goes now.
 @derive(Copy, Eq, Show)
@@ -63,7 +69,7 @@ priv fn RunFlow.sink(f: RunFlow) -> Sink {
         i -= 1
         let field = f.fields[i]
         if !field.in_result { return .Code(i) }
-        match field.mode { .Show => {}, .Hide => return .Nowhere, _ => return .Result(i) }
+        match field.mode { .Show => {}, .Hide | .Equation => return .Nowhere, _ => return .Result(i) }
     }
     .Paragraph
 }
@@ -81,7 +87,14 @@ fn RunFlow.push_text(mut f: RunFlow, text: view str, props: u32) {
     }
     match f.sink() {
         .Nowhere => return,
-        .Code { field } => { f.fields[field].code.push(own); return },
+        .Code { field } => {
+            f.fields[field].code.push(own)
+            let end = f.fields[field].code.len()
+            let n = f.fields[field].code_runs.len()
+            if n > 0 && f.fields[field].code_runs[n - 1].1 == props { f.fields[field].code_runs[n - 1].0 = end }
+            else { f.fields[field].code_runs.push((end, props)) }
+            return
+        },
         .Result { field } => {
             f.fields[field].result.push(own)
             if f.fields[field].result_props.is_none() { f.fields[field].result_props = .Some(props) }

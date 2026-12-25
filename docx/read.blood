@@ -10,7 +10,7 @@ pub fn read_model(
     let body = tree.child(tree.root(), "w:body")
     if !body.exists() { fail office.base.Error.malformed(main, "no document body") }
     let rels = package.rels_or_empty(main, mut warnings)
-    if rels.by_kind("fontTable") is .Some(rel) { add_embedded_fonts(package, rel.target, mut fonts, mut warnings) }
+    if rels.by_kind("fontTable") is .Some(rel) && package.has(rel.target) { add_embedded_fonts(package, rel.target, mut fonts, mut warnings) }
     let settings_tree = side_part(package, rels, "settings", mut warnings)
     let settings_root = settings_tree.root()
     let theme = if rels.by_kind("theme") is .Some(rel) { office.dml.Theme.load(package, rel.target, mut warnings) } else { office.dml.Theme.standard() }

@@ -494,3 +494,21 @@ test "a paragraph of many runs and page breaks takes no more time for each page 
         assert std.perf.now_ns() - started < 20_000_000_000
     }
 }
+test "headers repeat the text in a character style and the number of a paragraph on the page" {
+    let first = words("see ALPHA here", 0)
+    first.runs = [.{ end: 4, props: 0 }, .{ end: 9, props: 1 }, .{ end: 14, props: 0 }]
+    first.label = .Some(Label { text: "2.1.", props: 0, level: 1 })
+    let body: Vec<Block> = [.Paragraph(move first), .Paragraph(words("and OMEGA", 0))]
+    if body[1] is .Paragraph(q) { let w = q.clone(); w.runs = [.{ end: 4, props: 0 }, .{ end: 9, props: 1 }]; body[1] = .Paragraph(move w) }
+    let m = sample(move body)
+    m.runs.push(RunProps { style: .Some(7), ..m.runs[0].clone() })
+    let head = words("a/b/c", 0)
+    head.runs = [
+        .{ end: 1, props: 0, kind: .Field(.StyleRef { style: 7, last: false, part: .Text }) }, .{ end: 2, props: 0 },
+        .{ end: 3, props: 0, kind: .Field(.StyleRef { style: 7, last: true, part: .Text }) }, .{ end: 4, props: 0 },
+        .{ end: 5, props: 0, kind: .Field(.StyleRef { style: 7, last: false, part: .Number }) },
+    ]
+    m.stories = [[.Paragraph(move head)]]
+    m.sections[0].headers.normal = .Some(0)
+    assert lay(m)?.pages[0].text.contains("ALPHA/OMEGA/2.1")
+}

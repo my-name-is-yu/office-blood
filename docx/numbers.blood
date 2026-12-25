@@ -14,6 +14,8 @@ pub fn number_text_in(format: NumberFormat, n: i64, language: view str) -> Optio
         .DecimalZero => if v < 10 { "0$n" } else { "$n" },
         .UpperRoman => numeral_roman(v),
         .LowerRoman => numeral_roman(v).lower(),
+        .GreekLower => numeral_letter(v, "αβγδεζηθικλμνξοπρστυφχψω"),
+        .GreekUpper => numeral_letter(v, "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ"),
         .UpperLetter => numeral_letter(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
         .LowerLetter => numeral_letter(v, "abcdefghijklmnopqrstuvwxyz"),
         .Ordinal => return numeral_ordinal(v, language),

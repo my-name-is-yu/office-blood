@@ -111,6 +111,7 @@ priv fn Numbering.format(n: Numbering, node: office.opc.Node, mut warnings: offi
         let zeros: u64 = 0
         while zeros < first.len() && first.byte(zeros) == '0' { zeros += 1 }
         if zeros > 0 && zeros + 1 == first.len() && zeros < 20 { return (.Decimal, zeros + 1) }
+        match first { "α" => return (.GreekLower, 0), "Α" => return (.GreekUpper, 0), _ => {} }
         warnings.add(.NumberingFormat, "custom format")
         return (.Decimal, 0)
     }

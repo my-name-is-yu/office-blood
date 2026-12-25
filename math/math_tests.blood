@@ -64,3 +64,37 @@ test "broken equations are set as far as they go" {
         assert w.items.any { x => x.kind == .Math }
     }
 }
+priv fn set_eq(code: str, mut w: office.base.Warnings) -> (MathLayout, str) needs { std.sys.Fs } fails { office.base.Error } {
+    let fonts = office.font.Db.scan(["/usr/share/fonts"])
+    let look = MathLook { size: 10.0, paint: .Solid(office.base.BLACK), text_latin: "Liberation Serif" }
+    let small = MathLook { size: 5.0, ..look.clone() }
+    let result = try layout_eq_field(code, [.{ end: 12, look: move look }, .{ end: code.len(), look: move small }], fonts, .{}, mut w)
+    fonts.close()
+    let l = result?
+    let page = office.scene.PageBuilder.new(100.0, 100.0)
+    l.draw(mut page, .{ x: 10.0, y: 50.0 })
+    let text = page.finish().text.clone()
+    (move l, text)
+}
+test "formulas of EQ fields keep their text and take the room that their commands ask for" {
+    provide { std.sys.Host } {
+        let w = office.base.Warnings.new()
+        let (plain, text) = set_eq("ab", mut w)?
+        assert text == "ab"
+        let (over, text) = set_eq("\\f(ab,cd)", mut w)?
+        assert text == "abcd" && over.ascent > plain.ascent + 3.0 && over.width < plain.width * 1.6
+        let (raised, _) = set_eq("\\s\\up 20(a)", mut w)?
+        assert raised.ascent > 20.0
+        let (laid, text) = set_eq("\\o(ab,\\s\\do4(x))", mut w)?
+        assert text == "abx" && (laid.width - plain.width).abs() < 0.1
+        let (moved, _) = set_eq("a\\d\\fo30()b", mut w)?
+        assert moved.width > 30.0
+        let (rows, text) = set_eq("\\b\\lc\\{(\\a\\al(a,b,c))", mut w)?
+        assert text.starts_with("{") && text.ends_with("abc") && rows.ascent + rows.descent > 16.0
+        assert set_eq("\\r(3,x)\\x(a\\,b)\\i\\su(1,2,3)\\l(a,b)", mut w)?.1.contains("a,b")
+        assert !w.items.any { x => x.kind == .Math }
+        // Damaged code is set as far as it goes.
+        for code in ["\\f(", "\\o)", "\\", "\\b\\lc", "((((", "\\q(a)", "\\a\\co0(a)"] { let _ = set_eq(code, mut w)? }
+        assert w.items.any { x => x.kind == .Math }
+    }
+}
