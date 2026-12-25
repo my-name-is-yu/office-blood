@@ -187,6 +187,7 @@ priv fn Engine.open_page(
     mut e: Engine, cx: Context, section: u64, first: bool, number: i64, hard: bool, pos: Pos, index: u64,
 ) -> OpenPage fails { office.base.Error } {
     cx.options.limits.check_pages(index + 1)?
+    e.held = pos.para
     let s = cx.model.sections[section]
     e.page = .{ number, format: s.page_format, section, index }
     e.grid = s.grid
@@ -408,6 +409,7 @@ priv fn Engine.close_page(mut e: Engine, cx: Context, move p: OpenPage, mut out:
         e.recording = false
     }
     out.push(.{ body: page.finish(), section: p.section, number: p.number, index: out.len(), area: p.area, first: p.first })
+    e.held = .None
     e.release_done(p.f.items)
     e.release_floats(p.f.floats)
     Leftover {

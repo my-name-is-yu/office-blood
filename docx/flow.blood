@@ -123,6 +123,7 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
             },
             .Paragraph(p) => {
                 let pp = cx.para(p.props)
+                if p.only_section_break && f.body && p.runs.is_empty() && e.can_leave_out(cx, blocks, pos.block) { pos = .{ block: pos.block + 1 }; continue }
                 if pp.frame.is_some() && pos.para.is_none() {
                     let n = e.place_frame(cx, mut f, blocks, pos.block, end)?
                     if f.refill { return .Refill }
@@ -135,6 +136,15 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
         if stop is .Some(s) { return s }
     }
     .End
+}
+
+/// Whether the empty paragraph that holds a section break takes no room: not when the section has nothing else, or after a frame.
+priv fn Engine.can_leave_out(e: Engine, cx: Context, blocks: [Block], at: u64) -> bool {
+    let s = e.page.section
+    if s >= cx.model.sections.len() || s + 1 == cx.model.sections.len() { return false }
+    let first = if s == 0 { 0 } else { cx.model.sections[s - 1].end }
+    if at <= first { return false }
+    match blocks[at - 1] { .Paragraph(p) => cx.para(p.props).frame.is_none(), .Table(t) => t.float.is_none() }
 }
 
 /// The space between a block and the one before it, which already ended at `Flow.y`.
