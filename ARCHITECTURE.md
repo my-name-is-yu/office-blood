@@ -88,6 +88,8 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
   `add_in(kind, place, detail)`. `Info` entries do not count against a clean conversion: a substituted font is one.
 - Loops that the input controls call `options.limits.check_time()` about once per page, row or thousand steps, and
   recursion passes a depth to `check_depth`.
+  `check_time` also fails when the conversion has taken more than 1 GB of memory; after a step that alone can take hundreds
+  of megabytes, call `check_memory`. XML parts of more than 150 MB make no tree, and of more than 400 MB no `Reader`.
 
 ## Effect masks
 

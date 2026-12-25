@@ -75,3 +75,12 @@ test "a stand-in takes the room of a narrow font" {
         fonts.close()
     }
 }
+
+test "a wave under tiny or far text has few turns" {
+    // Hardly longer than one turn that can be seen, and at a place where a hundredth of a point is lost.
+    assert wave(0.0, 0.25, 0.0, 1e-9).points.len() <= 8
+    assert wave(1e16, 1e16 + 2.0, 0.0, 1e-9).points.len() <= 50
+    assert wave(0.0, 1e12, 0.0, 0.5).points.len() < 5000
+    let plain = wave(0.0, 10.0, 0.0, 1.0)
+    assert plain.points.len() == 9 && plain.points[8].to_point() == .{ x: 10.0, y: 0.0 }
+}

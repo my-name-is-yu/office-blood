@@ -192,18 +192,21 @@ priv fn marks_line(mut page: office.scene.PageBuilder, u: Underline, x0: f64, x1
         }
     }
 }
-/// A wave about `y`, with at most a few thousand turns.
+/// The most turns of a wave, and the shortest that anyone could see, in points.
+priv const MAX_TURNS: f64 = 2000.0
+priv const SHORTEST_TURN: f64 = 0.1
+/// A wave about `y`.
 priv fn wave(x0: f64, x1: f64, y: f64, t: f64) -> office.base.Path {
     let p = office.base.Path.new()
-    let half = (t * 2.5).max((x1 - x0) / 4000.0)
+    let half = (t * 2.5).max((x1 - x0) / MAX_TURNS).max(SHORTEST_TURN)
     p.move_to(.{ x: x0, y })
-    let x = x0
     let side: f64 = -1.0
-    while x < x1 {
-        let next = (x + half).min(x1)
+    // Counted, as a step may be too small to change a large `x0`.
+    let turns = ((x1 - x0) / half).ceil().max(1.0).min(MAX_TURNS + 1.0).to_u64()
+    for i in 0..turns {
+        let (x, next) = (x0 + i.to_f64() * half, (x0 + (i + 1).to_f64() * half).min(x1))
         p.quad_to(.{ x: (x + next) / 2.0, y: y + side * t * 2.4 * (next - x) / half }, .{ x: next, y })
         side = -side
-        x = next
     }
     p
 }
