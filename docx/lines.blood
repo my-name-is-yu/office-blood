@@ -383,8 +383,8 @@ priv fn Engine.size_line(
         if b.label is .Some(l) {
             let m = l.shaped.line_metrics(0, l.shaped.len())
             if l.picture.is_none() {
+                // Only what a number has above the line counts, as with the letters of Courier New that serve as bullets.
                 text_ascent = text_ascent.max(m.ascent + m.line_gap)
-                text_descent = text_descent.max(m.descent)
                 any = any || l.shaped.len() > 0 && from < to
             }
         }
@@ -395,7 +395,7 @@ priv fn Engine.size_line(
     // Word looks at the format of the mark only where it stands alone or behind a picture.
     if !any || ends == .Last && pictures && beside <= 0.0 {
         text_ascent = text_ascent.max(b.mark_line.ascent + b.mark_line.line_gap)
-        text_descent = text_descent.max(b.mark_line.descent)
+        if !any { text_descent = text_descent.max(b.mark_line.descent) }
     }
     ascent = ascent.max(text_ascent)
     descent = descent.max(text_descent)

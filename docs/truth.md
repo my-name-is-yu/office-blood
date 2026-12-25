@@ -69,6 +69,13 @@ From the metafiles, which our lines match to about half a point where the fonts 
 - **Floating tables** that are moved up, from their paragraph or into the top margin, gain no room: Word cuts them as if they began where the
   paragraph or the margin does (`tdf109053.docx`, 17 pt above the margin).
 
+From PDFs that Word exported (`tools/truth` pairs), which our lines match to about 0.1 pt where the fonts are known:
+
+- **A number or bullet** raises its line by what it has above the baseline and never lowers it: `Symbol` bullets do, those in `Courier New` and
+  `Wingdings` do not.
+- **A line that holds only a picture** ends at the lower edge of the picture; the descent of the paragraph mark adds nothing.
+- **Theme fonts of Vietnamese** (`w:themeFontLang`) are those that the theme lists for `Viet`, also for Latin letters.
+
 ## PowerPoint
 
 | Check | What PowerPoint saved |

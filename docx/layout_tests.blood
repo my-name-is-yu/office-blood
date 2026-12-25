@@ -428,6 +428,21 @@ test "the distance to its borders comes on top of the width of a frame, the line
     let text = page_texts(lay(m)?.pages[0])
     assert text.any { t => t.0 == "frame" && (t.1 - 125.0).abs() < 0.01 }
 }
+test "the descent of a number and of a mark behind a picture add nothing to a line" {
+    let numbered = words("text", 0)
+    numbered.label = .Some(.{ text: "o", props: 1 })
+    let picture = Paragraph { props: 0, mark: 0, text: "\u{FFFC}", runs: [.{ end: 3, props: 0, kind: .Drawing(0) }] }
+    let m = sample([.Paragraph(numbered), .Paragraph(words("next", 0)), .Paragraph(move picture), .Paragraph(words("last", 0))])
+    m.runs.push(.{ fonts: .{ latin: "Courier New" }, size: 9.0 })
+    m.drawings = [Drawing { width: 10.0, height: 50.0 }]
+    let text = page_texts(lay(m)?.pages[0])
+    let y: Vec<f64> = []
+    for t in text { if t.0 != "o" { y.push(t.2) } }
+    let line = y[1] - y[0]
+    assert y.len() == 3 && (y[2] - y[1] - line - 50.0).abs() < 0.01
+    let plain = page_texts(lay(sample(lines(2, 0)))?.pages[0])
+    assert (plain[1].2 - plain[0].2 - line).abs() < 0.01
+}
 test "what line spacing adds may stick out at the foot of a page" {
     // Lines of 12 points of text at a triple distance: 36 points each, and 160 on the page.
     let m = sample(lines(6, 0))

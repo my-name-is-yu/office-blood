@@ -231,6 +231,7 @@ fn ParaBox.reset(mut b: ParaBox) {
     b.segs.clear()
     b.label = .None
     b.label_line = 0
+    b.list = .None
     b.objects.clear()
     b.minis.clear()
     b.anchors.clear()

@@ -109,6 +109,8 @@ pub fn Theme.word_typeface(theme: Theme, name: view str, language: view str) -> 
     let fonts = theme.fonts(name.starts_with("major"))
     if name.ends_with("EastAsia") { return fonts.pick(fonts.east_asian, language) }
     if name.ends_with("Bidi") { return fonts.pick(fonts.complex, language) }
+    // Vietnamese is written in Latin letters, and still has its own font.
+    if script_of(language) == "Viet" { for (code, face) in fonts.scripts { if code == "Viet" { return face.clone() } } }
     fonts.latin.clone()
 }
 priv fn Theme.fonts(theme: Theme, major: bool) -> view ThemeFonts { if major { theme.major } else { theme.minor } }
