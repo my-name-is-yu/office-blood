@@ -292,7 +292,7 @@ def _workbook(package, text, found, date):
               for si in strings] if strings is not None else []
     known = ["page of sheet"]
     related = package.rels("xl/workbook.xml")
-    sheets, sheet_words = [], {}
+    sheets, sheet_words, with_drawing = [], {}, {}
     for place, e in enumerate(e for e in package.tree("xl/workbook.xml").iter() if local(e) == "sheet"):
         part = related.get(e.get(source.R_ID), ("", "", True))[1]
         root = package.tree(part) if part else None
@@ -303,10 +303,13 @@ def _workbook(package, text, found, date):
             if e.get("state", "visible") == "visible":
                 sheets.append((place, collections.Counter(tokens("\n".join(words + drawings), True))))
                 sheet_words[place] = words + drawings
+                with_drawing[place] = any(kind == "drawing" for kind, _, _ in package.rels(part).values())
     drawn = collections.Counter(tokens(text, True))
     full = [s for s in sheets if s[1] or len(sheets) == 1]
     if not full or len(drawn) < 8:
         return dict(found, why="little text")
+    if len(sheets) > 1 and any(not words and with_drawing[place] for place, words in sheets):
+        return dict(found, why="which sheets")      # one with nothing but charts or pictures
     chosen, unclear = [], False
     for place, words in full:
         others = set().union(*(w for p, w in full if p != place))
