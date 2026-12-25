@@ -82,6 +82,13 @@ test "linear gradients touch the corners" {
     let .Linear { to: e, .. } = half.shape else { assert false; return }
     assert style_near(e.x, 30.0) && half.spread == .Reflect
 }
+test "colours of a gradient change in linear light and slowly near the stops" {
+    let stops = "<gsLst><gs pos='0'><srgbClr val='FF0000'/></gs><gs pos='100000'><srgbClr val='00B050'/></gs></gsLst>"
+    let g = painted("<gradFill>$stops<lin ang='0'/></gradFill>", office.base.Rect.new(0.0, 0.0, 10.0, 10.0), 0.0)?
+    // The middle and a tenth in the picture that PowerPoint saved of such a slide: B9803B and FC1F0D.
+    assert g.stops[5] == office.scene.Stop { offset: 0.5, color: office.base.Color.from_rgb24(0xBC8038) }
+    assert g.stops[1].color.r == 252 && g.stops.len() == 11
+}
 test "round and rectangular gradients start at their focus" {
     let box = office.base.Rect.new(0.0, 0.0, 60.0, 80.0)
     let .Radial { from, to_radius, .. } = painted("<gradFill>$STOPS<path path='circle'><fillToRect l='50000' t='50000' r='50000' b='50000'/></path></gradFill>", box, 0.0)?.shape else { assert false; return }

@@ -27,3 +27,23 @@ were edited by hand to reproduce a bug fail this, and their saved values with th
 - `Lines` and `Paragraphs` in `docProps/app.xml` are no layout: Word writes characters / 120 and a share of that.
 - `w:lastRenderedPageBreak` also stands at the start of columns, and in every cell of a row that goes on to the next page.
   A file with as many marks as pages is left out.
+
+## PowerPoint
+
+| Check | What PowerPoint saved |
+|---|---|
+| `picture of slide 1` | `docProps/thumbnail.jpeg`, 256 pixels wide, drawn with the real fonts. The number is the page image difference of the scorer; up to 0.12 counts as alike |
+| `height of a box` | The height of a shape with `a:spAutoFit`, which PowerPoint fits to the text, less the insets |
+| `height of table rows` | `a:tr/@h`: rows are saved as high as their text made them |
+
+`--montage OUT.png --id A --id B` puts the saved picture, our page and LibreOffice's side by side. Look at it before
+believing a number: some files were changed by a program after PowerPoint had saved them (`tdf104201.pptx`,
+`tdf128684.pptx`, `arc-validiert.pptx`), and lines are never thinner than a pixel in these pictures.
+
+### Learnt
+
+- **Gradients.** Between two stops the colours are mixed in linear light, with the weight `3 w² - 2 w³` at the part `w` of the
+  way. `tdf105739.pptx` is one gradient from FF0000 to 00B050 over the whole slide: at the tenths of its diagonal the
+  weights are 0.03 0.12 0.23 0.35 0.51 0.66 0.80 0.90 0.97. `tdf109187.pptx` (turned shapes) and `tdf154858.pptx` (three
+  stops, round) agree. With this rule the difference from the saved picture falls from 0.80 to 0.00, 0.16 to 0.03 and 0.43 to 0.02.
+- A path gradient without `a:fillToRect` starts in the middle (`tdf154858.pptx`).

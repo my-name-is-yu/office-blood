@@ -145,8 +145,8 @@ priv fn read_gradient(t: office.opc.Tree, node: office.opc.Node, palette: Palett
     let line = child_of(t, node, "lin")
     let kind = if path.exists() {
         let to = child_of(t, path, "fillToRect")
-        // Without the element the gradient starts in the top left corner.
-        let focus = if to.exists() { Insets.read(t, to) } else { Insets { right: 1.0, bottom: 1.0 } }
+        // Without the element the gradient starts in the middle.
+        let focus = if to.exists() { Insets.read(t, to) } else { Insets { left: 0.5, top: 0.5, right: 0.5, bottom: 0.5 } }
         match color_attr(t, path, "path") {
             .Some("circle") => GradientKind.Circle { focus },
             .Some("shape") => { warnings.add(.GradientFill, "path=shape"); GradientKind.Rect { focus } },
@@ -344,11 +344,34 @@ pub fn Fill.paint(f: Fill, mut page: office.scene.PageBuilder, box: office.base.
         .Solid(c) => .Solid(c),
         .Gradient(g) => {
             let (area, matrix) = if g.rotate_with_shape { (box, office.base.Matrix.identity()) } else { upright(box, turn) }
-            page.add_gradient(.{ shape: g.shape(area), spread: g.spread(), matrix, stops: g.stops.clone() })
+            page.add_gradient(.{ shape: g.shape(area), spread: g.spread(), matrix, stops: eased_stops(g.stops) })
         },
         .Pattern(p) => page.add_pattern(.{ bits: p.bits, foreground: p.foreground, background: p.background, origin: box.origin() }),
         .None | .Picture(_) | .Group => .None,
     }
+}
+/// Steps between two stops, and the number of stops up to which there are any.
+priv const EASE_STEPS: u64 = 10
+priv const MAX_EASED: u64 = 100
+/// The stops with others between them, so that the colours run as Office draws them: they change in linear light, and
+/// slowly near each stop (`3 w^2 - 2 w^3`). The evidence is in `docs/truth.md`.
+priv fn eased_stops(stops: [office.scene.Stop]) -> Vec<office.scene.Stop> {
+    if stops.len() > MAX_EASED { return stops.to_vec() }
+    let out = Vec.with_capacity<office.scene.Stop>(stops.len() * EASE_STEPS)
+    for i in 0..stops.len() {
+        let to = stops[i]
+        if i > 0 {
+            let from = stops[i - 1]
+            if from.color != to.color && to.offset > from.offset {
+                for n in 1..EASE_STEPS {
+                    let w = n.to_f64() / EASE_STEPS.to_f64()
+                    out.push(.{ offset: from.offset + (to.offset - from.offset) * w, color: mix_light(from.color, to.color, w * w * (3.0 - 2.0 * w)) })
+                }
+            }
+        }
+        out.push(to)
+    }
+    out
 }
 /// The box around the turned `box`, not turned itself, and the map that puts it there against the turn.
 priv fn upright(box: office.base.Rect, turn: f64) -> (office.base.Rect, office.base.Matrix) {

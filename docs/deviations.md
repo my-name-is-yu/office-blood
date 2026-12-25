@@ -45,3 +45,5 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX superscripts and subscripts: two thirds of the type size, down to a half point; LibreOffice takes 58%.
 - DOCX tables without an indent start at the margin in every version of the format, and those with one move left by the cell margin up to Word 2010.
 - DOCX odd and even page sections: the page numbers skip one, and no blank page is put out, as in LibreOffice; printing from Word would leave the sheet blank.
+- Gradients: colours change in linear light and slowly near each stop, as in the slide pictures that PowerPoint saved; LibreOffice changes them evenly in sRGB.
+- Path gradients without `fillToRect` start in the middle; LibreOffice starts them elsewhere.

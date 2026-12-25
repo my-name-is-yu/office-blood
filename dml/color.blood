@@ -176,6 +176,17 @@ fn ColorValue.from_hsl(h: f64, s: f64, l: f64, a: f64) -> ColorValue {
 /// The sRGB transfer functions.
 priv fn to_linear(v: f64) -> f64 { let c = unit(v); if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) } }
 priv fn from_linear(v: f64) -> f64 { let c = unit(v); if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.pow(1.0 / 2.4) - 0.055 } }
+/// The colour at `w` of the way from `a` to `b`, mixed in linear light.
+fn mix_light(a: office.base.Color, b: office.base.Color, w: f64) -> office.base.Color {
+    .{
+        r: mix_channel(a.r, b.r, w), g: mix_channel(a.g, b.g, w), b: mix_channel(a.b, b.b, w),
+        a: (a.a.to_f64() + (b.a.to_f64() - a.a.to_f64()) * w).round().to_u8(),
+    }
+}
+priv fn mix_channel(a: u8, b: u8, w: f64) -> u8 {
+    let (from, to) = (to_linear(a.to_f64() / 255.0), to_linear(b.to_f64() / 255.0))
+    (from_linear(from + (to - from) * w) * 255.0).round().to_u8()
+}
 priv fn ColorValue.linear(c: ColorValue, f: f64 -> f64 from { f }) -> ColorValue {
     .{ r: from_linear(f(to_linear(c.r))), g: from_linear(f(to_linear(c.g))), b: from_linear(f(to_linear(c.b))), a: c.a }
 }

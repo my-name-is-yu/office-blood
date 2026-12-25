@@ -9,9 +9,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import office  # noqa: E402
+import slides  # noqa: E402
 import words  # noqa: E402
 
-CHECKS = {"docx": words.observe}
+CHECKS = {"docx": words.observe, "pptx": slides.observe}
 
 
 def gather(ext, ids, binary, jobs):
@@ -60,7 +61,11 @@ def main():
     a.add_argument("--fails", metavar="CHECK", help="list the values of a check that ours do not agree with")
     a.add_argument("--list", action="store_true", help="list every value")
     a.add_argument("--saved", action="store_true", help="show the values of the run before instead of measuring again")
+    a.add_argument("--montage", metavar="PNG", help="the saved pictures of slides named by --id, our pages and LibreOffice's side by side")
     a = a.parse_args()
+    if a.montage:
+        slides.montage(sorted(office.pick("pptx", a.id), key=lambda f: [i in f.id or i in f.source for i in a.id].index(True)), a.montage)
+        return
     store = os.path.join(office.OUT, "observations.json")
     if a.saved:
         with open(store, encoding="utf-8") as f:
