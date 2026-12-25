@@ -48,15 +48,16 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
     e.scratch.runs = move runs
     e.measure_indents(cx, pp, mut b)
     let mark = e.style(cx, p.mark)
-    b.mark_line = mark_metrics(mark, e.grid.kind != .None && pp.snap_to_grid)
+    b.mark_line = mark_metrics(cx, mark, e.grid.kind == .None || !pp.snap_to_grid)
     if p.label is .Some(l) { e.compose_label(cx, l, mut b) }
     b
 }
 /// The height that a paragraph mark asks for.
-priv fn mark_metrics(s: office.text.RunStyle, grid: bool) -> office.font.LineMetrics {
+priv fn mark_metrics(cx: Context, s: office.text.RunStyle, loose: bool) -> office.font.LineMetrics {
     let m = if s.east_asian_hint { s.east_asian } else if s.all_complex { s.complex } else { s.latin }
     let l = m.line
-    .{ ascent: l.ascent * s.size, descent: l.descent * s.size, line_gap: l.line_gap * s.size }
+    let lead = if loose && cx.fonts.face(m.id).metrics().east_asian { EAST_ASIAN_LEADING * l.height() } else { 0.0 }
+    .{ ascent: (l.ascent + lead) * s.size, descent: l.descent * s.size, line_gap: l.line_gap * s.size }
 }
 priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool) -> office.text.ShapeOptions {
     let s = cx.model.settings
@@ -179,7 +180,16 @@ priv fn Engine.push_field(mut e: Engine, cx: Context, f: PageField, saved: str, 
             else if cx.facts.bookmarks.get_view(bookmark) is .Some(n) { text.push(n) }
             else { e.guessed = true }
         },
-        .StyleRef { .. } => text.push(saved),
+        .StyleRef { style, last } => {
+            // The first or last paragraph of the style on the page, or else the last one before it.
+            let found: Option<u64> = .None
+            for i in 0..e.seen.len() {
+                let s = e.seen[i]
+                if s.style != style || s.page > e.page.index { continue }
+                if s.page == e.page.index && !last { if found is .Some(k) && e.seen[k].page == s.page {} else { found = .Some(i) } } else { found = .Some(i) }
+            }
+            if found is .Some(k) { text.push(e.seen[k].text) } else { text.push(saved) }
+        },
     }
 }
 fn Engine.page_number(e: Engine, format: NumberFormat, own: bool) -> str { number_text(format, e.page.number) }
@@ -188,10 +198,10 @@ fn Engine.page_number(e: Engine, format: NumberFormat, own: bool) -> str { numbe
 fn Engine.note_number(mut e: Engine, cx: Context, index: u32, end: bool) -> str {
     let s = cx.model.sections[std.num.min(e.page.section, cx.model.sections.len() - 1)]
     let how = if end { s.endnotes } else { s.footnotes }
-    number_text(how.format, note_ordinal(cx, index, end) + how.start.to_i64() - 1)
+    let list = if end { e.end_ordinals } else { e.foot_ordinals }
+    let n = if index.to_u64() < list.len() { list[index.to_u64()] } else { index.to_i64() + 1 }
+    number_text(how.format, n + how.start.to_i64() - 1)
 }
-/// Which of the numbered notes this is, counted from 1.
-fn note_ordinal(cx: Context, index: u32, end: bool) -> i64 { index.to_i64() + 1 }
 
 /// Two lines in the room of one.
 priv fn Engine.combined_box(mut e: Engine, cx: Context, text: str, props: u32, how: Combine) -> MiniBox {

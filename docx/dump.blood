@@ -18,7 +18,7 @@ fn dump_blocks(m: Model, blocks: [Block], depth: u64, mut out: str) {
         match b {
             .Paragraph { paragraph } => dump_paragraph(m, paragraph, depth, mut out),
             .Table { table } => {
-                out.push("table ${table.align} width ${table.width} indent ${table.indent}")
+                out.push("table ${table.align} width ${table.width} indent ${table.indent ?? 0.0}")
                 if table.fixed { out.push(" fixed") }
                 if table.float.is_some() { out.push(" floating") }
                 out.push(" grid ")

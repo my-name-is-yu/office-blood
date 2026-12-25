@@ -259,7 +259,7 @@ priv fn Engine.draw_tab(
     // Leaders of all lines stand under each other: they are placed from the edge of the text.
     let first = ((left - 0.01) / w).ceil()
     let count = std.num.clamp((s.width / w).floor().to_i64(), 0, 2000)
-    if letter == "_" { first = left / w; count = std.num.clamp((s.width / w).ceil().to_i64(), 0, 2000) }
+    if letter == "_" { first = left / w; count += 1 }
     if (first + count.to_f64()) * w > left + s.width + 0.01 && letter != "_" { count -= 1 }
     if count <= 0 { return }
     let text = ""

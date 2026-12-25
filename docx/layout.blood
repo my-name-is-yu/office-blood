@@ -40,13 +40,14 @@ priv fn Engine.facts_from(e: Engine, model: Model, drafts: [PageDraft]) -> PageF
     for d in drafts { sections[d.section] += 1 }
     let bookmarks: Map<str, str> = Map.new()
     for f in e.found { if !bookmarks.contains(f.name) { bookmarks.insert(f.name.clone(), f.number.clone()) } }
-    PageFacts { pages: .Some(drafts.len()), section_pages: move sections, bookmarks: move bookmarks }
+    PageFacts { pages: .Some(drafts.len()), section_pages: move sections, note_pages: e.note_pages.clone(), bookmarks: move bookmarks }
 }
 priv fn Engine.start_over(mut e: Engine) {
     e.boxes.clear()
     e.free.clear()
     e.found.clear()
     e.headings.clear()
+    e.seen.clear()
     e.heights = Map.new()
     e.guessed = false
     e.line_number = 0

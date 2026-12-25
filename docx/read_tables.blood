@@ -92,7 +92,7 @@ priv fn apply_table_properties(t: office.opc.Tree, pr: office.opc.Node, themed: 
         match t.name(n) {
             "w:tblW" => table.width = read_length(t, n),
             "w:jc" => table.align = para_align(t.attr(n, "w:val") ?? "left"),
-            "w:tblInd" => if read_length(t, n) is .Points(v) { table.indent = v },
+            "w:tblInd" => if read_length(t, n) is .Points(v) { table.indent = .Some(v) },
             "w:tblLayout" => table.fixed = t.attr(n, "w:type") == .Some("fixed"),
             // The file has half of the distance between two cells.
             "w:tblCellSpacing" => if read_length(t, n) is .Points(v) { table.spacing = (v * 2.0).max(0.0) },

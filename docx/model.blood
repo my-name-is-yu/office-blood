@@ -352,7 +352,8 @@ pub struct Table {
     /// `w:tblLayout w:type="fixed"`.
     pub fixed: bool = false
     pub align: Align = .Start
-    pub indent: f64 = 0.0
+    /// `.None` when neither the table nor its style gives one.
+    pub indent: Option<f64> = .None
     /// `w:tblGrid`; the layout makes columns up where it is too short.
     pub grid: Vec<f64> = []
     /// Between cells, and between cells and the edge of the table: `w:tblCellSpacing`.

@@ -123,8 +123,8 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
 fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, broken: bool) -> f64 {
     let .Some(p) = f.prev else {
         if f.body && !f.hard_top { return 0.0 }
-        // HTML paragraphs leave no space at the top of a box.
-        if pp.before_auto && (f.in_cell || !f.body) { return 0.0 }
+        // HTML paragraphs leave no space at the top.
+        if pp.before_auto { return 0.0 }
         return before
     }
     let same = if p.props is .Some(q) { cx.para(q).style == pp.style } else { false }

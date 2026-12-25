@@ -23,16 +23,22 @@ fn Engine.start_table(mut e: Engine, cx: Context, t: Table, left: f64, width: f6
     if headers >= t.rows.len() { headers = 0 }
     let own = grid.width()
     // Up to Word 2010 the text of the first column lines up with the margin, later the border does.
-    let shift = if cx.model.settings.mode < 15 && e.depth_of_tables() == 0 { t.margins.left } else { 0.0 }
+    let line = left_line(t)
+    let shift = if cx.model.settings.mode < 15 && !e.in_table && t.indent.is_some() { t.margins.left.max(line / 2.0) } else { -line / 2.0 }
+    let indent = t.indent ?? 0.0
     let align = if t.right_to_left { match t.align { .Start => Align.End, .End => Align.Start, a => a } } else { t.align }
     let x = left + match align {
         .Center => (width - own) / 2.0,
-        .End => width - own - (if t.right_to_left { t.indent } else { 0.0 }),
-        _ => t.indent - shift,
+        .End => width - own - (if t.right_to_left { indent } else { 0.0 }),
+        _ => indent - shift,
     }
     TableRun { grid: move grid, x, headers }
 }
-priv fn Engine.depth_of_tables(e: Engine) -> u64 { if e.in_table { 1 } else { 0 } }
+/// The width of the line at the left edge of the first row.
+priv fn left_line(t: Table) -> f64 {
+    if t.rows.is_empty() || t.rows[0].cells.is_empty() || t.spacing > 0.0 { return 0.0 }
+    if t.rows[0].cells[0].borders.left is .Some(b) { b.extent() } else { 0.0 }
+}
 
 /// The next row, with those that vertical merges tie to it already waiting.
 priv fn Engine.next_row(mut e: Engine, cx: Context, t: Table, mut run: TableRun) -> Option<RowBox> fails { office.base.Error } {
@@ -176,9 +182,10 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
             if c.merge == .None { height = height.max(room) }
         }
     }
-    height = if r.exact_height && least > 0.0 { least } else { height.max(least) }
     let outer: Option<OuterBox> = if gap > 0.0 { .Some(.{ x: 0.0, width: grid.width(), borders: visible_borders(t.borders), shade: t.shade }) } else { .None }
-    height += line_above + line_below
+    // A height that the file asks for holds the line above as well.
+    height = if r.exact_height && least > 0.0 { least } else { (height + line_above).max(least) }
+    height += line_below
     if gap > 0.0 {
         for c in mut cells { c.y = gap; c.margins.top += gap }
         height += gap
@@ -440,7 +447,7 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
     let frames = f.frames(f.y + after)
     let rect = office.base.Rect.new(frames.place_x(p.horizontal, w), frames.place_y(p.vertical, story.height), w, story.height)
     // The text of the first column lines up with the place, not its border.
-    if cx.model.settings.mode < 15 && p.horizontal.at is .Offset { .. } { rect.x -= t.margins.left }
+    if p.horizontal.at is .Offset { .. } { rect.x -= if cx.model.settings.mode < 15 { t.margins.left } else { -left_line(t) / 2.0 } }
     let source = 0x80000000u32 | block.to_u32()
     if f.body && rect.bottom() > f.bottom + 0.1 {
         let room = f.bottom - rect.y

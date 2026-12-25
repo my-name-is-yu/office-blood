@@ -4,6 +4,45 @@ namespace office.docx
 /// A note that a line of text asks for. `rest` is what has to go to the next page.
 struct LineNote { line: u64, height: f64, story: Story, rest: Option<Story> }
 
+/// The numbers of the notes in the order of the text, before the first number of the section is added. Notes with a mark of their
+/// own have none. Where numbers start again on every page, the pages are those of the pass before.
+fn note_ordinals(m: Model, facts: PageFacts, end: bool) -> Vec<i64> {
+    let count = if end { m.endnotes.len() } else { m.footnotes.len() }
+    let out: Vec<i64> = Vec.with_capacity(count)
+    for _ in 0..count { out.push(0) }
+    if count == 0 { return out }
+    let walk = NoteWalk { end, next: 0, page: -1, restart: .Never }
+    let from: u64 = 0
+    for s in m.sections {
+        let how = if end { s.endnotes } else { s.footnotes }
+        walk.restart = how.restart
+        if how.restart == .Section { walk.next = 0 }
+        let to = std.num.clamp(s.end, from, m.body.len())
+        walk.blocks(m.body.view_of()[from..to], facts, mut out)
+        from = to
+    }
+    out
+}
+priv struct NoteWalk { end: bool, next: i64, page: i64, restart: NoteRestart }
+priv fn NoteWalk.blocks(mut w: NoteWalk, blocks: [Block], facts: PageFacts, mut out: Vec<i64>) {
+    for b in blocks {
+        match b {
+            .Table(t) => for r in t.rows { for c in r.cells { w.blocks(c.blocks, facts, mut out) } },
+            .Paragraph(p) => for r in p.runs {
+                let index = match r.kind {
+                    .Footnote { index, custom } if !w.end && !custom => index.to_u64(),
+                    .Endnote { index, custom } if w.end && !custom => index.to_u64(),
+                    _ => continue,
+                }
+                if index >= out.len() || out[index] != 0 { continue }
+                if w.restart == .Page && index < facts.note_pages.len() && facts.note_pages[index] != w.page { w.page = facts.note_pages[index]; w.next = 0 }
+                w.next += 1
+                out[index] = w.next
+            },
+        }
+    }
+}
+
 /// Lays out a note with its number.
 fn Engine.note_story(mut e: Engine, cx: Context, index: u32, end: bool, width: f64) -> Story fails { office.base.Error } {
     let list = if end { cx.model.endnotes } else { cx.model.footnotes }

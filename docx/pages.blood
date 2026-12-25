@@ -49,6 +49,11 @@ struct OpenPage {
 /// Fills pages with the whole document.
 fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { office.base.Error } {
     let sections = cx.model.sections
+    e.foot_ordinals = note_ordinals(cx.model, cx.facts, false)
+    e.end_ordinals = note_ordinals(cx.model, cx.facts, true)
+    e.note_pages = []
+    for _ in 0..cx.model.footnotes.len() { e.note_pages.push(-1) }
+    if cx.model.footnotes.len() > 1 { for x in sections { if x.footnotes.restart == .Page { e.guessed = true } } }
     let s: u64 = 0
     let pos = Pos {}
     let page = e.open_page(cx, 0, true, sections[0].page_start ?? 1, true, pos, 0)?
@@ -460,6 +465,8 @@ priv fn Engine.endnotes(mut e: Engine, cx: Context, move page: OpenPage, section
 /// Notes the bookmarks and the heading that start in some lines.
 fn Engine.record(mut e: Engine, cx: Context, page: office.scene.PageBuilder, b: ParaBox, x: f64, y: f64, from: u64, to: u64) {
     let index = e.page.index.to_u32()
+    if from == 0 && e.wants_seen { e.seen.push(.{ page: e.page.index, style: cx.para(b.props).style, text: b.shaped.text.trim() }) }
+    for n in b.notes { if !n.end && n.index.to_u64() < e.note_pages.len() && n.cluster >= b.lines[from].from && n.cluster <= b.lines[std.num.min(to, b.lines.len()) - 1].to { e.note_pages[n.index.to_u64()] = e.page.index.to_i64() } }
     if from == 0 && b.outline is .Some(level) {
         let title = ""
         if b.label is .Some(l) && !l.shaped.text.is_empty() { title.push(l.shaped.text); title.push(" ") }
