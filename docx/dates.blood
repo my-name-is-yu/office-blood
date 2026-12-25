@@ -1,0 +1,214 @@
+namespace office.docx
+
+/// A moment on the calendar and the clock, without a time zone.
+@derive(Copy, Eq, Show)
+pub struct Moment {
+    pub year: i64
+    /// 1 to 12.
+    pub month: u64
+    pub day: u64
+    pub hour: u64 = 0
+    pub minute: u64 = 0
+    pub second: u64 = 0
+}
+/// From seconds since 1970, as in `Options.now`. Years are kept between 1 and 9999.
+pub fn Moment.from_seconds(seconds: i64) -> Moment {
+    let s = std.num.clamp(seconds, -62_135_596_800, 253_402_300_799)
+    let from_year_1 = s + 62_135_596_800
+    let rest = (from_year_1 % 86_400).to_u64()
+    // Days since 0000-03-01, in cycles of 400 years.
+    let z = from_year_1 / 86_400 + 306
+    let cycle = z / 146_097
+    let day_of_cycle = z - cycle * 146_097
+    let year_of_cycle = (day_of_cycle - day_of_cycle / 1460 + day_of_cycle / 36_524 - day_of_cycle / 146_096) / 365
+    let day_of_year = day_of_cycle - (365 * year_of_cycle + year_of_cycle / 4 - year_of_cycle / 100)
+    let shifted = (5 * day_of_year + 2) / 153
+    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 }
+    Moment {
+        year: year_of_cycle + cycle * 400 + if month <= 2 { 1 } else { 0 },
+        month: month.to_u64(), day: (day_of_year - (153 * shifted + 2) / 5 + 1).to_u64(),
+        hour: rest / 3600, minute: rest / 60 % 60, second: rest % 60,
+    }
+}
+/// Reads `2024-05-01` or `2024-05-01T09:30:00Z`, the form of `w:fullDate` and of document properties.
+pub fn Moment.parse(text: view str) -> Option<Moment> {
+    let s = text.trim()
+    if s.len() < 10 || s.byte(4) != '-' || s.byte(7) != '-' { return .None }
+    let month = date_number(s, 5, 7, 1, 12)?
+    let year = date_number(s, 0, 4, 1, 9999)?
+    let day = date_number(s, 8, 10, 1, days_in_month(year.to_i64(), month))?
+    let out = Moment { year: year.to_i64(), month, day }
+    if s.len() >= 16 && s.byte(10) == 'T' {
+        out.hour = date_number(s, 11, 13, 0, 23) ?? 0
+        out.minute = date_number(s, 14, 16, 0, 59) ?? 0
+        if s.len() >= 19 { out.second = date_number(s, 17, 19, 0, 59) ?? 0 }
+    }
+    .Some(out)
+}
+priv fn date_number(s: str, from: u64, to: u64, low: u64, high: u64) -> Option<u64> {
+    let n: u64 = 0
+    for i in from..to {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    if n < low || n > high { .None } else { .Some(n) }
+}
+priv fn days_in_month(year: i64, month: u64) -> u64 {
+    match month {
+        2 => if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 },
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+/// 0 is Sunday.
+pub fn Moment.weekday(m: Moment) -> u64 {
+    let shift: [i64; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    let y = if m.month < 3 { m.year - 1 } else { m.year }
+    (y + y / 4 - y / 100 + y / 400 + shift[m.month - 1] + m.day.to_i64()).to_u64() % 7
+}
+
+/// The start of a Japanese era: year, month and day, its letter, and its name.
+priv struct Era { year: i64, month: u64, day: u64, letter: str, name: str }
+priv const ERAS: [Era; 5] = [
+    Era { year: 2019, month: 5, day: 1, letter: "R", name: "令和" },
+    Era { year: 1989, month: 1, day: 8, letter: "H", name: "平成" },
+    Era { year: 1926, month: 12, day: 25, letter: "S", name: "昭和" },
+    Era { year: 1912, month: 7, day: 30, letter: "T", name: "大正" },
+    Era { year: 1868, month: 1, day: 25, letter: "M", name: "明治" },
+]
+priv fn era_of(m: Moment) -> Option<u64> {
+    for i in 0..ERAS.len() {
+        let e = ERAS[i]
+        if m.year > e.year || m.year == e.year && (m.month > e.month || m.month == e.month && m.day >= e.day) { return .Some(i) }
+    }
+    .None
+}
+
+/// Names of months and days in one language: 12 and 7 of them, separated by spaces, Sunday first.
+priv struct DateNames { language: str, months: str, short_months: str, days: str, short_days: str }
+priv const DATE_NAMES: [DateNames; 15] = [
+    DateNames { language: "en", months: "January February March April May June July August September October November December", short_months: "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", days: "Sunday Monday Tuesday Wednesday Thursday Friday Saturday", short_days: "Sun Mon Tue Wed Thu Fri Sat" },
+    DateNames { language: "ja", months: "1月 2月 3月 4月 5月 6月 7月 8月 9月 10月 11月 12月", short_months: "1 2 3 4 5 6 7 8 9 10 11 12", days: "日曜日 月曜日 火曜日 水曜日 木曜日 金曜日 土曜日", short_days: "日 月 火 水 木 金 土" },
+    DateNames { language: "zh", months: "一月 二月 三月 四月 五月 六月 七月 八月 九月 十月 十一月 十二月", short_months: "1月 2月 3月 4月 5月 6月 7月 8月 9月 10月 11月 12月", days: "星期日 星期一 星期二 星期三 星期四 星期五 星期六", short_days: "周日 周一 周二 周三 周四 周五 周六" },
+    DateNames { language: "ko", months: "1월 2월 3월 4월 5월 6월 7월 8월 9월 10월 11월 12월", short_months: "1 2 3 4 5 6 7 8 9 10 11 12", days: "일요일 월요일 화요일 수요일 목요일 금요일 토요일", short_days: "일 월 화 수 목 금 토" },
+    DateNames { language: "de", months: "Januar Februar März April Mai Juni Juli August September Oktober November Dezember", short_months: "Jan Feb Mrz Apr Mai Jun Jul Aug Sep Okt Nov Dez", days: "Sonntag Montag Dienstag Mittwoch Donnerstag Freitag Samstag", short_days: "So Mo Di Mi Do Fr Sa" },
+    DateNames { language: "fr", months: "janvier février mars avril mai juin juillet août septembre octobre novembre décembre", short_months: "janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.", days: "dimanche lundi mardi mercredi jeudi vendredi samedi", short_days: "dim. lun. mar. mer. jeu. ven. sam." },
+    DateNames { language: "es", months: "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre", short_months: "ene. feb. mar. abr. may. jun. jul. ago. sep. oct. nov. dic.", days: "domingo lunes martes miércoles jueves viernes sábado", short_days: "dom. lun. mar. mié. jue. vie. sáb." },
+    DateNames { language: "it", months: "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre", short_months: "gen feb mar apr mag giu lug ago set ott nov dic", days: "domenica lunedì martedì mercoledì giovedì venerdì sabato", short_days: "dom lun mar mer gio ven sab" },
+    DateNames { language: "nl", months: "januari februari maart april mei juni juli augustus september oktober november december", short_months: "jan feb mrt apr mei jun jul aug sep okt nov dec", days: "zondag maandag dinsdag woensdag donderdag vrijdag zaterdag", short_days: "zo ma di wo do vr za" },
+    DateNames { language: "pt", months: "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro", short_months: "jan fev mar abr mai jun jul ago set out nov dez", days: "domingo segunda-feira terça-feira quarta-feira quinta-feira sexta-feira sábado", short_days: "dom seg ter qua qui sex sáb" },
+    DateNames { language: "pl", months: "stycznia lutego marca kwietnia maja czerwca lipca sierpnia września października listopada grudnia", short_months: "sty lut mar kwi maj cze lip sie wrz paź lis gru", days: "niedziela poniedziałek wtorek środa czwartek piątek sobota", short_days: "N Pn Wt Śr Cz Pt So" },
+    DateNames { language: "sv", months: "januari februari mars april maj juni juli augusti september oktober november december", short_months: "jan feb mar apr maj jun jul aug sep okt nov dec", days: "söndag måndag tisdag onsdag torsdag fredag lördag", short_days: "sö må ti on to fr lö" },
+    DateNames { language: "da", months: "januar februar marts april maj juni juli august september oktober november december", short_months: "jan feb mar apr maj jun jul aug sep okt nov dec", days: "søndag mandag tirsdag onsdag torsdag fredag lørdag", short_days: "sø ma ti on to fr lø" },
+    DateNames { language: "ru", months: "января февраля марта апреля мая июня июля августа сентября октября ноября декабря", short_months: "янв фев мар апр май июн июл авг сен окт ноя дек", days: "воскресенье понедельник вторник среда четверг пятница суббота", short_days: "Вс Пн Вт Ср Чт Пт Сб" },
+    DateNames { language: "cs", months: "ledna února března dubna května června července srpna září října listopadu prosince", short_months: "I II III IV V VI VII VIII IX X XI XII", days: "neděle pondělí úterý středa čtvrtek pátek sobota", short_days: "ne po út st čt pá so" },
+]
+/// Index in `DATE_NAMES`; English for languages without names there.
+priv fn date_names(language: view str) -> u64 {
+    let main = main_language(language)
+    for i in 0..DATE_NAMES.len() { if DATE_NAMES[i].language == main { return i } }
+    0
+}
+priv fn date_word(list: str, i: u64) -> str { list.split(" ")[i].clone() }
+
+/// Writes a moment by a date picture of Word, such as `yyyy/MM/dd`, `ggge` for the Japanese year or `h:mm am/pm`, in the
+/// language of the text. Letters without a meaning, and text in single quotes, stand as they are.
+pub fn format_moment(m: Moment, picture: view str, language: view str) -> str {
+    let out = ""
+    let names = date_names(language)
+    let twelve = picture.to_owned().lower().contains("am/pm")
+    let i: u64 = 0
+    while i < picture.len() {
+        let c = picture.byte(i)
+        if c == '\'' {
+            let end = i + 1
+            while end < picture.len() && picture.byte(end) != '\'' { end += 1 }
+            out.push(picture[i + 1..end])
+            i = end + 1
+            continue
+        }
+        if c >= 0x80 {
+            let end = i + 1
+            while !picture.is_char_boundary(end) { end += 1 }
+            out.push(picture[i..end])
+            i = end
+            continue
+        }
+        if (c == 'a' || c == 'A') && picture.len() - i >= 5 {
+            let mark = picture[i..picture.floor_char_boundary(i + 5)].lower()
+            if mark == "am/pm" {
+                out.push(date_half(m.hour, language))
+                i += 5
+                continue
+            }
+        }
+        let end = i + 1
+        while end < picture.len() && picture.byte(end) == c { end += 1 }
+        let n = end - i
+        match c {
+            'y' | 'Y' => out.push(if n <= 2 { date_padded(m.year.to_u64() % 100, 2) } else { date_padded(m.year.to_u64(), 4) }),
+            'M' => match n {
+                1 | 2 => out.push(date_padded(m.month, n)),
+                3 => out.push(date_word(DATE_NAMES[names].short_months, m.month - 1)),
+                _ => out.push(date_word(DATE_NAMES[names].months, m.month - 1)),
+            },
+            'd' | 'D' => match n {
+                1 | 2 => out.push(date_padded(m.day, n)),
+                3 => out.push(date_word(DATE_NAMES[names].short_days, m.weekday())),
+                _ => out.push(date_word(DATE_NAMES[names].days, m.weekday())),
+            },
+            'h' => out.push(date_padded(if twelve || m.hour > 12 || m.hour == 0 { (m.hour + 11) % 12 + 1 } else { m.hour }, n)),
+            'H' => out.push(date_padded(m.hour, n)),
+            'm' => out.push(date_padded(m.minute, n)),
+            's' => out.push(date_padded(m.second, n)),
+            'g' | 'G' if era_of(m) is .Some(_) => {
+                let e = era_of(m) ?? 0
+                out.push(match n { 1 => ERAS[e].letter.clone(), 2 => date_first(ERAS[e].name), _ => ERAS[e].name.clone() })
+            },
+            'e' if era_of(m) is .Some(_) => {
+                let e = era_of(m) ?? 0
+                let year = (m.year - ERAS[e].year + 1).to_u64()
+                out.push(if year == 1 && n == 1 && picture.contains("g") { "元" } else { date_padded(year, n) })
+            },
+            'a' if n >= 3 => out.push(date_word(if n == 3 { DATE_NAMES[1].short_days } else { DATE_NAMES[1].days }, m.weekday())),
+            'E' if n >= 2 => out.push(number_text(.IdeographDigital, m.year.to_u64().to_i64())),
+            'O' => out.push(number_text(.JapaneseCounting, m.month.to_i64())),
+            'A' => out.push(number_text(.JapaneseCounting, m.day.to_i64())),
+            _ => out.push(picture[i..end]),
+        }
+        i = end
+    }
+    out
+}
+priv fn date_first(s: str) -> str { s[..s.floor_char_boundary(3)].clone() }
+priv fn date_padded(n: u64, width: u64) -> str { if width >= 4 && n < 1000 { "0${date_padded(n, 3)}" } else if width == 3 && n < 100 { "0${date_padded(n, 2)}" } else if width >= 2 && n < 10 { "0$n" } else { "$n" } }
+priv fn date_half(hour: u64, language: view str) -> str {
+    match main_language(language) {
+        "ja" => if hour < 12 { "午前" } else { "午後" },
+        "zh" => if hour < 12 { "上午" } else { "下午" },
+        "ko" => if hour < 12 { "오전" } else { "오후" },
+        _ => if hour < 12 { "AM" } else { "PM" },
+    }
+}
+/// The picture of a DATE field, or for `time` of a TIME field, that has none of its own.
+pub fn default_date_picture(language: view str, time: bool) -> str {
+    let tag = language.to_owned().lower()
+    let main = main_language(language)
+    if time {
+        return match main { "en" if tag != "en-gb" => "h:mm am/pm", "ja" | "zh" | "es" | "it" => "H:mm", "ko" => "am/pm h:mm", _ => "HH:mm" }
+    }
+    match main {
+        "ja" => "yyyy/MM/dd",
+        "zh" | "sv" => if main == "sv" { "yyyy-MM-dd" } else { "yyyy/M/d" },
+        "ko" | "lt" => "yyyy-MM-dd",
+        "de" | "pl" | "ru" | "nb" | "no" | "tr" => "dd.MM.yyyy",
+        "cs" | "fi" => "d.M.yyyy",
+        "nl" => "d-M-yyyy",
+        "da" => "dd-MM-yyyy",
+        "hu" => "yyyy.MM.dd.",
+        "en" if tag == "en-us" || tag == "en" => "M/d/yyyy",
+        "" => "M/d/yyyy",
+        _ => "dd/MM/yyyy",
+    }
+}

@@ -1,0 +1,44 @@
+namespace office.docx
+
+test "field instructions come apart into arguments and switches" {
+    let f = FieldCode.parse(" HYPERLINK \"http://a.test/x y\" \\l \"place\" \\h \\o 'tip'")
+    assert f.name == "HYPERLINK" && f.arg(0) == "http://a.test/x y" && f.value("l") == .Some("place") && f.has("h")
+    let t = FieldCode.parse("TOC \\o \"1-3\" \\h \\z \\t \"Title,1\"")
+    assert t.value("o") == .Some("1-3") && t.value("h") == .Some("") && t.value("t") == .Some("Title,1") && t.args.is_empty()
+    let p = FieldCode.parse("page\\* ROMAN \\* MERGEFORMAT")
+    assert p.name == "PAGE" && p.number_format() == .Some(.UpperRoman) && p.formats.len() == 1
+    let q = FieldCode.parse("IF \u{201C}a \\\" b\u{201D} = \"C:\\\\x\"")
+    assert q.args.len() == 3 && q.arg(0) == "a \" b" && q.arg(1) == "=" && q.arg(2) == "C:\\x"
+    assert FieldCode.parse("=SUM(ABOVE) \\# \"0.00\"").name == "=" && FieldCode.parse("").name == ""
+    for bad in ["\\", "\"", "\\\u{3042}", "\u{201C}", "DATE \\@", "\\\\"] { let _ = FieldCode.parse(bad).args.len() }
+}
+test "letter case and number formats of fields" {
+    let f = FieldCode.parse("SEQ x \\* roman")
+    assert f.number_format() == .Some(.LowerRoman) && FieldCode.parse("SEQ x \\* Caps").number_format().is_none()
+    assert FieldCode.parse("X \\* Caps").change_case("one two") == "One Two"
+    assert FieldCode.parse("X \\* Upper").change_case("é") == "É"
+}
+test "numbers follow a picture" {
+    assert format_picture(5, "000") == "005" && format_picture(1234567, "#,##0") == "1,234,567"
+    assert format_picture(7, "'p. '0") == "p. 7" && format_picture(-3, "0.00") == "-3.00" && format_picture(4, "") == "4"
+}
+test "moments come from seconds and from text" {
+    assert Moment.from_seconds(0) == Moment { year: 1970, month: 1, day: 1 }
+    let m = Moment.from_seconds(1_709_210_096)
+    assert m == Moment { year: 2024, month: 2, day: 29, hour: 12, minute: 34, second: 56 } && m.weekday() == 4
+    assert Moment.parse("2024-02-29T12:34:56Z") == .Some(m) && Moment.parse("2023-02-29").is_none() && Moment.parse("x").is_none()
+    assert Moment.from_seconds(std.i64.MIN).year == 1 && Moment.from_seconds(std.i64.MAX).year == 9999
+}
+test "dates follow a picture and the language" {
+    let m = Moment { year: 2024, month: 5, day: 3, hour: 15, minute: 4 }
+    assert format_moment(m, "dddd, MMMM d, yyyy", "en-US") == "Friday, May 3, 2024"
+    assert format_moment(m, "ggge年M月d日(aaa)", "ja-JP") == "令和6年5月3日(金)"
+    assert format_moment(m, "yyyy/MM/dd HH:mm", "ja-JP") == "2024/05/03 15:04"
+    assert format_moment(m, "h:mm am/pm", "en-US") == "3:04 PM" && format_moment(m, "am/pmh時m分", "ja-JP") == "午後3時4分"
+    assert format_moment(m, "d 'de' MMMM yy", "es-ES") == "3 de mayo 24"
+    assert format_moment(.{ year: 2019, month: 5, day: 1 }, "ggge年", "ja") == "令和元年"
+    assert format_moment(.{ year: 1989, month: 1, day: 7 }, "ge.M.d", "ja") == "S64.1.7"
+    assert format_moment(m, "EEEE年O月A日", "ja") == "二〇二四年五月三日"
+    assert format_moment(m, default_date_picture("en-US", false), "en-US") == "5/3/2024"
+    let _ = format_moment(m, "'\u{3042}a\u{3042}aa/p", "")
+}

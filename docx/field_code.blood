@@ -1,0 +1,230 @@
+namespace office.docx
+
+/// The instruction of a field, taken apart: ` PAGE \* roman ` has the name `PAGE` and the format `roman`.
+pub struct FieldCode {
+    /// In upper case; `=` for a formula, and empty when there is none.
+    pub name: str = ""
+    /// What is neither the name nor a switch or its argument, without quotes.
+    pub args: Vec<str> = []
+    /// Switches in lower case without the backslash, such as `h`, and their arguments, which may be empty.
+    pub switches: Vec<(str, str)> = []
+    /// The formats after `\*`, as written, `MERGEFORMAT` and `CHARFORMAT` left out.
+    pub formats: Vec<str> = []
+    /// The date picture after `\@` and the number picture after `\#`.
+    pub date_picture: Option<str> = .None
+    pub number_picture: Option<str> = .None
+}
+priv struct FieldWord { text: str, quoted: bool, switch: bool }
+
+/// Never fails: what makes no sense stands among the arguments.
+pub fn FieldCode.parse(text: view str) -> FieldCode {
+    let words = field_words(text)
+    let out = FieldCode {}
+    let i: u64 = 0
+    if words.len() > 0 && !words[0].switch && !words[0].quoted {
+        out.name = words[0].text.upper()
+        i = 1
+        // `=SUM(ABOVE)` has no space after its name.
+        if out.name.starts_with("=") && out.name.len() > 1 {
+            out.args.push(words[0].text[1..].clone())
+            out.name = "="
+        }
+    }
+    while i < words.len() {
+        let w = words[i]
+        i += 1
+        if !w.switch { out.args.push(w.text.clone()); continue }
+        let name = w.text.lower()
+        let takes = i < words.len() && !words[i].switch && field_switch_argument(out.name, name)
+        let value = if takes { words[i].text.clone() } else { "" }
+        if takes { i += 1 }
+        match name {
+            "*" => match value.lower() { "mergeformat" | "charformat" | "" => {}, _ => out.formats.push(move value) },
+            "@" => out.date_picture = .Some(move value),
+            "#" => out.number_picture = .Some(move value),
+            _ => out.switches.push((move name, move value)),
+        }
+    }
+    out
+}
+pub fn FieldCode.has(f: FieldCode, switch: str) -> bool { f.value(switch).is_some() }
+/// The argument of a switch, empty when it has none; `.None` without the switch.
+pub fn FieldCode.value(f: FieldCode, switch: str) -> Option<view str> {
+    for i in 0..f.switches.len() { if f.switches[i].0 == switch { return .Some(f.switches[i].1) } }
+    .None
+}
+/// Argument `i`, or an empty string.
+pub fn FieldCode.arg(f: FieldCode, i: u64) -> view str { if i < f.args.len() { f.args[i] } else { "" } }
+
+/// Whether a switch takes the word after it. Most do, or are followed by another switch.
+priv fn field_switch_argument(field: str, switch: str) -> bool {
+    match switch { "*" | "@" | "#" => return true, _ => {} }
+    match field {
+        "REF" | "PAGEREF" | "NOTEREF" | "STYLEREF" => switch == "d",
+        "INCLUDEPICTURE" | "INCLUDETEXT" => switch == "c",
+        "HYPERLINK" => switch == "l" || switch == "o" || switch == "t",
+        "SEQ" => switch == "r" || switch == "s",
+        "FILENAME" | "PAGE" | "NUMPAGES" | "DATE" | "TIME" => false,
+        "TOC" => match switch { "h" | "u" | "w" | "x" | "z" => false, _ => true },
+        "SYMBOL" => switch == "f" || switch == "s",
+        _ => true,
+    }
+}
+priv fn field_words(text: view str) -> Vec<FieldWord> {
+    let out: Vec<FieldWord> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c <= ' ' { i += 1; continue }
+        if text[i..].starts_with("\u{A0}") { i += 2; continue }
+        if c == '\\' && i + 1 < text.len() && text.byte(i + 1) != '\\' && text.byte(i + 1) > ' ' {
+            let end = i + 2
+            while !text.is_char_boundary(end) { end += 1 }
+            out.push(.{ text: text[i + 1..end].clone(), quoted: false, switch: true })
+            i = end
+            continue
+        }
+        // Word takes curly quotes as well, and either kind ends the other.
+        let open = field_quote(text, i)
+        let word = ""
+        if open > 0 {
+            i += open
+            while i < text.len() {
+                let close = field_quote(text, i)
+                if close > 0 { i += close; break }
+                i = field_take(text, i, mut word)
+            }
+        } else {
+            while i < text.len() && text.byte(i) > ' ' && field_quote(text, i) == 0 && !field_mark(text, i) { i = field_take(text, i, mut word) }
+        }
+        out.push(.{ text: move word, quoted: open > 0, switch: false })
+    }
+    out
+}
+/// The length of a double quotation mark at `at`, or 0.
+priv fn field_quote(text: view str, at: u64) -> u64 {
+    if text.byte(at) == '"' { return 1 }
+    if text.byte(at) == 0xE2 && at + 3 <= text.len() && text.byte(at + 1) == 0x80 && (text.byte(at + 2) == 0x9C || text.byte(at + 2) == 0x9D) { 3 } else { 0 }
+}
+/// `\*`, `\@` or `\#`, which end a word without a space.
+priv fn field_mark(text: view str, at: u64) -> bool {
+    if text.byte(at) != '\\' || at + 1 >= text.len() { return false }
+    let c = text.byte(at + 1)
+    c == '*' || c == '@' || c == '#'
+}
+/// Takes one character, a backslash before a quote or another backslash away, and gives the place after it.
+priv fn field_take(text: view str, at: u64, mut word: str) -> u64 {
+    let i = at
+    if text.byte(i) == '\\' && i + 1 < text.len() && (text.byte(i + 1) == '\\' || text.byte(i + 1) == '"') { i += 1 }
+    let end = i + 1
+    while !text.is_char_boundary(end) { end += 1 }
+    word.push(text[i..end])
+    end
+}
+
+/// The number format of a `\*` switch . `.None` when the field names no format.
+pub fn FieldCode.number_format(f: FieldCode) -> Option<NumberFormat> {
+    for name in f.formats {
+        return .Some(match name {
+            "ALPHABETIC" => .UpperLetter,
+            "alphabetic" => .LowerLetter,
+            "ROMAN" => .UpperRoman,
+            "roman" => .LowerRoman,
+            "ArabicDash" => .NumberInDash,
+            _ => match name.lower() {
+                "arabic" => .Decimal,
+                "alphabetic" => if name.byte(0) == 'A' { .UpperLetter } else { .LowerLetter },
+                "roman" => if name.byte(0) == 'R' { .UpperRoman } else { .LowerRoman },
+                "arabicdash" => .NumberInDash,
+                "cardtext" => .CardinalText,
+                "ordinal" => .Ordinal,
+                "ordtext" => .OrdinalText,
+                "hex" => .Hex,
+                "dbchar" => .DecimalFullWidth,
+                "circlenum" => .DecimalEnclosedCircle,
+                "gb1" => .DecimalEnclosedFullstop,
+                "gb2" => .DecimalEnclosedParen,
+                "gb3" => .DecimalEnclosedCircleChinese,
+                "gb4" => .IdeographEnclosedCircle,
+                "aiueo" => .Aiueo,
+                "iroha" => .Iroha,
+                "dbnum1" | "kanjinum1" => .IdeographDigital,
+                "dbnum2" | "kanjinum2" => .JapaneseCounting,
+                "dbnum3" | "kanjinum3" => .JapaneseLegal,
+                "dbnum4" => .JapaneseDigitalTenThousand,
+                "chinesenum1" => .ChineseCounting,
+                "chinesenum2" => .ChineseLegalSimplified,
+                "chinesenum3" => .ChineseCountingThousand,
+                "zodiac1" => .IdeographTraditional,
+                "zodiac2" => .IdeographZodiac,
+                "zodiac3" => .IdeographZodiacTraditional,
+                "ganada" => .Ganada,
+                "chosung" => .Chosung,
+                "hebrew1" => .Hebrew1,
+                "hebrew2" => .Hebrew2,
+                "arabicalpha" => .ArabicAlpha,
+                "arabicabjad" => .ArabicAbjad,
+                _ => continue,
+            },
+        })
+    }
+    .None
+}
+/// Applies the `\*` switches that change letters: `Upper`, `Lower`, `FirstCap` and `Caps`.
+pub fn FieldCode.change_case(f: FieldCode, text: str) -> str {
+    let out = text.clone()
+    for name in f.formats {
+        match name.lower() {
+            "upper" => out = out.upper(),
+            "lower" => out = out.lower(),
+            "firstcap" => out = capitalised(out),
+            "caps" => {
+                let words: Vec<str> = []
+                for w in out.split(" ") { words.push(capitalised(w)) }
+                out = std.text.join(words, " ")
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// A whole number by a `\#` picture such as `000`, `#,##0` or `'p. '0`. Only the first section is used.
+pub fn format_picture(n: i64, picture: view str) -> str {
+    let plain = ""
+    let digits: u64 = 0
+    let grouped = false
+    let i: u64 = 0
+    let quoted = false
+    let seen = false
+    while i < picture.len() {
+        let c = picture.byte(i)
+        let end = i + 1
+        while !picture.is_char_boundary(end) { end += 1 }
+        if c == '\'' { quoted = !quoted } else if quoted { plain.push(picture[i..end]) } else if c == ';' { break }
+        else if c == '#' || c == '0' || c == ',' || c == 'x' {
+            if !seen { plain.push("\u{1}"); seen = true }
+            if c == '0' && digits < 60 { digits += 1 } else if c == '#' && digits > 0 { digits += 1 } else if c == ',' { grouped = true }
+        } else if c == '.' {
+            // Whole numbers have no decimals to show but zeros.
+            plain.push(picture[i..end])
+            seen = true
+            while end < picture.len() && (picture.byte(end) == '0' || picture.byte(end) == '#') {
+                if picture.byte(end) == '0' { plain.push("0") }
+                end += 1
+            }
+        } else { plain.push(picture[i..end]) }
+        i = end
+    }
+    let text = "${n.unsigned_abs()}"
+    let whole = ""
+    for _ in text.len()..std.num.max(digits, text.len()) { whole.push("0") }
+    whole.push(text)
+    let body = ""
+    for k in 0..whole.len() {
+        if grouped && k > 0 && (whole.len() - k) % 3 == 0 { body.push(",") }
+        body.push(whole[k..k + 1])
+    }
+    if n < 0 { body = "-$body" }
+    if seen { plain.replace("\u{1}", body) } else { "$body$plain" }
+}

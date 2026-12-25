@@ -1,4 +1,287 @@
 namespace office.docx
 
-/// Writes `n` in a format, as page numbers, list labels and note marks do.
-pub fn number_text(format: NumberFormat, n: i64) -> str { if format == .None { "" } else { "$n" } }
+/// Writes `n` in a format, as page numbers, list labels and note marks do, in the English way where it matters.
+pub fn number_text(format: NumberFormat, n: i64) -> str { number_text_in(format, n, "") ?? "$n" }
+/// `number_text` in the language of the text, which matters for ordinals and numbers in words only. `.None` when the format is not
+/// written in that language; the caller then warns and uses `Decimal`. Numbers a format has no sign for are decimal, as in Word.
+pub fn number_text_in(format: NumberFormat, n: i64, language: view str) -> Option<str> {
+    if format == .None { return .Some("") }
+    if n < 0 { return .Some("$n") }
+    let v = n.to_u64()
+    .Some(match format {
+        .Decimal | .DecimalHalfWidth => "$n",
+        .None | .Bullet => "",
+        .DecimalZero => if v < 10 { "0$n" } else { "$n" },
+        .UpperRoman => numeral_roman(v),
+        .LowerRoman => numeral_roman(v).lower(),
+        .UpperLetter => numeral_letter(v, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+        .LowerLetter => numeral_letter(v, "abcdefghijklmnopqrstuvwxyz"),
+        .Ordinal => return numeral_ordinal(v, language),
+        .CardinalText => return numeral_in_words(v, language, false),
+        .OrdinalText => return numeral_in_words(v, language, true),
+        .Hex => numeral_hex(v),
+        .Chicago => numeral_letter(v, "*†‡§"),
+        .NumberInDash => "- $n -",
+        .DecimalFullWidth | .DecimalFullWidth2 => numeral_digits(v, "０１２３４５６７８９"),
+        .DecimalEnclosedCircle => numeral_listed(v, "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"),
+        .DecimalEnclosedFullstop => numeral_listed(v, "⒈⒉⒊⒋⒌⒍⒎⒏⒐⒑⒒⒓⒔⒕⒖⒗⒘⒙⒚⒛"),
+        .DecimalEnclosedParen => numeral_listed(v, "⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽⑾⑿⒀⒁⒂⒃⒄⒅⒆⒇"),
+        .DecimalEnclosedCircleChinese => numeral_listed(v, "①②③④⑤⑥⑦⑧⑨⑩"),
+        .IdeographEnclosedCircle => numeral_listed(v, "㊀㊁㊂㊃㊄㊅㊆㊇㊈㊉"),
+        .Aiueo => numeral_letter(v, "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ"),
+        .AiueoFullWidth => numeral_letter(v, "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン"),
+        .Iroha => numeral_letter(v, "ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳヰﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼヱﾋﾓｾｽﾝ"),
+        .IrohaFullWidth => numeral_letter(v, "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセスン"),
+        .JapaneseCounting => numeral_counting(v, KANJI, false, false),
+        .JapaneseLegal => numeral_counting(v, .{ digits: "〇壱弐参四伍六七八九", units: "拾百阡", large: "萬億" }, true, false),
+        .IdeographDigital | .JapaneseDigitalTenThousand | .TaiwaneseDigital => numeral_digits(v, if format == .TaiwaneseDigital { "○一二三四五六七八九" } else { "〇一二三四五六七八九" }),
+        .KoreanDigital => numeral_digits(v, "영일이삼사오육칠팔구"),
+        .KoreanDigital2 => numeral_digits(v, "零一二三四五六七八九"),
+        .KoreanCounting => numeral_counting(v, .{ digits: "영일이삼사오육칠팔구", units: "십백천", large: "만억" }, false, false),
+        .KoreanLegal => numeral_korean(v),
+        .ChineseCounting | .TaiwaneseCounting => if v < 100 { numeral_counting(v, KANJI, false, false) } else { numeral_digits(v, "○一二三四五六七八九") },
+        .ChineseCountingThousand => numeral_counting(v, .{ digits: "零一二三四五六七八九", units: "十百千", large: "万亿" }, false, true),
+        .TaiwaneseCountingThousand => numeral_counting(v, .{ digits: "零一二三四五六七八九", units: "十百千", large: "萬億" }, false, true),
+        .ChineseLegalSimplified => numeral_counting(v, .{ digits: "零壹贰叁肆伍陆柒捌玖", units: "拾佰仟", large: "万亿" }, true, true),
+        .IdeographLegalTraditional => numeral_counting(v, .{ digits: "零壹貳參肆伍陸柒捌玖", units: "拾佰仟", large: "萬億" }, true, true),
+        .IdeographTraditional => numeral_listed(v, "甲乙丙丁戊己庚辛壬癸"),
+        .IdeographZodiac => numeral_listed(v, "子丑寅卯辰巳午未申酉戌亥"),
+        .IdeographZodiacTraditional => if v >= 1 && v <= 60 {
+            "${numeral_listed((v - 1) % 10 + 1, "甲乙丙丁戊己庚辛壬癸")}${numeral_listed((v - 1) % 12 + 1, "子丑寅卯辰巳午未申酉戌亥")}"
+        } else { "$n" },
+        .Ganada => numeral_letter(v, "가나다라마바사아자차카타파하"),
+        .Chosung => numeral_letter(v, "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ"),
+        .RussianLower => numeral_letter(v, "абвгдежзиклмнопрстуфхцчшщыэюя"),
+        .RussianUpper => numeral_letter(v, "АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЫЭЮЯ"),
+        .Hebrew1 => numeral_hebrew(v),
+        .Hebrew2 => numeral_hebrew_letters(v),
+        .ArabicAlpha => numeral_letter(v, "أبتثجحخدذرزسشصضطظعغفقكلمنهوي"),
+        .ArabicAbjad => numeral_letter(v, "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ"),
+        .HindiVowels => numeral_letter(v, "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह"),
+        .HindiConsonants => numeral_letter(v, "अआइईउऊऋऌऍऎएऐऑऒओऔ"),
+        .HindiNumbers => numeral_digits(v, "०१२३४५६७८९"),
+        .ThaiLetters => numeral_letter(v, "กขคงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ"),
+        .ThaiNumbers => numeral_digits(v, "๐๑๒๓๔๕๖๗๘๙"),
+        .ThaiCounting => numeral_thai(v),
+        .VietnameseCounting => numeral_vietnamese(v),
+        .HindiCounting => return .None,
+    })
+}
+/// The number, or a decimal one and a warning where the format or its language is not supported.
+fn number_or_decimal(format: NumberFormat, n: i64, language: view str, mut warnings: office.base.Warnings) -> str {
+    number_text_in(format, n, language) ?? {
+        warnings.add(.NumberingFormat, "${office.base.variant_name("$format")} in $language")
+        "$n"
+    }
+}
+
+/// Character `i` of a string, or a question mark past its end.
+priv fn numeral_char(set: str, i: u64) -> view str {
+    let at: u64 = 0
+    let left = i
+    while at < set.len() {
+        let end = at + 1
+        while !set.is_char_boundary(end) { end += 1 }
+        if left == 0 { return set[at..end] }
+        left -= 1
+        at = end
+    }
+    "?"
+}
+priv fn numeral_set_size(set: str) -> u64 {
+    let n: u64 = 0
+    for _ in set.chars() { n += 1 }
+    n
+}
+/// A to Z, then AA to ZZ. After 30 letters Word begins again.
+priv fn numeral_letter(n: u64, set: str) -> str {
+    if n == 0 { return "" }
+    let size = numeral_set_size(set)
+    let i = (n - 1) % (size * 30)
+    let out = ""
+    for _ in 0..=i / size { out.push(numeral_char(set, i % size)) }
+    out
+}
+priv fn numeral_listed(n: u64, set: str) -> str {
+    if n == 0 || n > numeral_set_size(set) { "$n" } else { numeral_char(set, n - 1).to_owned() }
+}
+priv fn numeral_digits(n: u64, digits: str) -> str {
+    let out = ""
+    for c in "$n".chars() { out.push(numeral_char(digits, (c - 48).to_u64())) }
+    out
+}
+priv fn numeral_hex(n: u64) -> str {
+    let out = ""
+    let shift: u64 = 60
+    loop {
+        let d = n >> shift & 15
+        if d != 0 || !out.is_empty() || shift == 0 { out.push(numeral_char("0123456789ABCDEF", d)) }
+        if shift == 0 { return out }
+        shift -= 4
+    }
+}
+priv fn numeral_roman(n: u64) -> str {
+    if n == 0 || n > 32767 { return "$n" }
+    let out = ""
+    let left = n
+    for (value, text) in [(1000u64, "M"), (900u64, "CM"), (500u64, "D"), (400u64, "CD"), (100u64, "C"), (90u64, "XC"),
+        (50u64, "L"), (40u64, "XL"), (10u64, "X"), (9u64, "IX"), (5u64, "V"), (4u64, "IV"), (1u64, "I")] {
+        while left >= value { out.push(text); left -= value }
+    }
+    out
+}
+
+/// Signs of a place-value system in words: `units` for 10, 100 and 1000, `large` for the fourth and eighth powers of 10.
+priv struct CountingSigns { digits: str, units: str, large: str }
+priv const KANJI: CountingSigns = CountingSigns { digits: "〇一二三四五六七八九", units: "十百千", large: "万億" }
+
+/// `with_one` writes the one before a unit; `with_zero` marks skipped places with one zero, as Chinese does.
+priv fn numeral_counting(n: u64, signs: CountingSigns, with_one: bool, with_zero: bool) -> str {
+    if n == 0 { return numeral_char(signs.digits, 0).to_owned() }
+    if n >= 1_000_000_000_000 { return "$n" }
+    let out = ""
+    let zero_due = false
+    for step in 0u64..3 {
+        let power: u64 = [100_000_000u64, 10_000u64, 1u64][step]
+        let group = n / power % 10_000
+        if group == 0 { zero_due = zero_due || !out.is_empty(); continue }
+        for place in 0u64..4 {
+            let unit: u64 = [1000u64, 100u64, 10u64, 1u64][place]
+            let d = group / unit % 10
+            if d == 0 { zero_due = zero_due || !out.is_empty(); continue }
+            if zero_due && with_zero { out.push(numeral_char(signs.digits, 0)) }
+            zero_due = false
+            // A Chinese ten has its one inside a longer number, and a Japanese thousand before a larger unit.
+            let one = with_one || d > 1 || place == 3 || with_zero && !(place == 2 && out.is_empty())
+                || place == 0 && step < 2 && !with_zero
+            if one { out.push(numeral_char(signs.digits, d)) }
+            if place < 3 { out.push(numeral_char(signs.units, 2 - place)) }
+        }
+        if step < 2 { out.push(numeral_char(signs.large, 1 - step)) }
+        zero_due = false
+    }
+    out
+}
+/// Native Korean words, up to 99.
+priv fn numeral_korean(n: u64) -> str {
+    if n == 0 || n > 99 { return "$n" }
+    let tens: [str; 10] = ["", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔"]
+    let ones: [str; 10] = ["", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉"]
+    "${tens[n / 10]}${ones[n % 10]}"
+}
+/// Letters with their values as numbers, up to 999. 15 and 16 avoid spelling a holy name.
+priv fn numeral_hebrew(n: u64) -> str {
+    if n == 0 { return "0" }
+    let left = (n - 1) % 999 + 1
+    let out = ""
+    while left >= 400 { out.push("ת"); left -= 400 }
+    if left >= 100 { out.push(numeral_char("קרש", left / 100 - 1)); left %= 100 }
+    if left == 15 || left == 16 { out.push("ט"); left -= 9 }
+    if left >= 10 { out.push(numeral_char("יכלמנסעפצ", left / 10 - 1)); left %= 10 }
+    if left > 0 { out.push(numeral_char("אבגדהוזחט", left - 1)) }
+    out
+}
+/// The 22 letters; past them the last letter is written once for each full round, before the letter of the rest.
+priv fn numeral_hebrew_letters(n: u64) -> str {
+    if n == 0 { return "" }
+    let i = (n - 1) % 392
+    let out = ""
+    for _ in 0..i / 22 { out.push("ת") }
+    out.push(numeral_char("אבגדהוזחטיכלמנסעפצקרשת", i % 22))
+    out
+}
+priv fn numeral_thai(n: u64) -> str {
+    if n == 0 { return "ศูนย์" }
+    if n >= 1_000_000 { return "$n" }
+    let digits: [str; 10] = ["", "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า"]
+    let units: [str; 6] = ["แสน", "หมื่น", "พัน", "ร้อย", "สิบ", ""]
+    let out = ""
+    let power: u64 = 100_000
+    for place in 0u64..6 {
+        let d = n / power % 10
+        power = std.num.max(power / 10, 1u64)
+        if d == 0 { continue }
+        if place == 5 && d == 1 && n % 100 > 10 { out.push("เอ็ด"); continue }
+        if place == 4 && d == 2 { out.push("ยี่") } else if !(place == 4 && d == 1) { out.push(digits[d]) }
+        out.push(units[place])
+    }
+    out
+}
+priv fn numeral_vietnamese(n: u64) -> str {
+    let digits: [str; 10] = ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"]
+    if n < 10 { return digits[n].clone() }
+    if n > 99 { return "$n" }
+    let out = if n < 20 { "mười" } else { "${digits[n / 10]} mươi" }
+    match n % 10 {
+        0 => {},
+        1 if n > 20 => out.push(" mốt"),
+        5 => out.push(" lăm"),
+        d => out.push(" ${digits[d]}"),
+    }
+    out
+}
+
+/// The part of a language tag before the first hyphen, in lower case.
+fn main_language(tag: view str) -> str {
+    let lower = tag.to_owned().lower()
+    let end = lower.find("-") ?? lower.len()
+    lower[..end].clone()
+}
+priv fn numeral_ordinal(n: u64, language: view str) -> Option<str> {
+    let suffix = match main_language(language) {
+        "en" | "" | "ja" | "zh" | "ko" => {
+            let teen = n / 10 % 10 == 1
+            match n % 10 { 1 if !teen => "st", 2 if !teen => "nd", 3 if !teen => "rd", _ => "th" }
+        },
+        "de" | "da" | "nb" | "nn" | "no" | "fi" | "et" | "cs" | "sk" | "pl" | "hu" | "hr" | "sr" | "sl" | "lv" | "tr" | "is" => ".",
+        "nl" => "e",
+        "fr" => if n == 1 { "er" } else { "e" },
+        "es" | "it" | "pt" => "º",
+        "sv" => if (n % 10 == 1 || n % 10 == 2) && n / 10 % 10 != 1 { ":a" } else { ":e" },
+        "ca" => match n { 1 | 3 => "r", 2 => "n", 4 => "t", _ => "è" },
+        "ru" => "-й",
+        _ => return .None,
+    }
+    .Some("$n$suffix")
+}
+
+priv const WORDS_BELOW_20: [str; 20] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+priv const WORDS_TENS: [str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+/// The number in English, all lower case, such as `twenty-one` or `one hundred five`.
+fn english_words(n: u64) -> str {
+    if n < 20 { return WORDS_BELOW_20[n].clone() }
+    if n < 100 {
+        let tens = WORDS_TENS[n / 10]
+        return if n % 10 == 0 { tens.clone() } else { "$tens-${WORDS_BELOW_20[n % 10]}" }
+    }
+    for (value, name) in [(1_000_000_000_000u64, "trillion"), (1_000_000_000u64, "billion"), (1_000_000u64, "million"), (1000u64, "thousand"), (100u64, "hundred")] {
+        if n >= value {
+            let head = if n / value < 1_000_000 { english_words(n / value) } else { "${n / value}" }
+            return if n % value == 0 { "$head $name" } else { "$head $name ${english_words(n % value)}" }
+        }
+    }
+    "$n"
+}
+fn english_ordinal_words(n: u64) -> str {
+    let words = english_words(n)
+    let at = words.len()
+    while at > 0 && words.byte(at - 1) != ' ' && words.byte(at - 1) != '-' { at -= 1 }
+    let last = match words[at..] {
+        "one" => "first", "two" => "second", "three" => "third", "five" => "fifth", "eight" => "eighth", "nine" => "ninth", "twelve" => "twelfth",
+        w => if w.ends_with("y") { "${w[..w.len() - 1]}ieth" } else { "${w}th" },
+    }
+    "${words[..at]}$last"
+}
+priv fn numeral_in_words(n: u64, language: view str, ordinal: bool) -> Option<str> {
+    match main_language(language) { "en" | "" | "ja" | "zh" | "ko" => {}, _ => return .None }
+    .Some(capitalised(if ordinal { english_ordinal_words(n) } else { english_words(n) }))
+}
+/// With the first letter in upper case.
+fn capitalised(s: str) -> str {
+    if s.is_empty() { return "" }
+    let end: u64 = 1
+    while !s.is_char_boundary(end) { end += 1 }
+    "${s[..end].upper()}${s[end..]}"
+}

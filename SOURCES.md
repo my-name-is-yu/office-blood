@@ -44,3 +44,8 @@ LibreOffice files consulted, by module.
   metafiles hidden in WMF comments, headers that writers get wrong
 - `drawinglayer/source/tools/emfphelperdata.cxx` and the `emfp*.cxx` files beside it: layouts of EMF+ objects, line caps,
   text placement, sources of images
+
+## docx reader
+
+- `i18npool/source/defaultnumberingprovider/defaultnumberingprovider.cxx`: letters of the Arabic, Hebrew, Thai, Russian and Hindi number formats
+- `sw/source/writerfilter/dmapper/ConversionHelper.cxx`: names of number formats

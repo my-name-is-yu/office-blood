@@ -1,0 +1,51 @@
+namespace office.docx
+
+priv fn shown(n: i64, format: str) -> str {
+    let f = NumberFormat.from_name(format) ?? { return "none" }
+    number_text_in(f, n, "en-US") ?? "none"
+}
+
+test "letters repeat after the end of the alphabet" {
+    assert shown(1, "upperLetter") == "A" && shown(26, "lowerLetter") == "z" && shown(28, "upperLetter") == "BB"
+    assert shown(53, "lowerLetter") == "aaa" && shown(781, "upperLetter") == "A" && shown(0, "upperLetter") == ""
+    assert shown(5, "chicago") == "**" && shown(47, "aiueoFullWidth") == "アア"
+}
+test "roman numerals" {
+    assert shown(1994, "upperRoman") == "MCMXCIV" && shown(4, "lowerRoman") == "iv" && shown(0, "upperRoman") == "0"
+}
+test "Japanese numerals" {
+    assert shown(3, "aiueo") == "ｳ" && shown(3, "iroha") == "ﾊ" && shown(4, "irohaFullWidth") == "ニ"
+    assert shown(20, "decimalEnclosedCircle") == "⑳" && shown(21, "decimalEnclosedCircle") == "21"
+    assert shown(10, "japaneseCounting") == "十" && shown(21, "japaneseCounting") == "二十一"
+    assert shown(1105, "japaneseCounting") == "千百五" && shown(10000, "japaneseCounting") == "一万"
+    assert shown(2024, "japaneseLegal") == "弐阡弐拾四" && shown(11, "japaneseLegal") == "壱拾壱"
+    assert shown(120, "ideographDigital") == "一二〇" && shown(12, "decimalFullWidth") == "１２"
+}
+test "Chinese and Korean numerals" {
+    assert shown(12, "chineseCounting") == "十二" && shown(105, "chineseCounting") == "一○五"
+    assert shown(105, "chineseCountingThousand") == "一百零五" && shown(12, "taiwaneseCountingThousand") == "十二"
+    assert shown(110, "chineseCountingThousand") == "一百一十" && shown(10010, "chineseCountingThousand") == "一万零一十"
+    assert shown(10, "ideographLegalTraditional") == "壹拾" && shown(11, "ideographTraditional") == "11"
+    assert shown(13, "ideographZodiacTraditional") == "丙子" && shown(15, "ganada") == "가가"
+    assert shown(21, "koreanLegal") == "스물하나"
+}
+test "words and ordinals follow the language" {
+    assert shown(21, "cardinalText") == "Twenty-one" && shown(1105, "cardinalText") == "One thousand one hundred five"
+    assert shown(20, "ordinalText") == "Twentieth" && shown(12, "ordinalText") == "Twelfth" && shown(103, "ordinalText") == "One hundred third"
+    assert shown(11, "ordinal") == "11th" && shown(22, "ordinal") == "22nd"
+    assert number_text_in(.Ordinal, 1, "fr-FR") == .Some("1er") && number_text_in(.Ordinal, 3, "de-DE") == .Some("3.")
+    let w = office.base.Warnings.new()
+    assert number_or_decimal(.CardinalText, 3, "de-DE", mut w) == "3" && w.has(.NumberingFormat)
+    assert NumberFormat.from_name("nonsense").is_none()
+}
+test "right-to-left numerals" {
+    assert shown(15, "hebrew1") == "טו" && shown(23, "hebrew2") == "תא"
+}
+test "no number makes a format trap" {
+    for f in ["decimal", "upperRoman", "aiueo", "hex", "cardinalText", "ordinalText", "japaneseLegal", "koreanLegal", "hebrew1", "hebrew2", "thaiCounting", "vietnameseCounting", "ideographZodiacTraditional", "chineseCountingThousand"] {
+        for n in [0i64, 1i64, 9i64, 10i64, 99i64, 100i64, 999i64, 1000i64, 9999i64, 100000i64, 99999999i64, 123456789012i64, std.i64.MAX, -5i64] {
+            assert shown(n, f) != "none"
+        }
+    }
+    assert shown(255, "hex") == "FF" && shown(0, "hex") == "0" && shown(21, "thaiCounting") == "ยี่สิบเอ็ด"
+}
