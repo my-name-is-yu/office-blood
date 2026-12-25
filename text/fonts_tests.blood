@@ -1,0 +1,151 @@
+/// Tests with the fonts of the system, which must hold Liberation Serif and IPAGothic; without them only the
+/// absence of traps is tested. IPAGothic is one em wide for every full-width character.
+namespace office.text
+
+priv struct Bench { shaper: Shaper, shaped: Shaped, warnings: office.base.Warnings, style: RunStyle, real: bool }
+
+priv fn bench(fonts: office.font.Db) -> Bench {
+    let latin = fonts.find("Liberation Serif", .{})
+    let asian = fonts.find("IPAGothic", .{})
+    Bench {
+        shaper: Shaper.new(), shaped: Shaped.new(), warnings: office.base.Warnings.new(),
+        style: .{ latin, east_asian: asian, complex: latin, size: 10.0 }, real: !latin.substituted && !asian.substituted,
+    }
+}
+priv fn Bench.shape(mut b: Bench, fonts: office.font.Db, text: str, options: ShapeOptions) {
+    b.warnings = office.base.Warnings.new()
+    b.shaper.shape(fonts, text, [.{ end: text.len(), style: b.style.clone() }], options, mut b.shaped, mut b.warnings)
+}
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.001 }
+
+test "Japanese lines with real fonts" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts"])
+        let b = bench(fonts)
+
+        // Punctuation that meets shares its blank.
+        b.shape(fonts, "あ」「い。）う", .{ compress_punctuation: true })
+        if b.real {
+            assert near(b.shaped.width(0, 7, .{}), 60.0)
+            assert b.shaped.clusters[1].kind == .Ideograph && near(b.shaped.clusters[1].glue.to_f64(), -5.0)
+            // Half an em is missing: it comes out of the brackets that still have blank.
+            let f = b.shaped.fit(0, 57.0, true)
+            assert f.end == 7 && near(f.width, 57.0) && f.squeeze > 0.0
+            assert near(b.shaped.width(0, 7, .{ squeeze: f.squeeze }), 57.0)
+        }
+
+        // A closing bracket may lose its blank half at the end of a line.
+        b.shape(fonts, "あい」う", .{ compress_punctuation: true })
+        if b.real {
+            let f = b.shaped.fit(0, 25.0, true)
+            assert f.end == 3 && near(f.width, 30.0) && near(f.hanging, 5.0)
+        }
+
+        // A full stop hangs, but not with a bracket after it.
+        b.shape(fonts, "あい。うえ", .{ hanging_punctuation: true })
+        if b.real {
+            let f = b.shaped.fit(0, 20.0, true)
+            assert f.end == 3 && near(f.width - f.hanging, 20.0)
+            assert b.shaped.fit(0, 19.0, true).end == 1
+            assert b.shaped.fit(0, 30.0, true) == .{ end: 3, visible_end: 3, width: 30.0, reason: .Full }
+        }
+        b.shape(fonts, "あい。」う", .{ hanging_punctuation: true })
+        if b.real { assert b.shaped.fit(0, 20.0, true).end == 1 }
+
+        // Space between scripts goes at the end of a line.
+        b.shape(fonts, "日本PC漢字", .{ space_latin: true })
+        if b.real {
+            assert b.shaped.clusters[1].glue == 2.5 && b.shaped.clusters[3].glue == 2.5
+            assert near(b.shaped.fit(0, 21.0, true).width, 20.0)
+            let all = b.shaped.width(0, 6, .{})
+            assert near(b.shaped.offset(0, 6, 4, .{}), all - 20.0)
+        }
+
+        // A soft hyphen shows only at the end of a line, and needs room there.
+        b.shape(fonts, "auto\u{AD}matic", .{})
+        if b.real {
+            let whole = b.shaped.width(0, b.shaped.len(), .{})
+            assert b.shaped.clusters[4].kind == .SoftHyphen && near(whole, b.shaped.fit(0, 1000.0, true).width)
+            let part = b.shaped.width(0, 4, .{})
+            assert near(b.shaped.fit(0, whole - 1.0, true).width, part + 3.33)
+            assert b.shaped.fit(0, part + 1.0, false).end == 0
+        }
+
+        // Marks join their letter, and what the font has as one glyph is one glyph.
+        b.shape(fonts, "e\u{301}q\u{301}か\u{3099}", .{})
+        assert b.shaped.len() == 3
+        if b.real { assert b.shaped.clusters[1].glyph == 1 && b.shaped.clusters[3].glyph == 4 && b.warnings.is_clean() }
+
+        // The wide space hangs.
+        b.shape(fonts, "あい\u{3000}う", .{})
+        if b.real { assert b.shaped.fit(0, 20.0, true) == .{ end: 3, visible_end: 2, width: 20.0, reason: .Full } }
+        fonts.close()
+    }
+}
+
+test "columns stand East Asian characters upright" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts"])
+        let b = bench(fonts)
+        b.shape(fonts, "日本、PC", .{ vertical: true })
+        let page = office.scene.PageBuilder.new(100.0, 100.0)
+        b.shaped.draw(mut page, 0, b.shaped.len(), .{ x: 50.0, y: 10.0 }, .{}, [.{ paint: .Solid(office.base.BLACK) }])
+        let done = page.finish()
+        if b.real {
+            assert done.runs.len() == 2 && b.shaped.pieces[1].sideways && !b.shaped.pieces[0].sideways
+            let g = done.glyphs_of(done.runs[0])
+            // One em down for each, centred on the line.
+            assert near(g[1].y.to_f64() - g[0].y.to_f64(), 10.0) && near(g[0].x.to_f64(), -5.0)
+            let m = done.runs[1].matrix
+            assert m.b == 1.0 && m.c == -1.0 && near(m.f, 40.0) && m.e < 50.0
+        }
+
+        // Stacked text stands Latin letters up as well, and a combined run fills one cell.
+        b.shape(fonts, "PC", .{ vertical: true, stacked: true })
+        assert b.shaped.pieces.len() == 1 && !b.shaped.pieces[0].sideways && b.shaped.len() == 2
+        let runs: Vec<Run> = [
+            .{ end: 6, style: b.style.clone() }, .{ end: 10, style: b.style.clone(), combined: true }, .{ end: 13, style: b.style.clone() },
+        ]
+        b.shaper.shape(fonts, "平成2024年", runs, .{ vertical: true }, mut b.shaped, mut b.warnings)
+        assert b.shaped.len() == 4
+        if b.real {
+            assert near(b.shaped.width(0, 4, .{}), 40.0) && near(b.shaped.pieces[1].width_scale, 0.5)
+        }
+        fonts.close()
+    }
+}
+
+test "odd text does not trap" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts/truetype"])
+        let b = bench(fonts)
+        let texts: Vec<str> = [
+            "", "\u{301}", "\u{200D}\u{FE0F}", "\u{AD}", "\u{644}\u{627}\u{644}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{1F1EF}\u{1F1F5}",
+            "\u{202E}abc\u{202C}\u{2067}(\u{5D0}", "\r\n\r\n\t\t", "\u{0915}\u{094D}\u{0937}\u{093F}", "\u{1100}\u{1161}\u{11A8}", "ß\u{130}ŉ", "\u{F0A7}\u{10FFFF}\u{E0041}",
+        ]
+        for text in texts {
+            for vertical in [false, true] {
+                for right_to_left in [false, true] {
+                    for caps in [Caps.AsWritten, Caps.All, Caps.Small] {
+                        b.style.caps = caps
+                        b.style.kern = right_to_left
+                        b.shape(fonts, text, .{ vertical, right_to_left, compress_punctuation: true, hanging_punctuation: true, space_latin: true })
+                        let n = b.shaped.len()
+                        let from: u64 = 0
+                        while from < n {
+                            let f = b.shaped.fit(from, 5.0, true)
+                            assert f.end > from || f.reason == .Tab
+                            let page = office.scene.PageBuilder.new(100.0, 100.0)
+                            b.shaped.draw(mut page, from, f.end, .{}, b.shaped.justify(from, f, 50.0, .Full), [.{ paint: .Solid(office.base.BLACK) }])
+                            from = std.num.max(f.end, from + 1)
+                        }
+                        // Runs that end inside characters.
+                        let cut: Vec<Run> = [.{ end: 1, style: b.style.clone() }, .{ end: 2, style: b.style.clone() }]
+                        b.shaper.shape(fonts, text, cut, .{ vertical }, mut b.shaped, mut b.warnings)
+                    }
+                }
+            }
+        }
+        fonts.close()
+    }
+}
