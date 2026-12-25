@@ -4,12 +4,14 @@ namespace office.pptx
 /// family is there anyway.
 fn add_embedded_fonts(package: office.opc.Package, presentation: LoadedPart, mut fonts: office.font.Db, mut warnings: office.base.Warnings) {
     let t = presentation.tree
+    let given: Set<str> = Set.new()
     for f in t.each(t.child(presentation.root(), "p:embeddedFontLst"), "p:embeddedFont") {
         let family = t.attr(t.child(f, "p:font"), "typeface") ?? ""
         let known = fonts.has(family)
         for face in t.children(f) {
             let rel = presentation.rels.by_id(t.attr(face, "r:id") ?? "") ?? continue
-            if rel.external { continue }
+            // Of several fonts for one style of a family PowerPoint takes the first.
+            if rel.external || !given.insert("${t.name(face)} $family") { continue }
             let data = (try package.read(rel.target)).ok() ?? []
             let kind = t.name(face)
             let (weight, italic) = (if kind == "p:bold" || kind == "p:boldItalic" { 700u16 } else { 400u16 }, kind == "p:italic" || kind == "p:boldItalic")

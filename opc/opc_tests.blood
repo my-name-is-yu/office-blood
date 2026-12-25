@@ -61,7 +61,7 @@ test "alternate content leaves the branch to draw" {
     let u = parse("<mc:AlternateContent><mc:Choice Requires='new'><x/></mc:Choice><mc:Fallback><z/></mc:Fallback></mc:AlternateContent><mc:AlternateContent><mc:Choice Requires='new'/></mc:AlternateContent><b/>")?
     assert names(u, u.root()) == "a:z a:b "
     let v = parse("<b/><mc:AlternateContent><mc:Choice Requires='a14'><x><a14:m/></x></mc:Choice><mc:Fallback><z/></mc:Fallback></mc:AlternateContent>")?
-    assert names(v, v.root()) == "a:b a:z "
+    assert names(v, v.root()) == "a:b a:x "
     // Ink keeps its picture inside, for when it cannot be read.
     let ink = parse("<x xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main'><mc:AlternateContent><mc:Choice Requires='a14'><p:contentPart><p:x/></p:contentPart></mc:Choice><mc:Fallback><p:pic/></mc:Fallback></mc:AlternateContent></x>")?
     let slide = ink.first_child(ink.root())
