@@ -28,9 +28,9 @@ struct VmlLetters {
     family: str
     bold: bool
     italic: bool
-    letter_spacing: f64
-    /// A warp of `ST_TextShapeType`.
+    /// A warp of `ST_TextShapeType` with its adjust values.
     warp: str
+    adjust: Vec<office.dml.Adjust> = []
     /// The ink fills the shape, and not the lines with their ascent and descent.
     trim: bool
 }
@@ -365,7 +365,6 @@ priv fn read_vml_letters(v: VmlNode, text: view str) -> VmlLetters {
     .{
         text: text.to_owned(), family: (style.get("font-family") ?? "Arial").to_owned().replace("\"", "").replace("'", "").trim(),
         bold: style.get("font-weight") == .Some("bold"), italic: style.get("font-style") == .Some("italic"),
-        letter_spacing: 0.0,
         warp: if number >= 136 && number <= 175 { vml_listed(VML_WARPS, number - 136) } else { "textPlain" },
         trim: vml_bool(v.child_attr("v:textpath", "trim") ?? "f"),
     }

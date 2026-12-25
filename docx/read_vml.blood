@@ -27,8 +27,9 @@ fn DocReader.learn_type(mut r: DocReader, s: StoryPart, node: office.opc.Node) {
 /// The `v:shapetype` that an element names.
 priv fn DocReader.type_of(r: DocReader, s: StoryPart, node: office.opc.Node) -> office.opc.Node {
     let kind = s.tree.attr(node, "type") ?? ""
-    if !kind.starts_with("#") { return office.opc.NIL }
-    r.shape_types.lookup_str("${s.index}/${kind[1..]}") ?? office.opc.NIL
+    // Some writers leave the hash out.
+    let id: view str = if kind.starts_with("#") { kind[1..] } else { kind }
+    r.shape_types.lookup_str("${s.index}/$id") ?? office.opc.NIL
 }
 
 priv fn DocReader.push_shape(
@@ -136,7 +137,7 @@ priv fn DocReader.read_vml(
     shape.flip_y = shape.flip_y != place.flip_y
     let area = shape.text_area(place.box.w, place.box.h)
     let own = office.dml.Placement { box: place.box, turn: shape.turn }
-    let fill = shape.fill.color()
+    let fill = ground_color(shape.fill)
     let art = r.media.add(.Vml { part: s.index, shape: move shape })
     out.push(art_part(art, place))
     let text = t.child(node, "v:textbox")

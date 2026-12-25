@@ -98,8 +98,10 @@ pub fn color_of(t: office.opc.Tree, node: office.opc.Node, palette: Palette) -> 
         _ => return .None,
     }
     for x in t.children(node) {
-        let value = color_attr(t, x, "val")
-        c = c.transform(local_name(t.name(x)), if value is .Some(v) { color_number(v) } else { .None })
+        let value: Option<f64> = if color_attr(t, x, "val") is .Some(v) { color_number(v) } else { .None }
+        // Word's own text effects count how far a colour is seen through, and not how far it covers.
+        if t.is(x, "w14:alpha") && value is .Some(v) { value = .Some(100000.0 - v) }
+        c = c.transform(local_name(t.name(x)), value)
     }
     .Some(c.color())
 }

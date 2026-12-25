@@ -86,7 +86,7 @@ priv fn draw_one(
     }
 }
 
-/// Draws the text of shapes nowhere: the layout does that, with the text boxes that come along with the drawing.
+/// Draws the text of Word shapes nowhere: the layout does that, with the text boxes that come along with the drawing.
 priv struct DocxHost {}
 impl office.dml.DrawingHost for DocxHost {
     fn frame(
@@ -98,7 +98,7 @@ impl office.dml.DrawingHost for DocxHost {
     fn text(
         mut h: Self, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: view office.dml.DrawingPart, node: office.opc.Node,
         frame: office.dml.TextFrame, box: office.base.Rect,
-    ) -> bool fails { office.base.Error } { true }
+    ) -> bool fails { office.base.Error } { !part.tree.has(node, "a:txSp") }
 }
 /// The one element inside the `a:graphicData` of a frame.
 fn frame_content(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node { t.first_child(t.child(t.child(node, "a:graphic"), "a:graphicData")) }

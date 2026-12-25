@@ -50,10 +50,12 @@ priv fn DocReader.read_object(
         },
         // An object that another program locked: its shapes are those of a group.
         "lc:lockedCanvas" => {
+            let space = office.dml.GroupSpace.new(place, office.dml.child_space(t, t.child(t.child(node, "a:grpSpPr"), "a:xfrm"), place.box))
             for c in t.children(node) {
-                let xfrm = t.child(t.child(c, "a:spPr"), "a:xfrm")
-                if t.is(c, "a:sp") || t.is(c, "a:pic") || t.is(c, "a:grpSp") || t.is(c, "a:cxnSp") {
-                    let own = office.dml.Placement.read(t, xfrm) ?? place
+                let group = t.is(c, "a:grpSp")
+                let xfrm = t.child(t.child(c, if group { "a:grpSpPr" } else { "a:spPr" }), "a:xfrm")
+                if group || t.is(c, "a:sp") || t.is(c, "a:pic") || t.is(c, "a:cxnSp") {
+                    let own = if office.dml.Placement.read(t, xfrm) is .Some(p) { space.place(p) } else { place }
                     let art = r.media.add(.Object { part: s.index, node: c, place: .{ turn: own.turn, flip_x: own.flip_x, flip_y: own.flip_y } })
                     out.push(art_part(art, own))
                 }
@@ -63,6 +65,13 @@ priv fn DocReader.read_object(
         _ => {},
     }
     let own = own_turn(t, node, place)
+    if t.is(node, "wpc:wpc") {
+        // A canvas has a ground and a frame, which `draw_object` does not know.
+        let fill = office.dml.read_fill(t, t.child(node, "wpc:bg"), r.themed.palette, mut r.warnings) ?? office.dml.Fill.None
+        let line = office.dml.LineStyle.read(t, t.child(t.child(node, "wpc:whole"), "a:ln"), r.themed.palette, mut r.warnings)
+        if line.fill.is_none() { line.fill = .Some(.None) }
+        if fill != .None || line.is_visible() { out.push(art_part(r.media.add(.Vml { part: s.index, shape: .{ form: .Rect, fill, line } }), place)) }
+    }
     let art = r.media.add(.Object { part: s.index, node, place: .{ turn: own.turn, flip_x: own.flip_x, flip_y: own.flip_y } })
     out.push(art_part(art, own))
     r.read_shape_text(s, node, own, look, depth, mut out)?
@@ -118,10 +127,9 @@ priv fn DocReader.read_text_box(
         },
         grow: frame.autofit is .Shape,
         wrap: frame.wrap,
-        fill: if style.fill is .Some(f) { f.color() } else { .None },
+        fill: if style.fill is .Some(f) { ground_color(f) } else { .None },
     }
     if frame.flow == .Stacked || frame.flow == .StackedRightToLeft { r.warnings.add(.VerticalText, "stacked letters") }
-    if !frame.warp.is_empty() { r.warnings.add(.TextWarp, frame.warp) }
     if frame.columns > 1 { r.warnings.add(.ColumnLayout, "columns in a text box") }
     let text = office.dml.child_named(t, node, "txbx")
     let linked = office.dml.child_named(t, node, "linkedTxbx")
@@ -131,8 +139,48 @@ priv fn DocReader.read_text_box(
         box.chain = .Some(.{ id: r.chain(s, t.attr(linked, "id") ?? ""), sequence })
     }
     let inner = if style.text_color is .Some(c) { r.colored_look(c) } else { 0u32 }
+    if !frame.warp.is_empty() {
+        if r.word_art(s, office.dml.child_named(t, text, "txbxContent"), frame, inner) is .Some(shape) {
+            // Letters fill the text area without its margins.
+            let free = area.inset(frame.left, frame.top, frame.right, frame.bottom)
+            if text_part(own, free, frame.turn, frame.upright, .{}) is .Text { width, height, matrix, .. } {
+                out.push(.Art { art: r.media.add(.Vml { part: s.index, shape }), width, height, matrix })
+            }
+            return
+        }
+    }
     r.read_box_blocks(s, office.dml.child_named(t, text, "txbxContent"), inner, depth, mut box.blocks)?
     out.push(text_part(own, area, frame.turn, frame.upright, move box))
+}
+/// The text of a shape as letters bent by `a:prstTxWarp`, in the look of its first run.
+priv fn DocReader.word_art(mut r: DocReader, s: StoryPart, content: office.opc.Node, frame: office.dml.TextFrame, look: u32) -> Option<VmlShape> {
+    let t = s.tree
+    let (text, props) = ("", Option<u32>.None)
+    let (fill, line): (Option<office.dml.Fill>, office.dml.LineStyle) = (.None, office.dml.LineStyle.empty())
+    for p in t.each(content, "w:p") {
+        if !text.is_empty() { text.push("\n") }
+        let place = TextPlace { look, style: r.style_of(t, t.child(p, "w:pPr")) }
+        for run in t.descendants(p, "w:r") {
+            let own = ""
+            for c in t.each(run, "w:t") { own.push(t.text(c)) }
+            if own.is_empty() { continue }
+            text.push(own)
+            if props.is_some() { continue }
+            let rpr = t.child(run, "w:rPr")
+            props = .Some(r.resolve_run(t, rpr, place, ""))
+            fill = office.dml.read_fill(t, t.child(rpr, "w14:textFill"), r.themed.palette, mut r.warnings)
+            line = office.dml.LineStyle.read(t, t.child(rpr, "w14:textOutline"), r.themed.palette, mut r.warnings)
+        }
+    }
+    let run = r.model.runs[(props?).to_u64()]
+    if line.fill.is_none() { line.fill = .Some(.None) }
+    .Some(.{
+        form: .Rect, line, fill: fill ?? .Solid(run.color ?? office.base.BLACK),
+        letters: .Some(.{
+            text: if run.caps == .All { text.upper() } else { text }, family: run.fonts.latin.clone(), bold: run.bold, italic: run.italic,
+            warp: frame.warp.clone(), adjust: frame.warp_adjust.clone(), trim: true,
+        }),
+    })
 }
 /// The text area of a shape as a part. Text turns with its shape, unless it is to stand upright, and is never mirrored.
 fn text_part(own: office.dml.Placement, area: office.base.Rect, more: f64, upright: bool, move frame: TextBox) -> DrawingPart {

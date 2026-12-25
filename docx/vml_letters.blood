@@ -1,5 +1,11 @@
 namespace office.docx
 
+/// The colour that automatic text is set against: that of the fill, or where a gradient begins.
+fn ground_color(fill: office.dml.Fill) -> Option<office.base.Color> {
+    if fill is .Gradient(g) && g.stops.len() > 0 { return .Some(g.stops[0].color) }
+    fill.color()
+}
+
 /// Draws the text of WordArt stretched over a box of `w` by `h` points at the origin.
 fn draw_vml_letters(
     l: VmlLetters, s: VmlShape, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: office.dml.DrawingPart, w: f64, h: f64,
@@ -41,7 +47,7 @@ fn draw_vml_letters(
         page.restore()
         ink.transform(m)
     } else {
-        let warp = office.dml.text_warp(l.warp, w, h, []) ?? { kit.warnings.add(.TextWarp, l.warp); return }
+        let warp = office.dml.text_warp(l.warp, w, h, l.adjust) ?? { kit.warnings.add(.TextWarp, l.warp); return }
         let bent = office.base.Path.new()
         if warp.follows { follow_line(warp, shaped, part.fonts, ascent, mut bent) } else {
             // Lines are shared out over the bands of the warp.
@@ -53,6 +59,12 @@ fn draw_vml_letters(
             }
         }
         page.fill(bent, .NonZero, paint)
+        // The text itself stays there unseen, so that it can be found.
+        let m = office.base.Matrix.rect_to_rect(whole, .{ w, h })
+        page.save()
+        page.concat(m)
+        for i in 0..shaped.len() { shaped[i].draw(mut page, 0, shaped[i].len(), .{ x: centered(shaped[i], width), y: ascent + step * i.to_f64() }, .{}, [.{ paint: .None }]) }
+        page.restore()
         ink = move bent
     }
     if s.line.is_visible() {

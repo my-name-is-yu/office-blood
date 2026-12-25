@@ -194,7 +194,7 @@ fn Engine.text_color(e: Engine, p: RunProps) -> office.base.Color {
     if behind is .Some(c) && is_dark(c) { office.base.WHITE } else { office.base.BLACK }
 }
 /// Word turns automatic text white on colours darker than about a quarter.
-fn is_dark(c: office.base.Color) -> bool { c.a > 0 && c.luma() < 62.0 }
+fn is_dark(c: office.base.Color) -> bool { c.a > 0 && c.luma() <= 156.0 }
 priv fn Engine.run_marks(e: Engine, p: RunProps, raise: f64) -> office.text.RunMarks {
     let color = e.text_color(p)
     let behind = if p.highlight.is_some() { p.highlight } else { p.shade }

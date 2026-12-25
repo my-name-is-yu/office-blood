@@ -193,7 +193,9 @@ priv fn Engine.place_box(
     let outs = f.outs.len()
     if b.anchors.len() > 0 {
         let from: u64 = if start == 0 { 0 } else { b.lines[start - 1].to.to_u64() }
-        e.place_anchors(cx, mut f, mut b, from, start, top)?
+        // Heights count from the space above the paragraph, the part that belongs to the one before left out.
+        let above = if start > 0 { top } else { top.min(f.y + if f.prev is .Some(p) { p.after } else { 0.0 }) }
+        e.place_anchors(cx, mut f, mut b, from, start, top, above)?
         if f.refill { return .Some(.Refill) }
     }
     if b.lines.is_empty() || b.width != f.width || b.wrapped || touches(f.outs, top) {
@@ -331,7 +333,7 @@ fn Engine.undo(mut e: Engine, mut f: Flow, m: Mark) {
 
 /// Places the floating objects of a paragraph that hang on clusters from `from` on.
 priv fn Engine.place_anchors(
-    mut e: Engine, cx: Context, mut f: Flow, mut b: ParaBox, from: u64, line: u64, top: f64,
+    mut e: Engine, cx: Context, mut f: Flow, mut b: ParaBox, from: u64, line: u64, top: f64, above: f64,
 ) fails { office.base.Error } {
     let lined = false
     for i in 0..b.anchors.len() {
@@ -339,7 +341,7 @@ priv fn Engine.place_anchors(
         if a.cluster.to_u64() < from { continue }
         let d = cx.model.drawings[a.drawing.to_u64()]
         let .Some(anchor) = d.anchor else { continue }
-        let frames = f.frames(top)
+        let frames = Frames { paragraph: above, ..f.frames(top) }
         let exact = match (anchor.vertical.from, anchor.horizontal.from) { (.Line, _) | (.Character, _) | (_, .Character) => true, _ => false }
         if exact {
             if !lined {
