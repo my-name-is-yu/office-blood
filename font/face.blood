@@ -25,7 +25,7 @@ struct FaceInfo {
 pub struct FaceNames {
     /// The family in English, such as `MS Gothic`.
     pub family: str
-    /// Every family name in the file in any language, such as `ＭＳ ゴシック`, and the full names.
+    /// Every family name in the file in any language, such as the Japanese name of `MS Gothic`, and the full names.
     pub aliases: Vec<str>
     pub postscript: str
     /// 100 to 900; 400 is regular and 700 bold.
