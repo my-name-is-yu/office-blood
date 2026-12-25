@@ -1,0 +1,204 @@
+namespace office.font
+
+/// The best face for a family name in any language, without regard to case, width and spaces. When the family
+/// is missing: a font made to the same widths, then one of the same kind, then any. Never fails; with an empty
+/// database it gives face 0. The answer costs a few hash lookups, but callers should keep it per style.
+pub fn Db.find(db: Db, family: view str, style: Style) -> Match { db.find_use(family, style, false) }
+
+/// The same for letters, digits and signs of European text. It differs from `find` only for a missing Japanese,
+/// Chinese or Korean family with proportional Latin letters, such as `Yu Gothic`: the East Asian stand-in often
+/// has letters of half an em, so a Latin font with closer widths takes this part.
+pub fn Db.find_latin(db: Db, family: view str, style: Style) -> Match { db.find_use(family, style, true) }
+
+/// Whether a family is there under this name, so that a caller can try the other names a document gives.
+pub fn Db.has(db: Db, family: view str) -> bool {
+    let key = name_key(family)
+    db.named(key, Style {}).is_some() || db.named(english_key(key), Style {}).is_some()
+}
+
+priv fn Db.find_use(db: Db, family: view str, style: Style, latin: bool) -> Match {
+    let key = name_key(family)
+    if db.named(key, style) is .Some(i) { return db.made(i, style, false) }
+    let own = english_key(key)
+    if db.named(own, style) is .Some(i) { return db.made(i, style, false) }
+
+    // `Noto Sans JP Medium` where only the family is known.
+    let base = own.clone()
+    let want = style
+    while name_without_style(base) is .Some(w) {
+        if w.1 >= 100 && style.weight == 400 { want.weight = w.1 }
+        if w.1 == 0 { want.italic = true }
+        base = english_key(w.0)
+        if db.named(base, want) is .Some(i) {
+            let f = db.faces[i.to_u64()].info.names
+            return db.made(i, want, f.weight.to_i64() - want.weight.to_i64() > 150 || want.weight.to_i64() - f.weight.to_i64() > 150)
+        }
+    }
+    if own.is_empty() { base = own.clone() }
+
+    // A list of families, as CSS and OpenDocument write it.
+    let from: u64 = 0
+    for i in 0..family.len() + 1 {
+        if i < family.len() && family.byte(i) != ';' && family.byte(i) != ',' { continue }
+        if i - from < family.len() && i > from && db.has(family[from..i]) {
+            let m = db.find_use(family[from..i], style, latin)
+            m.substituted = true
+            return m
+        }
+        from = i + 1
+    }
+
+    // `want` keeps the weight in the name, but a light stand-in for `Calibri Light` is rarely there.
+    let known = known_font(own)
+    if known.is_none() { known = known_font(base) }
+    let group = match known { .Some(k) => k.group, .None => guess_group(base) }
+    let found: Option<u32> = .None
+    if latin && group.is_east_asian() {
+        let list = match known { .Some(k) => k.latin, .None => "" }
+        found = db.first_of(list, want)
+    }
+    if found.is_none() && known is .Some(k) { found = db.first_of(k.like, want) }
+    if found.is_none() && listed_substitutes(base) is .Some(list) {
+        // The lists of LibreOffice go on to fonts of any kind; only their first names are close.
+        if known.is_none() { found = db.first_of(list, want) }
+    }
+    if found.is_none() { found = db.first_of(group.stand_ins(), want) }
+    if found.is_none() { found = db.first_like(group.kind(), want) }
+    let .Some(i) = found else { return db.nothing() }
+    let m = db.made(i, want, true)
+    m.east_asian = group.is_east_asian()
+    m.symbols = symbol_set(base)
+    if m.symbols != .Unicode && db.faces[i.to_u64()].info.kind != .Symbol { m.symbols = m.symbols.as_unicode() }
+    if known is .Some(k) {
+        if k.ascent > 0.0 { m.line = LineMetrics { ascent: k.ascent, descent: k.descent, line_gap: k.gap } }
+        if k.zero > 0.0 {
+            let f = db.face(m.id)
+            let w = f.advance(f.glyph('0'))
+            if w > 0.2 && (k.zero / w - 1.0).abs() > 0.01 { m.width_scale = std.num.clamp(k.zero / w, 0.6, 1.5) }
+        }
+    }
+    m
+}
+
+/// A face that has the character, for text whose own face does not: near `like` in kind when possible.
+/// `.None` when no face has it: then warn with `GlyphMissing` and draw glyph 0.
+pub fn Db.fallback_for(db: Db, cp: u32, style: Style, like: office.base.FontId, han: HanStyle) -> Option<Match> {
+    let kind = db.face(like).info.kind
+    for list in fallback_lists(cp, kind, han) {
+        for name in std.text.split_views(list, " ") {
+            if db.installed.families.get_view_str(name) is .Some(ids) {
+                if db.choose(ids.view_of(), style, cp) is .Some(i) { return .Some(db.made(i, style, true)) }
+            }
+        }
+    }
+    // Faces of the same kind first, then the others.
+    for pass in 0..2u64 {
+        for i in db.order {
+            let info = db.faces[i.to_u64()].info
+            if (info.kind == kind) != (pass == 0) { continue }
+            if db.face(.{ index: i }).glyph(cp) == 0 { continue }
+            let key = name_key(info.names.family)
+            if db.installed.families.get_view_str(key) is .Some(ids) {
+                if db.choose(ids.view_of(), style, cp) is .Some(k) { return .Some(db.made(k, style, true)) }
+            }
+            return .Some(db.made(i, style, true))
+        }
+    }
+    for i in db.scanned_faces..db.faces.len() {
+        if db.face(.{ index: i.to_u32() }).glyph(cp) != 0 { return .Some(db.made(i.to_u32(), style, true)) }
+    }
+    .None
+}
+
+/// The face with this family name, or else with this full name.
+priv fn Db.named(db: Db, key: str, style: Style) -> Option<u32> {
+    if key.is_empty() { return .None }
+    let inside: Option<u32> = match db.embedded.families.get_view_str(key) { .Some(ids) => db.choose(ids.view_of(), style, 0), .None => .None }
+    let outside: Option<u32> = match db.installed.families.get_view_str(key) { .Some(ids) => db.choose(ids.view_of(), style, 0), .None => .None }
+    if inside is .Some(a) {
+        if outside is .Some(b) {
+            if db.distance(b, style) < db.distance(a, style) { return .Some(b) }
+        }
+        return .Some(a)
+    }
+    if outside.is_some() { return outside }
+    if db.embedded.full.get_view_str(key) is .Some(i) { return .Some(i.to_owned()) }
+    if db.installed.full.get_view_str(key) is .Some(i) { return .Some(i.to_owned()) }
+    .None
+}
+/// The closest of `ids` that has the character `cp`, or of all when it is 0.
+priv fn Db.choose(db: Db, ids: [u32], style: Style, cp: u32) -> Option<u32> {
+    let best: Option<u32> = .None
+    let least = std.i64.MAX
+    for i in ids {
+        let k = db.distance(i, style)
+        if k < least && (cp == 0 || db.face(.{ index: i }).glyph(cp) != 0) { least = k; best = .Some(i) }
+    }
+    best
+}
+priv fn Db.distance(db: Db, i: u32, style: Style) -> i64 {
+    let info = db.faces[i.to_u64()].info
+    let have = info.names.weight.to_i64()
+    let want = style.weight.to_i64()
+    // Of two weights as far away, bold text takes the heavier and light text the lighter.
+    let k = 2 * (have - want).abs() + if (want >= 400) == (have < want) { 1 } else { 0 }
+    if info.names.italic != style.italic { k += if style.italic { 2000 } else { 4000 } }
+    k + 600 * (info.width.to_i64() - 5).abs()
+}
+priv fn Db.made(db: Db, i: u32, style: Style, substituted: bool) -> Match {
+    let info = db.faces[i.to_u64()].info
+    Match {
+        id: .{ index: i }, substituted,
+        synthetic_bold: style.weight >= 600 && info.names.weight + 150 <= style.weight,
+        synthetic_italic: style.italic && !info.names.italic,
+        line: info.metrics.office,
+        east_asian: info.metrics.east_asian,
+    }
+}
+/// The first installed family of a list of keys with spaces or semicolons between them.
+priv fn Db.first_of(db: Db, list: view str, style: Style) -> Option<u32> {
+    let from: u64 = 0
+    for i in 0..list.len() + 1 {
+        if i < list.len() && list.byte(i) != ' ' && list.byte(i) != ';' { continue }
+        if i > from && db.installed.families.get_view_str(list[from..i]) is .Some(ids) {
+            if db.choose(ids.view_of(), style, 0) is .Some(k) { return .Some(k) }
+        }
+        from = i + 1
+    }
+    .None
+}
+priv fn Db.first_like(db: Db, kind: Kind, style: Style) -> Option<u32> {
+    let first: Option<u32> = .None
+    for i in db.order {
+        let k = db.faces[i.to_u64()].info.kind
+        if k == kind || k != .Symbol && k != .Emoji && first.is_none() {
+            let key = name_key(db.faces[i.to_u64()].info.names.family)
+            let near: Option<u32> = if db.installed.families.get_view_str(key) is .Some(ids) { db.choose(ids.view_of(), style, 0) } else { .Some(i) }
+            if k == kind { return near }
+            first = near
+        }
+    }
+    if first.is_none() && db.order.len() > 0 { return .Some(db.order[0]) }
+    first
+}
+/// One upright regular face of every family: usual text fonts first, then symbols, emoji and stopgap fonts.
+fn Db.fallback_order(db: Db) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let ranks: Vec<(u64, u32)> = []
+    let seen: Set<str> = Set.new()
+    for i in 1..db.faces.len() {
+        let info = db.faces[i].info
+        let key = name_key(info.names.family)
+        if seen.contains(key) { continue }
+        let best = match db.installed.families.get_view_str(key) { .Some(ids) => db.choose(ids.view_of(), Style {}, 0) ?? i.to_u32(), .None => i.to_u32() }
+        let rank: u64 = match info.kind { .Sans => 1, .Serif => 2, .Mono => 3, .Script => 4, .Symbol => 5, .Emoji => 6 }
+        for w in ["unifont", "lastresort", "sample", "fallback"] { if key.contains(w) { rank = 8 } }
+        if key.contains("sample") || key.contains("csur") || key.contains("lastresort") { rank = 9 }
+        if key.starts_with("dejavu") || key.starts_with("noto") || key.starts_with("liberation") { rank = 0 }
+        ranks.push((rank * 1_000_000 + i, best))
+        let _ = seen.insert(move key)
+    }
+    ranks.sort_by({ (a: (u64, u32), b: (u64, u32)) -> Ordering => a.0.cmp(b.0) })
+    for r in ranks { out.push(r.1) }
+    out
+}

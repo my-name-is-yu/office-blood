@@ -1,0 +1,282 @@
+namespace office.font
+
+/// Families that can stand in for one another, and the order in which to try them.
+@derive(Copy, Eq, Show)
+enum Group {
+    LatinSans, LatinSerif, LatinMono, LatinScript
+    /// Kana of a full em, and kana with widths of their own as in `MS PGothic`.
+    JapaneseSans, JapaneseTightSans, JapaneseSerif, JapaneseTightSerif, JapaneseMono
+    KoreanSans, KoreanSerif, SimplifiedSans, SimplifiedSerif, TraditionalSans, TraditionalSerif
+    Symbols
+}
+fn Group.is_east_asian(g: Group) -> bool {
+    match g { .LatinSans | .LatinSerif | .LatinMono | .LatinScript | .Symbols => false, _ => true }
+}
+fn Group.kind(g: Group) -> Kind {
+    match g {
+        .LatinSerif | .JapaneseSerif | .JapaneseTightSerif | .KoreanSerif | .SimplifiedSerif | .TraditionalSerif => .Serif,
+        .LatinMono => .Mono,
+        .LatinScript => .Script,
+        .Symbols => .Symbol,
+        _ => .Sans,
+    }
+}
+fn Group.stand_ins(g: Group) -> str {
+    match g {
+        .LatinSans => LATIN_SANS,
+        .LatinSerif => LATIN_SERIF,
+        .LatinMono => LATIN_MONO,
+        .LatinScript => LATIN_SCRIPT,
+        .JapaneseSans => JAPANESE_SANS,
+        .JapaneseTightSans => JAPANESE_TIGHT_SANS,
+        .JapaneseSerif => JAPANESE_SERIF,
+        .JapaneseTightSerif => JAPANESE_TIGHT_SERIF,
+        .JapaneseMono => JAPANESE_MONO,
+        .KoreanSans => KOREAN_SANS,
+        .KoreanSerif => KOREAN_SERIF,
+        .SimplifiedSans => SIMPLIFIED_SANS,
+        .SimplifiedSerif => SIMPLIFIED_SERIF,
+        .TraditionalSans => TRADITIONAL_SANS,
+        .TraditionalSerif => TRADITIONAL_SERIF,
+        .Symbols => SYMBOLS,
+    }
+}
+
+priv const LATIN_SANS: str = "liberationsans arimo arial helvetica helveticaneue nimbussans nimbussansl texgyreheros freesans notosans opensans segoeui roboto inter dejavusans"
+priv const LATIN_SERIF: str = "liberationserif tinos timesnewroman times nimbusroman nimbusromanno9l texgyretermes freeserif notoserif dejavuserif"
+priv const LATIN_MONO: str = "liberationmono cousine couriernew courier nimbusmonops nimbusmonol texgyrecursor freemono notosansmono dejavusansmono"
+priv const LATIN_SCRIPT: str = "comicneue comicrelief zapfchancery z003 texgyrechorus caveat liberationsans arimo arial dejavusans"
+/// Mincho before gothic, and Japanese shapes before others, whatever the kind.
+priv const JAPANESE_SANS: str = "notosanscjkjp notosansjp sourcehansansjp sourcehansans yugothic hiraginosans hiraginokakugothicpron hiraginokakugothicpro bizudgothic ipaexgothic takaoexgothic meiryo ipagothic takaogothic vlgothic msgothic ipapgothic takaopgothic vlpgothic mspgothic umeplusgothic sazanamigothic kochigothic notoserifcjkjp ipaexmincho ipamincho notosanscjksc wenquanyizenhei wenquanyimicrohei droidsansfallback arialunicodems unifontjp unifont"
+priv const JAPANESE_TIGHT_SANS: str = "mspgothic ipapgothic takaopgothic vlpgothic bizudpgothic ipamonapgothic notosanscjkjp notosansjp sourcehansansjp sourcehansans yugothic hiraginosans hiraginokakugothicpron hiraginokakugothicpro ipaexgothic takaoexgothic meiryo ipagothic takaogothic vlgothic sazanamigothic kochigothic notoserifcjkjp notosanscjksc wenquanyizenhei wenquanyimicrohei droidsansfallback arialunicodems unifontjp unifont"
+priv const JAPANESE_SERIF: str = "notoserifcjkjp notoserifjp sourcehanserifjp sourcehanserif yumincho hiraginominchopron hiraginominchopro bizudmincho ipaexmincho takaoexmincho ipamjmincho ipamincho takaomincho msmincho ipapmincho takaopmincho mspmincho sazanamimincho kochimincho notosanscjkjp notosansjp ipaexgothic ipagothic takaogothic vlgothic ipapgothic notoserifcjksc arplumingcn wenquanyizenhei wenquanyimicrohei droidsansfallback arialunicodems unifontjp unifont"
+priv const JAPANESE_TIGHT_SERIF: str = "mspmincho ipapmincho takaopmincho bizudpmincho notoserifcjkjp notoserifjp sourcehanserifjp sourcehanserif yumincho hiraginominchopron hiraginominchopro ipaexmincho takaoexmincho ipamincho takaomincho sazanamimincho kochimincho ipapgothic takaopgothic notosanscjkjp notosansjp ipaexgothic ipagothic vlgothic notoserifcjksc wenquanyizenhei wenquanyimicrohei droidsansfallback arialunicodems unifontjp unifont"
+priv const JAPANESE_MONO: str = "msgothic ipagothic takaogothic bizudgothic vlgothic notosansmonocjkjp sourcehancodejp ipaexgothic notosanscjkjp notosansjp sourcehansansjp hiraginosans hiraginokakugothicpron sazanamigothic kochigothic wenquanyizenheimono wenquanyizenhei wenquanyimicroheimono droidsansfallback arialunicodems unifontjp unifont"
+priv const KOREAN_SANS: str = "notosanscjkkr notosanskr sourcehansanskr sourcehansansk malgungothic nanumgothic nanumbarungothic undotum baekmukdotum applesdgothicneo dotum gulim notosanscjkjp notosanscjksc wenquanyizenhei wenquanyimicrohei droidsansfallback arialunicodems unifont"
+priv const KOREAN_SERIF: str = "notoserifcjkkr notoserifkr sourcehanserifkr sourcehanserifk batang nanummyeongjo unbatang baekmukbatang applemyungjo notosanscjkkr nanumgothic notoserifcjkjp notosanscjkjp wenquanyizenhei wenquanyimicrohei droidsansfallback arialunicodems unifont"
+priv const SIMPLIFIED_SANS: str = "notosanscjksc notosanssc sourcehansanssc sourcehansanscn microsoftyahei pingfangsc hiraginosansgb wenquanyimicrohei wenquanyizenhei heitisc simhei droidsansfallback notosanscjkjp arialunicodems ipagothic unifont"
+priv const SIMPLIFIED_SERIF: str = "notoserifcjksc notoserifsc sourcehanserifsc sourcehanserifcn simsun nsimsun songtisc stsong arplumingcn arplsungtilgb wenquanyizenhei wenquanyimicrohei notosanscjksc droidsansfallback notoserifcjkjp notosanscjkjp arialunicodems ipagothic unifont"
+priv const TRADITIONAL_SANS: str = "notosanscjktc notosanstc sourcehansanstc sourcehansanstw microsoftjhenghei pingfangtc heititc wenquanyimicrohei wenquanyizenhei droidsansfallback notosanscjksc notosanscjkjp arialunicodems ipagothic unifont"
+priv const TRADITIONAL_SERIF: str = "notoserifcjktc notoseriftc sourcehanseriftc sourcehanseriftw mingliu pmingliu songtitc arplumingtw arplumingtwmbe wenquanyizenhei wenquanyimicrohei notosanscjktc droidsansfallback notoserifcjksc notoserifcjkjp arialunicodems ipagothic unifont"
+priv const SYMBOLS: str = "opensymbol starsymbol segoeuisymbol notosanssymbols2 symbola dejavusans freeserif freesans applesymbols arialunicodems"
+
+/// What is known of a font that documents name but this machine may lack.
+struct Known {
+    key: str
+    group: Group
+    /// Families to use first, best first: those with the same or close widths.
+    like: str = ""
+    /// The same for the Latin letters of an East Asian font.
+    latin: str = ""
+    /// The line of single spacing in Office, in parts of the font size; 0 when not known.
+    ascent: f64 = 0.0
+    descent: f64 = 0.0
+    gap: f64 = 0.0
+    /// The advance of the digit 0, only for families whose stand-ins can be scaled to it.
+    zero: f64 = 0.0
+}
+
+/// The fonts that come with Windows and Office. Line measures are those of their `OS/2` and `hhea` tables.
+priv const KNOWN: [Known; 96] = [
+    .{ key: "calibri", group: .LatinSans, like: "carlito", ascent: 0.952, descent: 0.269, gap: 0.0 },
+    .{ key: "cambria", group: .LatinSerif, like: "caladea", ascent: 0.950, descent: 0.222 },
+    .{ key: "cambriamath", group: .LatinSerif, like: "caladea", ascent: 0.950, descent: 0.222 },
+    .{ key: "arial", group: .LatinSans, like: "liberationsans arimo", ascent: 0.905, descent: 0.212, gap: 0.033 },
+    .{ key: "arialmt", group: .LatinSans, like: "arial liberationsans arimo", ascent: 0.905, descent: 0.212, gap: 0.033 },
+    .{ key: "helvetica", group: .LatinSans, like: "arial liberationsans arimo", ascent: 0.905, descent: 0.212, gap: 0.033 },
+    .{ key: "helveticaneue", group: .LatinSans, like: "arial liberationsans arimo" },
+    .{ key: "timesnewroman", group: .LatinSerif, like: "liberationserif tinos", ascent: 0.891, descent: 0.216, gap: 0.042 },
+    .{ key: "timesnewromanpsmt", group: .LatinSerif, like: "timesnewroman liberationserif tinos", ascent: 0.891, descent: 0.216, gap: 0.042 },
+    .{ key: "times", group: .LatinSerif, like: "timesnewroman liberationserif tinos", ascent: 0.891, descent: 0.216, gap: 0.042 },
+    .{ key: "couriernew", group: .LatinMono, like: "liberationmono cousine", ascent: 0.833, descent: 0.300, zero: 0.6001 },
+    .{ key: "courier", group: .LatinMono, like: "couriernew liberationmono cousine", ascent: 0.833, descent: 0.300, zero: 0.6001 },
+    .{ key: "arialnarrow", group: .LatinSans, like: "liberationsansnarrow", ascent: 0.936, descent: 0.212, zero: 0.4561 },
+    .{ key: "arialblack", group: .LatinSans, like: "archivoblack interblack", ascent: 1.101, descent: 0.310 },
+    .{ key: "arialunicodems", group: .LatinSans, like: "arial liberationsans", ascent: 1.069, descent: 0.271 },
+    .{ key: "verdana", group: .LatinSans, like: "dejavusans bitstreamverasans", ascent: 1.005, descent: 0.210 },
+    .{ key: "tahoma", group: .LatinSans, like: "winetahoma notosans opensans liberationsans", ascent: 1.000, descent: 0.207 },
+    .{ key: "segoeui", group: .LatinSans, like: "selawik opensans notosans liberationsans", ascent: 1.079, descent: 0.251 },
+    .{ key: "segoeuisymbol", group: .Symbols, ascent: 1.079, descent: 0.251 },
+    .{ key: "segoeuiemoji", group: .Symbols, like: "notocoloremoji applecoloremoji twemoji", ascent: 1.079, descent: 0.251 },
+    .{ key: "aptos", group: .LatinSans, like: "liberationsans arimo arial" },
+    .{ key: "aptosdisplay", group: .LatinSans, like: "liberationsans arimo arial" },
+    .{ key: "aptosnarrow", group: .LatinSans, like: "carlito calibri" },
+    .{ key: "trebuchetms", group: .LatinSans, like: "firasans liberationsans", ascent: 0.939, descent: 0.222 },
+    .{ key: "centurygothic", group: .LatinSans, like: "urwgothic texgyreadventor questrial dejavusans", ascent: 1.006, descent: 0.220 },
+    .{ key: "candara", group: .LatinSans, like: "carlito calibri", ascent: 0.952, descent: 0.269 },
+    .{ key: "corbel", group: .LatinSans, like: "carlito calibri", ascent: 0.952, descent: 0.269 },
+    .{ key: "gillsansmt", group: .LatinSans, like: "gillsans carlito calibri" },
+    .{ key: "franklingothicbook", group: .LatinSans, like: "librefranklin liberationsans" },
+    .{ key: "franklingothicmedium", group: .LatinSans, like: "librefranklin liberationsans" },
+    .{ key: "impact", group: .LatinSans, like: "anton oswald", ascent: 1.009, descent: 0.211 },
+    .{ key: "comicsansms", group: .LatinScript, like: "comicneue comicrelief", ascent: 1.102, descent: 0.291 },
+    .{ key: "comicsans", group: .LatinScript, like: "comicsansms comicneue comicrelief", ascent: 1.102, descent: 0.291 },
+    .{ key: "lucidasansunicode", group: .LatinSans, like: "lucidagrande dejavusans" },
+    .{ key: "lucidaconsole", group: .LatinMono, like: "dejavusansmono liberationmono", ascent: 0.789, descent: 0.211, zero: 0.6025 },
+    .{ key: "consolas", group: .LatinMono, like: "inconsolata liberationmono dejavusansmono", ascent: 0.920, descent: 0.251, zero: 0.5498 },
+    .{ key: "cascadiacode", group: .LatinMono, like: "cascadiamono liberationmono", zero: 0.5859 },
+    .{ key: "cascadiamono", group: .LatinMono, like: "cascadiacode liberationmono", zero: 0.5859 },
+    .{ key: "georgia", group: .LatinSerif, like: "gelasio dejavuserif", ascent: 0.917, descent: 0.219 },
+    .{ key: "constantia", group: .LatinSerif, like: "caladea cambria", ascent: 0.952, descent: 0.269 },
+    .{ key: "garamond", group: .LatinSerif, like: "ebgaramond garamondno8 liberationserif", ascent: 0.862, descent: 0.263 },
+    .{ key: "bookantiqua", group: .LatinSerif, like: "palatinolinotype p052 texgyrepagella urwpalladiol" },
+    .{ key: "palatinolinotype", group: .LatinSerif, like: "p052 texgyrepagella urwpalladiol" },
+    .{ key: "bookmanoldstyle", group: .LatinSerif, like: "urwbookman texgyrebonum dejavuserif" },
+    .{ key: "century", group: .LatinSerif, like: "c059 centuryschoolbookl texgyreschola centuryschoolbook liberationserif", ascent: 0.985, descent: 0.216 },
+    .{ key: "centuryschoolbook", group: .LatinSerif, like: "c059 centuryschoolbookl texgyreschola century liberationserif", ascent: 0.985, descent: 0.216 },
+    .{ key: "wingdings", group: .Symbols, ascent: 0.899, descent: 0.211 },
+    .{ key: "wingdings2", group: .Symbols },
+    .{ key: "wingdings3", group: .Symbols },
+    .{ key: "webdings", group: .Symbols },
+    .{ key: "symbol", group: .Symbols, ascent: 1.005, descent: 0.220 },
+    .{ key: "zapfdingbats", group: .Symbols },
+    .{ key: "mtextra", group: .Symbols },
+    .{ key: "msgothic", group: .JapaneseMono, ascent: 0.859, descent: 0.141 },
+    .{ key: "mspgothic", group: .JapaneseTightSans, ascent: 0.859, descent: 0.141 },
+    .{ key: "msuigothic", group: .JapaneseTightSans, ascent: 0.859, descent: 0.141 },
+    .{ key: "msmincho", group: .JapaneseSerif, like: "ipamincho takaomincho", ascent: 0.859, descent: 0.141 },
+    .{ key: "mspmincho", group: .JapaneseTightSerif, ascent: 0.859, descent: 0.141 },
+    .{ key: "meiryo", group: .JapaneseSans, latin: "verdana dejavusans", ascent: 1.060, descent: 0.440 },
+    .{ key: "meiryoui", group: .JapaneseSans, latin: "segoeui selawik opensans notosans liberationsans arimo arial" },
+    .{ key: "yugothic", group: .JapaneseSans, latin: "liberationsans arimo arial" },
+    .{ key: "yugothicui", group: .JapaneseTightSans, latin: "segoeui selawik opensans notosans liberationsans arimo arial", ascent: 1.079, descent: 0.251 },
+    .{ key: "yumincho", group: .JapaneseSerif, latin: "liberationserif tinos timesnewroman" },
+    .{ key: "bizudpgothic", group: .JapaneseTightSans },
+    .{ key: "bizudgothic", group: .JapaneseMono },
+    .{ key: "bizudpmincho", group: .JapaneseTightSerif },
+    .{ key: "bizudmincho", group: .JapaneseSerif, like: "ipamincho takaomincho" },
+    .{ key: "hiraginosans", group: .JapaneseSans, latin: "liberationsans arimo arial" },
+    .{ key: "hiraginokakugothicpron", group: .JapaneseSans, latin: "liberationsans arimo arial" },
+    .{ key: "hiraginominchopron", group: .JapaneseSerif, latin: "liberationserif tinos timesnewroman" },
+    .{ key: "osaka", group: .JapaneseSans, latin: "liberationsans arimo arial" },
+    .{ key: "malgungothic", group: .KoreanSans, latin: "segoeui selawik opensans notosans liberationsans", ascent: 1.088, descent: 0.242 },
+    .{ key: "gulim", group: .KoreanSans, ascent: 0.859, descent: 0.141, gap: 0.148 },
+    .{ key: "gulimche", group: .KoreanSans, ascent: 0.859, descent: 0.141, gap: 0.148 },
+    .{ key: "dotum", group: .KoreanSans, ascent: 0.859, descent: 0.141, gap: 0.148 },
+    .{ key: "dotumche", group: .KoreanSans, ascent: 0.859, descent: 0.141, gap: 0.148 },
+    .{ key: "batang", group: .KoreanSerif, latin: "liberationserif tinos timesnewroman", ascent: 0.859, descent: 0.141, gap: 0.148 },
+    .{ key: "batangche", group: .KoreanSerif, ascent: 0.859, descent: 0.141, gap: 0.148 },
+    .{ key: "gungsuh", group: .KoreanSerif, ascent: 0.859, descent: 0.141, gap: 0.148 },
+    .{ key: "simsun", group: .SimplifiedSerif, like: "nsimsun", ascent: 0.859, descent: 0.141, gap: 0.141 },
+    .{ key: "nsimsun", group: .SimplifiedSerif, like: "simsun", ascent: 0.859, descent: 0.141, gap: 0.141 },
+    .{ key: "simhei", group: .SimplifiedSans, ascent: 0.859, descent: 0.141, gap: 0.141 },
+    .{ key: "kaiti", group: .SimplifiedSerif, like: "simkai arplukaicn kaitisc", ascent: 0.859, descent: 0.141, gap: 0.141 },
+    .{ key: "simkai", group: .SimplifiedSerif, like: "kaiti arplukaicn kaitisc", ascent: 0.859, descent: 0.141, gap: 0.141 },
+    .{ key: "fangsong", group: .SimplifiedSerif, like: "fangsonggb2312 stfangsong", ascent: 0.859, descent: 0.141, gap: 0.141 },
+    .{ key: "microsoftyahei", group: .SimplifiedSans, latin: "segoeui selawik opensans notosans liberationsans", ascent: 1.058, descent: 0.262 },
+    .{ key: "microsoftyaheiui", group: .SimplifiedSans, latin: "segoeui selawik opensans notosans liberationsans" },
+    .{ key: "dengxian", group: .SimplifiedSans, latin: "liberationsans arimo arial" },
+    .{ key: "pingfangsc", group: .SimplifiedSans, latin: "liberationsans arimo arial" },
+    .{ key: "mingliu", group: .TraditionalSerif, ascent: 0.801, descent: 0.199 },
+    .{ key: "pmingliu", group: .TraditionalSerif, latin: "liberationserif tinos timesnewroman", ascent: 0.801, descent: 0.199 },
+    .{ key: "mingliuhkscs", group: .TraditionalSerif, ascent: 0.801, descent: 0.199 },
+    .{ key: "dfkaisb", group: .TraditionalSerif, like: "arplukaitw arplukaitwmbe", ascent: 0.801, descent: 0.199 },
+    .{ key: "biaukai", group: .TraditionalSerif, like: "dfkaisb arplukaitw arplukaitwmbe" },
+    .{ key: "microsoftjhenghei", group: .TraditionalSans, latin: "segoeui selawik opensans notosans liberationsans" },
+    .{ key: "microsoftjhengheiui", group: .TraditionalSans, latin: "segoeui selawik opensans notosans liberationsans" },
+]
+fn known_font(key: str) -> Option<Known> {
+    for i in 0..KNOWN.len() { if KNOWN[i].key == key { return .Some(KNOWN[i].clone()) } }
+    .None
+}
+
+/// English names that LibreOffice's table lacks.
+priv const MORE_NAMES: [(str, str); 16] = [
+    ("游明朝", "yumincho"), ("游明朝体", "yumincho"), ("游ゴシック体", "yugothic"), ("游ゴシック", "yugothic"),
+    ("メイリオ", "meiryo"), ("ヒラギノ角ゴpron", "hiraginokakugothicpron"), ("ヒラギノ角ゴpro", "hiraginokakugothicpro"),
+    ("ヒラギノ明朝pron", "hiraginominchopron"), ("ヒラギノ明朝pro", "hiraginominchopro"), ("맑은고딕", "malgungothic"),
+    ("궁서", "gungsuh"), ("等线", "dengxian"), ("仿宋", "fangsong"), ("標楷體", "dfkaisb"), ("bizudpゴシック", "bizudpgothic"),
+    ("bizudゴシック", "bizudgothic"),
+]
+/// The English key of a localised one, or the key itself.
+fn english_key(key: str) -> str {
+    let ascii = true
+    for i in 0..key.len() { if key.byte(i) >= 0x80 { ascii = false } }
+    if ascii { return key.clone() }
+    for x in MORE_NAMES { if x.0 == key { return x.1.clone() } }
+    if table_find(LOCALISED, key) is .Some(v) { return v }
+    key.clone()
+}
+/// LibreOffice's list of stand-ins for a family.
+fn listed_substitutes(key: str) -> Option<str> { table_find(LISTED, key) }
+
+/// Finds a key in a table sorted by its bytes.
+priv fn table_find(t: [(str, str)], key: str) -> Option<str> {
+    let lo: u64 = 0
+    let hi = t.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match t[mid].0.cmp(key) {
+            .Less => { lo = mid + 1 }
+            .Greater => { hi = mid }
+            .Equal => return .Some(t[mid].1.clone()),
+        }
+    }
+    .None
+}
+
+/// Tells the group of a family that no table lists from its name alone.
+fn guess_group(key: str) -> Group {
+    let kana = false
+    let hangul = false
+    let han = false
+    for c in key.chars() {
+        if c >= 0x3040 && c <= 0x30FF { kana = true }
+        else if c >= 0xAC00 && c <= 0xD7A3 { hangul = true }
+        else if c >= 0x3400 && c <= 0x9FFF { han = true }
+    }
+    let kind = guess_kind(key) ?? .Sans
+    let serif = kind == .Serif
+    if hangul || key.ends_with("kr") && key.contains("cjk") { return if serif { .KoreanSerif } else { .KoreanSans } }
+    let tight = key.starts_with("hgp") || key.contains("udp") || key.contains("pゴシック") || key.contains("p明朝") || key.contains("pgothic") || key.contains("pmincho")
+    let japanese = kana || key.contains("明朝") || key.contains("mincho") || key.starts_with("hg") || key.contains("教科書") || key.contains("書体")
+        || key.contains("hiragino") || key.contains("morisawa") || key.contains("cjkjp") || key.contains("msgothic")
+    if japanese {
+        if serif { return if tight { .JapaneseTightSerif } else { .JapaneseSerif } }
+        return if tight { .JapaneseTightSans } else { .JapaneseSans }
+    }
+    if han {
+        for w in ["體", "細", "標", "華康", "儷", "黑體", "繁"] { if key.contains(w) { return if serif { .TraditionalSerif } else { .TraditionalSans } } }
+        return if serif { .SimplifiedSerif } else { .SimplifiedSans }
+    }
+    if key.contains("cjktc") || key.contains("cjkhk") { return if serif { .TraditionalSerif } else { .TraditionalSans } }
+    if key.contains("cjk") { return if serif { .SimplifiedSerif } else { .SimplifiedSans } }
+    match kind { .Serif => .LatinSerif, .Mono => .LatinMono, .Script => .LatinScript, .Symbol => .Symbols, _ => .LatinSans }
+}
+
+priv const EMOJI: str = "notocoloremoji segoeuiemoji applecoloremoji twemoji notoemoji"
+priv const SIGNS: str = "segoeuisymbol dejavusans notosanssymbols2 notosanssymbols symbola applesymbols notosansmath freeserif freesans freemono opensymbol"
+
+/// The families to try for a character, best first. `kind` is that of the font it was missing from.
+fn fallback_lists(cp: u32, kind: Kind, han: HanStyle) -> [str; 2] {
+    let serif = kind == .Serif
+    if cp >= 0xAC00 && cp <= 0xD7FF || cp >= 0x1100 && cp <= 0x11FF || cp >= 0x3130 && cp <= 0x318F {
+        return if serif { [KOREAN_SERIF, KOREAN_SANS] } else { [KOREAN_SANS, KOREAN_SERIF] }
+    }
+    if cp >= 0x3040 && cp <= 0x30FF || cp >= 0x31F0 && cp <= 0x31FF || cp >= 0xFF61 && cp <= 0xFF9F {
+        return if serif { [JAPANESE_SERIF, JAPANESE_SANS] } else if kind == .Mono { [JAPANESE_MONO, JAPANESE_SANS] } else { [JAPANESE_SANS, JAPANESE_SERIF] }
+    }
+    if cp >= 0x2E80 && cp <= 0x9FFF || cp >= 0xF900 && cp <= 0xFAFF || cp >= 0xFE30 && cp <= 0xFE4F || cp >= 0xFF00 && cp <= 0xFFEF || cp >= 0x20000 && cp <= 0x3FFFF {
+        return match han {
+            .Japanese => if serif { [JAPANESE_SERIF, JAPANESE_SANS] } else if kind == .Mono { [JAPANESE_MONO, JAPANESE_SANS] } else { [JAPANESE_SANS, JAPANESE_SERIF] },
+            .Korean => if serif { [KOREAN_SERIF, KOREAN_SANS] } else { [KOREAN_SANS, KOREAN_SERIF] },
+            .Simplified => if serif { [SIMPLIFIED_SERIF, SIMPLIFIED_SANS] } else { [SIMPLIFIED_SANS, SIMPLIFIED_SERIF] },
+            .Traditional => if serif { [TRADITIONAL_SERIF, TRADITIONAL_SANS] } else { [TRADITIONAL_SANS, TRADITIONAL_SERIF] },
+        }
+    }
+    // Pictures drawn in colour by default. Playing cards, dominoes and arrows of the same planes are plain.
+    if cp >= 0x1F300 && cp <= 0x1F64F || cp >= 0x1F680 && cp <= 0x1F6FF || cp >= 0x1F900 && cp <= 0x1FAFF || cp >= 0x1F1E6 && cp <= 0x1F1FF || cp >= 0xE0020 && cp <= 0xE007F {
+        return [EMOJI, SIGNS]
+    }
+    if cp >= 0xE000 && cp <= 0xF8FF { return ["opensymbol starsymbol", ""] }
+    // Signs that Japanese text sets a full em wide.
+    if cp >= 0x2000 && cp <= 0x2BFF {
+        if kind == .Symbol { return [SIGNS, ""] }
+        return [match kind { .Serif => LATIN_SERIF, .Mono => LATIN_MONO, _ => LATIN_SANS }, SIGNS]
+    }
+    match kind {
+        .Serif => [LATIN_SERIF, LATIN_SANS],
+        .Mono => [LATIN_MONO, LATIN_SANS],
+        _ => [LATIN_SANS, LATIN_SERIF],
+    }
+}

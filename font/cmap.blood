@@ -1,0 +1,164 @@
+namespace office.font
+
+/// The character map in use: one `cmap` subtable, and the one for variation selectors.
+@derive(Copy)
+struct Charmap {
+    at: u64 = 0
+    format: u64 = 0
+    /// Characters are at U+F000 to U+F0FF, as in Wingdings.
+    symbol: bool = false
+    /// Characters are bytes of Mac Roman.
+    mac: bool = false
+    variants: u64 = 0
+}
+
+fn Charmap.choose(d: [u8], t: Span) -> Charmap {
+    let best = Charmap {}
+    let rank: u64 = 0
+    for i in 0..std.num.min(u16_at(d, t.at + 2), 64) {
+        let r = t.at + 4 + 8 * i
+        let platform = u16_at(d, r)
+        let encoding = u16_at(d, r + 2)
+        let at = t.at + u32_at(d, r + 4)
+        let format = u16_at(d, at)
+        if format == 14 { best.variants = at; continue }
+        if format != 0 && format != 4 && format != 6 && format != 10 && format != 12 && format != 13 { continue }
+        let wide = format >= 10
+        let k: u64 = if platform == 3 && encoding == 10 && wide { 9 }
+            else if platform == 0 && wide { 8 }
+            else if platform == 3 && encoding == 1 { 7 }
+            else if platform == 0 && encoding != 5 { 6 }
+            else if platform == 3 && encoding == 10 { 5 }
+            else if platform == 3 && encoding == 0 { 4 }
+            else if platform == 1 && encoding == 0 { 1 }
+            else { 0 }
+        if k > rank {
+            rank = k
+            best = Charmap { at, format, symbol: k == 4, mac: k == 1, variants: best.variants }
+        }
+    }
+    best
+}
+
+fn Charmap.lookup(c: Charmap, d: [u8], cp: u32) -> u64 {
+    if c.symbol {
+        let g = if cp < 0x100 { c.raw(d, cp.to_u64() + 0xF000) } else { 0 }
+        return if g != 0 { g } else { c.raw(d, cp.to_u64()) }
+    }
+    if c.mac {
+        let b = mac_byte(cp)
+        return if b == 0 { 0 } else { c.raw(d, b) }
+    }
+    c.raw(d, cp.to_u64())
+}
+
+priv fn Charmap.raw(c: Charmap, d: [u8], cp: u64) -> u64 {
+    match c.format {
+        4 => cmap_segments(d, c.at, cp),
+        12 | 13 => {
+            let base = c.at + 16
+            let lo: u64 = 0
+            let hi = std.num.min(u32_at(d, c.at + 12), d.len() / 12)
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let r = base + 12 * mid
+                if cp > u32_at(d, r + 4) { lo = mid + 1; continue }
+                let start = u32_at(d, r)
+                if cp < start { hi = mid; continue }
+                let g = u32_at(d, r + 8)
+                return if c.format == 12 { g + (cp - start) } else { g }
+            }
+            0
+        }
+        0 => if cp < 256 { u8_at(d, c.at + 6 + cp) } else { 0 },
+        6 => {
+            let first = u16_at(d, c.at + 6)
+            if cp >= first && cp - first < u16_at(d, c.at + 8) { u16_at(d, c.at + 10 + 2 * (cp - first)) } else { 0 }
+        }
+        10 => {
+            let first = u32_at(d, c.at + 12)
+            if cp >= first && cp - first < u32_at(d, c.at + 16) { u16_at(d, c.at + 20 + 2 * (cp - first)) } else { 0 }
+        }
+        _ => 0,
+    }
+}
+
+priv fn cmap_segments(d: [u8], at: u64, cp: u64) -> u64 {
+    if cp > 0xFFFF { return 0 }
+    let n = u16_at(d, at + 6) / 2
+    let ends = at + 14
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if u16_at(d, ends + 2 * mid) < cp { lo = mid + 1 } else { hi = mid }
+    }
+    if lo >= n { return 0 }
+    let starts = ends + 2 * n + 2
+    let start = u16_at(d, starts + 2 * lo)
+    if cp < start { return 0 }
+    let delta = u16_at(d, starts + 2 * n + 2 * lo)
+    let slot = starts + 4 * n + 2 * lo
+    let range = u16_at(d, slot)
+    if range == 0 || range == 0xFFFF { return (cp + delta) & 0xFFFF }
+    let g = u16_at(d, slot + range + 2 * (cp - start))
+    if g == 0 { 0 } else { (g + delta) & 0xFFFF }
+}
+
+/// The glyph for a character with a variation selector; `.None` when the font does not list the pair.
+fn Charmap.variant(c: Charmap, d: [u8], cp: u32, selector: u32) -> Option<u64> {
+    if c.variants == 0 { return .None }
+    let want = cp.to_u64()
+    let lo: u64 = 0
+    let hi = std.num.min(u32_at(d, c.variants + 6), d.len() / 11)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let r = c.variants + 10 + 11 * mid
+        let s = u24_at(d, r)
+        if s < selector.to_u64() { lo = mid + 1; continue }
+        if s > selector.to_u64() { hi = mid; continue }
+        let own = u32_at(d, r + 7)
+        if own != 0 {
+            let a: u64 = 0
+            let b = std.num.min(u32_at(d, c.variants + own), d.len() / 5)
+            while a < b {
+                let m = (a + b) / 2
+                let q = c.variants + own + 4 + 5 * m
+                let v = u24_at(d, q)
+                if v == want { return .Some(u16_at(d, q + 3)) }
+                if v < want { a = m + 1 } else { b = m }
+            }
+        }
+        let same = u32_at(d, r + 3)
+        if same != 0 {
+            let a: u64 = 0
+            let b = std.num.min(u32_at(d, c.variants + same), d.len() / 4)
+            while a < b {
+                let m = (a + b) / 2
+                let q = c.variants + same + 4 + 4 * m
+                let v = u24_at(d, q)
+                if want < v { b = m } else if want > v + u8_at(d, q + 3) { a = m + 1 } else { return .Some(c.lookup(d, cp)) }
+            }
+        }
+        return .None
+    }
+    .None
+}
+
+/// Unicode of the Mac Roman bytes from 0x80.
+priv const MAC_ROMAN: [u32; 128] = [
+    0xC4, 0xC5, 0xC7, 0xC9, 0xD1, 0xD6, 0xDC, 0xE1, 0xE0, 0xE2, 0xE4, 0xE3, 0xE5, 0xE7, 0xE9, 0xE8,
+    0xEA, 0xEB, 0xED, 0xEC, 0xEE, 0xEF, 0xF1, 0xF3, 0xF2, 0xF4, 0xF6, 0xF5, 0xFA, 0xF9, 0xFB, 0xFC,
+    0x2020, 0xB0, 0xA2, 0xA3, 0xA7, 0x2022, 0xB6, 0xDF, 0xAE, 0xA9, 0x2122, 0xB4, 0xA8, 0x2260, 0xC6, 0xD8,
+    0x221E, 0xB1, 0x2264, 0x2265, 0xA5, 0xB5, 0x2202, 0x2211, 0x220F, 0x3C0, 0x222B, 0xAA, 0xBA, 0x3A9, 0xE6, 0xF8,
+    0xBF, 0xA1, 0xAC, 0x221A, 0x192, 0x2248, 0x2206, 0xAB, 0xBB, 0x2026, 0xA0, 0xC0, 0xC3, 0xD5, 0x152, 0x153,
+    0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0xF7, 0x25CA, 0xFF, 0x178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+    0x2021, 0xB7, 0x201A, 0x201E, 0x2030, 0xC2, 0xCA, 0xC1, 0xCB, 0xC8, 0xCD, 0xCE, 0xCF, 0xCC, 0xD3, 0xD4,
+    0xF8FF, 0xD2, 0xDA, 0xDB, 0xD9, 0x131, 0x2C6, 0x2DC, 0xAF, 0x2D8, 0x2D9, 0x2DA, 0xB8, 0x2DD, 0x2DB, 0x2C7,
+]
+/// The Mac Roman byte of a character, or 0.
+priv fn mac_byte(cp: u32) -> u64 {
+    if cp < 0x80 { return cp.to_u64() }
+    for i in 0..128u64 { if MAC_ROMAN[i] == cp { return 128 + i } }
+    0
+}

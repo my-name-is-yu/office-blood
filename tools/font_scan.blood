@@ -1,0 +1,120 @@
+/// Development tool: lists the faces below some directories, or writes what `office.font` reads from one file, for
+/// `tools/check_fonts.py` to compare with FreeType and HarfBuzz.
+///
+///     blood build office.tools.font_scan.main -o font_scan
+///     ./font_scan list DIR...
+///     ./font_scan find FAMILY DIR...
+///     ./font_scan dump FILE OUT
+///
+/// OUT has a line for each glyph (`g` face glyph advance vertical-advance left top right bottom area mx my) and for
+/// each character (`c` face code glyph).
+namespace office.tools.font_scan
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 { std.sys.Stdio.eprintln("usage: font_scan list DIR... | find FAMILY DIR... | dump FILE OUT"); return 2 }
+    let out = std.bytes.Bytes.new()
+    match args[0] {
+        "list" => list(args.view_of()[1..args.len()], mut out),
+        "find" => find(args[1], args.view_of()[2..args.len()], mut out),
+        "dump" => {
+            let db = office.font.Db.empty()
+            let data = std.sys.Fs.read(args[1]) catch { _ => { db.close(); return 1 } }
+            for id in db.add(move data) { dump(db.face(id), mut out) }
+            db.close()
+            std.sys.Fs.write(args[2], out.into_vec()) catch { _ => return 1 }
+            return 0
+        }
+        _ => return 2,
+    }
+    std.sys.Stdio.write_out(out) catch { _ => return 1 }
+    0
+}
+
+fn list(dirs: [str], mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    let start = std.perf.now_ns()
+    let db = office.font.Db.scan(dirs)
+    let took = std.perf.now_ns() - start
+    for i in 1..db.face_count() {
+        let f = db.face(.{ index: i.to_u32() })
+        let n = f.names()
+        let l = f.metrics().office
+        out.push_str("$i\t${n.family}\t${n.postscript}\t${n.weight.to_u64()}\t${n.italic}\t${f.kind()}\t${f.glyph_count().to_u64()}\t${l.ascent} ${l.descent} ${l.line_gap}\t${n.aliases.len()}\n")
+    }
+    out.push_str("${db.face_count() - 1} faces in ${took / 1000} us\n")
+    db.close()
+}
+
+fn find(family: str, dirs: [str], mut out: std.bytes.Bytes) needs { std.sys.Fs } {
+    let db = office.font.Db.scan(dirs)
+    for name in std.text.split_views(family, "|") {
+        for bold in [false, true] {
+            let style = office.font.Style.new(bold, false)
+            let m = db.find(name, style)
+            let l = db.find_latin(name, style)
+            out.push_str("$name: ${db.face(m.id).names().postscript} / ${db.face(l.id).names().postscript} sub=${m.substituted} bold=${m.synthetic_bold} line=${m.line.height()} scale=${l.width_scale} ${m.symbols}\n")
+        }
+    }
+    db.close()
+}
+
+fn dump(f: office.font.Face, mut out: std.bytes.Bytes) {
+    let path = office.base.Path.new()
+    let em = f.metrics().units_per_em
+    let face = f.id.index
+    for g in 0..f.glyph_count().to_u64() {
+        let gid = g.to_u16()
+        path.clear()
+        let _ = f.outline(gid, office.base.Matrix.scaling(em, em), mut path)
+        let s = measure(path)
+        let b = path.bounds() ?? office.base.Rect {}
+        out.push_str("g $face $g ${f.advance(gid) * em} ${f.vertical_advance(gid) * em} ${b.x} ${b.y} ${b.right()} ${b.bottom()} ${s.0} ${s.1} ${s.2}\n")
+    }
+    for c in 0..0x30000u32 {
+        let g = f.glyph(c)
+        if g != 0 { out.push_str("c $face ${c.to_u64()} ${g.to_u64()}\n") }
+    }
+}
+
+/// Area and first moments of the flattened outline, which no reordering of points or contours changes.
+fn measure(path: office.base.Path) -> (f64, f64, f64) {
+    let sum: [f64; 3] = [0.0; 3]
+    let at = office.base.Point {}
+    let start = at
+    let i: u64 = 0
+    let next: u64 = 0
+    while i < path.verbs.len() {
+        let v = path.verbs[i]
+        let p = next
+        next += v.point_count()
+        i += 1
+        match v {
+            .Move => { at = path.points[p].to_point(); start = at }
+            .Line => { let q = path.points[p].to_point(); add_edge(mut sum, at, q); at = q }
+            .Quad | .Cubic => {
+                let from = at
+                let cubic = v == .Cubic
+                let c1 = path.points[p].to_point()
+                let c2 = path.points[p + 1].to_point()
+                let end = if cubic { path.points[p + 2].to_point() } else { c2 }
+                for k in 1..9u64 {
+                    let t = k.to_f64() / 8.0
+                    let u = 1.0 - t
+                    let q = if cubic {
+                        from.scale(u * u * u).add(c1.scale(3.0 * u * u * t)).add(c2.scale(3.0 * u * t * t)).add(end.scale(t * t * t))
+                    } else { from.scale(u * u).add(c1.scale(2.0 * u * t)).add(end.scale(t * t)) }
+                    add_edge(mut sum, at, q)
+                    at = q
+                }
+            }
+            .Close => { add_edge(mut sum, at, start); at = start }
+        }
+    }
+    (sum[0], sum[1], sum[2])
+}
+fn add_edge(mut s: [f64; 3], a: office.base.Point, b: office.base.Point) {
+    let w = a.x * b.y - b.x * a.y
+    s[0] = s[0] + w / 2.0
+    s[1] = s[1] + (a.x + b.x) * w / 6.0
+    s[2] = s[2] + (a.y + b.y) * w / 6.0
+}

@@ -1,0 +1,241 @@
+namespace office.font
+
+/// The bytes of a glyph in `glyf`; an empty span when it has none.
+fn glyf_span(d: [u8], t: Tables, gid: u64) -> Span {
+    if gid >= t.glyphs || !t.loca.is_some() || !t.glyf.is_some() { return .{} }
+    let step: u64 = if t.long_loca { 4 } else { 2 }
+    if (gid + 2) * step > t.loca.len() { return .{} }
+    let a = if t.long_loca { u32_at(d, t.loca.at + 4 * gid) } else { 2 * u16_at(d, t.loca.at + 2 * gid) }
+    let b = if t.long_loca { u32_at(d, t.loca.at + 4 * gid + 4) } else { 2 * u16_at(d, t.loca.at + 2 * gid + 2) }
+    let end = std.num.min(b, t.glyf.len())
+    if a + 10 > end { return .{} }
+    Span { at: t.glyf.at + a, end: t.glyf.at + end }
+}
+
+@derive(Copy)
+priv struct GlyfPoint { x: f64, y: f64, on: bool, last: bool }
+
+/// Points of one glyph and of the parts it is built from, in font units.
+priv struct GlyfRun { points: Vec<GlyfPoint> = [], parts: u64 = 0 }
+
+priv const GLYF_DEPTH: u64 = 8
+priv const GLYF_PARTS: u64 = 256
+
+/// Adds the outline of a TrueType glyph. False when it is empty or damaged.
+fn glyf_outline(d: [u8], t: Tables, gid: u64, m: office.base.Matrix, mut out: office.base.Path) -> bool {
+    let s = glyf_span(d, t, gid)
+    if !s.is_some() { return false }
+    let run = GlyfRun {}
+    if !glyf_collect(d, t, gid, 0, mut run) || run.points.len() == 0 { return false }
+    // The rasterisers put the left edge of the box at the left side bearing.
+    let shift: f64 = if t.h_metrics > 0 { hmtx_bearing(d, t.hmtx, t.h_metrics, gid) - i16_at(d, s.at + 2) } else { 0.0 }
+    let k = 1.0 / t.upem
+    let first: u64 = 0
+    for i in 0..run.points.len() {
+        if run.points[i].last {
+            glyf_contour(run.points[first..i + 1], shift, k, m, mut out)
+            first = i + 1
+        }
+    }
+    true
+}
+
+/// The side bearing in `hmtx` or `vmtx`.
+fn hmtx_bearing(d: [u8], t: Span, long: u64, gid: u64) -> f64 {
+    let at = if gid < long { t.at + 4 * gid + 2 } else { t.at + 4 * long + 2 * (gid - long) }
+    if at + 2 > t.end { 0.0 } else { i16_at(d, at) }
+}
+
+priv fn glyf_contour(p: [GlyfPoint], shift: f64, k: f64, m: office.base.Matrix, mut out: office.base.Path) {
+    let n = p.len()
+    if n < 2 { return }
+    let start = 0u64
+    while start < n && !p[start].on { start += 1 }
+    let none_on = start == n
+    if none_on { start = 0 }
+    let sx = if none_on { (p[n - 1].x + p[0].x) / 2.0 } else { p[start].x }
+    let sy = if none_on { (p[n - 1].y + p[0].y) / 2.0 } else { p[start].y }
+    out.move_to(glyf_map(m, shift, k, sx, sy))
+    let control: Option<GlyfPoint> = .None
+    let steps = if none_on { n } else { n - 1 }
+    for i in 0..steps {
+        let q = p[(start + i + if none_on { 0u64 } else { 1u64 }) % n]
+        if control is .Some(c) {
+            let c1 = glyf_map(m, shift, k, c.x, c.y)
+            if q.on {
+                out.quad_to(c1, glyf_map(m, shift, k, q.x, q.y))
+                control = .None
+            } else {
+                out.quad_to(c1, glyf_map(m, shift, k, (c.x + q.x) / 2.0, (c.y + q.y) / 2.0))
+                control = .Some(q)
+            }
+        } else if q.on { out.line_to(glyf_map(m, shift, k, q.x, q.y)) } else { control = .Some(q) }
+    }
+    if control is .Some(c) { out.quad_to(glyf_map(m, shift, k, c.x, c.y), glyf_map(m, shift, k, sx, sy)) }
+    out.close()
+}
+@inline
+priv fn glyf_map(m: office.base.Matrix, shift: f64, k: f64, x: f64, y: f64) -> office.base.Point {
+    m.apply(.{ x: (x + shift) * k, y: y * k })
+}
+
+priv fn glyf_collect(d: [u8], t: Tables, gid: u64, depth: u64, mut run: GlyfRun) -> bool {
+    let s = glyf_span(d, t, gid)
+    if !s.is_some() { return true }
+    let contours = i16_at(d, s.at)
+    if contours >= 0.0 { return glyf_simple(d, s, contours.to_u64(), mut run) }
+    if depth >= GLYF_DEPTH { return false }
+    let base = run.points.len()
+    let it = GlyfParts.new(s)
+    while it.next(d) {
+        run.parts += 1
+        if run.parts > GLYF_PARTS { return false }
+        let from = run.points.len()
+        if !glyf_collect(d, t, it.gid, depth + 1, mut run) { return false }
+        let dx = it.x
+        let dy = it.y
+        if !it.offsets {
+            // The arguments number a point placed so far and one of the new part: put the two together.
+            let a = base + it.x.to_u64()
+            let b = from + it.y.to_u64()
+            if a >= from || b >= run.points.len() { return false }
+            let q = run.points[b]
+            dx = run.points[a].x - (it.a * q.x + it.c * q.y)
+            dy = run.points[a].y - (it.b * q.x + it.d * q.y)
+        } else if it.scaled_offset {
+            dx = it.x * it.a.hypot(it.b)
+            dy = it.y * it.c.hypot(it.d)
+        }
+        for i in from..run.points.len() {
+            let q = run.points[i]
+            run.points[i] = GlyfPoint { x: it.a * q.x + it.c * q.y + dx, y: it.b * q.x + it.d * q.y + dy, ..q }
+        }
+    }
+    true
+}
+
+/// Walks the parts of a composite glyph.
+struct GlyfParts {
+    span: Span
+    /// Where the next part starts, and where the glyph index of this one is.
+    at: u64
+    index_at: u64 = 0
+    more: bool = true
+    instructions: bool = false
+    gid: u64 = 0
+    offsets: bool = true
+    scaled_offset: bool = false
+    x: f64 = 0.0
+    y: f64 = 0.0
+    a: f64 = 1.0
+    b: f64 = 0.0
+    c: f64 = 0.0
+    d: f64 = 1.0
+}
+fn GlyfParts.new(s: Span) -> GlyfParts { GlyfParts { span: s, at: s.at + 10 } }
+fn GlyfParts.next(mut p: GlyfParts, d: [u8]) -> bool {
+    if !p.more || p.at + 4 > p.span.end { return false }
+    let flags = u16_at(d, p.at)
+    p.index_at = p.at + 2
+    p.gid = u16_at(d, p.at + 2)
+    p.at += 4
+    p.more = (flags & 0x20) != 0
+    p.instructions = p.instructions || (flags & 0x100) != 0
+    p.offsets = (flags & 2) != 0
+    p.scaled_offset = (flags & 0x800) != 0 && (flags & 0x1000) == 0
+    if (flags & 1) != 0 {
+        p.x = if p.offsets { i16_at(d, p.at) } else { u16_at(d, p.at).to_f64() }
+        p.y = if p.offsets { i16_at(d, p.at + 2) } else { u16_at(d, p.at + 2).to_f64() }
+        p.at += 4
+    } else {
+        p.x = if p.offsets { i8_at(d, p.at) } else { u8_at(d, p.at).to_f64() }
+        p.y = if p.offsets { i8_at(d, p.at + 1) } else { u8_at(d, p.at + 1).to_f64() }
+        p.at += 2
+    }
+    p.a = 1.0
+    p.b = 0.0
+    p.c = 0.0
+    p.d = 1.0
+    if (flags & 8) != 0 {
+        p.a = i16_at(d, p.at) / 16384.0
+        p.d = p.a
+        p.at += 2
+    } else if (flags & 0x40) != 0 {
+        p.a = i16_at(d, p.at) / 16384.0
+        p.d = i16_at(d, p.at + 2) / 16384.0
+        p.at += 4
+    } else if (flags & 0x80) != 0 {
+        p.a = i16_at(d, p.at) / 16384.0
+        p.b = i16_at(d, p.at + 2) / 16384.0
+        p.c = i16_at(d, p.at + 4) / 16384.0
+        p.d = i16_at(d, p.at + 6) / 16384.0
+        p.at += 8
+    }
+    p.at <= p.span.end
+}
+@inline
+priv fn i8_at(d: [u8], at: u64) -> f64 {
+    let b = u8_at(d, at)
+    if b >= 128 { b.to_f64() - 256.0 } else { b.to_f64() }
+}
+
+priv fn glyf_simple(d: [u8], s: Span, contours: u64, mut run: GlyfRun) -> bool {
+    if contours == 0 { return true }
+    let ends = s.at + 10
+    let code = ends + 2 * contours
+    if code + 2 > s.end { return false }
+    let count = u16_at(d, code - 2) + 1
+    let at = code + 2 + u16_at(d, code)
+    let base = run.points.len()
+    // Flags first; their run lengths decide where the coordinates start.
+    let i: u64 = 0
+    let flags_at = at
+    let x_bytes: u64 = 0
+    while i < count {
+        if at >= s.end { return false }
+        let f = d[at].to_u64()
+        at += 1
+        let n: u64 = 1
+        if (f & 8) != 0 { n += u8_at(d, at); at += 1 }
+        n = std.num.min(n, count - i)
+        x_bytes += n * if (f & 2) != 0 { 1u64 } else if (f & 0x10) != 0 { 0u64 } else { 2u64 }
+        i += n
+    }
+    let xs = at
+    let ys = at + x_bytes
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    at = flags_at
+    i = 0
+    while i < count {
+        let f = d[at].to_u64()
+        at += 1
+        let n: u64 = 1
+        if (f & 8) != 0 { n += u8_at(d, at); at += 1 }
+        n = std.num.min(n, count - i)
+        i += n
+        while n > 0 {
+            n -= 1
+            if (f & 2) != 0 {
+                let v = u8_at(d, xs).to_f64()
+                x += if (f & 0x10) != 0 { v } else { -v }
+                xs += 1
+            } else if (f & 0x10) == 0 { x += i16_at(d, xs); xs += 2 }
+            if (f & 4) != 0 {
+                let v = u8_at(d, ys).to_f64()
+                y += if (f & 0x20) != 0 { v } else { -v }
+                ys += 1
+            } else if (f & 0x20) == 0 { y += i16_at(d, ys); ys += 2 }
+            run.points.push(.{ x, y, on: (f & 1) != 0, last: false })
+        }
+    }
+    if ys > s.end { run.points.truncate(base); return false }
+    let from: u64 = 0
+    for c in 0..contours {
+        let e = u16_at(d, ends + 2 * c)
+        if e < from || e >= count { run.points.truncate(base); return false }
+        run.points[base + e].last = true
+        from = e
+    }
+    true
+}

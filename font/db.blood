@@ -11,8 +11,29 @@ pub linear struct Db {
     /// Faces from here on came from `add` and leave with `drop_embedded`.
     priv scanned_files: u64
     priv scanned_faces: u64
+    priv installed: FaceIndex
+    priv embedded: FaceIndex
+    /// One face of each family, in the order in which `fallback_for` tries them.
+    priv order: Vec<u32>
 }
 struct FaceSlot { info: FaceInfo, file: u32 }
+
+/// Faces by `name_key`: of the family, and of the full or PostScript name.
+priv struct FaceIndex { families: Map<str, Vec<u32>>, full: Map<str, u32> }
+priv fn FaceIndex.new() -> FaceIndex { FaceIndex { families: Map.new(), full: Map.new() } }
+priv fn FaceIndex.insert(mut x: FaceIndex, names: FaceNames, id: u32) {
+    for i in 0..names.aliases.len() {
+        let key = name_key(names.aliases[i])
+        if key.is_empty() { continue }
+        if i >= names.family_names {
+            if !x.full.contains(key) { x.full.insert(move key, id) }
+            continue
+        }
+        let list = x.families.remove(key) ?? []
+        if list.len() == 0 || list[list.len() - 1] != id { list.push(id) }
+        x.families.insert(move key, move list)
+    }
+}
 
 /// Weight and slant.
 @derive(Copy, Eq, Hash, Show)
@@ -31,6 +52,13 @@ pub struct Match {
     /// The line metrics of the family that was asked for. They differ from those of the face when a stand-in is
     /// used for a known font, so that lines keep the height Office gives them. Use these for line heights.
     pub line: LineMetrics
+    /// The family that was asked for is a Japanese, Chinese or Korean font, whether or not it is there.
+    pub east_asian: bool = false
+    /// How much wider to draw the glyphs so that a stand-in takes the room of the font that was asked for. It
+    /// differs from 1 only where one factor fits every letter: narrow and fixed-width families.
+    pub width_scale: f64 = 1.0
+    /// What the characters of a run mean when the family asked for is a missing symbol font: see `Match.character`.
+    pub symbols: SymbolSet = .Unicode
 }
 
 /// Which Han shapes to prefer when a character needs another font.
@@ -48,12 +76,74 @@ pub fn Db.empty() -> Db {
     let faces: Vec<FaceSlot> = [.{ info: FaceInfo.plain(""), file: 0 }]
     let files = Vec.new_linear<std.ReadMap>()
     files.push_linear(std.ReadMap.empty())
-    Db { files: move files, faces: move faces, scanned_files: 1, scanned_faces: 1 }
+    Db {
+        files: move files, faces: move faces, scanned_files: 1, scanned_faces: 1,
+        installed: .new(), embedded: .new(), order: [],
+    }
 }
+
+priv const DB_DEPTH: u64 = 8
+priv const DB_FILES: u64 = 50_000
+
 /// Reads the headers of every TTF, OTF, TTC and OTC file below `dirs`. Directories and files that cannot be
 /// read are left out. Where two faces have the same names, the one found first wins, so put the caller's own
 /// directories before those of the system.
-pub fn Db.scan(dirs: [str]) -> Db needs { std.sys.Fs } { Db.empty() }
+pub fn Db.scan(dirs: [str]) -> Db needs { std.sys.Fs } {
+    let db = Db.empty()
+    let paths: Vec<str> = []
+    for dir in dirs { db_list(dir, 0, mut paths) }
+    let seen: Set<str> = Set.new()
+    for path in paths {
+        let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))? } catch { std.sys.IoError { .. } => continue }
+        if !db.take(move map, mut seen) { continue }
+    }
+    db.scanned_files = db.files.len()
+    db.scanned_faces = db.faces.len()
+    for i in 1..db.faces.len() { db.installed.insert(db.faces[i].info.names, i.to_u32()) }
+    db.order = db.fallback_order()
+    move db
+}
+/// The font files below a directory, in the order of their names.
+priv fn db_list(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > DB_DEPTH { return }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    entries.sort_by({ (a: std.sys.DirEntry, b: std.sys.DirEntry) -> Ordering => a.name.cmp(b.name) })
+    for e in entries {
+        if out.len() >= DB_FILES { return }
+        let path = std.path.join(dir, e.name)
+        let lower = std.text.ascii_lower_str(e.name)
+        let font = lower.ends_with(".ttf") || lower.ends_with(".otf") || lower.ends_with(".ttc") || lower.ends_with(".otc")
+        if font && e.kind != .Dir { out.push(move path); continue }
+        let into = match e.kind {
+            .Dir => true,
+            .Symlink => {
+                let s = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+                s
+            }
+            _ => false,
+        }
+        if into { db_list(path, depth + 1, mut out) }
+    }
+}
+/// Adds the faces of a file whose names are not in `seen` yet; closes the file when it adds none.
+priv fn Db.take(mut db: Db, move map: std.ReadMap, mut seen: Set<str>) -> bool {
+    let file = db.files.len().to_u32()
+    let before = db.faces.len()
+    let bytes = map.view_of()
+    for at in sfnt_faces(bytes) {
+        if FaceInfo.read(bytes, at) is .Some(info) {
+            let n = info.names
+            if n.family.is_empty() || !seen.insert("${n.family}/${n.postscript}/${std.text.show(n.weight)}${std.text.show(n.italic)}") { continue }
+            db.faces.push(.{ info: move info, file })
+        }
+    }
+    if db.faces.len() == before {
+        try { map.close()? } catch { std.os.Errno { .. } => () }
+        return false
+    }
+    db.files.push_linear(move map)
+    true
+}
 /// Unmaps every file.
 pub fn Db.close(move db: Db) {
     let Db { files, .. } = move db
@@ -61,9 +151,26 @@ pub fn Db.close(move db: Db) {
 }
 /// Adds the faces of a font that came inside a document and gives their ids; none when it cannot be read.
 /// They take part in `find` like the others, before them.
-pub fn Db.add(mut db: Db, move data: Vec<u8>) -> Vec<office.base.FontId> { [] }
+pub fn Db.add(mut db: Db, move data: Vec<u8>) -> Vec<office.base.FontId> {
+    let before = db.faces.len()
+    let seen: Set<str> = Set.new()
+    let ids: Vec<office.base.FontId> = []
+    if db.take(std.ReadMap.from_bytes(std.bytes.Bytes.from_vec(move data)), mut seen) {
+        for i in before..db.faces.len() {
+            db.embedded.insert(db.faces[i].info.names, i.to_u32())
+            ids.push(.{ index: i.to_u32() })
+        }
+    }
+    move ids
+}
 /// Removes what `add` added, for the next document. Ids of those faces must not be used any more.
-pub fn Db.drop_embedded(mut db: Db) {}
+pub fn Db.drop_embedded(mut db: Db) {
+    db.faces.truncate(db.scanned_faces)
+    while db.files.len() > db.scanned_files {
+        try { db.files.pop_linear()?.close()? } catch { NotFound { .. } | std.os.Errno { .. } => () }
+    }
+    db.embedded = .new()
+}
 
 pub fn Db.face_count(db: Db) -> u64 { db.faces.len() }
 /// A face by its id. An id of another database gives face 0.
@@ -74,15 +181,7 @@ pub fn Db.face(db: Db, id: office.base.FontId) -> Face {
     db.faces[k].info.view_with(id, db.files.view_linear()[file].view_of())
 }
 
-/// The best face for a family name in any language, without regard to case, width and spaces. When the family
-/// is missing: a font made to the same widths, then one of the same kind, then any. Never fails; with an empty
-/// database it gives face 0. The answer costs a few hash lookups, but callers should keep it per style.
-pub fn Db.find(db: Db, family: view str, style: Style) -> Match { db.nothing() }
-/// A face that has the character, for text whose own face does not: near `like` in kind when possible.
-/// `.None` when no face has it: then warn with `GlyphMissing` and draw glyph 0.
-pub fn Db.fallback_for(db: Db, cp: u32, style: Style, like: office.base.FontId, han: HanStyle) -> Option<Match> { .None }
-
-priv fn Db.nothing(db: Db) -> Match {
+fn Db.nothing(db: Db) -> Match {
     Match {
         id: .{ index: 0 }, substituted: true, synthetic_bold: false, synthetic_italic: false,
         line: db.faces[0].info.metrics.office,

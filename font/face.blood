@@ -19,6 +19,13 @@ pub struct Face {
 struct FaceInfo {
     names: FaceNames
     metrics: Metrics
+    tables: Tables = Tables {}
+    cff: Option<CffFont> = .None
+    layout: LayoutInfo = LayoutInfo {}
+    /// `OS/2` width class; 5 is normal.
+    width: u16 = 5
+    kind: Kind = .Sans
+    embeddable: bool = true
 }
 
 /// How a face calls itself.
@@ -27,6 +34,8 @@ pub struct FaceNames {
     pub family: str
     /// Every family name in the file in any language, such as the Japanese name of `MS Gothic`, and the full names.
     pub aliases: Vec<str>
+    /// How many of `aliases`, from the start, name the family; the rest name this face alone.
+    pub family_names: u64
     pub postscript: str
     /// 100 to 900; 400 is regular and 700 bold.
     pub weight: u16
@@ -51,6 +60,7 @@ pub struct Metrics {
     /// The middle of the stroke, negative below the baseline.
     pub underline_position: f64
     pub underline_thickness: f64
+    /// The middle of the stroke, as for the underline.
     pub strikeout_position: f64
     pub strikeout_thickness: f64
     pub subscript_size: f64
@@ -60,6 +70,8 @@ pub struct Metrics {
     /// Degrees, negative for a lean to the right, as in `post`.
     pub italic_angle: f64
     pub average_width: f64
+    /// The font says it covers a Japanese, Chinese or Korean code page.
+    pub east_asian: bool
 }
 
 /// For a face whose tables say nothing.
@@ -80,10 +92,11 @@ priv const PLAIN_METRICS: Metrics = Metrics {
     superscript_offset: 0.35,
     italic_angle: 0.0,
     average_width: 0.5,
+    east_asian: false,
 }
 fn FaceInfo.plain(family: str) -> FaceInfo {
     FaceInfo {
-        names: .{ family: family.clone(), aliases: [], postscript: "", weight: 400, italic: false },
+        names: .{ family: family.clone(), aliases: [], family_names: 0, postscript: "", weight: 400, italic: false },
         metrics: PLAIN_METRICS,
     }
 }
@@ -91,25 +104,72 @@ fn FaceInfo.view_with(info: FaceInfo, id: office.base.FontId, data: [u8]) -> Fac
 
 pub fn Face.metrics(f: Face) -> view Metrics { f.info.metrics }
 pub fn Face.names(f: Face) -> view FaceNames { f.info.names }
-pub fn Face.glyph_count(f: Face) -> u16 { 0 }
+pub fn Face.glyph_count(f: Face) -> u16 { f.info.tables.glyphs.to_u16() }
+pub fn Face.kind(f: Face) -> Kind { f.info.kind }
+/// Whether the characters of the face are at U+F000 to U+F0FF, as in Wingdings. `Face.glyph` takes the bytes too.
+pub fn Face.is_symbol(f: Face) -> bool { f.info.tables.charmap.symbol }
 
 /// The glyph of a character, or 0.
-pub fn Face.glyph(f: Face, cp: u32) -> u16 { 0 }
+pub fn Face.glyph(f: Face, cp: u32) -> u16 {
+    let g = f.info.tables.charmap.lookup(f.data, cp)
+    if g < f.info.tables.glyphs { g.to_u16() } else { 0 }
+}
 /// The glyph of a character followed by a variation selector (`cmap` 14), or that of the character alone.
-pub fn Face.glyph_variant(f: Face, cp: u32, selector: u32) -> u16 { f.glyph(cp) }
+pub fn Face.glyph_variant(f: Face, cp: u32, selector: u32) -> u16 {
+    if f.info.tables.charmap.variant(f.data, cp, selector) is .Some(g) {
+        if g != 0 && g < f.info.tables.glyphs { return g.to_u16() }
+    }
+    f.glyph(cp)
+}
 /// How far a glyph moves the pen, as a part of the font size.
-pub fn Face.advance(f: Face, gid: u16) -> f64 { 0.5 }
+pub fn Face.advance(f: Face, gid: u16) -> f64 {
+    let t = f.info.tables
+    if t.h_metrics == 0 { return f.info.metrics.average_width }
+    u16_at(f.data, t.hmtx.at + 4 * std.num.min(gid.to_u64(), t.h_metrics - 1)).to_f64() / t.upem
+}
 /// The same down a column of vertical text.
-pub fn Face.vertical_advance(f: Face, gid: u16) -> f64 { 1.0 }
+pub fn Face.vertical_advance(f: Face, gid: u16) -> f64 {
+    let t = f.info.tables
+    if t.v_metrics == 0 { return 1.0 }
+    u16_at(f.data, t.vmtx.at + 4 * std.num.min(gid.to_u64(), t.v_metrics - 1)).to_f64() / t.upem
+}
 /// The point of a glyph that sits on the centre line at the top of its cell in vertical text, from the glyph's
 /// own origin, as parts of the font size and y up.
-pub fn Face.vertical_origin(f: Face, gid: u16) -> office.base.Point { .{ x: f.advance(gid) / 2.0, y: 0.88 } }
+pub fn Face.vertical_origin(f: Face, gid: u16) -> office.base.Point {
+    let d = f.data
+    let t = f.info.tables
+    let x = f.advance(gid) / 2.0
+    if t.vorg.is_some() {
+        let lo: u64 = 0
+        let hi = u16_at(d, t.vorg.at + 6)
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            let r = t.vorg.at + 8 + 4 * mid
+            let g = u16_at(d, r)
+            if g == gid.to_u64() { return .{ x, y: i16_at(d, r + 2) / t.upem } }
+            if g < gid.to_u64() { lo = mid + 1 } else { hi = mid }
+        }
+        return .{ x, y: i16_at(d, t.vorg.at + 4) / t.upem }
+    }
+    if t.v_metrics > 0 {
+        let s = glyf_span(d, t, gid.to_u64())
+        if s.is_some() {
+            return .{ x, y: (i16_at(d, s.at + 8) + hmtx_bearing(d, t.vmtx, t.v_metrics, gid.to_u64())) / t.upem }
+        }
+    }
+    // The em square centred between the ascent and descent the designer gave.
+    let m = f.info.metrics.typo
+    .{ x, y: 0.5 + (m.ascent - m.descent) / 2.0 }
+}
 /// What to add to the advance of `left` before `right` (`GPOS` pairs, else `kern`), as a part of the font size.
 pub fn Face.kern(f: Face, left: u16, right: u16) -> f64 { 0.0 }
 
 /// Adds the outline of a glyph to `out`, mapped by `m` from a square of one em with y up. False when the glyph
 /// has no outline, as a space or a colour bitmap.
-pub fn Face.outline(f: Face, gid: u16, m: office.base.Matrix, mut out: office.base.Path) -> bool { false }
+pub fn Face.outline(f: Face, gid: u16, m: office.base.Matrix, mut out: office.base.Path) -> bool {
+    if f.info.cff is .Some(c) { return c.outline(f.data, gid.to_u64(), m, mut out) }
+    glyf_outline(f.data, f.info.tables, gid.to_u64(), m, mut out)
+}
 
 /// A colour picture of a glyph (`CBDT`): `Face.data_at` gives its PNG file.
 @derive(Copy, Eq, Show)
@@ -125,7 +185,10 @@ pub struct GlyphBitmap {
 /// The picture best for `ppem` pixels per em.
 pub fn Face.bitmap(f: Face, gid: u16, ppem: f64) -> Option<GlyphBitmap> { .None }
 /// Bytes of the font file, from a range a `Face` function gave.
-pub fn Face.data_at(f: Face, at: u64, end: u64) -> [u8] { f.data[at..end] }
+pub fn Face.data_at(f: Face, at: u64, end: u64) -> [u8] {
+    let b = std.num.min(end, f.data.len())
+    f.data[std.num.min(at, b)..b]
+}
 
 /// The substitutions to make on a run of glyphs.
 @derive(Copy, Eq, Show)
@@ -152,7 +215,7 @@ pub fn Face.substitute(f: Face, features: Features, script: str, mut glyphs: Vec
 pub fn Face.proportional(f: Face, gid: u16, vertical: bool) -> (f64, f64) { (0.0, 0.0) }
 
 /// Whether the licence bits allow the face in a PDF. A writer may still draw its outlines as paths.
-pub fn Face.can_embed(f: Face) -> bool { true }
+pub fn Face.can_embed(f: Face) -> bool { f.info.embeddable }
 
 @derive(Copy, Eq, Show)
 pub enum SubsetFormat {

@@ -1,0 +1,195 @@
+namespace office.font
+
+priv struct NameRecord { platform: u64, language: u64, id: u64, text: str }
+
+/// Reads the `name` and `OS/2` tables for the names, weight and slant of a face.
+fn read_names(d: [u8], t: Tables) -> FaceNames {
+    let records: Vec<NameRecord> = []
+    let s = t.name
+    if s.is_some() {
+        let strings = s.at + u16_at(d, s.at + 4)
+        for i in 0..std.num.min(u16_at(d, s.at + 2), 4096) {
+            let r = s.at + 6 + 12 * i
+            let id = u16_at(d, r + 6)
+            if id != 1 && id != 2 && id != 4 && id != 6 && id != 16 && id != 17 && id != 21 { continue }
+            let platform = u16_at(d, r)
+            let at = strings + u16_at(d, r + 10)
+            let end = at + std.num.min(u16_at(d, r + 8), 512)
+            if end > d.len() || end <= at { continue }
+            let text = if platform == 1 { name_mac(d[at..end], u16_at(d, r + 2)) } else { name_utf16(d[at..end]) }
+            if text.is_empty() { continue }
+            records.push(.{ platform, language: u16_at(d, r + 4), id, text: move text })
+        }
+    }
+    let family = name_pick(records, 16)
+    let first = name_pick(records, 1)
+    if family.is_empty() { family = first.clone() }
+    let postscript = name_pick(records, 6)
+    if family.is_empty() { family = postscript.clone() }
+    let families: Vec<str> = []
+    let full: Vec<str> = []
+    for r in records {
+        match r.id {
+            1 | 16 | 21 => name_add(mut families, r.text),
+            4 | 6 => name_add(mut full, r.text),
+            _ => {}
+        }
+    }
+    let style = name_key(name_pick(records, 17))
+    if style.is_empty() { style = name_key(name_pick(records, 2)) }
+    let slanted = style.contains("italic") || style.contains("oblique")
+    let bold = style.contains("bold")
+    let weight: u64 = if bold { 700 } else { 400 }
+    if t.head.is_some() {
+        let mac = u16_at(d, t.head.at + 44)
+        if (mac & 1) != 0 && !bold { weight = 700; bold = true }
+        slanted = slanted || (mac & 2) != 0
+    }
+    if t.os2.len() >= 64 {
+        let bits = u16_at(d, t.os2.at + 62)
+        // Oblique faces count as italic.
+        slanted = slanted || (bits & 0x201) != 0
+        let w = u16_at(d, t.os2.at + 4)
+        if w >= 1 && w <= 9 { w = w * 100 }
+        if w >= 100 && w <= 1000 { weight = w }
+        if (bits & 0x20) != 0 && weight < 600 { weight = 700 }
+    }
+    let count = families.len()
+    families.append_move(move full)
+    FaceNames {
+        family: move family, aliases: move families, family_names: count, postscript: move postscript,
+        weight: std.num.min(weight, 900).to_u16(), italic: slanted,
+    }
+}
+
+priv fn name_add(mut list: Vec<str>, text: str) {
+    for x in list { if x == text { return } }
+    list.push(text.clone())
+}
+/// The English name, or any.
+priv fn name_pick(records: [NameRecord], id: u64) -> str {
+    let best: Option<u64> = .None
+    let rank: u64 = 0
+    for i in 0..records.len() {
+        if records[i].id != id { continue }
+        let p = records[i].platform
+        let l = records[i].language
+        let k: u64 = if p == 3 && l == 0x409 { 6 } else if p == 3 && (l & 0x3FF) == 9 { 5 } else if p == 0 { 4 }
+            else if p == 1 && l == 0 { 3 } else if p == 3 { 2 } else { 1 }
+        if k > rank { rank = k; best = .Some(i) }
+    }
+    if best is .Some(i) { records[i].text.clone() } else { "" }
+}
+priv fn name_utf16(b: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        let c = u16_at(b, i).to_u32()
+        i += 2
+        if c >= 0xD800 && c < 0xDC00 {
+            let low = u16_at(b, i).to_u32()
+            if low < 0xDC00 || low > 0xDFFF { continue }
+            i += 2
+            c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00)
+        }
+        if c == 0 || c >= 0xDC00 && c <= 0xDFFF { continue }
+        name_push(mut out, c)
+    }
+    out.to_str() ?? ""
+}
+priv fn name_push(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 { out.push_byte(c.to_u8()) }
+    else if c < 0x800 { out.push_byte((0xC0 | (c >> 6)).to_u8()); out.push_byte((0x80 | (c & 63)).to_u8()) }
+    else if c < 0x10000 {
+        out.push_byte((0xE0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 63)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((0x80 | (c & 63)).to_u8())
+    }
+}
+/// A Macintosh name in Roman script. Other scripts repeat what the Windows names say.
+priv fn name_mac(b: [u8], script: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for c in b {
+        if c >= 0x80 {
+            if script != 0 { return "" }
+            name_push(mut out, MAC_ROMAN[c.to_u64() - 128])
+        } else if c >= 32 { out.push_byte(c) }
+    }
+    out.to_str() ?? ""
+}
+
+/// The half-width kana U+FF66 to U+FF9D in full width.
+priv const HALF_KANA: [u32; 56] = [
+    0x30F2, 0x30A1, 0x30A3, 0x30A5, 0x30A7, 0x30A9, 0x30E3, 0x30E5, 0x30E7, 0x30C3, 0x30FC, 0x30A2, 0x30A4, 0x30A6,
+    0x30A8, 0x30AA, 0x30AB, 0x30AD, 0x30AF, 0x30B1, 0x30B3, 0x30B5, 0x30B7, 0x30B9, 0x30BB, 0x30BD, 0x30BF, 0x30C1,
+    0x30C4, 0x30C6, 0x30C8, 0x30CA, 0x30CB, 0x30CC, 0x30CD, 0x30CE, 0x30CF, 0x30D2, 0x30D5, 0x30D8, 0x30DB, 0x30DE,
+    0x30DF, 0x30E0, 0x30E1, 0x30E2, 0x30E4, 0x30E6, 0x30E8, 0x30E9, 0x30EA, 0x30EB, 0x30EC, 0x30ED, 0x30EF, 0x30F3,
+]
+
+/// The form of a family name that is compared: lower case, half-width letters, full-width kana, and no spaces
+/// or punctuation. A leading `@`, which asks for a font turned for vertical text, goes away with them.
+pub fn name_key(name: view str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let last: u32 = 0
+    for c in name.chars() {
+        let k: u32 = if c >= 0xFF01 && c <= 0xFF5E { c - 0xFEE0 } else { c }
+        if k < 0x80 {
+            if k >= 'A' && k <= 'Z' { k = k + 32 }
+            if !(k >= 'a' && k <= 'z' || k >= '0' && k <= '9') { continue }
+        } else if k == 0x3000 || k == 0xA0 || k >= 0x2000 && k <= 0x200F || k == 0x30FB || k == 0xFF65 {
+            continue
+        } else if k == 0xFF70 { k = 0x30FC } else if k >= 0xFF66 && k <= 0xFF9D { k = HALF_KANA[(k - 0xFF66).to_u64()] }
+        else if (k == 0xFF9E || k == 0x3099) && last != 0 {
+            // The voice mark joins the kana before it, which has three bytes and the voiced form next to it.
+            out.truncate(out.len() - 3)
+            k = last + 1
+        } else if (k == 0xFF9F || k == 0x309A) && last != 0 {
+            out.truncate(out.len() - 3)
+            k = last + 2
+        } else if k >= 0xC0 && k <= 0xDE && k != 0xD7 || k >= 0x391 && k <= 0x3A9 || k >= 0x410 && k <= 0x42F { k = k + 32 }
+        else if k >= 0x400 && k <= 0x40F { k = k + 80 }
+        name_push(mut out, k)
+        last = if k >= 0x30AB && k <= 0x30DB { k } else { 0 }
+    }
+    out.to_str() ?? ""
+}
+
+/// Words that end a family name and say the weight or slant of one face.
+priv const STYLE_WORDS: [(str, u16); 22] = [
+    ("extralight", 200), ("ultralight", 200), ("semilight", 350), ("demilight", 350), ("light", 300), ("thin", 100),
+    ("hairline", 100), ("regular", 400), ("normal", 400), ("book", 400), ("roman", 400), ("medium", 500),
+    ("semibold", 600), ("demibold", 600), ("demi", 600), ("extrabold", 800), ("ultrabold", 800), ("bold", 700),
+    ("black", 900), ("heavy", 900), ("italic", 0), ("oblique", 0),
+]
+/// Takes one style word off the end of a key: what is left, and its weight or 0 for a slant.
+fn name_without_style(key: str) -> Option<(str, u16)> {
+    for w in STYLE_WORDS {
+        if key.ends_with(w.0) && key.len() > w.0.len() + 1 { return .Some((key[0..key.len() - w.0.len()].clone(), w.1)) }
+    }
+    .None
+}
+
+/// The kind a name suggests, if any. `key` comes from `name_key`.
+fn guess_kind(key: str) -> Option<Kind> {
+    for w in ["mono", "courier", "console", "consolas", "typewriter", "code", "fixed", "terminal"] {
+        if key.contains(w) { return .Some(.Mono) }
+    }
+    for w in ["sans", "gothic", "arial", "helvetica", "grotesk", "ゴシック", "ゴチック", "黑", "黒", "고딕", "heiti"] {
+        if key.contains(w) { return .Some(.Sans) }
+    }
+    for w in [
+        "serif", "roman", "times", "mincho", "garamond", "palatino", "bookman", "antiqua", "century", "georgia",
+        "cambria", "baskerville", "bodoni", "caslon", "didot", "minion", "schoolbook", "明朝", "明體", "明体", "宋", "바탕",
+        "명조", "ming", "song", "batang", "楷", "教科書",
+    ] {
+        if key.contains(w) { return .Some(.Serif) }
+    }
+    for w in ["script", "hand", "brush", "chancery", "calligraph"] { if key.contains(w) { return .Some(.Script) } }
+    for w in ["symbol", "dingbat", "wingding", "webding"] { if key.contains(w) { return .Some(.Symbol) } }
+    .None
+}

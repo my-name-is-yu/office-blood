@@ -1,0 +1,311 @@
+namespace office.font
+
+/// Big-endian reads that answer 0 past the end, so that a cut-off table reads as an empty one.
+@inline
+fn u8_at(d: [u8], at: u64) -> u64 { if at < d.len() { d[at].to_u64() } else { 0 } }
+@inline
+fn u16_at(d: [u8], at: u64) -> u64 {
+    if d.len() >= 2 && at <= d.len() - 2 { std.bytes.load_u16_be(d, at).to_u64() } else { 0 }
+}
+@inline
+fn i16_at(d: [u8], at: u64) -> f64 {
+    if d.len() >= 2 && at <= d.len() - 2 { std.bytes.load_i16_be(d, at).to_f64() } else { 0.0 }
+}
+@inline
+fn u24_at(d: [u8], at: u64) -> u64 { (u8_at(d, at) << 16) | u16_at(d, at + 1) }
+@inline
+fn u32_at(d: [u8], at: u64) -> u64 {
+    if d.len() >= 4 && at <= d.len() - 4 { std.bytes.load_u32_be(d, at).to_u64() } else { 0 }
+}
+
+/// A range of the file. `at == 0` stands for a table that is not there; `end` never passes the end of the file.
+@derive(Copy)
+struct Span { at: u64 = 0, end: u64 = 0 }
+fn Span.is_some(s: Span) -> bool { s.at != 0 && s.end > s.at }
+fn Span.len(s: Span) -> u64 { if s.end > s.at { s.end - s.at } else { 0 } }
+
+/// Where the tables of one face lie, and the few numbers in them that every glyph needs.
+struct Tables {
+    head: Span = Span {}
+    hhea: Span = Span {}
+    hmtx: Span = Span {}
+    vmtx: Span = Span {}
+    vorg: Span = Span {}
+    os2: Span = Span {}
+    post: Span = Span {}
+    name: Span = Span {}
+    maxp: Span = Span {}
+    cmap: Span = Span {}
+    glyf: Span = Span {}
+    loca: Span = Span {}
+    cff: Span = Span {}
+    kern: Span = Span {}
+    gdef: Span = Span {}
+    gsub: Span = Span {}
+    gpos: Span = Span {}
+    cblc: Span = Span {}
+    cbdt: Span = Span {}
+    sbix: Span = Span {}
+    colr: Span = Span {}
+    cpal: Span = Span {}
+    fvar: Span = Span {}
+    cvt: Span = Span {}
+    fpgm: Span = Span {}
+    prep: Span = Span {}
+    cff2: bool = false
+    glyphs: u64 = 0
+    upem: f64 = 1000.0
+    long_loca: bool = false
+    h_metrics: u64 = 0
+    v_metrics: u64 = 0
+    charmap: Charmap = Charmap {}
+}
+
+priv const TAG_HEAD: u64 = 0x68656164
+priv const TAG_HHEA: u64 = 0x68686561
+priv const TAG_HMTX: u64 = 0x686d7478
+priv const TAG_VHEA: u64 = 0x76686561
+priv const TAG_VMTX: u64 = 0x766d7478
+priv const TAG_VORG: u64 = 0x564f5247
+priv const TAG_OS2: u64 = 0x4f532f32
+priv const TAG_POST: u64 = 0x706f7374
+priv const TAG_NAME: u64 = 0x6e616d65
+priv const TAG_MAXP: u64 = 0x6d617870
+priv const TAG_CMAP: u64 = 0x636d6170
+priv const TAG_GLYF: u64 = 0x676c7966
+priv const TAG_LOCA: u64 = 0x6c6f6361
+priv const TAG_CFF: u64 = 0x43464620
+priv const TAG_CFF2: u64 = 0x43464632
+priv const TAG_KERN: u64 = 0x6b65726e
+priv const TAG_GDEF: u64 = 0x47444546
+priv const TAG_GSUB: u64 = 0x47535542
+priv const TAG_GPOS: u64 = 0x47504f53
+priv const TAG_CBLC: u64 = 0x43424c43
+priv const TAG_CBDT: u64 = 0x43424454
+priv const TAG_SBIX: u64 = 0x73626978
+priv const TAG_COLR: u64 = 0x434f4c52
+priv const TAG_CPAL: u64 = 0x4350414c
+priv const TAG_FVAR: u64 = 0x66766172
+priv const TAG_CVT: u64 = 0x63767420
+priv const TAG_FPGM: u64 = 0x6670676d
+priv const TAG_PREP: u64 = 0x70726570
+priv const TAG_TTCF: u64 = 0x74746366
+
+/// The offsets of the faces in a file: several for a collection, none when it is no font.
+fn sfnt_faces(d: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if u32_at(d, 0) == TAG_TTCF {
+        for i in 0..std.num.min(u32_at(d, 8), 256) {
+            let at = u32_at(d, 12 + 4 * i)
+            if at != 0 && sfnt_magic(d, at) { out.push(at) }
+        }
+    } else if sfnt_magic(d, 0) { out.push(0) }
+    out
+}
+/// TrueType, `OTTO`, or Apple's `true`.
+priv fn sfnt_magic(d: [u8], at: u64) -> bool {
+    match u32_at(d, at) { 0x00010000 | 0x4f54544f | 0x74727565 => true, _ => false }
+}
+
+/// Reads the table directory of the face at `at`. `.None` when the face cannot be used at all.
+fn read_tables(d: [u8], at: u64) -> Option<Tables> {
+    let t = Tables {}
+    let vhea = Span {}
+    for i in 0..std.num.min(u16_at(d, at + 4), 256) {
+        let r = at + 12 + 16 * i
+        let start = u32_at(d, r + 8)
+        if start == 0 || start >= d.len() { continue }
+        let s = Span { at: start, end: std.num.min(start + u32_at(d, r + 12), d.len()) }
+        let tag = u32_at(d, r)
+        match tag {
+            TAG_HEAD => { t.head = s }
+            TAG_HHEA => { t.hhea = s }
+            TAG_HMTX => { t.hmtx = s }
+            TAG_VHEA => { vhea = s }
+            TAG_VMTX => { t.vmtx = s }
+            TAG_VORG => { t.vorg = s }
+            TAG_OS2 => { t.os2 = s }
+            TAG_POST => { t.post = s }
+            TAG_NAME => { t.name = s }
+            TAG_MAXP => { t.maxp = s }
+            TAG_CMAP => { t.cmap = s }
+            TAG_GLYF => { t.glyf = s }
+            TAG_LOCA => { t.loca = s }
+            TAG_CFF => { if !t.cff.is_some() { t.cff = s } }
+            TAG_CFF2 => { t.cff = s; t.cff2 = true }
+            TAG_KERN => { t.kern = s }
+            TAG_GDEF => { t.gdef = s }
+            TAG_GSUB => { t.gsub = s }
+            TAG_GPOS => { t.gpos = s }
+            TAG_CBLC => { t.cblc = s }
+            TAG_CBDT => { t.cbdt = s }
+            TAG_SBIX => { t.sbix = s }
+            TAG_COLR => { t.colr = s }
+            TAG_CPAL => { t.cpal = s }
+            TAG_FVAR => { t.fvar = s }
+            TAG_CVT => { t.cvt = s }
+            TAG_FPGM => { t.fpgm = s }
+            TAG_PREP => { t.prep = s }
+            _ => {}
+        }
+    }
+    if !t.head.is_some() || !t.maxp.is_some() || !t.cmap.is_some() { return .None }
+    let upem = u16_at(d, t.head.at + 18)
+    t.upem = if upem >= 16 { upem.to_f64() } else { 1000.0 }
+    t.glyphs = u16_at(d, t.maxp.at + 4)
+    if t.glyphs == 0 { return .None }
+    if t.loca.is_some() {
+        t.long_loca = u16_at(d, t.head.at + 50) != 0
+        // Some fonts give the wrong format; the size of the table tells.
+        let need = (t.glyphs + 1) * 4
+        if t.long_loca && t.loca.len() < need && t.loca.len() >= need / 2 && t.loca.len() < need / 2 + 4 { t.long_loca = false }
+    }
+    if t.hhea.is_some() && t.hmtx.is_some() {
+        t.h_metrics = std.num.min(u16_at(d, t.hhea.at + 34), std.num.min(t.glyphs, t.hmtx.len() / 4))
+    }
+    if vhea.is_some() && t.vmtx.is_some() {
+        t.v_metrics = std.num.min(u16_at(d, vhea.at + 34), std.num.min(t.glyphs, t.vmtx.len() / 4))
+    }
+    t.charmap = Charmap.choose(d, t.cmap)
+    .Some(move t)
+}
+
+/// What a font looks like, for choosing a stand-in.
+@derive(Copy, Eq, Hash, Show)
+pub enum Kind { Sans, Serif, Mono, Script, Symbol, Emoji }
+
+/// Reads everything a `Db` keeps of a face.
+fn FaceInfo.read(d: [u8], at: u64) -> Option<FaceInfo> {
+    let .Some(t) = read_tables(d, at) else { return .None }
+    let names = read_names(d, t)
+    let cff: Option<CffFont> = if t.cff.is_some() { CffFont.read(d, t.cff, t.cff2, t.upem) } else { .None }
+    let metrics = read_metrics(d, t)
+    let layout = LayoutInfo.read(d, t)
+    let width = sfnt_width_class(d, t)
+    let embeddable = sfnt_embeddable(d, t)
+    let info = FaceInfo {
+        names: move names, metrics: move metrics, tables: move t, cff: move cff, layout: move layout, width, embeddable,
+    }
+    info.kind = sfnt_kind(d, info)
+    if info.metrics.cap_height <= 0.0 { info.metrics.cap_height = info.height_of(d, 'H') ?? 0.7 }
+    if info.metrics.x_height <= 0.0 { info.metrics.x_height = info.height_of(d, 'x') ?? 0.5 }
+    .Some(move info)
+}
+
+priv fn FaceInfo.height_of(info: FaceInfo, d: [u8], cp: u32) -> Option<f64> {
+    let f = info.view_with(.{ index: 0 }, d)
+    let path = office.base.Path.new()
+    if !f.outline(f.glyph(cp), .{}, mut path) { return .None }
+    let .Some(b) = path.bounds() else { return .None }
+    if b.bottom() > 0.0 { .Some(b.bottom()) } else { .None }
+}
+
+priv fn sfnt_width_class(d: [u8], t: Tables) -> u16 {
+    let w = if t.os2.is_some() { u16_at(d, t.os2.at + 6) } else { 5 }
+    if w >= 1 && w <= 9 { w.to_u16() } else { 5 }
+}
+priv fn sfnt_embeddable(d: [u8], t: Tables) -> bool {
+    if !t.os2.is_some() { return true }
+    let bits = u16_at(d, t.os2.at + 8)
+    (bits & 0xF) != 2 && (bits & 0x200) == 0
+}
+
+priv fn sfnt_kind(d: [u8], info: FaceInfo) -> Kind {
+    let t = info.tables
+    let key = name_key(info.names.family)
+    if (t.cbdt.is_some() || t.sbix.is_some()) && !t.glyf.is_some() && !t.cff.is_some() || key.contains("emoji") { return .Emoji }
+    if t.charmap.symbol || key == "opensymbol" || key == "starsymbol" { return .Symbol }
+    if u32_at(d, t.post.at + 12) != 0 && t.post.is_some() || key.contains("mono") { return .Mono }
+    let p = if t.os2.is_some() { t.os2.at + 32 } else { d.len() }
+    let family = u8_at(d, p)
+    let serif = u8_at(d, p + 1)
+    if family == 2 {
+        if u8_at(d, p + 3) == 9 { return .Mono }
+        if serif >= 2 && serif <= 10 { return .Serif }
+        if serif >= 11 && serif <= 15 { return .Sans }
+    }
+    if family == 3 { return .Script }
+    if family == 5 { return .Symbol }
+    match u8_at(d, if t.os2.is_some() { t.os2.at + 30 } else { d.len() }) {
+        1 | 2 | 3 | 4 | 5 | 7 => .Serif,
+        8 => .Sans,
+        10 => .Script,
+        12 => .Symbol,
+        _ => match guess_kind(key) { .Some(k) => k, .None => .Sans },
+    }
+}
+
+priv fn read_metrics(d: [u8], t: Tables) -> Metrics {
+    let m = PLAIN_METRICS
+    let em = t.upem
+    m.units_per_em = em
+    let up: f64 = 0.0
+    let down: f64 = 0.0
+    let gap: f64 = 0.0
+    if t.hhea.is_some() {
+        up = i16_at(d, t.hhea.at + 4)
+        down = i16_at(d, t.hhea.at + 6).abs()
+        gap = i16_at(d, t.hhea.at + 8)
+    }
+    let o = t.os2.at
+    let os2 = t.os2.len() >= 78
+    if up + down <= 0.0 && os2 {
+        up = i16_at(d, o + 68)
+        down = i16_at(d, o + 70).abs()
+        gap = i16_at(d, o + 72)
+    }
+    if up + down <= 0.0 { up = 0.9 * em; down = 0.3 * em }
+    m.hhea = LineMetrics.of(up, down, gap, em)
+    m.office = m.hhea
+    m.typo = m.hhea
+    if os2 {
+        let typo_up = i16_at(d, o + 68)
+        let typo_down = i16_at(d, o + 70)
+        let typo_gap = i16_at(d, o + 72)
+        let typo = typo_up - typo_down > 0.0 && typo_up >= 0.0
+        if typo { m.typo = LineMetrics.of(typo_up, typo_down.abs(), typo_gap, em) }
+        let win_up = u16_at(d, o + 74).to_f64()
+        // Kept as a signed number by some tools.
+        let win_down = i16_at(d, o + 76).abs()
+        if (u16_at(d, o + 62) & 0x80) != 0 && typo {
+            m.office = m.typo
+        } else if win_up + win_down > 0.0 {
+            m.office = LineMetrics.of(win_up, win_down, gap - ((win_up + win_down) - (up + down)), em)
+        }
+        m.average_width = std.num.max(i16_at(d, o + 2), 0.0) / em
+        if m.average_width == 0.0 { m.average_width = 0.5 }
+        let thick = i16_at(d, o + 26)
+        if thick > 0.0 {
+            m.strikeout_thickness = thick / em
+            m.strikeout_position = (i16_at(d, o + 28) - thick / 2.0) / em
+        }
+        if i16_at(d, o + 12) > 0.0 {
+            m.subscript_size = i16_at(d, o + 12) / em
+            m.subscript_offset = i16_at(d, o + 16) / em
+        }
+        if i16_at(d, o + 20) > 0.0 {
+            m.superscript_size = i16_at(d, o + 20) / em
+            m.superscript_offset = i16_at(d, o + 24) / em
+        }
+        let v2 = u16_at(d, o) >= 2 && t.os2.len() >= 90
+        m.x_height = if v2 { i16_at(d, o + 86) / em } else { 0.0 }
+        m.cap_height = if v2 { i16_at(d, o + 88) / em } else { 0.0 }
+        // Code pages 932, 936, 949, 950 and 1361.
+        m.east_asian = t.os2.len() >= 86 && (u32_at(d, o + 78) & 0x3E0000) != 0
+    } else {
+        m.x_height = 0.0
+        m.cap_height = 0.0
+    }
+    if t.post.is_some() {
+        m.italic_angle = i16_at(d, t.post.at + 4) + u16_at(d, t.post.at + 6).to_f64() / 65536.0
+        let thick = i16_at(d, t.post.at + 10)
+        if thick > 0.0 {
+            m.underline_thickness = thick / em
+            m.underline_position = (i16_at(d, t.post.at + 8) - thick / 2.0) / em
+        }
+    }
+    m
+}
+fn LineMetrics.of(up: f64, down: f64, gap: f64, em: f64) -> LineMetrics {
+    LineMetrics { ascent: up / em, descent: down / em, line_gap: std.num.max(gap, 0.0) / em }
+}
