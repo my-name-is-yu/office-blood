@@ -815,7 +815,9 @@ fn Engine.draw_rows(mut e: Engine, cx: Context, mut page: office.scene.PageBuild
             let y = i.y + l.border.extent() / 2.0
             draw_border(mut page, .{ x: i.x + l.x - 0.25, y }, .{ x: i.x + l.x + l.width + 0.25, y }, l.border, dark)
         }
-        if k + 1 == n {
+        // The row below draws the line between them, unless it is another one than in the table: below headings that repeat.
+        let followed = k + 1 < n && items[k + 1].kind is .Row(x) && x.index == r.index + 1 && !(x.above.is_empty() && !r.below.is_empty())
+        if !followed {
             for l in r.below {
                 let y = if r.last { bottom - r.line_below + l.border.extent() / 2.0 } else { bottom + l.border.extent() / 2.0 }
                 draw_border(mut page, .{ x: i.x + l.x - 0.25, y }, .{ x: i.x + l.x + l.width + 0.25, y }, l.border, dark)

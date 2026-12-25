@@ -119,6 +119,20 @@ test "header rows repeat and rows follow each other over pages" {
     let t = page_texts(d.pages[1])
     assert t.len() == 3 && t[0].0 == "r0" && t[1].0 == "r8"
 }
+test "the line below a heading comes with it on every page" {
+    let counts: Vec<u64> = []
+    for line in [false, true] {
+        let rows: Vec<Row> = []
+        for i in 0..10u64 {
+            let borders = CellBorders { bottom: if line && i == 0 { .Some(.{}) } else { .None } }
+            rows.push(.{ cells: [Cell { width: .Points(80.0), blocks: [.Paragraph(words("r$i", 0))], borders }], header: i == 0 })
+        }
+        let m = sample([.Table(Table { grid: [80.0], rows: move rows })])
+        m.paras[0] = even_lines()
+        for p in lay(m)?.pages { counts.push(p.ops.len()) }
+    }
+    assert counts.len() == 4 && counts[2] + counts[3] == counts[0] + counts[1] + 2
+}
 test "the space after the last paragraph of a cell stays with its line" {
     let blocks = lines(7, 0)
     blocks.push(.Paragraph(words("last", 1)))
