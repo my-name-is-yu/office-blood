@@ -105,7 +105,7 @@ fn Diagram.text_size(d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, 
         for q in tree.text(r).to_owned().split(" ") { if q.len() > word.len() && q.byte(0) < 128 { word = q.clone() } }
     }
     let wide: f64 = 0.0
-    if word.len() > 3 {
+    if word.len() > 1 {
         let one = TextFrame { wrap: false, ..DIAGRAM_TEXT.clone() }
         wide = layout_string(mut kit, inner, word, style, one, 10000.0, 1.0)?.width
     }
@@ -158,11 +158,13 @@ priv fn Diagram.fit_font(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, 
 fn Diagram.settle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, w: f64, h: f64) fails { office.base.Error } {
     if d.nodes.is_empty() { return }
     d.start_fonts()
+    d.free_columns()
     let groups = d.font_groups()
     for round in 0..10u64 {
         for i in 0..d.nodes.len() { d.nodes[i].turn = (s.layout.attr_f64(d.nodes[i].shape, "rot") ?? 0.0) }
         d.nodes[0].w = w
         d.nodes[0].h = h
+        d.excess = 1.0
         d.place(mut kit, s, 0, 0)?
         let changed = false
         let sizes: Vec<f64> = Vec.filled(d.nodes.len(), 1000.0)
@@ -183,14 +185,29 @@ fn Diagram.settle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, w: f64,
         for i in 0..d.nodes.len() {
             for q in 0..d.nodes[i].constraints.len() { if d.nodes[i].constraints[q].kind.ends_with("Marg") { d.apply(i.to_u32(), q, false) } }
         }
-        // What grew past the room asks for smaller text.
-        let end: f64 = 0.0
-        for c in d.nodes[0].children { end = end.max(d.nodes[c.to_u64()].y + d.nodes[c.to_u64()].h) }
-        if end > h * 1.01 && round < 9 {
-            for i in 0..d.nodes.len() { d.nodes[i].font = (d.nodes[i].font * (h / end).sqrt().max(0.5)).floor().max(5.0) }
-            changed = true
-        }
+        if d.excess > 1.005 { return d.shrink_text(mut kit, s, w, h)? }
         if !changed { break }
+    }
+}
+/// Finds the largest text with which everything has room.
+priv fn Diagram.shrink_text(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, w: f64, h: f64) fails { office.base.Error } {
+    let most: Vec<f64> = []
+    let top: f64 = 5.0
+    for n in d.nodes { most.push(n.font); top = top.max(n.font) }
+    let (low, high): (f64, f64) = (5.0, top - 1.0)
+    let answer: f64 = 5.0
+    loop {
+        let size = if low <= high { ((low + high) / 2.0).floor() } else { answer }
+        for i in 0..most.len() { d.nodes[i].font = most[i].min(size) }
+        d.excess = 1.0
+        d.nodes[0].w = w
+        d.nodes[0].h = h
+        d.place(mut kit, s, 0, 0)?
+        if low > high { break }
+        if d.excess <= 1.005 { answer = size; low = size + 1.0 } else { high = size - 1.0 }
+    }
+    for i in 0..d.nodes.len() {
+        for q in 0..d.nodes[i].constraints.len() { if d.nodes[i].constraints[q].kind.ends_with("Marg") { d.apply(i.to_u32(), q, false) } }
     }
 }
 /// For each node the number of the group whose font size it shares.
@@ -199,11 +216,14 @@ priv fn Diagram.font_groups(d: Diagram) -> Vec<u32> {
     for i in 0..d.nodes.len() { out.push(i.to_u32()) }
     for i in 0..d.nodes.len() {
         for c in d.nodes[i].constraints {
-            if c.kind != "primFontSz" || c.operator != "equ" || c.scope == .Itself { continue }
+            if c.kind != "primFontSz" || (c.operator != "equ" && c.name.is_empty()) || c.operator == "lte" || c.scope == .Itself { continue }
             let tied = d.meant(i.to_u32(), c.scope, c.name, c.points, false)
             if tied.is_empty() { continue }
             let first = out[tied[0].to_u64()]
             for q in tied { out[q.to_u64()] = first }
+            if c.ref_kind == "primFontSz" && c.operator == "equ" {
+                for q in d.meant(i.to_u32(), c.ref_scope, c.ref_name, c.ref_points, false) { out[q.to_u64()] = first }
+            }
         }
     }
     out

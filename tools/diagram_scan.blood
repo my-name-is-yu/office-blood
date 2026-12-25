@@ -10,7 +10,7 @@ priv fn scan(data: [u8], fonts: office.font.Db, mut out: str) fails { office.bas
     let options = office.base.Options { limits: office.base.Limits.starting_now(30) }
     let package = office.opc.Package.open(data, options.limits)?
     let kit = office.dml.DrawingKit.new()
-    let theme = office.dml.Theme.standard()
+    let theme = office.dml.Theme.load(package, "ppt/theme/theme1.xml", mut kit.warnings)
     let names = package.part_names()
     for i in 0..names.len() {
         let name = names[i].clone()

@@ -31,8 +31,10 @@ fn Diagram.place(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, 
 /// Takes the size that the constraints gave a node and places what is in it. Text that may grow makes it higher.
 priv fn Diagram.take_size(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, c: u32, depth: u64) fails { office.base.Error } {
     let k = c.to_u64()
-    d.nodes[k].w = (d.value(c, "w") ?? 0.0).max(0.0)
-    let h = (d.value(c, "h") ?? 0.0).max(0.0)
+    // Spaces may be negative: what stands on both sides of them overlaps.
+    let least = if d.is_space(c) { -1e6 } else { 0.0 }
+    d.nodes[k].w = (d.value(c, "w") ?? 0.0).max(least)
+    let h = (d.value(c, "h") ?? 0.0).max(least)
     d.nodes[k].h = h
     if d.grows(s.layout, c) {
         if d.nodes[k].algorithm == "tx" {
@@ -50,6 +52,34 @@ priv fn Diagram.take_size(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource,
     }
     d.place(mut kit, s, c, depth + 1)?
 }
+/// Whether the size `kind` of a node comes from its text or from the size of some text.
+priv fn Diagram.is_sized_by_text(d: Diagram, s: DiagramSource, c: u32, kind: str) -> bool {
+    if kind == "h" && d.grows(s.layout, c) { return true }
+    let above = d.nodes[d.nodes[c.to_u64()].parent.to_u64()]
+    let name = d.nodes[c.to_u64()].name
+    for k in above.constraints { if k.kind == kind && k.ref_kind == "primFontSz" && k.scope != .Itself && k.name == name { return true } }
+    false
+}
+/// The children of a line that a rule lets shrink along it.
+priv fn Diagram.squeezed_child(d: Diagram, t: office.opc.Tree, i: u32, along: str) -> Option<str> {
+    for r in d.nodes[i.to_u64()].rules {
+        if t.attr(r, "type") is .Some(kind) && kind == along && t.attr(r, "for") is .Some("ch") && (t.attr_f64(r, "val") ?? 1.0) == 0.0 {
+            return .Some((t.attr(r, "forName") ?? "").to_owned())
+        }
+    }
+    .None
+}
+priv fn Diagram.line_length(d: Diagram, children: [u32], along: str) -> f64 {
+    let sum: f64 = 0.0
+    for c in children { sum += d.value(c, along) ?? 0.0 }
+    sum
+}
+/// Whether a node has a shape that shows, for its own sake.
+fn Diagram.is_shape(d: Diagram, s: DiagramSource, c: u32) -> bool {
+    let shape = d.nodes[c.to_u64()].shape
+    let kind = s.layout.attr(shape, "type") ?? "none"
+    kind != "none" && !kind.is_empty() && !(s.layout.attr_bool(shape, "hideGeom") ?? false)
+}
 priv fn Diagram.is_space(d: Diagram, c: u32) -> bool { d.nodes[c.to_u64()].algorithm == "sp" }
 priv fn Diagram.is_connection(d: Diagram, c: u32) -> bool { d.nodes[c.to_u64()].algorithm == "conn" }
 
@@ -66,7 +96,26 @@ priv fn Diagram.place_line(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource
     // Sizes hang together by constraints: a smaller scale of the line makes everything in it smaller.
     let scale = room
     let shrunk: f64 = 1.0
-    for _ in 0..8u64 {
+    // Where the text makes the sizes, only smaller text makes them smaller.
+    let by_text = false
+    for c in children { by_text = by_text || d.is_sized_by_text(s, c, beside) || d.is_sized_by_text(s, c, "h") }
+    d.squeeze = DiagramSqueeze {}
+    if d.squeezed_child(s.layout, i, along) is .Some(name) {
+        // The rule names what gives way; the length of the line grows evenly with it.
+        d.squeeze = DiagramSqueeze { line: i, kind: along.clone(), name: move name, part: 1.0 }
+        d.evaluate(i, w, h)
+        let full = d.line_length(children, along)
+        if full > room {
+            d.squeeze.part = 0.5
+            d.evaluate(i, w, h)
+            let steep = (full - d.line_length(children, along)) * 2.0
+            if steep > 0.001 { d.squeeze.part = ((room - full + steep) / steep).max(0.01).min(1.0) } else { d.squeeze.part = 1.0 }
+        }
+        d.evaluate(i, w, h)
+    }
+    if by_text && d.squeeze.kind.is_empty() { d.evaluate(i, w, h) }
+    for _ in 0..if (by_text && !across) || !d.squeeze.kind.is_empty() { 0u64 } else { 8 } {
+        d.unit = scale / room.max(0.001)
         if across { d.evaluate(i, scale, h) } else { d.evaluate(i, w, scale) }
         let (total, widest): (f64, f64) = (0.0, 0.0)
         for c in children {
@@ -77,11 +126,13 @@ priv fn Diagram.place_line(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource
             total += long
             if !d.is_space(c) && !d.is_connection(c) { widest = widest.max(d.value(c, beside) ?? 0.0) }
         }
-        let fit = (if total > 0.0 { room / total } else { 1.0 }).min(if widest > side && widest > 0.0 { side / widest } else { 1.0 })
+        let fit = (if total > 0.0 { room / total } else { 1.0 }).min(if widest > side && widest > 0.0 && !by_text { side / widest } else { 1.0 })
         if fit >= 0.9995 { shrunk = 1.0; break }
         shrunk = fit
         scale *= fit
     }
+    d.unit = 1.0
+    d.squeeze = DiagramSqueeze {}
     let total: f64 = 0.0
     for c in children {
         d.take_size(mut kit, s, c, depth)?
@@ -96,11 +147,26 @@ priv fn Diagram.place_line(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource
         }
         total += if across { d.nodes[c.to_u64()].w } else { d.nodes[c.to_u64()].h }
     }
+    if by_text {
+        let widest: f64 = 0.0
+        for c in children { widest = widest.max(if across { d.nodes[c.to_u64()].h } else { d.nodes[c.to_u64()].w }) }
+        // A side that takes the size of what is in it has always room.
+        let free = d.grows(s.layout, i)
+        if across || !free { d.excess = d.excess.max(total / room.max(1.0)) }
+        if !across || !free { d.excess = d.excess.max(widest / side.max(1.0)) }
+    }
     let n = d.nodes[at].clone()
     let start = match if across { n.param("horzAlign", "ctr") } else { n.param("vertAlign", "mid") } {
         "l" | "t" => 0.0, "r" | "b" => room - total, "none" => 0.0, _ => (room - total) / 2.0,
     }
     let pen = start
+    let band: f64 = 0.0
+    for c in children { band = band.max(if across { d.nodes[c.to_u64()].h } else { d.nodes[c.to_u64()].w }) }
+    let lift = match if across { n.param("vertAlign", "mid") } else { n.param("horzAlign", "ctr") } {
+        "t" | "l" | "none" => 0.0, "b" | "r" => side - band, _ => (side - band) / 2.0,
+    }
+    // A node as high as its contents has them at its top.
+    if d.grows(s.layout, i) { if across { lift = 0.0 } else { pen = 0.0; room = total } }
     let backwards = direction == "fromR" || direction == "fromB"
     for c in children {
         let k = c.to_u64()
@@ -108,8 +174,9 @@ priv fn Diagram.place_line(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource
         let wide = if across { d.nodes[k].h } else { d.nodes[k].w }
         let place = if backwards { room - pen - long } else { pen }
         let cross = match if across { n.param("nodeVertAlign", "mid") } else { n.param("nodeHorzAlign", "ctr") } {
-            "t" | "l" => 0.0, "b" | "r" => side - wide, _ => (side - wide) / 2.0,
+            "t" | "l" => 0.0, "b" | "r" => band - wide, _ => (band - wide) / 2.0,
         }
+        cross += lift
         d.nodes[k].x = if across { place } else { cross }
         d.nodes[k].y = if across { cross } else { place }
         pen += long
@@ -139,6 +206,17 @@ priv fn Diagram.place_composite(mut d: Diagram, mut kit: DrawingKit, s: DiagramS
         d.nodes[k].x = left + (d.value(c, "l") ?? 0.0)
         d.nodes[k].y = top + (d.value(c, "t") ?? 0.0)
     }
+    if left == 0.0 && top == 0.0 { return }
+    // A drawing with a shape of its own stands in the middle of the room by what is seen of it.
+    let seen: Option<office.base.Rect> = .None
+    for c in d.nodes[at].children {
+        if !d.is_shape(s, c) { continue }
+        let r = d.box_of(c)
+        seen = .Some(if seen is .Some(all) { all.union(r) } else { r })
+    }
+    let .Some(all) = seen else { return }
+    let (dx, dy) = ((d.nodes[at].w - all.w) / 2.0 - all.x, (d.nodes[at].h - all.h) / 2.0 - all.y)
+    for c in d.nodes[at].children.clone() { d.nodes[c.to_u64()].x += dx; d.nodes[c.to_u64()].y += dy }
 }
 
 priv fn Diagram.place_snake(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, depth: u64) fails { office.base.Error } {

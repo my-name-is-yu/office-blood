@@ -29,7 +29,14 @@ fn Diagram.place_hierarchy(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource
     d.nodes[at].h = h
     for q in i + 1..d.nodes[at].end {
         let n = d.nodes[q.to_u64()]
-        if !is_hierarchy(n.algorithm) && n.algorithm != "conn" && is_hierarchy(d.nodes[n.parent.to_u64()].algorithm) { d.place(mut kit, s, q, 1)? }
+        if !is_hierarchy(n.algorithm) && n.algorithm != "conn" && is_hierarchy(d.nodes[n.parent.to_u64()].algorithm) {
+            let change = d.box_change(s, q)
+            d.place(mut kit, s, q, 1)?
+            let k = q.to_u64()
+            d.nodes[k].x += d.nodes[k].w / change.sx.max(0.01) * change.dx
+            d.nodes[k].y += d.nodes[k].h / change.sy.max(0.01) * change.dy
+            for e in q..d.nodes[k].end { d.nodes[e.to_u64()].adjusted = true }
+        }
     }
     for q in i + 1..d.nodes[at].end { if d.nodes[q.to_u64()].algorithm == "conn" { d.connect_branches(q, i) } }
 }
@@ -48,13 +55,24 @@ priv fn Diagram.branch(mut d: Diagram, s: DiagramSource, i: u32, depth: u64) -> 
             d.nodes[k].h = b.h
             items.push((c, b))
         } else {
-            d.nodes[k].w = (d.value(c, "w") ?? 0.0).max(0.0)
-            d.nodes[k].h = (d.value(c, "h") ?? 0.0).max(0.0)
+            let change = d.box_change(s, c)
+            d.nodes[k].w = (d.value(c, "w") ?? 0.0).max(0.0) * change.sx
+            d.nodes[k].h = (d.value(c, "h") ?? 0.0).max(0.0) * change.sy
             items.push((c, .{ w: d.nodes[k].w, h: d.nodes[k].h }))
         }
     }
     if items.is_empty() { return Branch {} }
     if d.nodes[at].algorithm == "hierRoot" { d.root_and_groups(i, items) } else { d.row_of_trees(i, items) }
+}
+/// The changes by hand of a box or of the text in it.
+priv fn Diagram.box_change(d: Diagram, s: DiagramSource, c: u32) -> HandChange {
+    let own = d.hand_change(s, c)
+    for e in d.nodes[c.to_u64()].children {
+        if d.nodes[e.to_u64()].algorithm != "tx" { continue }
+        let q = d.hand_change(s, e)
+        return .{ sx: own.sx * q.sx, sy: own.sy * q.sy, dx: own.dx + q.dx, dy: own.dy + q.dy }
+    }
+    own
 }
 /// Whether a group holds the assistants of its root, which stand before the others.
 priv fn Diagram.is_assistants(d: Diagram, c: u32) -> bool {
@@ -127,19 +145,44 @@ priv fn Diagram.row_of_trees(mut d: Diagram, i: u32, items: [(u32, Branch)]) -> 
     for (_, b) in items { cross = cross.max(if level { b.h } else { b.w }) }
     let align = d.nodes[at].param("chAlign", if level { "t" } else { "l" })
     let pen: f64 = 0.0
-    let (first, last): (f64, f64) = (0.0, 0.0)
+    let (first, last, end): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    // What stands already, along the line and across it: a tree moves in under the overhang of the one before.
+    let taken: Vec<office.base.Rect> = []
     for q in 0..items.len() {
         let (c, b) = items[if backwards { items.len() - 1 - q } else { q }]
         let k = c.to_u64()
-        if q > 0 { pen += gap }
+        let own: Vec<office.base.Rect> = []
+        if level { d.boxes_below(c, 0.0, 0.0, mut own) }
+        if own.is_empty() || taken.len() > 2000 { pen = if q > 0 { end + gap } else { 0.0 } } else if q > 0 {
+            pen = -1e9
+            for r in own { for o in taken { if r.y < o.bottom() - 0.01 && o.y < r.bottom() - 0.01 { pen = pen.max(o.right() + gap - r.x) } } }
+            // Never in front of the one before.
+            if pen < -1e8 { pen = end + gap }
+        }
+        for r in own { taken.push(r.translate(pen, 0.0)) }
         let (long, wide) = if level { (b.w, b.h) } else { (b.h, b.w) }
         let across = match align { "r" | "b" => cross - wide, "ctr" | "mid" => (cross - wide) / 2.0, _ => 0.0 }
         if level { d.nodes[k].x = pen; d.nodes[k].y = across } else { d.nodes[k].x = across; d.nodes[k].y = pen }
         if q == 0 { first = pen + b.anchor }
         last = pen + b.anchor
-        pen += long
+        end = end.max(pen + long)
     }
-    if level { .{ w: pen, h: cross, anchor: (first + last) / 2.0 } } else { .{ w: cross, h: pen, anchor: (first + last) / 2.0 } }
+    if level {
+        // A tree that slipped in may reach out in front of the first.
+        let low: f64 = 0.0
+        for (c, _) in items { low = low.min(d.nodes[c.to_u64()].x) }
+        for (c, _) in items { d.nodes[c.to_u64()].x -= low }
+        return .{ w: end - low, h: cross, anchor: (first + last) / 2.0 - low }
+    }
+    .{ w: cross, h: end, anchor: (first + last) / 2.0 }
+}
+/// The boxes of a subtree, moved by (`dx`, `dy`).
+priv fn Diagram.boxes_below(d: Diagram, c: u32, dx: f64, dy: f64, mut out: Vec<office.base.Rect>) {
+    for q in d.nodes[c.to_u64()].children {
+        let n = d.nodes[q.to_u64()]
+        if n.algorithm == "conn" || n.algorithm == "sp" { continue }
+        if is_hierarchy(n.algorithm) { d.boxes_below(q, dx + n.x, dy + n.y, mut out) } else if n.w > 0.0 { out.push(.{ x: dx + n.x, y: dy + n.y, w: n.w, h: n.h }) }
+    }
 }
 /// Trees hanging on both sides of a stem, two and two.
 priv fn Diagram.pairs_of_trees(mut d: Diagram, items: [(u32, Branch)], gap: f64, leading: f64, sideways: bool) -> Branch {

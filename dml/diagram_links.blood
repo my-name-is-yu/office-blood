@@ -54,6 +54,6 @@ fn Diagram.connect(mut d: Diagram, c: u32, from: office.base.Rect, to: office.ba
     d.nodes[k].x = middle.x - long / 2.0
     d.nodes[k].y = middle.y - d.nodes[k].h / 2.0
     let turn = step.y.atan2(step.x) / office.base.RADIANS
-    d.nodes[k].turn = if turn < 0.0 { turn + 360.0 } else { turn }
+    d.nodes[k].turn += if turn < 0.0 { turn + 360.0 } else { turn }
     match d.nodes[k].param("connRout", "stra") { "curve" | "longCurve" => d.nodes[k].rough = true, _ => {} }
 }

@@ -148,11 +148,8 @@ priv fn Diagram.push_shape(
         let r = office.base.Rect.from_corners(first, last)
         x += r.x; y += r.y; w = r.w; h = r.h
     }
-    let (sx, sy) = (share(s.data, set, "custScaleX", 1.0), share(s.data, set, "custScaleY", 1.0))
-    let (dx, dy) = (
-        share(s.data, set, "custLinFactNeighborX", 0.0) + share(s.data, set, "custLinFactX", 0.0),
-        share(s.data, set, "custLinFactNeighborY", 0.0) + share(s.data, set, "custLinFactY", 0.0),
-    )
+    let own_change = if n.adjusted { HandChange {} } else { d.hand_change(s, i) }
+    let HandChange { sx, sy, dx, dy } = own_change
     if d.on_side(s, i) { x += (w - h) / 2.0; y -= (w - h) / 2.0; let keep = w; w = h; h = keep }
     x += w * (1.0 - sx) / 2.0 + w * dx
     y += h * (1.0 - sy) / 2.0 + h * dy
@@ -196,6 +193,17 @@ priv fn Diagram.push_shape(
     if hidden && !line { out.push_str(d.style_xml(s, i, index, count)) }
     if d.has_text(s, i) { out.push_str(d.text_xml(s, i, "dsp:txBody")) }
     out.push_str("</dsp:sp>")
+}
+/// Scales, and moves in parts of the size, that the user gave a shape by hand.
+@derive(Copy)
+struct HandChange { sx: f64 = 1.0, sy: f64 = 1.0, dx: f64 = 0.0, dy: f64 = 0.0 }
+fn Diagram.hand_change(d: Diagram, s: DiagramSource, i: u32) -> HandChange {
+    let set = s.data.child(d.model.points[d.nodes[i.to_u64()].shown.to_u64()].node, "dgm:prSet")
+    .{
+        sx: share(s.data, set, "custScaleX", 1.0), sy: share(s.data, set, "custScaleY", 1.0),
+        dx: share(s.data, set, "custLinFactNeighborX", 0.0) + share(s.data, set, "custLinFactX", 0.0),
+        dy: share(s.data, set, "custLinFactNeighborY", 0.0) + share(s.data, set, "custLinFactY", 0.0),
+    }
 }
 priv fn share(t: office.opc.Tree, set: office.opc.Node, name: str, usual: f64) -> f64 {
     let v = t.attr_f64(set, name) ?? { return usual }

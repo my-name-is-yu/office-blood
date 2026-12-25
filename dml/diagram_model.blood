@@ -100,23 +100,11 @@ fn PointKind.fits(k: PointKind, wanted: view str) -> bool {
         _ => false,
     }
 }
-/// How many levels lie below a point.
-fn DiagramModel.depth_below(m: DiagramModel, point: u32) -> i64 {
-    // Every child stands on some list once, so this ends.
-    let level: Vec<u32> = [point]
-    let depth: i64 = 0
-    loop {
-        let next: Vec<u32> = []
-        for p in level { for c in m.points[p.to_u64()].children { next.push(c) } }
-        if next.is_empty() { break }
-        depth += 1
-        level = move next
-    }
-    depth
-}
+/// How far a point stands below the root; a transition as far as the point it belongs to.
 fn DiagramModel.depth_of(m: DiagramModel, point: u32) -> i64 {
     let depth: i64 = 0
-    let at = m.points[point.to_u64()].parent
+    let owner = m.points[point.to_u64()].owner
+    let at = m.points[(if owner != 0 { owner } else { point }).to_u64()].parent
     while at != 0 { depth += 1; at = m.points[at.to_u64()].parent }
     depth
 }
@@ -160,10 +148,7 @@ priv fn DiagramModel.step(m: DiagramModel, from: u32, axis: view str, last_too: 
         "followSib" | "precedSib" | "follow" | "preced" => {
             let row = m.row(parent, last_too)
             let place = place_in(row, from) ?? { return out }
-            if axis == "followSib" || axis == "follow" { for i in place + 1..row.len() { out.push(row[i]) } } else {
-                let i = place
-                while i > 0 { i -= 1; out.push(row[i]) }
-            }
+            if axis == "followSib" || axis == "follow" { for i in place + 1..row.len() { out.push(row[i]) } } else { for i in 0..place { out.push(row[i]) } }
         },
         _ => {},
     }

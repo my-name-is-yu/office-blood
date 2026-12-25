@@ -27,7 +27,14 @@ fn Diagram.value(d: Diagram, i: u32, kind: str) -> Option<f64> {
         "secFontSz" => if n.font > 0.0 && n.stated("secFontSz").is_none() { return .Some(n.font * 0.78) },
         _ => {},
     }
-    if n.bounded(kind) is .Some(v) { return .Some(v) }
+    let offset = if kind.ends_with("Off") { 0.0 } else { n.stated("${kind}Off") ?? 0.0 }
+    if n.bounded(kind) is .Some(v) { return .Some(v + offset) }
+    if offset != 0.0 && kind != "w" && kind != "h" { return .Some((d.derived(i, kind) ?? 0.0) + offset) }
+    d.derived(i, kind)
+}
+/// A side, edge or centre that nothing states, from the others.
+priv fn Diagram.derived(d: Diagram, i: u32, kind: str) -> Option<f64> {
+    let n = d.nodes[i.to_u64()]
     let above = d.nodes[n.parent.to_u64()]
     match kind {
         "w" => .Some(if i == 0 { n.w } else { above.stated("w") ?? above.w }),
@@ -64,16 +71,26 @@ fn Diagram.apply(mut d: Diagram, i: u32, at: u64, fonts: bool) {
     if is_font_kind(c.kind) != fonts { return }
     // `equ` without a size only says that all of them are alike.
     if c.ref_kind.is_empty() && c.value == 0.0 && c.operator == "equ" { return }
+    if c.value > 1e300 {
+        // As large as what is in it.
+        for k in d.meant(i, c.scope, c.name, c.points, false) { d.nodes[k.to_u64()].set("${c.kind}Free", 1.0) }
+        return
+    }
     let value = c.value
     if !c.ref_kind.is_empty() {
         let from = d.meant(i, c.ref_scope, c.ref_name, c.ref_points, true)
         if from.is_empty() { return }
         value = (d.value(from[0], c.ref_kind) ?? { return }) * c.factor
-    } else if !fonts && !c.kind.ends_with("Marg") && c.kind != "alignOff" { value *= MM }
+        // Points become millimetres when a length is taken from a font size, but not for margins.
+        if is_font_kind(c.ref_kind) && !fonts && !c.kind.ends_with("Marg") { value *= MM }
+    } else if !fonts && !c.kind.ends_with("Marg") && c.kind != "alignOff" { value *= MM * d.unit }
     let key = match c.operator { "lte" => "${c.kind}<", "gte" => "${c.kind}>", _ => c.kind.clone() }
     // A connection may be as wide as it needs to be: 0 does not take its width away.
     for k in d.meant(i, c.scope, c.name, c.points, false) {
         let v = value
+        if c.kind == d.squeeze.kind && d.nodes[k.to_u64()].parent == d.squeeze.line && d.nodes[k.to_u64()].name == d.squeeze.name { v *= d.squeeze.part }
+        // A zero of its own is a place to start from, not a change to what an ancestor said.
+        if c.scope == .Itself && c.ref_kind.is_empty() && c.value == 0.0 && d.nodes[k.to_u64()].stated(key).is_some() { continue }
         if c.operator == "equ" && c.ref_name == c.name && c.ref_scope == c.scope && c.factor > 0.0 && (c.kind == "w" || c.kind == "h") && c.kind != c.ref_kind {
             // Sides tied to each other shrink together when one of them has no room.
             let above = d.nodes[k.to_u64()].parent
@@ -81,6 +98,20 @@ fn Diagram.apply(mut d: Diagram, i: u32, at: u64, fonts: bool) {
             if v > room && k != 0 && d.nodes[above.to_u64()].algorithm == "composite" { v = room; d.nodes[k.to_u64()].set(c.ref_kind, v / c.factor) }
         }
         d.nodes[k.to_u64()].set(key, v)
+    }
+}
+/// Marks the columns for which nothing states a height: they are as high as what is in them.
+fn Diagram.free_columns(mut d: Diagram) {
+    let sized: Vec<bool> = Vec.filled(d.nodes.len(), false)
+    for i in 0..d.nodes.len() {
+        for c in d.nodes[i].constraints {
+            if c.kind == "h" { for k in d.meant(i.to_u32(), c.scope, c.name, c.points, false) { sized[k.to_u64()] = true } }
+        }
+    }
+    for i in 1..d.nodes.len() {
+        let above = d.nodes[d.nodes[i].parent.to_u64()]
+        if sized[i] || d.nodes[i].algorithm != "lin" || !d.nodes[i].param("linDir", "fromL").ends_with("T") || above.algorithm != "lin" { continue }
+        d.nodes[i].set("hFree", 1.0)
     }
 }
 /// The largest font of every node, before it is fitted.
@@ -100,12 +131,13 @@ fn Diagram.evaluate(mut d: Diagram, i: u32, w: f64, h: f64) {
     d.nodes[at].set("h", h)
     let children = d.nodes[at].children.clone()
     for _ in 0..3u64 {
-        for k in 0..d.nodes[at].constraints.len() { d.apply(i, k, false) }
         for c in children {
             for k in 0..d.nodes[c.to_u64()].constraints.len() {
                 if d.nodes[c.to_u64()].constraints[k].scope == .Itself { d.apply(c, k, false) }
             }
         }
+        // What the parent says goes before what a node says about itself.
+        for k in 0..d.nodes[at].constraints.len() { d.apply(i, k, false) }
         // Its own size is not for its constraints to change here.
         d.nodes[at].set("w", w)
         d.nodes[at].set("h", h)
@@ -113,6 +145,7 @@ fn Diagram.evaluate(mut d: Diagram, i: u32, w: f64, h: f64) {
 }
 /// Whether a rule lets the node take the height of its text.
 fn Diagram.grows(d: Diagram, t: office.opc.Tree, i: u32) -> bool {
+    if d.nodes[i.to_u64()].stated("hFree").is_some() { return true }
     for r in d.nodes[i.to_u64()].rules {
         if t.attr(r, "type") is .Some("h") && t.attr(r, "val") is .Some("INF") && (t.attr(r, "for") ?? "self") == "self" { return true }
     }
