@@ -38,6 +38,10 @@ def family(name):
     name = re.sub(r"^/?([A-Z]{6}\+)?", "", name)
     if re.match(r"CIDFont|TT\d|F\d|T\d|\d", name):
         return None
+    # Quartz names an instance of a variable font by its weight and width in 1/65536: `AptosNarrow-2bc0000-578000` is bold.
+    cut = re.fullmatch(r"(\w+)-([0-9a-f]{6,7})-[0-9a-f]{5,7}", name)
+    if cut:
+        name = cut[1] + ("-Bold" if int(cut[2], 16) >> 16 >= 600 else "")
     name = re.sub(r"(?<=JhengHei)(?=Bold|Regular)|(?<=JhengHeiUI)(?=Bold|Regular)", "-", name)
     style = re.search(r"(?:[-,]|PS-)(\w+)$", name)
     words = style[1].lower() if style else ""
@@ -81,6 +85,9 @@ def read(data):
 
 
 def simple(f):
+    if "/Encoding" not in f and "/ToUnicode" in f and "/Widths" in f:   # as Quartz writes them
+        first, widths = int(f["/FirstChar"]), f["/Widths"]
+        return {chr(int(u, 16)): float(widths[c - first]) for c, u in unicode_pairs(f) if len(u) == 4 and 0 <= c - first < len(widths)}
     if f.get("/Encoding") != "/WinAnsiEncoding" or "/FontFile2" not in f["/FontDescriptor"]:
         return {}
     out = {}
@@ -102,6 +109,11 @@ def glyph_widths(f):
         else:
             widths.update({c: float(w[i + 2]) for c in range(int(w[i]), min(int(w[i + 1]), 65535) + 1)})
             i += 3
+    return widths, unicode_pairs(f)
+
+
+def unicode_pairs(f):
+    """[(code or glyph, UTF-16 in hex)] of a font."""
     code = f["/ToUnicode"].get_data().decode("latin-1")
     pairs = [(int(a, 16), u) for b in re.findall(r"beginbfchar(.*?)endbfchar", code, re.S) for a, u in re.findall(r"<(\w+)>\s*<(\w+)>", b)]
     for b in re.findall(r"beginbfrange(.*?)endbfrange", code, re.S):
@@ -109,7 +121,7 @@ def glyph_widths(f):
             pairs += [(int(a, 16) + k, "%0*X" % (len(u), int(u, 16) + k)) for k in range(min(int(z, 16) - int(a, 16), 65535) + 1)]
         for a, _, many in re.findall(r"<(\w+)>\s*<(\w+)>\s*\[(.*?)\]", b, re.S):
             pairs += [(int(a, 16) + k, u) for k, u in enumerate(re.findall(r"<(\w+)>", many))]
-    return widths, pairs
+    return pairs
 
 
 def composite(f):
