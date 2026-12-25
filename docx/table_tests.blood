@@ -233,3 +233,11 @@ test "paragraphs in cells break after any line, but a paragraph of one line does
         assert texts_with_row(7, lines(3, 0))? == 7 && texts_with_row(6, lines(3, 0))? == 8
     }
 }
+test "columns without a width give way before the ones that have one" {
+    let texts = ["a b c d e f g h", "x"]
+    let cells: Vec<Cell> = []
+    for s in texts { cells.push(Cell { width: if s == "x" { .Points(80.0) } else { .Auto }, blocks: [.Paragraph(words(s, 0))] }) }
+    let m = sample([.Table(Table { grid: [40.0, 80.0], width: .Points(120.0), rows: [.{ cells: move cells }] })])
+    let seen = page_texts(lay(m)?.pages[0])
+    assert (seen[seen.len() - 1].1 - seen[0].1 - 40.0).abs() < 0.1
+}

@@ -469,6 +469,8 @@ pub struct Section {
     pub start: SectionStart = .NextPage
     pub width: f64 = 612.0
     pub height: f64 = 792.0
+    /// `w:orient` says that the page lies on its side, whatever its size.
+    pub landscape: bool = false
     /// `top` and `bottom` count as given even when a header is taller if they are marked exact, which the file does by a negative value.
     pub margins: Edges = Edges { left: 72.0, top: 72.0, right: 72.0, bottom: 72.0 }
     pub exact_top: bool = false

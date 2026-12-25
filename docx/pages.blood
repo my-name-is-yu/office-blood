@@ -92,7 +92,7 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
         if s + 1 >= sections.len() { break }
         s += 1
         let next = sections[s]
-        let here = page.area.width == next.width && page.area.height == next.height && page.area.turn == next.direction
+        let here = page.area.width == next.width && page.area.height == next.height && page.area.turn == next.direction && sections[s - 1].landscape == next.landscape
         // Since Word 2013 such a section always begins on a new page, and before only between equal numbers of columns not.
         let set = cx.model.settings
         let goes_on = match next.start { .Continuous => here, .NextColumn => here && set.mode < 15 && next.columns.len() > 1 && next.columns.len() == sections[s - 1].columns.len(), _ => false }

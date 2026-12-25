@@ -180,6 +180,14 @@ test "lines of a paragraph of many runs keep the colours of their runs" {
     }
     assert seen == 40
 }
+test "a continuous section begins a page when it turns the paper" {
+    for turned in [false, true] {
+        let m = sample(lines(2, 0))
+        let last = m.sections[0].clone()
+        m.sections = [Section { end: 1, ..last.clone() }, Section { start: .Continuous, landscape: turned, ..move last }]
+        assert lay(m)?.pages.len() == (if turned { 2 } else { 1 })
+    }
+}
 test "columns between continuous sections are balanced" {
     let m = sample(lines(5, 0))
     m.paras[0] = even_lines()

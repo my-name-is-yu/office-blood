@@ -249,9 +249,15 @@ priv fn Engine.auto_widths(
             for i in 0..n { widths[i] = floors[i] + (wishes[i].least - floors[i]) * k }
         }
     } else {
-        // Everything above the least shrinks alike.
-        let k = (whole - least) / (goal - least)
-        for i in 0..n { widths[i] = wishes[i].least + (goals[i] - wishes[i].least) * k }
+        // Columns without a width of their own give way first, down to their least. Then everything above the least shrinks alike.
+        let missing = goal - whole
+        for own in [false, true] {
+            let spare: f64 = 0.0
+            for i in 0..n { if (wishes[i].wanted > 0.0) == own { spare += goals[i] - wishes[i].least } }
+            let k = if spare > 0.0 { (missing / spare).min(1.0) } else { 0.0 }
+            for i in 0..n { if (wishes[i].wanted > 0.0) == own { widths[i] = goals[i] - (goals[i] - wishes[i].least) * k } }
+            missing -= spare * k
+        }
     }
 }
 

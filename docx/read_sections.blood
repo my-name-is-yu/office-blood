@@ -24,6 +24,7 @@ fn DocReader.read_section(mut r: DocReader, s: StoryPart, node: office.opc.Node,
                 // The largest page of Word is 22 inches, and that of a PDF 200.
                 out.width = if w >= 1.0 { w.min(14400.0) } else { 612.0 }
                 out.height = if h >= 1.0 { h.min(14400.0) } else { 792.0 }
+                out.landscape = t.attr(c, "w:orient") == .Some("landscape")
             },
             "w:pgMar" => {
                 let (top, bottom) = (measure(t, c, "w:top", 0.05) ?? 72.0, measure(t, c, "w:bottom", 0.05) ?? 72.0)
