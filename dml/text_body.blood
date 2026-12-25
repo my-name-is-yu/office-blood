@@ -1,0 +1,26 @@
+namespace office.dml
+
+/// Text set into lines, ready to be drawn any number of times.
+pub struct TextLayout {
+    /// The size of the text as it stands on the page, without the insets.
+    pub width: f64
+    pub height: f64
+}
+
+/// Sets a `p:txBody`, `a:txBody`, `c:rich` or another element with `a:p` children in an area of `w` by `h` points, insets
+/// included. Its own `a:lstStyle` goes on top of `style`; its `a:bodyPr` is not looked at: the caller puts it into
+/// `frame`. With `frame.wrap` off, `w` only matters for the alignment.
+pub fn layout_text(
+    mut kit: DrawingKit, part: DrawingPart, body: office.opc.Node, style: TextStyle, frame: TextFrame, w: f64, h: f64,
+) -> TextLayout fails { office.base.Error } {
+    TextLayout { width: 0.0, height: 0.0 }
+}
+/// The same for plain text in the look of the first level, a paragraph to a line.
+pub fn layout_string(
+    mut kit: DrawingKit, part: DrawingPart, text: str, style: TextStyle, frame: TextFrame, w: f64, h: f64,
+) -> TextLayout fails { office.base.Error } {
+    TextLayout { width: 0.0, height: 0.0 }
+}
+/// Draws the text into `box`, insets included, anchored as its frame says. `box` need not have the size it was set for.
+pub fn TextLayout.draw(l: TextLayout, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, box: office.base.Rect) {
+}

@@ -1,0 +1,15 @@
+namespace office.dml
+
+/// Draws the children of a shape tree or group: `p:spTree`, `dsp:spTree`, `wpg:wgp`, `xdr:wsDr` and the like. Positions are
+/// in points in the current coordinates of `page`.
+pub fn draw_tree<H: DrawingHost>(
+    mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, tree: office.opc.Node,
+) fails { office.base.Error } {
+}
+/// Draws one `sp`, `pic`, `cxnSp`, `grpSp` or `graphicFrame` of any of the prefixes. `place` replaces its own position,
+/// size and turn, for objects that an anchor or a text line places.
+pub fn draw_object<H: DrawingHost>(
+    mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
+    place: Option<Placement>,
+) fails { office.base.Error } {
+}

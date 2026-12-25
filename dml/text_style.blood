@@ -1,0 +1,258 @@
+namespace office.dml
+
+/// The sources a text takes its properties from, the weakest first. Each paragraph then puts its own properties on
+/// top, and each run its own.
+pub struct TextStyle {
+    pub sources: Vec<TextSource>
+    /// The size where no source gives one, in points.
+    pub size: f64 = 18.0
+}
+pub enum TextSource {
+    /// Children `a:lvl1pPr` to `a:lvl9pPr` for the nine levels, as in `a:lstStyle`, `p:titleStyle` and
+    /// `p:defaultTextStyle`.
+    List { list: Element }
+    /// One set of paragraph properties for all levels: an `a:pPr` with its `a:defRPr`.
+    Paragraph { properties: Element }
+    /// Known values, such as those of a table style or a shape's `a:fontRef`.
+    Given { look: GivenLook }
+}
+pub struct GivenLook {
+    pub size: Option<f64> = .None
+    pub bold: Option<bool> = .None
+    pub italic: Option<bool> = .None
+    pub color: Option<office.base.Color> = .None
+    /// Family names, or theme fonts such as `+mn-lt`.
+    pub latin: Option<str> = .None
+    pub east_asian: Option<str> = .None
+    pub complex: Option<str> = .None
+    pub align: Option<TextAlign> = .None
+}
+pub fn TextStyle.empty() -> TextStyle { TextStyle { sources: [] } }
+/// A style of one source.
+pub fn TextStyle.given(look: GivenLook) -> TextStyle { TextStyle { sources: [.Given(look.clone())] } }
+/// Adds a list style on top. A missing node adds nothing.
+pub fn TextStyle.push_list(mut s: TextStyle, list: Element) { if list.node.exists() { s.sources.push(.List(list)) } }
+pub fn TextStyle.push_paragraph(mut s: TextStyle, properties: Element) {
+    if properties.node.exists() { s.sources.push(.Paragraph(properties)) }
+}
+pub fn TextStyle.push_given(mut s: TextStyle, move look: GivenLook) { s.sources.push(.Given(move look)) }
+/// Adds the colour and font of an `a:fontRef`, as `Look.from_style` read them.
+pub fn TextStyle.push_look(mut s: TextStyle, look: Look) {
+    if look.text_color.is_none() && look.text_font.is_none() { return }
+    let given = GivenLook { color: look.text_color }
+    if look.text_font is .Some(font) {
+        let kind = if font == .Major { "+mj" } else { "+mn" }
+        given.latin = .Some("$kind-lt")
+        given.east_asian = .Some("$kind-ea")
+        given.complex = .Some("$kind-cs")
+    }
+    s.push_given(move given)
+}
+
+@derive(Copy, Eq, Show)
+pub enum TextAlign { Left, Center, Right, Justify, Distribute }
+/// `a:lnSpc`, `a:spcBef` and `a:spcAft`: a part of the line height, or points.
+@derive(Copy, Eq, Show)
+pub enum TextSpacing { Lines { part: f64 }, Points { points: f64 } }
+@derive(Copy, Eq, Show)
+pub struct TextTab { pub at: f64, pub align: TabAlign }
+@derive(Copy, Eq, Show)
+pub enum TabAlign { Left, Center, Right, Decimal }
+
+/// The properties of a run with nothing left open.
+pub struct RunLook {
+    pub size: f64 = 18.0
+    pub bold: bool = false
+    pub italic: bool = false
+    pub underline: Option<office.text.Underline> = .None
+    /// `.None` for the colour of the text.
+    pub underline_color: Option<office.base.Color> = .None
+    pub strike: office.text.Strike = .None
+    pub caps: office.text.Caps = .AsWritten
+    /// Added after every character, in points.
+    pub spacing: f64 = 0.0
+    /// How far it is raised, as a part of the size; raised and lowered text is smaller.
+    pub baseline: f64 = 0.0
+    /// Kerning works from this size on, in points; `.None` is off.
+    pub kern: Option<f64> = .None
+    /// Font names as written: a family, or a theme font such as `+mn-lt`. Empty for that of the theme's body text.
+    pub latin: str = ""
+    pub east_asian: str = ""
+    pub complex: str = ""
+    pub symbol: str = ""
+    pub language: str = ""
+    pub fill: Fill = .Solid(office.base.BLACK)
+    pub outline: Option<LineStyle> = .None
+    pub effects: Effects = Effects {}
+    pub highlight: Option<office.base.Color> = .None
+}
+/// The properties of a paragraph with nothing left open, lengths in points.
+pub struct ParagraphLook {
+    pub align: TextAlign = .Left
+    pub left: f64 = 0.0
+    pub right: f64 = 0.0
+    /// Of the first line, from `left`.
+    pub indent: f64 = 0.0
+    pub line: TextSpacing = .Lines(1.0)
+    pub before: TextSpacing = .Points(0.0)
+    pub after: TextSpacing = .Points(0.0)
+    pub right_to_left: bool = false
+    pub tabs: Vec<TextTab> = []
+    pub default_tab: f64 = 72.0
+    pub hanging_punctuation: bool = false
+    pub east_asian_breaks: bool = true
+    pub break_words: bool = false
+    pub font_align: FontAlign = .Auto
+    pub bullet: Bullet = .None
+    pub bullet_font: str = ""
+    pub bullet_color: Option<office.base.Color> = .None
+    pub bullet_size: BulletSize = .Part(1.0)
+    /// What its runs start from.
+    pub run: RunLook = RunLook {}
+}
+@derive(Copy, Eq, Show)
+pub enum FontAlign { Auto, Top, Center, Baseline, Bottom }
+@derive(Eq)
+pub enum Bullet {
+    None
+    Char { text: str }
+    Number { scheme: str, start: i64 }
+    Picture { embed: str, part: str }
+}
+@derive(Copy, Eq, Show)
+pub enum BulletSize { Part { part: f64 }, Points { points: f64 } }
+
+/// The look of paragraphs of `level`, 0 to 8. `palette` is that of the page the text stands on, whose colour map holds
+/// for inherited colours too.
+pub fn TextStyle.resolve(s: TextStyle, level: u64, palette: Palette, mut warnings: office.base.Warnings) -> ParagraphLook {
+    let out = ParagraphLook { run: RunLook { size: s.size } }
+    for source in s.sources {
+        match source {
+            .List(list) => out.apply(list.part, list_level(list, level), palette, mut warnings),
+            .Paragraph(p) => out.apply(p.part, p.node, palette, mut warnings),
+            .Given(look) => out.apply_given(look),
+        }
+    }
+    out
+}
+priv const LEVEL_NAMES: [str; 9] = [
+    "a:lvl1pPr", "a:lvl2pPr", "a:lvl3pPr", "a:lvl4pPr", "a:lvl5pPr", "a:lvl6pPr", "a:lvl7pPr", "a:lvl8pPr", "a:lvl9pPr",
+]
+priv fn list_level(list: Element, level: u64) -> office.opc.Node {
+    list.part.tree.child(list.node, LEVEL_NAMES[std.num.min(level, 8)])
+}
+priv fn ParagraphLook.apply_given(mut p: ParagraphLook, look: GivenLook) {
+    if look.size is .Some(v) { p.run.size = v }
+    if look.bold is .Some(v) { p.run.bold = v }
+    if look.italic is .Some(v) { p.run.italic = v }
+    if look.color is .Some(c) { p.run.fill = .Solid(c) }
+    if look.latin is .Some(f) { p.run.latin = f.clone() }
+    if look.east_asian is .Some(f) { p.run.east_asian = f.clone() }
+    if look.complex is .Some(f) { p.run.complex = f.clone() }
+    if look.align is .Some(a) { p.align = a }
+}
+priv fn read_spacing(t: office.opc.Tree, node: office.opc.Node) -> Option<TextSpacing> {
+    let part = t.child(node, "a:spcPct")
+    if part.exists() { return .Some(.Lines(percent_attr(t, part, "val", 1.0).max(0.0).min(132.0))) }
+    let points = t.child(node, "a:spcPts")
+    if !points.exists() { return .None }
+    .Some(.Points(((t.attr_f64(points, "val") ?? 0.0) / 100.0).max(0.0).min(1584.0)))
+}
+/// Puts an `a:pPr`, or another element of its type, over the look, with the `a:defRPr` inside it.
+pub fn ParagraphLook.apply(
+    mut p: ParagraphLook, part: DrawingPart, node: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings,
+) {
+    if !node.exists() { return }
+    let t = part.tree
+    match t.attr(node, "algn") {
+        .Some("l") => p.align = .Left, .Some("ctr") => p.align = .Center, .Some("r") => p.align = .Right,
+        .Some("just" | "justLow") => p.align = .Justify, .Some("dist" | "thaiDist") => p.align = .Distribute,
+        _ => {},
+    }
+    p.left = emu_attr(t, node, "marL", p.left)
+    p.right = emu_attr(t, node, "marR", p.right)
+    p.indent = emu_attr(t, node, "indent", p.indent)
+    p.right_to_left = t.attr_bool(node, "rtl") ?? p.right_to_left
+    p.default_tab = emu_attr(t, node, "defTabSz", p.default_tab)
+    p.hanging_punctuation = t.attr_bool(node, "hangingPunct") ?? p.hanging_punctuation
+    p.east_asian_breaks = t.attr_bool(node, "eaLnBrk") ?? p.east_asian_breaks
+    p.break_words = t.attr_bool(node, "latinLnBrk") ?? p.break_words
+    match t.attr(node, "fontAlgn") {
+        .Some("auto") => p.font_align = .Auto, .Some("t") => p.font_align = .Top, .Some("ctr") => p.font_align = .Center,
+        .Some("base") => p.font_align = .Baseline, .Some("b") => p.font_align = .Bottom, _ => {},
+    }
+    for c in t.children(node) {
+        match t.name(c) {
+            "a:lnSpc" => p.line = read_spacing(t, c) ?? p.line,
+            "a:spcBef" => p.before = read_spacing(t, c) ?? p.before,
+            "a:spcAft" => p.after = read_spacing(t, c) ?? p.after,
+            "a:buClrTx" => p.bullet_color = .None,
+            "a:buClr" => p.bullet_color = read_color(t, c, palette),
+            "a:buSzTx" => p.bullet_size = .Part(1.0),
+            "a:buSzPct" => p.bullet_size = .Part(percent_attr(t, c, "val", 1.0).max(0.25).min(4.0)),
+            "a:buSzPts" => p.bullet_size = .Points(((t.attr_f64(c, "val") ?? 1800.0) / 100.0).max(1.0).min(4000.0)),
+            "a:buFontTx" => p.bullet_font = "",
+            "a:buFont" => p.bullet_font = (t.attr(c, "typeface") ?? "").to_owned(),
+            "a:buNone" => p.bullet = .None,
+            "a:buChar" => p.bullet = .Char((t.attr(c, "char") ?? "").to_owned()),
+            "a:buAutoNum" => p.bullet = .Number {
+                scheme: (t.attr(c, "type") ?? "arabicPlain").to_owned(), start: std.num.clamp(t.attr_i64(c, "startAt") ?? 1, 1, 32767),
+            },
+            "a:buBlip" => p.bullet = .Picture { embed: (t.attr(t.child(c, "a:blip"), "r:embed") ?? "").to_owned(), part: part.name.clone() },
+            "a:tabLst" => {
+                p.tabs.clear()
+                for tab in t.each(c, "a:tab") {
+                    if p.tabs.len() >= 32 { break }
+                    p.tabs.push(.{
+                        at: emu_attr(t, tab, "pos", 0.0),
+                        align: match t.attr(tab, "algn") ?? "l" { "ctr" => .Center, "r" => .Right, "dec" => .Decimal, _ => .Left },
+                    })
+                }
+                p.tabs.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+            },
+            "a:defRPr" => p.run.apply(part, c, palette, mut warnings),
+            _ => {},
+        }
+    }
+}
+/// Puts an `a:rPr`, `a:defRPr` or `a:endParaRPr` over the look.
+pub fn RunLook.apply(
+    mut r: RunLook, part: DrawingPart, node: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings,
+) {
+    if !node.exists() { return }
+    let t = part.tree
+    for i in 0..t.attr_count(node) {
+        let (name, value) = t.attr_at(node, i)
+        match name {
+            "sz" => if color_number(value) is .Some(v) { r.size = (v / 100.0).max(1.0).min(4000.0) },
+            "b" => r.bold = t.attr_bool(node, "b") ?? r.bold,
+            "i" => r.italic = t.attr_bool(node, "i") ?? r.italic,
+            "u" => r.underline = office.text.Underline.from_name(value),
+            "strike" => r.strike = match value { "sngStrike" => .Single, "dblStrike" => .Double, _ => .None },
+            "cap" => r.caps = match value { "all" => .All, "small" => .Small, _ => .AsWritten },
+            "spc" => if color_number(value) is .Some(v) { r.spacing = (v / 100.0).max(-4000.0).min(4000.0) },
+            "baseline" => r.baseline = percent_attr(t, node, "baseline", 0.0).max(-4.0).min(4.0),
+            "kern" => if color_number(value) is .Some(v) { r.kern = if v > 0.0 { .Some(v / 100.0) } else { .None } },
+            "lang" => r.language = value.to_owned(),
+            _ => {},
+        }
+    }
+    for c in t.children(node) {
+        match t.name(c) {
+            "a:ln" => {
+                let line = LineStyle.read(t, c, palette, mut warnings)
+                r.outline = .Some(if r.outline is .Some(below) { line.over(below) } else { move line })
+            },
+            "a:latin" => if t.attr(c, "typeface") is .Some(f) { r.latin = f.to_owned() },
+            "a:ea" => if t.attr(c, "typeface") is .Some(f) { r.east_asian = f.to_owned() },
+            "a:cs" => if t.attr(c, "typeface") is .Some(f) { r.complex = f.to_owned() },
+            "a:sym" => if t.attr(c, "typeface") is .Some(f) { r.symbol = f.to_owned() },
+            "a:highlight" => r.highlight = read_color(t, c, palette),
+            "a:uFillTx" | "a:uLnTx" => r.underline_color = .None,
+            "a:uFill" => r.underline_color = if read_fill(t, c, palette, mut warnings) is .Some(f) { f.color() } else { .None },
+            "a:uLn" => if read_fill(t, c, palette, mut warnings) is .Some(f) { r.underline_color = f.color() },
+            "a:effectLst" => r.effects = effects_of(t, c, palette, mut warnings),
+            _ => if fill_of(t, c, palette, mut warnings) is .Some(f) { r.fill = move f },
+        }
+    }
+}

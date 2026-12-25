@@ -1,0 +1,13 @@
+namespace office.dml
+
+/// Pictures by part name, so that each is read and stored once.
+struct PictureCache { found: Map<str, Option<Picture>> }
+fn PictureCache.new() -> PictureCache { PictureCache { found: Map.new() } }
+
+/// A picture ready to draw.
+@derive(Copy)
+pub enum Picture {
+    Image { id: office.base.ImageId }
+    /// An EMF or WMF file, by its number among those of the kit.
+    Metafile { index: u32 }
+}

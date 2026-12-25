@@ -16,9 +16,9 @@ A module may use only modules listed before it (plus the Blood packages `zip xml
 | `pdf` | Scene to PDF 1.7: compressed streams, Type0 fonts with subsets and ToUnicode, images (JPEG passthrough, SMask), shadings, transparency, links, metadata |
 | `raster` | Scene page to RGBA at a DPI, then PNG |
 | `opc` | ZIP container with limits, content types, relationships, a compact read-only XML tree with resolved namespaces, `mc:AlternateContent` choice |
+| `emf` | `render`: EMF, EMF+ and WMF pictures (also compressed) to a scene page. It takes the pattern and line helpers of `dml` |
 | `dml` | DrawingML shared by all formats: theme, colours and transforms, fills, lines, effects, preset and custom geometry, text body, tables, pictures, groups |
 | `chart` | Chart parts to scene ops |
-| `emf` | `render`: EMF, EMF+ and WMF pictures (also compressed) to a scene page |
 | `pptx` `xlsx` `docx` | Reading and layout for one format |
 | `cli` | `office-blood [options] IN OUT.pdf|OUT.png`, or `--batch DIR IN...`; `office-blood --help` lists the options |
 
@@ -76,6 +76,12 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
   `Look.from_style` and `Look.apply` for each shape. `Fill.paint` and `Effects.layer` need the box; pictures go through
   `PictureFill.draw`, with ids looked up in the theme part when `from_theme`. Word and Excel tints are not the
   DrawingML ones: use `word_tint`, `word_shade` and `excel_tint`.
+- DrawingML objects: make one `dml.DrawingPart` for each part (a slide, its layout, a sheet's drawing; read-only) and one
+  `dml.DrawingKit` for the conversion (images, warnings, shaped words). `dml.draw_tree` draws a shape tree and
+  `dml.draw_object` one object, at its own place or at the one given. What a format adds (placeholder inheritance, graphic
+  frames, WordprocessingML text, links) comes from its `impl dml.DrawingHost`. `dml.layout_text` sets a DrawingML text body
+  anywhere else, such as in table cells and chart titles: a `TextStyle` lists where inherited properties come from, the
+  weakest first, and a `TextFrame` holds what `a:bodyPr` says.
 - Line heights come from `font.Match.line`, the metrics of the font that was asked for, and not from the face used.
 - A run of Latin text asks `font.Db.find_latin`, East Asian text `find`: they differ only for a missing font. What
   `Match` says about the family holds for the stand-in: `line`, `width_scale` for its advances, and

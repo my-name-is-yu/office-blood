@@ -1,0 +1,41 @@
+namespace office.dml
+
+/// Where a shape goes: its box before it is turned, in points. Flips come first, then the turn, both about the centre.
+@derive(Copy, Eq, Show)
+pub struct Placement {
+    pub box: office.base.Rect = office.base.Rect {}
+    /// Clockwise, in degrees.
+    pub turn: f64 = 0.0
+    pub flip_x: bool = false
+    pub flip_y: bool = false
+}
+/// Reads an `a:xfrm`, `p:xfrm` or `xdr:xfrm`. `.None` when the node is missing or has no size.
+pub fn Placement.read(t: office.opc.Tree, xfrm: office.opc.Node) -> Option<Placement> {
+    let (off, ext) = (t.child(xfrm, "a:off"), t.child(xfrm, "a:ext"))
+    if !off.exists() && !ext.exists() { return .None }
+    .Some(.{
+        box: .{
+            x: emu_attr(t, off, "x", 0.0), y: emu_attr(t, off, "y", 0.0),
+            w: emu_attr(t, ext, "cx", 0.0).max(0.0), h: emu_attr(t, ext, "cy", 0.0).max(0.0),
+        },
+        turn: angle_attr(t, xfrm, "rot", 0.0),
+        flip_x: t.attr_bool(xfrm, "flipH") ?? false,
+        flip_y: t.attr_bool(xfrm, "flipV") ?? false,
+    })
+}
+/// The map from the box, with its corner at the origin, to the space around it.
+pub fn Placement.matrix(p: Placement) -> office.base.Matrix {
+    let c = p.box.center()
+    let mirror = office.base.Matrix.scaling(if p.flip_x { -1.0 } else { 1.0 }, if p.flip_y { -1.0 } else { 1.0 })
+    office.base.Matrix.translation(c.x, c.y).concat(office.base.Matrix.rotation(p.turn)).concat(mirror)
+        .concat(office.base.Matrix.translation(-p.box.w / 2.0, -p.box.h / 2.0))
+}
+/// The space of the children of a group, from its `a:chOff` and `a:chExt`; the box itself when they are missing.
+pub fn child_space(t: office.opc.Tree, xfrm: office.opc.Node, box: office.base.Rect) -> office.base.Rect {
+    let (off, ext) = (t.child(xfrm, "a:chOff"), t.child(xfrm, "a:chExt"))
+    if !ext.exists() { return box }
+    office.base.Rect {
+        x: emu_attr(t, off, "x", 0.0), y: emu_attr(t, off, "y", 0.0),
+        w: emu_attr(t, ext, "cx", 0.0), h: emu_attr(t, ext, "cy", 0.0),
+    }
+}

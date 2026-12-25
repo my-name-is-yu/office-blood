@@ -1,0 +1,108 @@
+namespace office.dml
+
+/// How the text of a shape or cell sits in its area: what `a:bodyPr` says, in points and degrees.
+pub struct TextFrame {
+    pub left: f64 = 7.2
+    pub top: f64 = 3.6
+    pub right: f64 = 7.2
+    pub bottom: f64 = 3.6
+    pub anchor: TextAnchor = .Top
+    /// Centres the widest line, and all others with it, across the area.
+    pub centered: bool = false
+    pub wrap: bool = true
+    pub columns: u64 = 1
+    pub column_gap: f64 = 0.0
+    pub right_to_left_columns: bool = false
+    pub flow: TextFlow = .Horizontal
+    pub autofit: Autofit = .None
+    /// Turns the text against the shape, clockwise.
+    pub turn: f64 = 0.0
+    /// The text stands upright however the shape is turned.
+    pub upright: bool = false
+    /// Cuts off what does not fit.
+    pub clip: bool = false
+    /// Keeps the space above the first paragraph and below the last.
+    pub outer_space: bool = false
+    /// The name of an `a:prstTxWarp` and its adjust values; empty for none.
+    pub warp: str = ""
+    pub warp_adjust: Vec<Adjust> = []
+}
+@derive(Copy, Eq, Show)
+pub enum TextAnchor { Top, Middle, Bottom }
+/// `ST_TextVerticalType`.
+@derive(Copy, Eq, Show)
+pub enum TextFlow {
+    Horizontal
+    /// `vert`: horizontal lines turned clockwise, the first on the right.
+    Turned
+    /// `vert270`: turned the other way, the first line on the left.
+    TurnedBack
+    /// `eaVert`: columns from right to left, East Asian characters upright.
+    EastAsian
+    /// `mongolianVert`: the same with columns from left to right.
+    Mongolian
+    /// `wordArtVert`: every character upright, columns from left to right.
+    Stacked
+    /// `wordArtVertRtl`: the same with columns from right to left.
+    StackedRightToLeft
+}
+pub fn TextFlow.from_name(name: view str) -> TextFlow {
+    match name {
+        "vert" => .Turned, "vert270" => .TurnedBack, "eaVert" => .EastAsian, "mongolianVert" => .Mongolian,
+        "wordArtVert" => .Stacked, "wordArtVertRtl" => .StackedRightToLeft, _ => .Horizontal,
+    }
+}
+/// Whether lines run down the page.
+pub fn TextFlow.is_vertical(f: TextFlow) -> bool { f != .Horizontal }
+
+@derive(Copy, Eq, Show)
+pub enum Autofit {
+    None
+    /// The shape has the height of its text.
+    Shape
+    /// The text shrinks to fit. With `scale`, as the file has it: sizes times `scale`, and `cut` taken off the line
+    /// spacing. Without, as much as it needs.
+    Shrink { scale: Option<f64>, cut: f64 }
+}
+
+pub fn TextFrame.new() -> TextFrame { TextFrame {} }
+/// Puts what an `a:bodyPr` or `wps:bodyPr` says over the frame. A missing node changes nothing.
+pub fn TextFrame.apply(mut f: TextFrame, t: office.opc.Tree, node: office.opc.Node) {
+    if !node.exists() { return }
+    f.left = emu_attr(t, node, "lIns", f.left)
+    f.top = emu_attr(t, node, "tIns", f.top)
+    f.right = emu_attr(t, node, "rIns", f.right)
+    f.bottom = emu_attr(t, node, "bIns", f.bottom)
+    match t.attr(node, "anchor") {
+        .Some("t") => f.anchor = .Top, .Some("ctr") => f.anchor = .Middle, .Some("b") => f.anchor = .Bottom,
+        // Lines spread over the height, which no program does.
+        .Some("just" | "dist") => f.anchor = .Top,
+        _ => {},
+    }
+    f.centered = t.attr_bool(node, "anchorCtr") ?? f.centered
+    if t.attr(node, "wrap") is .Some(w) { f.wrap = w != "none" }
+    if t.attr_i64(node, "numCol") is .Some(n) { f.columns = std.num.clamp(n, 1, 16).to_u64() }
+    f.column_gap = emu_attr(t, node, "spcCol", f.column_gap).max(0.0)
+    f.right_to_left_columns = t.attr_bool(node, "rtlCol") ?? f.right_to_left_columns
+    if t.attr(node, "vert") is .Some(v) { f.flow = TextFlow.from_name(v) }
+    f.turn = angle_attr(t, node, "rot", f.turn)
+    f.upright = t.attr_bool(node, "upright") ?? f.upright
+    if t.attr(node, "vertOverflow") is .Some(v) { f.clip = v != "overflow" }
+    f.outer_space = t.attr_bool(node, "spcFirstLastPara") ?? f.outer_space
+    for c in t.children(node) {
+        match t.name(c) {
+            "a:noAutofit" => f.autofit = .None,
+            "a:spAutoFit" => f.autofit = .Shape,
+            "a:normAutofit" => f.autofit = .Shrink {
+                scale: if t.attr(c, "fontScale").is_some() { .Some(percent_attr(t, c, "fontScale", 1.0).max(0.01).min(4.0)) } else { .None },
+                cut: percent_attr(t, c, "lnSpcReduction", 0.0).max(0.0).min(0.9),
+            },
+            "a:prstTxWarp" => {
+                let name = t.attr(c, "prst") ?? "textNoShape"
+                f.warp = if name == "textNoShape" { "" } else { name.to_owned() }
+                f.warp_adjust = read_adjust(t, c)
+            },
+            _ => {},
+        }
+    }
+}

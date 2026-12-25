@@ -1,0 +1,77 @@
+namespace office.dml
+
+/// One part of a file with everything its elements refer to, all of it read-only. A slide, its layout and its master
+/// are three of them.
+pub struct DrawingPart {
+    pub package: view office.opc.Package
+    pub tree: view office.opc.Tree
+    /// The part name, to resolve targets and to name in warnings.
+    pub name: str
+    pub rels: office.opc.Rels
+    pub theme: view Theme
+    pub palette: Palette
+    pub fonts: view office.font.Db
+    pub options: view office.base.Options
+}
+/// An element together with the part it stands in.
+@derive(Copy)
+pub struct Element { pub part: view DrawingPart, pub node: office.opc.Node }
+
+/// What drawing changes and keeps for the whole conversion: the pictures of the document, the warnings, and memory of
+/// shaped words and opened pictures. It borrows nothing. One of them serves one thread.
+pub struct DrawingKit {
+    /// Becomes `Document.images`.
+    pub images: office.scene.ImageStore
+    pub warnings: office.base.Warnings
+    pub shaper: office.text.Shaper
+    /// What `slidenum` fields show; `.None` leaves the text that the file has.
+    pub slide_number: Option<i64>
+    pictures: PictureCache
+    /// Paragraphs whose memory can be used again.
+    spare: Vec<office.text.Shaped>
+}
+pub fn DrawingKit.new() -> DrawingKit {
+    DrawingKit {
+        images: .new(), warnings: .new(), shaper: .new(), slide_number: .None, pictures: PictureCache.new(), spare: [],
+    }
+}
+/// Gives up the images and adds the findings to `warnings`.
+pub fn DrawingKit.finish(move kit: DrawingKit, mut warnings: office.base.Warnings) -> office.scene.ImageStore {
+    warnings.merge(kit.warnings)
+    let DrawingKit { images, .. } = move kit
+    images
+}
+
+/// What a file format adds to the shared drawing. Every function has a default that adds nothing, so
+/// `impl office.dml.DrawingHost for Mine {}` is a complete host.
+pub trait DrawingHost {
+    /// The shapes that `node` takes missing properties from, such as the placeholders of the layout and the master:
+    /// position, geometry, fill, line, effects and `bodyPr`. The weakest comes first.
+    fn bases(h: Self, part: DrawingPart, node: office.opc.Node) -> Vec<Element> { [] }
+    /// The text properties that hold below the style, the list style and the paragraphs of the shape itself.
+    fn text_style(h: Self, part: DrawingPart, node: office.opc.Node) -> TextStyle { TextStyle.empty() }
+    /// Draws the content of a graphic frame (`node` is the `p:graphicFrame`, `xdr:graphicFrame` or `wpg:graphicFrame`)
+    /// into `box`, in the current coordinates of `page`.
+    fn frame(
+        mut h: Self, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
+        box: office.base.Rect,
+    ) fails { office.base.Error } { kit.warnings.add(.UnknownElement, "graphic frame") }
+    /// Draws a text body that is not DrawingML, such as `wps:txbx`, into `box`: the text area of the shape before the
+    /// insets, already turned as `frame` asks. False when the shape has none; its `txBody` is drawn then.
+    fn text(
+        mut h: Self, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
+        frame: TextFrame, box: office.base.Rect,
+    ) -> bool fails { office.base.Error } { false }
+    /// Where an `a:hlinkClick` leads. The default knows links out of the document.
+    fn link(h: Self, part: DrawingPart, node: office.opc.Node) -> Option<office.scene.LinkTarget> { external_link(part, node) }
+}
+/// A host that adds nothing.
+pub struct PlainHost {}
+impl DrawingHost for PlainHost {}
+
+/// The address of an `a:hlinkClick` or another node whose `r:id` leads out of the document.
+pub fn external_link(part: DrawingPart, node: office.opc.Node) -> Option<office.scene.LinkTarget> {
+    let rel = part.rels.by_id(part.tree.attr(node, "r:id") ?? { return .None }) ?? { return .None }
+    if !rel.external || rel.target.is_empty() { return .None }
+    .Some(.Uri(rel.target.clone()))
+}
