@@ -16,6 +16,8 @@ pub struct Measures {
     pub rows: f64
     /// Of the pages: cells are then again cut to whole dots.
     pub scale: f64 = 1.0
+    /// What a page holds, before scaling: Excel cuts wider columns to it.
+    pub widest: f64 = 1e9
 }
 
 /// The points in a dot of the printer.
@@ -94,7 +96,7 @@ pub fn default_column_width(sheet: Sheet, m: Measures) -> f64 {
 /// How many times as wide columns are in print as on the screen.
 pub fn Measures.widening(m: Measures) -> f64 { m.digit / (m.digit_pixels * m.pixel) }
 /// The width in print, before scaling, of a column by its width in characters.
-pub fn Measures.printed_width(m: Measures, width: f64) -> f64 { m.scaled((width * m.digit / DOT).round()) }
+pub fn Measures.printed_width(m: Measures, width: f64) -> f64 { m.scaled((width * m.digit / DOT).round()).min(m.widest) }
 /// The height in print, before scaling, of a row by its height on the screen.
 pub fn Measures.printed_height(m: Measures, height: f64) -> f64 { m.scaled((height * m.rows / DOT + 1e-6).floor()) }
 /// So many dots in points, such that they are whole dots again on the scaled page.

@@ -11,6 +11,8 @@ struct Source {
     options: view office.base.Options
     /// Excel wrote the file, and not another program.
     by_excel: bool
+    /// Rows without a height have the usual one of their sheet where Excel wrote it, which stores all others.
+    told_heights: bool
     /// What cells hold beyond their values, as `read_rich_values` gives it.
     rich_values: view Vec<RichValue>
 }
@@ -107,10 +109,11 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     let usual = default_row_height(sheet, s.workbook, s.fonts, p.measures.pixel)
     let merges = Merges.new(sheet.merges)
     let measures = Measures { scale: setup.scale, ..p.measures }
+    if setup.fit.is_none() { measures.widest = setup.body().w / setup.scale - if setup.headings { 5.0 * p.measures.digit + 4.0 } else { 0.0 } }
     let grid = Grid.new(sheet, usual, measures)
     let heights = {
         let v = s.view_of(index, grid, merges, setup)
-        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, p.measures, limits)?
+        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, s.told_heights && t.attr(sheet.element("x:sheetFormatPr"), "x14ac:dyDescent").is_some(), p.measures, limits)?
     }
     grid.set_heights(cells, heights, measures)
 
@@ -176,7 +179,8 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     .Some(.{ index, setup: move setup, grid: move grid, merges: move merges, formats: move formats, headers: move headers, objects: move objects, heading, scale, pages: move pages, extra: move extra, links: read_links(sheet, rels) })
 }
 
-/// Leaves out the pages on which nothing shows.
+/// Leaves out the pages on which nothing shows. Excel does so only behind the last page that has something; here it is done
+/// everywhere when a stray cell far away would ask for more pages than there may be.
 priv fn drop_blank_pages(
     v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, objects: [Floating],
     mut pages: Vec<PagePart>, limits: office.base.Limits,
@@ -184,14 +188,20 @@ priv fn drop_blank_pages(
     if pages.len() < 2 { return }
     let kept: Vec<PagePart> = []
     let ends = SpillEnds { ends: Map.new() }
-    for page in pages {
+    let i = pages.len()
+    while i > 0 {
+        i -= 1
         limits.check_time()?
+        let page = pages[i]
         let area = v.grid.area(page.cells)
         let shows = false
         for l in formats.sparklines() { if page.cells.contains(l.row, l.column) { shows = true; break } }
         for o in objects { if o.box.intersect(area).is_some() { shows = true; break } }
-        if shows || v.shows_cells(mut formats, mut writer, mut ends, mut kit, fonts, page.cells, limits)? { kept.push(page) }
+        if !shows && !v.shows_cells(mut formats, mut writer, mut ends, mut kit, fonts, page.cells, limits)? { continue }
+        if i < limits.pages && kept.is_empty() { pages.truncate(i + 1); return }
+        kept.push(page)
     }
+    kept.reverse()
     if kept.is_empty() { kept.push(pages[0]) }
     pages = move kept
 }

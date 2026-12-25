@@ -27,10 +27,10 @@ priv fn normal_row_height(workbook: Workbook, fonts: office.font.Db, pixel: f64)
 }
 
 /// The heights of the stored rows, in their order. Rows whose height the file does not give are as high as their content
-/// asks, as when Excel opens the file; text that wraps in merged cells does not count.
+/// asks, as when Excel opens the file; text that wraps in merged cells does not count. `told` says that they have the usual height.
 fn stored_row_heights(
     v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db,
-    usual: f64, m: Measures, limits: office.base.Limits,
+    usual: f64, told: bool, m: Measures, limits: office.base.Limits,
 ) -> Vec<f64> fails { office.base.Error } {
     let cells = v.all[v.index]
     let out = Vec.with_capacity<f64>(cells.rows.len())
@@ -43,6 +43,7 @@ fn stored_row_heights(
     for row in cells.rows {
         if row.hidden { out.push(0.0); continue }
         if row.height >= 0.0 { out.push(row.height.to_f64().min(HIGHEST)); continue }
+        if told { out.push(usual); continue }
         limits.check_time()?
         let height = usual
         for i in row.first.to_u64()..(row.first + row.count).to_u64() {

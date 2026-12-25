@@ -235,11 +235,11 @@ test "text of legacy shapes is read through its markup" {
     assert f.bold && f.italic && f.strike && f.underline == .Single && f.size == 8.0 && f.name == "Arial"
 }
 
-test "pages that nothing reaches are left out" {
+test "text that does not reach the next page leaves it empty" {
     // Text of A1 that ends before the second page, and a cell on the third.
     let cells = "<cols><col min='1' max='30' width='40'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii</v></c><c r='F1' t='str'><v>f</v></c></row></sheetData>$A4"
     let d = pages_of(cells, "")?
-    assert d.pages.len() == 2 && text_on(d.pages[1]) == "f"
+    assert text_on(d.pages[1]).is_empty() && text_on(d.pages[d.pages.len() - 1]) == "f"
 }
 
 test "a row is as high as the font of its empty cells asks" {
@@ -248,4 +248,26 @@ test "a row is as high as the font of its empty cells asks" {
     let plain = styled_pages(sheet.replace("CELL", ""), "", styles)?
     let tall = styled_pages(sheet.replace("CELL", "<c r='B1' s='1'/>"), "", styles)?
     assert tall.pages[0].runs[1].matrix.f > plain.pages[0].runs[1].matrix.f + 8.0
+}
+
+test "columns wider than the page are cut to it, and rows that Excel wrote without a height have the usual one" {
+    let cells = "<sheetData><row r='1'><c r='A1' t='str'><v>a</v></c><c r='B1' s='1' t='str'><v>b</v></c></row><row r='2'><c r='A2' t='str'><v>c</v></c></row></sheetData>$A4"
+    let styles = "<cellXfs><xf fontId='0'/><xf fontId='1'><alignment horizontal='right'/></xf></cellXfs>"
+    let d = styled_pages("<cols><col min='2' max='2' width='250'/></cols>$cells", "", styles)?
+    // The text at the right of the wide column stays on its page.
+    assert d.pages.len() == 2 && d.pages[1].runs[0].matrix.e < 595.0 - 72.0
+    let own = "<sheetFormatPr defaultRowHeight='15' HINT/>$cells"
+    let grown = styled_pages(own.replace("HINT", ""), "", styles)?
+    let told = styled_pages(own.replace("HINT", "xmlns:x14ac='http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac' x14ac:dyDescent='0.2'"), "", styles)?
+    assert told.pages[0].runs[told.pages[0].runs.len() - 1].matrix.f < grown.pages[0].runs[grown.pages[0].runs.len() - 1].matrix.f - 5.0
+}
+
+test "empty pages are printed before the last one that has something, unless there are too many" {
+    let row = "<row r='1'><c r='A1' t='str'><v>a</v></c></row>"
+    let order = ""
+    for p in pages_of("<sheetFormatPr defaultRowHeight='15'/><sheetData>$row<row r='120'><c r='A120' t='str'><v>b</v></c></row><row r='300' ht='20'/></sheetData>$A4", "")?.pages { order.push("[${text_on(p)}]") }
+    assert order == "[a][][b]"
+    order = ""
+    for p in pages_of("<sheetFormatPr defaultRowHeight='15'/><sheetData>$row<row r='500000'><c r='A500000' t='str'><v>z</v></c></row></sheetData>$A4", "")?.pages { order.push("[${text_on(p)}]") }
+    assert order == "[a][z]"
 }

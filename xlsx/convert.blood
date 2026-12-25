@@ -17,7 +17,7 @@ pub fn convert(
     let properties = package.properties()
     let rich_values = read_rich_values(package, main, mut warnings)
     for cells in mut all { cells.take_rich_values(rich_values) }
-    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: properties.application.starts_with("Microsoft"), rich_values }
+    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: properties.application.starts_with("Microsoft"), told_heights: true, rich_values }
     let printer = Printer.new(source)
     let jobs: Vec<SheetJob> = []
     let pages: u64 = 0
@@ -73,7 +73,7 @@ pub fn measure(
 ) -> Vec<Option<SheetMeasure>> fails { office.base.Error } {
     let (workbook, sheets, all) = read_book(package, main, options, mut warnings)?
     let rich_values: Vec<RichValue> = []
-    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: true, rich_values }
+    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: true, told_heights: false, rich_values }
     let printer = Printer.new(source)
     let out: Vec<Option<SheetMeasure>> = []
     for i in 0..workbook.sheets.len() {
