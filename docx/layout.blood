@@ -37,7 +37,7 @@ pub fn lay_out(
 priv fn Engine.facts_from(e: Engine, model: Model, drafts: [PageDraft]) -> PageFacts {
     let sections: Vec<u64> = []
     for _ in 0..model.sections.len() { sections.push(0) }
-    for d in drafts { sections[d.section] += 1 }
+    for d in drafts { if !d.blank { sections[d.section] += 1 } }
     let bookmarks: Map<str, str> = Map.new()
     for f in e.found { if !bookmarks.contains(f.name) { bookmarks.insert(f.name.clone(), f.number.clone()) } }
     PageFacts { pages: .Some(drafts.len()), section_pages: move sections, note_pages: e.note_pages.clone(), bookmarks: move bookmarks }
@@ -59,7 +59,7 @@ priv fn Engine.start_over(mut e: Engine) {
 /// Puts the background, the headers and the borders around the text of a page.
 priv fn Engine.finish_page(mut e: Engine, cx: Context, move d: PageDraft) -> office.scene.Page fails { office.base.Error } {
     cx.options.limits.check_time()?
-    if cx.options.only_page is .Some(n) && n != d.index { return move d.body }
+    if d.blank || cx.options.only_page is .Some(n) && n != d.index { return move d.body }
     let s = cx.model.sections[d.section]
     let set = cx.model.settings
     let borders: Option<PageBorders> = if s.borders is .Some(b) {

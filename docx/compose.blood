@@ -9,6 +9,8 @@ struct Within {
     /// The height that objects may take, for sizes given in parts and text boxes that turn.
     height: f64
     in_table: bool = false
+    /// What stands before the container in the text.
+    above: Option<Above> = .None
 }
 
 /// Shapes `p`. The lines follow with `Engine.break_lines`.
@@ -313,11 +315,16 @@ priv fn Engine.measure_indents(mut e: Engine, cx: Context, pp: ParaProps, mut b:
     } else { pp.first_line }
     if pp.first_line_chars is .Some(n) && n < 0.0 && pp.start_chars.is_none() { b.first_line = pp.first_line }
     if pp.mirror_indents && e.page.index % 2 == 1 { let s = b.indent_start; b.indent_start = b.indent_end; b.indent_end = s }
-    let line: f64 = if e.grid.kind == .None || e.grid.pitch <= 0.0 { 12.0 } else { e.grid.pitch }
-    let auto: f64 = if cx.model.settings.compat.do_not_use_html_paragraph_auto_spacing { 5.0 } else { 14.0 }
-    b.before = if pp.before_auto { auto } else if pp.before_lines is .Some(n) { n * line } else { pp.space_before }
-    b.after = if pp.after_auto { auto } else if pp.after_lines is .Some(n) { n * line } else { pp.space_after }
+    b.before = if pp.before_auto { auto_space(cx) } else if pp.before_lines is .Some(n) { n * e.line_unit() } else { pp.space_before }
+    b.after = e.space_after(cx, pp)
 }
+fn Engine.space_after(e: Engine, cx: Context, pp: ParaProps) -> f64 {
+    if pp.after_auto { auto_space(cx) } else if pp.after_lines is .Some(n) { n * e.line_unit() } else { pp.space_after }
+}
+/// The unit of spacing in lines.
+priv fn Engine.line_unit(e: Engine) -> f64 { if e.grid.kind == .None || e.grid.pitch <= 0.0 { 12.0 } else { e.grid.pitch } }
+/// The spacing of HTML paragraphs.
+priv fn auto_space(cx: Context) -> f64 { if cx.model.settings.compat.do_not_use_html_paragraph_auto_spacing { 5.0 } else { 14.0 } }
 
 priv fn Engine.compose_label(mut e: Engine, cx: Context, l: Label, mut b: ParaBox) {
     let part = e.mini_part(cx, l.text, l.props, 1.0)

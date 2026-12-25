@@ -313,6 +313,8 @@ priv fn Engine.size_line(
     let (ascent, descent): (f64, f64) = (0.0, 0.0)
     // Of text alone, which proportional spacing multiplies.
     let (text_ascent, text_descent): (f64, f64) = (0.0, 0.0)
+    // Of runs of spaces and tabs, which count only in a line without anything else.
+    let (blank_ascent, blank_descent): (f64, f64) = (0.0, 0.0)
     let any = false
     if s.pieces.len() > 0 && to > from {
         let first = std.num.min(s.clusters[std.num.min(from, s.len())].piece.to_u64(), s.pieces.len() - 1)
@@ -336,18 +338,31 @@ priv fn Engine.size_line(
                 },
                 _ => {
                     // A break stands on a line only by itself.
-                    if s.clusters[p.cluster.to_u64()].kind == .Newline && any { continue }
+                    if s.clusters[p.cluster.to_u64()].kind == .Newline && (any || blank_ascent > 0.0) { continue }
                     // Raised and lowered letters are smaller, but the line is as high as for full ones.
                     let script = cx.run(r.props).vertical_align != .Baseline
-                    let k = if script { 1.5 } else { 1.0 }
+                    let scale = if script { 1.5 } else { 1.0 }
                     let lift = if script { cx.run(r.props).raise } else { r.lift }
                     let lead = if loose && cx.fonts.face(p.font).metrics().east_asian { EAST_ASIAN_LEADING * p.line.height() } else { 0.0 }
-                    text_ascent = text_ascent.max((p.line.ascent + p.line.line_gap + lead) * k + lift)
-                    text_descent = text_descent.max(p.line.descent * k - lift)
-                    any = true
+                    let (up, down) = ((p.line.ascent + p.line.line_gap + lead) * scale + lift, p.line.descent * scale - lift)
+                    let end = if k + 1 < s.pieces.len() { std.num.min(s.pieces[k + 1].cluster.to_u64(), to) } else { to }
+                    if s.is_blank(std.num.max(p.cluster.to_u64(), from), end) {
+                        blank_ascent = blank_ascent.max(up)
+                        blank_descent = blank_descent.max(down)
+                    } else {
+                        text_ascent = text_ascent.max(up)
+                        text_descent = text_descent.max(down)
+                        any = true
+                    }
                 },
             }
         }
+    }
+    // The mark alone decides in the last line.
+    if !any && ends != .Last && blank_ascent + blank_descent > 0.0 {
+        text_ascent = blank_ascent
+        text_descent = blank_descent
+        any = true
     }
     if b.lines.is_empty() {
         if b.label is .Some(l) {
@@ -359,6 +374,8 @@ priv fn Engine.size_line(
             }
         }
     }
+    // Line spacing multiplies the text beside a picture, but not the mark behind it.
+    let spaced = if ascent > text_ascent { text_ascent + text_descent } else { -1.0 }
     if ends == .Last || !any {
         text_ascent = text_ascent.max(b.mark_line.ascent + b.mark_line.line_gap)
         text_descent = text_descent.max(b.mark_line.descent)
@@ -385,7 +402,7 @@ priv fn Engine.size_line(
                 height = natural * of
                 baseline = if descent > text_descent || ascent > text_ascent { ascent - (natural - height) } else { height * 0.8 }
             } else if of > 1.0 {
-                height = natural + (text_ascent + text_descent) * (of - 1.0)
+                height = natural + (if spaced >= 0.0 { spaced } else { text_ascent + text_descent }) * (of - 1.0)
             }
         },
     }
@@ -393,6 +410,10 @@ priv fn Engine.size_line(
         from: from.to_u32(), to: to.to_u32(), seg: seg.to_u32(), seg_end: b.segs.len().to_u32(), top, height: height.max(0.01), baseline,
         ascent: text_ascent, descent: text_descent, ends,
     }
+}
+priv fn office.text.Shaped.is_blank(s: office.text.Shaped, from: u64, to: u64) -> bool {
+    for c in s.clusters[from..std.num.max(from, to)] { match c.kind { .Space | .Tab => {}, _ => return false } }
+    true
 }
 /// What Word adds above lines in East Asian fonts, as a part of their height.
 const EAST_ASIAN_LEADING: f64 = 0.27

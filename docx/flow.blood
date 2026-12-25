@@ -8,6 +8,8 @@ struct Flow {
     top: f64
     /// Nothing may be placed below, except when nothing else is there. Infinite in cells and boxes.
     bottom: f64
+    /// Where notes end: the foot of the page, also when the columns are cut shorter to balance them.
+    foot: f64 = NO_BOTTOM
     /// The bottom of the last block, without the space after it.
     y: f64
     items: Vec<Item> = []
@@ -24,6 +26,8 @@ struct Flow {
     at_top: bool = true
     /// The column starts after a break that the document asks for, so space before the first paragraph counts.
     hard_top: bool = true
+    /// The paragraph before the column or the cell, whose space still counts in it.
+    above: Option<Above> = .None
     marks: Vec<Mark> = []
     table: Option<TableRun> = .None
     /// The table goes on from another column, where some of its rows are.
@@ -41,6 +45,8 @@ struct Flow {
 }
 @derive(Copy)
 struct Previous { props: Option<u32>, after: f64, listed: bool = false, auto: bool = false, edge: f64 = 0.0 }
+@derive(Copy)
+struct Above { style: u32, after: f64 }
 /// How things were before a block was placed.
 @derive(Copy)
 struct Mark { block: u64, items: u64, floats: u64, outs: u64, notes: u64, notes_height: f64, y: f64, prev: Option<Previous>, at_top: bool }
@@ -73,6 +79,7 @@ fn Engine.lay_story(mut e: Engine, cx: Context, blocks: [Block], within: Within)
     let f = Flow.box(within.width, within.height)
     let was = e.in_table
     f.in_cell = within.in_table
+    f.above = within.above
     e.in_table = within.in_table
     let pos = Pos {}
     let end = blocks.len()
@@ -147,13 +154,25 @@ priv fn Engine.can_leave_out(e: Engine, cx: Context, blocks: [Block], at: u64) -
     match blocks[at - 1] { .Paragraph(p) => cx.para(p.props).frame.is_none(), .Table(t) => t.float.is_none() }
 }
 
+/// What the paragraph before `blocks[at]` leaves for it to share.
+fn Engine.above(e: Engine, cx: Context, blocks: [Block], at: u64) -> Option<Above> {
+    if at == 0 { return .None }
+    let .Paragraph(p) = blocks[at - 1] else { return .None }
+    let pp = cx.para(p.props)
+    if pp.frame.is_some() { return .None }
+    .Some(.{ style: pp.style, after: e.space_after(cx, pp) })
+}
+
 /// The space between a block and the one before it, which already ended at `Flow.y`.
 fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, listed: bool) -> f64 {
     let .Some(p) = f.prev else {
         if f.body && !f.hard_top { return 0.0 }
         // HTML paragraphs leave no space at the top.
         if pp.before_auto { return 0.0 }
-        return before
+        let .Some(a) = f.above else { return before }
+        if pp.contextual_spacing && a.style == pp.style { return 0.0 }
+        // The space after the last paragraph counts across the break, though it stands on the page before.
+        return if f.body && !cx.model.settings.compat.do_not_use_html_paragraph_auto_spacing { (before - a.after).max(0.0) } else { before }
     }
     let same = if p.props is .Some(q) { cx.para(q).style == pp.style } else { false }
     // HTML list items stand close together.
@@ -175,6 +194,7 @@ priv fn Engine.place_para(
         let b = e.compose(cx, p, .{ width: f.width, height: f.margin.h, in_table: f.in_cell })?
         pos.para = .Some(e.keep(move b))
         pos.line = 0
+        if f.body && f.prev.is_none() { f.above = e.above(cx, blocks, pos.block) }
     }
     pos.broken = false
     let id = pos.para ?? 0
@@ -207,16 +227,15 @@ priv fn Engine.place_box(
     if start >= n { pos = .{ block: pos.block + 1 }; return .None }
     let base = if start == 0 { 0.0 } else { let l = b.lines[start - 1]; l.top + l.height }
     let y = top + b.lines[start].top - base
-    let limit = f.bottom
     let notes: Vec<LineNote> = []
     let k = start
     let ends: LineEnding = .Wrap
     let height = f.notes_height
     while k < n {
         let bottom = y + b.span(start, k + 1)
-        let more: Option<f64> = if f.body { e.notes_of_line(cx, f, b, k, limit - bottom - height, f.at_top && k == start, mut notes)? } else { .Some(0.0) }
+        let more: Option<f64> = if f.body { e.notes_of_line(cx, f, b, k, f.foot - bottom - height, f.at_top && k == start, mut notes)? } else { .Some(0.0) }
         let .Some(extra) = more else { break }
-        if bottom + height + extra > limit + 0.1 && !(f.at_top && k == start) { break }
+        if (bottom > f.bottom + 0.1 || bottom + height + extra > f.foot + 0.1) && !(f.at_top && k == start) { break }
         height += extra
         ends = b.lines[k].ends
         k += 1
@@ -325,7 +344,14 @@ fn Engine.pull_back(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mu
     pos = .{ block }
 }
 priv fn keeps_next(cx: Context, b: Block) -> bool {
-    match b { .Paragraph(p) => { let pp = cx.para(p.props); pp.keep_next || pp.frame.is_some() }, .Table(t) => t.float.is_some() }
+    match b {
+        .Paragraph(p) => { let pp = cx.para(p.props); pp.keep_next || pp.frame.is_some() },
+        .Table(t) => {
+            if t.float.is_some() { return true }
+            for r in t.rows { if !row_keeps_next(cx, r) { return false } }
+            true
+        },
+    }
 }
 /// Goes back to the state at `m`.
 fn Engine.undo(mut e: Engine, mut f: Flow, m: Mark) {
@@ -453,6 +479,9 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
     let to = from + 1
     while to < end && frame.drop_cap == .None && blocks[to] is .Paragraph(p) && cx.para(p.props).frame == pp.frame { to += 1 }
     let own = f.width
+    // The width that the file gives leaves out the borders, but the height holds them.
+    let lines = pp.borders ?? ParaBorders {}
+    let (left, sides) = (border_room(lines.left), border_room(lines.left) + border_room(lines.right))
     let story = e.lay_frame(cx, blocks[from..to], frame.width ?? own, f.margin.h)?
     let w = frame.width ?? own
     if frame.width.is_none() {
@@ -464,7 +493,10 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
     let after = if f.prev is .Some(p) { p.after } else { 0.0 }
     let top = f.y + after
     let frames = f.frames(top)
-    let rect = office.base.Rect.new(frames.place_x(frame.horizontal, w), frames.place_y(frame.vertical, h), w, h)
+    let last = story.items.len()
+    if last > 0 && story.items[last - 1].kind is .Lines { .. } { story.items[last - 1].height += (h - story.height).max(0.0) }
+    for i in mut story.items { i.x += left }
+    let rect = office.base.Rect.new(frames.place_x(frame.horizontal, w + sides), frames.place_y(frame.vertical, h), w + sides, h)
     if frame.drop_cap == .InMargin { rect.x = f.left - w - frame.space_x }
     if frame.drop_cap == .InText { rect.x = f.left; rect.y = top }
     if frame.vertical.at is .Inline { rect.y = top }
@@ -494,7 +526,7 @@ priv fn Engine.lay_frame(mut e: Engine, cx: Context, blocks: [Block], width: f64
             if stop.is_none() || pos.block > i { break }
         }
     }
-    let height = f.y + (if f.prev is .Some(p) { p.after } else { 0.0 })
+    let height = f.y + (if f.prev is .Some(p) { p.after + p.edge } else { 0.0 })
     Story { items: std.mem.take(mut f.items), floats: std.mem.take(mut f.floats), width, height }
 }
 /// The width of the widest line.

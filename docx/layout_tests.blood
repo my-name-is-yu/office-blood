@@ -250,3 +250,87 @@ test "header rows stay together" {
         assert page_texts(lay(m)?.pages[0]).len() == 5
     }
 }
+
+test "space above the first paragraph of a page counts as far as the space before the break did not cover it" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(2, 0))
+        m.paras = [ParaProps { space_after: 10.0, ..even_lines() }, ParaProps { style: 1, space_before: 25.0, page_break_before: true, ..even_lines() }]
+        m.body[1] = .Paragraph(words("next", 1))
+        assert page_texts(lay(m)?.pages[1])[0].2 == 51.0
+        m.paras[1].contextual_spacing = true
+        assert page_texts(lay(m)?.pages[1])[0].2 == 51.0
+        m.paras[1].style = 0
+        assert page_texts(lay(m)?.pages[1])[0].2 == 36.0
+    }
+}
+test "an odd page section leaves the back of the sheet before it empty" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(2, 0))
+        let next = Section { end: 2, start: .OddPage, width: 200.0, height: 200.0, margins: .{ left: 20.0, top: 20.0, right: 20.0, bottom: 20.0 } }
+        m.sections[0].end = 1
+        m.sections.push(move next)
+        let d = lay(m)?
+        assert d.pages.len() == 3 && page_texts(d.pages[1]).is_empty() && page_texts(d.pages[2])[0].0 == "line 1"
+        m.sections[1].start = .EvenPage
+        assert lay(m)?.pages.len() == 2
+    }
+}
+test "large spaces raise a line only when it holds nothing else" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(2, 0))
+        m.runs.push(RunProps { fonts: .{ latin: "Liberation Serif" }, size: 40.0 })
+        let small = distance(lay(m)?)
+        let p = words("a  b", 0)
+        p.runs = [.{ end: 1, props: 0 }, .{ end: 3, props: 1 }, .{ end: 4, props: 0 }]
+        m.body[0] = .Paragraph(move p)
+        let t = page_texts(lay(m)?.pages[0])
+        assert (t[t.len() - 1].2 - t[0].2 - small).abs() < 0.01
+        let q = words("a\u{2028}  \u{2028}b", 0)
+        q.runs = [.{ end: 4, props: 0 }, .{ end: 6, props: 1 }, .{ end: 10, props: 0 }]
+        m.body[0] = .Paragraph(move q)
+        let u = page_texts(lay(m)?.pages[0])
+        assert u[u.len() - 1].2 - u[0].2 > 4.0 * small
+    }
+}
+/// A table of one column, whose rows are 40 points high.
+priv fn tall_rows(count: u64, headings: u64) -> Block {
+    let rows: Vec<Row> = []
+    for i in 0..count {
+        rows.push(.{ cells: [Cell { blocks: [.Paragraph(words("row $i", 0))] }], height: .Some(40.0), exact_height: true, header: i < headings })
+    }
+    .Table(.{ fixed: true, grid: [100.0], rows: move rows })
+}
+test "the rows of a heading stay together, and a table that is all heading begins a page" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(3, 0))
+        m.paras[0] = even_lines()
+        m.body.push(tall_rows(5, 1))
+        m.sections[0].end = 4
+        assert page_texts(lay(m)?.pages[0]).len() == 5
+        m.body[3] = tall_rows(5, 3)
+        assert page_texts(lay(m)?.pages[0]).len() == 3
+        m.body[3] = tall_rows(5, 5)
+        let d = lay(m)?
+        assert page_texts(d.pages[0]).len() == 3 && page_texts(d.pages[1]).len() == 4 && page_texts(d.pages[2]).len() == 1
+    }
+}
+test "notes of balanced columns stand at the foot of the page" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(5, 0))
+        m.paras[0] = even_lines()
+        let p = words("line 0*", 0)
+        p.runs = [.{ end: 6, props: 0 }, .{ end: 7, props: 0, kind: .Footnote { index: 0, custom: true } }]
+        m.body[0] = .Paragraph(move p)
+        m.footnotes = [.{ blocks: [.Paragraph(words("note", 0))] }]
+        m.sections[0].end = 4
+        m.sections[0].columns = [.{ width: 70.0, gap: 20.0 }, .{ width: 70.0, gap: 0.0 }]
+        m.sections.push(Section { end: 5, start: .Continuous, width: 200.0, height: 200.0, margins: .{ left: 20.0, top: 20.0, right: 20.0, bottom: 20.0 } })
+        let d = lay(m)?
+        assert d.pages.len() == 1
+        for (text, x, y) in page_texts(d.pages[0]) {
+            if text == "note" { assert y == 176.0 }
+            if text == "line 2" { assert x == 110.0 && y == 36.0 }
+            if text == "line 4" { assert x == 20.0 && y == 76.0 }
+        }
+    }
+}

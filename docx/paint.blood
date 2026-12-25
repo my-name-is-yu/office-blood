@@ -111,7 +111,7 @@ priv fn Engine.draw_para_box(mut e: Engine, cx: Context, mut page: office.scene.
     }
 }
 
-priv fn border_room(o: Option<Border>) -> f64 { if o is .Some(x) { x.space + x.extent() } else { 0.0 } }
+fn border_room(o: Option<Border>) -> f64 { if o is .Some(x) { x.space + x.extent() } else { 0.0 } }
 
 /// Draws the text of some lines of a paragraph.
 priv fn Engine.draw_lines(mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, it: Item, boxed: bool) fails { office.base.Error } {

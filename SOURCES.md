@@ -48,6 +48,10 @@ LibreOffice files consulted, by module.
 ## docx reader
 
 - `i18npool/source/defaultnumberingprovider/defaultnumberingprovider.cxx`: letters of the Arabic, Hebrew, Thai, Russian and Hindi number formats
+- `sw/source/core/layout/{flowfrm,calcmove}.cxx`: space between paragraphs across page breaks and cells
+- `sw/source/core/text/{porlay,txttab}.cxx`: heights of lines with blanks, default tab stops
+- `sw/source/writerfilter/dmapper/{DomainMapper_Impl,DomainMapperTableHandler,SettingsTable}.cxx`: frames, table indents, compatibility settings
+- `sw/qa/extras/{ooxmlexport,ooxmlimport,layout}`: what Word does with their test documents
 - `sw/source/writerfilter/dmapper/ConversionHelper.cxx`: names of number formats
 ## dml tables
 

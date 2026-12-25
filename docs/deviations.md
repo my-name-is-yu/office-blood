@@ -45,7 +45,8 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX endnotes: they follow the text on the last page; LibreOffice before 25.2 gives them a page of their own.
 - DOCX superscripts and subscripts: two thirds of the type size, down to a half point; LibreOffice takes 58%.
 - DOCX tables without an indent start at the margin in every version of the format, and those with one move left by the cell margin up to Word 2010.
-- DOCX odd and even page sections: the page numbers skip one, and no blank page is put out, as in LibreOffice; printing from Word would leave the sheet blank.
+- DOCX odd and even page sections: an empty page stands before one that would fall on the wrong side, as Word counts and exports it; LibreOffice leaves it out of the PDF.
+- DOCX space above the first paragraph after a page or section break: only what goes beyond the space after the last one, and none between neighbours of one style with contextual spacing; LibreOffice before 25.8 gives all of it.
 - Gradients: colours change in linear light and slowly near each stop, as in the slide pictures that PowerPoint saved; LibreOffice changes them evenly in sRGB.
 - Path gradients without `fillToRect` start in the middle; LibreOffice starts them elsewhere.
 - XLSX print range: cells with any fill, white too, count up to the last one, as the scale that Excel saved for a fitted sheet shows; LibreOffice leaves out more than 84 equal rows at the end.

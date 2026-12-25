@@ -10,6 +10,8 @@ struct PageDraft {
     area: PageArea
     /// The first page of its section, for page borders.
     first: bool
+    /// An empty sheet, so that the next section starts on an odd or even page.
+    blank: bool = false
 }
 /// Where things go on a page.
 struct PageArea {
@@ -33,7 +35,8 @@ struct OpenPage {
     /// Where the region of the current section starts, and how far the regions above it reach.
     region_top: f64
     column: u64 = 0
-    /// Room at the foot that notes of finished columns take.
+    /// The notes of columns that are done, and the room at the foot that they take.
+    done: Vec<NoteRegion> = []
     reserved: f64 = 0.0
     /// Where the text of the page starts, for another try.
     start_section: u64
@@ -47,6 +50,10 @@ struct OpenPage {
     /// How many of the things to go around come from the header and footer.
     kept: u64
 }
+
+/// The notes of columns side by side, which end together.
+struct NoteRegion { columns: Vec<ColumnNotes> = [], height: f64 = 0.0 }
+struct ColumnNotes { left: f64, width: f64, height: f64, stories: Vec<Story> }
 
 /// Fills pages with the whole document.
 fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { office.base.Error } {
@@ -89,14 +96,24 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
         }
         if !goes_on {
             let number = next.page_start ?? page.number + 1
-            // A page that must have an even or odd number skips one.
-            if next.start == .EvenPage && number % 2 != 0 || next.start == .OddPage && number % 2 == 0 { number += 1 }
+            // A page that must have an even or odd number leaves the back of the sheet before it empty when it has to.
+            let fits = match next.start { .EvenPage => number % 2 == 0, .OddPage => number % 2 != 0, _ => true }
+            if !fits { number += 1 }
+            let blank = (next.start == .EvenPage || next.start == .OddPage) && (page.number - number) % 2 == 0
+            let (width, height, section) = (page.area.width, page.area.height, page.section)
             let more = e.close_page(cx, move page, mut out)?
+            if blank { out.push(blank_page(width, height, section, number - 1, out.len())) }
             page = e.open_page(cx, s, true, number, true, pos, out.len())?
             page = e.take_over(cx, move page, move more, pos, mut out)?
         }
     }
     e.endnotes(cx, move page, s, mut out)?
+}
+
+priv fn blank_page(width: f64, height: f64, section: u64, number: i64, index: u64) -> PageDraft {
+    let r = office.base.Rect.new(0.0, 0.0, width, height)
+    let area = PageArea { width, height, body: r, margin: r, header: .None, footer: .None, even: number % 2 == 0 }
+    PageDraft { body: office.scene.PageBuilder.new(width, height).finish(), section, number, index, area, first: false, blank: true }
 }
 
 /// The stories and floats that go on from the page before.
@@ -239,6 +256,8 @@ priv fn Engine.empty_page(mut e: Engine, mut p: OpenPage) {
     p.f.y = p.area.body.y
     p.region_top = p.area.body.y
     p.column = 0
+    for r in p.done { e.release_notes(r) }
+    p.done.clear()
     p.reserved = 0.0
     p.rules.clear()
     e.line_number = p.line_number
@@ -272,6 +291,7 @@ priv fn Engine.fill_region(mut e: Engine, cx: Context, mut p: OpenPage, section:
     let places = column_places(s, p.area)
     let n = places.len()
     let bottom = p.area.body.bottom() - p.reserved
+    p.f.foot = bottom
     if n == 1 {
         let (x, w) = places[0]
         p.f.begin(x, w, p.region_top, bottom)
@@ -287,27 +307,30 @@ priv fn Engine.fill_region(mut e: Engine, cx: Context, mut p: OpenPage, section:
     let start = p.f.mark(pos.block)
     let table = p.f.table.is_some()
     let balance = section + 1 < cx.model.sections.len() && cx.model.sections[section + 1].start == .Continuous
-        && !cx.model.settings.compat.no_column_balance && first_column == 0 && !table && p.reserved == 0.0
-    let (stop, reach, breaks) = e.fill_columns(cx, mut p, places, first_column, top, bottom, mut pos, end)?
-    if stop == .End && balance && !breaks && p.f.notes.is_empty() && pos.block > from.block {
+        && !cx.model.settings.compat.no_column_balance && first_column == 0 && !table && p.f.late_notes.is_empty()
+    let notes = NoteRegion {}
+    let (stop, reach, breaks) = e.fill_columns(cx, mut p, places, first_column, top, bottom, mut pos, end, mut notes)?
+    if stop == .End && balance && !breaks && p.f.late_notes.is_empty() && pos.block > from.block {
         // The least height at which everything still fits.
         let (lo, hi) = ((reach - top) / n.to_f64() * 0.3, reach - top)
         for _ in 0..10u64 {
             if hi - lo < 1.0 { break }
             let half = (lo + hi) / 2.0
-            e.undo(mut p.f, start)
+            e.undo_columns(mut p.f, start, mut notes)
             pos = from
-            let (tried, got, _) = e.fill_columns(cx, mut p, places, 0, top, top + half, mut pos, end)?
-            if tried == .Refill { return .Refill }
-            if tried == .End { hi = half } else { lo = half }
+            let (tried, got, _) = e.fill_columns(cx, mut p, places, 0, top, top + half, mut pos, end, mut notes)?
+            if tried == .Refill { e.release_notes(notes); return .Refill }
+            if tried == .End && p.f.late_notes.is_empty() { hi = half } else { lo = half }
         }
-        e.undo(mut p.f, start)
+        e.undo_columns(mut p.f, start, mut notes)
         pos = from
-        let (last, got, _) = e.fill_columns(cx, mut p, places, 0, top, top + hi + 0.5, mut pos, end)?
+        let (last, got, _) = e.fill_columns(cx, mut p, places, 0, top, top + hi + 0.5, mut pos, end, mut notes)?
         stop = last
         reach = got
     }
-    if stop == .Refill { return stop }
+    if stop == .Refill { e.release_notes(notes); return stop }
+    p.reserved += notes.height
+    if notes.height > 0.0 { p.done.push(move notes) }
     if s.column_line {
         for i in 1..n {
             let (x, _) = places[i]
@@ -322,12 +345,12 @@ priv fn Engine.fill_region(mut e: Engine, cx: Context, mut p: OpenPage, section:
 /// Fills columns from `first` on. Returns why the last one ended, how far down the text reaches, and whether the document broke a column.
 priv fn Engine.fill_columns(
     mut e: Engine, cx: Context, mut p: OpenPage, places: [(f64, f64)], first: u64, top: f64, bottom: f64, mut pos: Pos, end: u64,
+    mut notes: NoteRegion,
 ) -> (Stop, f64, bool) fails { office.base.Error } {
     let reach = top
     let breaks = false
     let stop: Stop = .Full
     let hard = p.f.hard_top
-    let reserved: f64 = 0.0
     for c in first..places.len() {
         let (x, w) = places[c]
         p.f.begin(x, w, top, bottom)
@@ -335,16 +358,28 @@ priv fn Engine.fill_columns(
         e.place_late_notes(cx, mut p.f)
         stop = e.fill(cx, mut p.f, cx.model.body, mut pos, end)?
         reach = reach.max(p.f.y + (if p.f.prev is .Some(q) && stop == .End { q.after + q.edge } else { 0.0 }))
-        reserved = reserved.max(p.f.notes_height)
-        if p.f.notes.len() > 0 { e.place_notes(cx, mut p.f, bottom) }
+        if p.f.notes.len() > 0 {
+            notes.height = notes.height.max(p.f.notes_height)
+            notes.columns.push(.{ left: x, width: w, height: p.f.notes_height, stories: std.mem.take(mut p.f.notes) })
+            p.f.notes_height = 0.0
+        }
         p.f.prev = .None
         if stop == .ColumnBreak { breaks = true }
         if stop == .End || stop == .PageBreak || stop == .PageBefore || stop == .Refill { p.column = c; break }
     }
     p.f.hard_top = hard
-    p.reserved = p.reserved.max(reserved)
     (stop, reach, breaks)
 }
+/// Goes back to before the columns were filled.
+priv fn Engine.undo_columns(mut e: Engine, mut f: Flow, start: Mark, mut notes: NoteRegion) {
+    e.undo(mut f, start)
+    e.release_notes(notes)
+    notes.columns.clear()
+    notes.height = 0.0
+    for n in f.late_notes { e.release_story(n) }
+    f.late_notes.clear()
+}
+priv fn Engine.release_notes(mut e: Engine, r: NoteRegion) { for c in r.columns { for s in c.stories { e.release_story(s) } } }
 /// Starts a column or the next part of one.
 priv fn Flow.begin(mut f: Flow, left: f64, width: f64, top: f64, bottom: f64) {
     f.left = left
@@ -368,7 +403,7 @@ priv fn Engine.place_late_notes(mut e: Engine, cx: Context, mut f: Flow) {
     let late = std.mem.take(mut f.late_notes)
     for n in move late {
         let head = if f.notes.is_empty() { e.rule_height(cx) } else { 0.0 }
-        let room = (f.bottom - f.top) * 0.9 - f.notes_height - head
+        let room = (f.foot - f.top) * 0.9 - f.notes_height - head
         if n.height > room {
             if room > 0.0 { if e.split_story(cx, mut n, room) is .Some(rest) { f.late_notes.push(rest.clone()) } } else { f.late_notes.push(move n); continue }
             if n.items.is_empty() { continue }
@@ -380,20 +415,24 @@ priv fn Engine.place_late_notes(mut e: Engine, cx: Context, mut f: Flow) {
 /// Moves the notes of a column to its foot.
 priv fn Engine.place_notes(mut e: Engine, cx: Context, mut f: Flow, bottom: f64) {
     if f.notes.is_empty() { return }
-    let head = e.rule_height(cx)
-    let y = bottom - f.notes_height
-    if f.y > y { y = f.y }
-    f.items.push(.{ kind: .Rule { width: (f.width).min(144.0) }, x: f.left, y: y + head * 0.55, height: 0.5 })
-    y += head
-    let notes = std.mem.take(mut f.notes)
-    for n in move notes {
+    let y = (bottom - f.notes_height).max(f.y)
+    let c = ColumnNotes { left: f.left, width: f.width, height: f.notes_height, stories: std.mem.take(mut f.notes) }
+    f.add_notes(move c, y, e.rule_height(cx))
+    f.notes_height = 0.0
+}
+/// Puts notes and the line above them, which takes the height `head`, at `top`.
+priv fn Flow.add_notes(mut f: Flow, move c: ColumnNotes, top: f64, head: f64) {
+    f.items.push(.{ kind: .Rule { width: c.width.min(144.0) }, x: c.left, y: top + head * 0.55, height: 0.5 })
+    let y = top + head
+    let left = c.left
+    let ColumnNotes { stories, .. } = move c
+    for n in move stories {
         let h = n.height
         let Story { items, floats, .. } = move n
-        for i in move items { i.x += f.left; i.y += y; f.items.push(move i) }
-        for x in move floats { x.rect = x.rect.translate(f.left, y); f.floats.push(move x) }
+        for i in move items { i.x += left; i.y += y; f.items.push(move i) }
+        for x in move floats { x.rect = x.rect.translate(left, y); f.floats.push(move x) }
         y += h
     }
-    f.notes_height = 0.0
 }
 
 /// Draws the page and gives back what goes on over it.
@@ -401,7 +440,15 @@ priv fn Engine.close_page(mut e: Engine, cx: Context, move p: OpenPage, mut out:
     let s = cx.model.sections[p.section]
     let bottom = p.area.body.bottom()
     let text_end = p.f.items.len()
-    e.place_notes(cx, mut p.f, bottom)
+    e.place_notes(cx, mut p.f, bottom - p.reserved)
+    let head = if p.done.len() > 0 { e.rule_height(cx) } else { 0.0 }
+    let foot = bottom - p.reserved
+    let done = std.mem.take(mut p.done)
+    for r in move done {
+        foot += r.height
+        let NoteRegion { columns, .. } = move r
+        for c in move columns { let y = foot - c.height; p.f.add_notes(move c, y, head) }
+    }
     if s.align != .Top && text_end > 0 {
         let end: f64 = p.area.body.y
         for i in p.f.items[..text_end] { end = end.max(i.y + i.height) }

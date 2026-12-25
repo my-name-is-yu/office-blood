@@ -7,7 +7,7 @@ fn read_settings(t: office.opc.Tree) -> Settings {
     let s = Settings {
         // A file without the entry comes from Word 2007 or from another program.
         mode: 12,
-        default_tab: (measure(t, t.child(root, "w:defaultTabStop"), "w:val", 0.05) ?? 36.0).max(0.0),
+        default_tab: tab_distance(t, root),
         even_and_odd: t.flag(root, "w:evenAndOddHeaders") ?? false,
         mirror_margins: t.flag(root, "w:mirrorMargins") ?? false,
         gutter_at_top: t.flag(root, "w:gutterAtTop") ?? false,
@@ -15,8 +15,6 @@ fn read_settings(t: office.opc.Tree) -> Settings {
         strict_kinsoku: t.flag(root, "w:strictFirstAndLastChars") ?? false,
         auto_hyphenation: t.flag(root, "w:autoHyphenation") ?? false,
     }
-    // A tab stop at every point of the line helps no one; Word takes 0 for the usual distance.
-    if s.default_tab < 1.0 { s.default_tab = 36.0 }
     // The last entry for a language wins; only the Japanese lists are used, or else the first ones.
     for (name, start) in [("w:noLineBreaksBefore", true), ("w:noLineBreaksAfter", false)] {
         let japanese = false
@@ -38,6 +36,11 @@ fn read_settings(t: office.opc.Tree) -> Settings {
     }
     read_compat(t, compat, mut s.compat)
     s
+}
+/// The distance of the usual tab stops. Word keeps 16 bits of it, and tabs have no length when it is 0.
+priv fn tab_distance(t: office.opc.Tree, root: office.opc.Node) -> f64 {
+    let d = measure(t, t.child(root, "w:defaultTabStop"), "w:val", 0.05) ?? 36.0
+    if d < 0.0 { 36.0 } else { d % 3276.8 }
 }
 priv fn read_compat(t: office.opc.Tree, compat: office.opc.Node, mut out: Compat) {
     for c in t.children(compat) {
