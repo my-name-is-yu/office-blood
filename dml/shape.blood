@@ -157,7 +157,7 @@ priv fn draw_shape<H: DrawingHost>(
 ) fails { office.base.Error } {
     let t = part.tree
     let SourcedLook { look, source } = look_of(mut kit, part, node, bases)
-    if t.is(node, "dsp:sp") { look.text_color = diagram_text_color(look, part.palette) }
+    if t.is(node, "dsp:sp") { look.text_color = diagram_text_color(kit, look, t.attr(node, "modelId") ?? "", part.palette) }
     let body = child_named(t, node, "txBody")
     let frame = TextFrame.new()
     for b in bases { frame.apply(b.part.tree, body_properties(b.part.tree, b.node)) }
@@ -198,13 +198,11 @@ priv fn draw_shape<H: DrawingHost>(
     if layer.is_some() { page.pop_layer() }
     page.restore()
 }
-/// The text colour of a shape in a saved diagram. PowerPoint writes `lt1` for every shape without a colour of its own and
-/// yet shows dark text on those that are light or have no fill, as the colours of the diagram say.
-priv fn diagram_text_color(look: Look, palette: Palette) -> Option<office.base.Color> {
-    let light = palette.scheme("lt1")
-    if look.text_color.is_none() || look.text_color != light { return look.text_color }
-    let open = match look.fill { .None | .Some(.None) => true, .Some(.Solid(c)) => c.a < 128 || Option.Some(office.base.Color { a: 255, ..c }) == light, _ => false }
-    if open { palette.scheme("dk1") } else { look.text_color }
+/// The text colour of a shape in a saved diagram: that of the diagram's own colours, if they are known.
+priv fn diagram_text_color(kit: DrawingKit, look: Look, id: view str, palette: Palette) -> Option<office.base.Color> {
+    if look.text_color.is_none() || look.text_color != palette.scheme("lt1") { return look.text_color }
+    if kit.diagram_text.get_view(id.to_owned()) is .Some(c) { return .Some(c.to_owned()) }
+    look.text_color
 }
 /// Whether a text body has any run, break or field. Empty paragraphs show nothing.
 priv fn has_text(t: office.opc.Tree, body: office.opc.Node) -> bool {
@@ -313,10 +311,10 @@ priv fn TextPlace.new(
         x: if own.flip_x { w - text.right() } else { text.x }, y: if own.flip_y { h - text.bottom() } else { text.y }, w: text.w, h: text.h,
     }
     let turn = own.turn
-    // The drawing of a diagram gives the area of the text by itself.
+    // The drawing of a diagram gives the area of the text by itself, turned against the shape.
     if Placement.read(t, child_named(t, node, "txXfrm")) is .Some(p) {
         let p = if around.space is .Some(g) { g.place(p) } else { p }
-        return .{ box: .{ w: p.box.w, h: p.box.h }, matrix: Placement { box: p.box, turn: p.turn + frame.turn }.matrix() }
+        return .{ box: .{ w: p.box.w, h: p.box.h }, matrix: Placement { box: p.box, turn: p.turn + turn + frame.turn }.matrix() }
     }
     let c = own.box.center()
     let shape = office.base.Matrix.translation(c.x, c.y).concat(office.base.Matrix.rotation(turn)).concat(office.base.Matrix.translation(-w / 2.0, -h / 2.0))

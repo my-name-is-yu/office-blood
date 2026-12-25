@@ -110,10 +110,8 @@ priv fn draw_slide(
     let theme: view office.dml.Theme = if changed is .Some(c) { c } else { original }
     let own_map = office.dml.ColorMap.read(m, m.child(m.root(), "p:clrMap"))
     let map = own_map.overridden(l, l.child(l.root(), "p:clrMapOvr"))
-    // A slide that says nothing follows its layout; one that asks for the master's map gets it.
-    let over = s.child(s.root(), "p:clrMapOvr")
-    if s.has(over, "a:masterClrMapping") { map = own_map }
-    map = map.overridden(s, over)
+    // `masterClrMapping`, which nearly every slide has, keeps the map of the layout.
+    map = map.overridden(s, s.child(s.root(), "p:clrMapOvr"))
     let palette = theme.palette(map)
 
     let master_part = office.dml.DrawingPart {

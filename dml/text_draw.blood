@@ -9,7 +9,11 @@ pub fn TextLayout.draw(l: TextLayout, mut kit: DrawingKit, mut page: office.scen
     }
     let turned = f.flow.is_vertical()
     let (along, across) = if turned { (inner.h, inner.w) } else { (inner.w, inner.h) }
-    let down = match f.anchor { .Top => 0.0, .Middle => (across - l.depth) / 2.0, .Bottom => across - l.depth }
+    // Insets that cross leave the text halfway between them, and text that is cut off starts with its first line.
+    let cut = f.clip && l.depth > across && across > 0.0
+    let down = if across < 0.0 { (across - l.depth) / 2.0 } else if cut { 0.0 } else {
+        match f.anchor { .Top => 0.0, .Middle => (across - l.depth) / 2.0, .Bottom => across - l.depth }
+    }
     let right = if f.centered { (along - l.to_edge + l.from_edge) / 2.0 - l.from_edge } else { 0.0 }
     if f.clip { page.push_clip_rect(box) }
     page.save()
@@ -22,6 +26,7 @@ pub fn TextLayout.draw(l: TextLayout, mut kit: DrawingKit, mut page: office.scen
     }
     let column_width = if f.columns > 1 { (l.along - f.column_gap * (f.columns - 1).to_f64()) / f.columns.to_f64() } else { 0.0 }
     for line in l.lines {
+        if cut && line.top > 0.0 && line.top + line.height > across + 0.5 { continue }
         let column = if f.right_to_left_columns { f.columns - 1 - line.column.to_u64() } else { line.column.to_u64() }
         let x = line.x + column.to_f64() * (column_width + f.column_gap) + (if f.centered { right } else { (along - l.along) * line.share })
         l.draw_line(mut kit, mut page, part, line, x, down)

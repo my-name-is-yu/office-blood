@@ -7,6 +7,8 @@ struct ParagraphText {
     text: str
     /// In order, covering the text.
     runs: Vec<TextRun>
+    /// The size of the paragraph mark, which an empty last line has.
+    end_size: Option<f64>
     /// The label of an automatic number.
     label: str
 }
@@ -38,8 +40,9 @@ fn read_paragraphs(
         if levels[level].is_none() { levels[level] = .Some(own.resolve(level, part.palette, mut kit.warnings)) }
         let look = if levels[level] is .Some(l) { l.clone() } else { ParagraphLook {} }
         look.apply(part, properties, part.palette, mut kit.warnings)
-        let read = ParagraphText { look: move look, level, text: "", runs: [], label: "" }
+        let read = ParagraphText { look: move look, level, text: "", runs: [], end_size: .None, label: "" }
         read.read_content(mut kit, part, p, mut links)
+        read.end_size = if color_attr(t, t.child(p, "a:endParaRPr"), "sz") is .Some(v) { if color_number(v) is .Some(n) { .Some((n / 100.0).max(1.0).min(4000.0)) } else { .None } } else { .None }
         if read.text.is_empty() { read.look.run.apply(part, t.child(p, "a:endParaRPr"), part.palette, mut kit.warnings) }
         out.push(move read)
     }

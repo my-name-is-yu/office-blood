@@ -39,6 +39,8 @@ pub struct DrawingKit {
     pub slide_count: Option<i64>
     /// Part names of link targets inside the document to names in `Document.dests`.
     pub places: Map<str, str>
+    /// The text colours of the diagram being drawn: see `diagram_text_colors`.
+    diagram_text: Map<str, office.base.Color>
     pictures: PictureCache
     /// Fonts that were looked up before, by the names and style asked for.
     font_sets: Map<str, FontSet>
@@ -46,7 +48,7 @@ pub struct DrawingKit {
 pub fn DrawingKit.new() -> DrawingKit {
     DrawingKit {
         images: .new(), warnings: .new(), shaper: .new(), slide_number: .None, slide_count: .None, page: .None, background: .None, even_lines: false, places: Map.new(),
-        pictures: PictureCache.new(), font_sets: Map.new(),
+        diagram_text: Map.new(), pictures: PictureCache.new(), font_sets: Map.new(),
     }
 }
 /// Gives up the images and adds the findings to `warnings`.

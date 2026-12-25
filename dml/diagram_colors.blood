@@ -1,0 +1,18 @@
+namespace office.dml
+
+/// The text colours of the shapes of a diagram by their `modelId`. PowerPoint saves `lt1` in the drawing for every shape whose
+/// text has no colour of its own; the real one is that of the shape's style label in the colours of the diagram.
+fn diagram_text_colors(model: office.opc.Tree, colors: office.opc.Tree, palette: Palette) -> Map<str, office.base.Color> {
+    let labels: Map<str, office.base.Color> = Map.new()
+    for label in colors.each(colors.root(), "dgm:styleLbl") {
+        let list = colors.child(label, "dgm:txFillClrLst")
+        if read_color(colors, list, palette) is .Some(c) { labels.insert((colors.attr(label, "name") ?? "").to_owned(), c) }
+    }
+    let out: Map<str, office.base.Color> = Map.new()
+    if labels.len() == 0 { return out }
+    for p in model.each(model.child(model.root(), "dgm:ptLst"), "dgm:pt") {
+        let label = model.attr(model.child(p, "dgm:prSet"), "presStyleLbl") ?? continue
+        if labels.get_view(label.to_owned()) is .Some(c) { out.insert((model.attr(p, "modelId") ?? "").to_owned(), c.to_owned()) }
+    }
+    out
+}

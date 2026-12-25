@@ -80,7 +80,7 @@ pub fn layout_string(
     let look = style.resolve(0, part.palette, mut kit.warnings)
     let paragraphs: Vec<ParagraphText> = []
     for line in std.text.split_views(text, "\n") {
-        paragraphs.push(.{ look: look.clone(), level: 0, text: line.to_owned(), runs: [.{ end: line.len(), look: look.run.clone(), link: 0 }], label: "" })
+        paragraphs.push(.{ look: look.clone(), level: 0, text: line.to_owned(), runs: [.{ end: line.len(), look: look.run.clone(), link: 0 }], end_size: .None, label: "" })
     }
     set_paragraphs(mut kit, part, paragraphs, frame, w, h, [])?
 }
@@ -204,6 +204,8 @@ priv struct LineSetter {
     start: f64
     end: f64
     share: f64
+    /// The size of the paragraph mark on the page, if the file gives one.
+    mark: Option<f64>
 }
 
 priv fn TextLayout.set_paragraph(
@@ -241,7 +243,8 @@ priv fn TextLayout.set_paragraph(
     // The side a line starts from is the right one for text from right to left.
     let backwards = p.look.right_to_left
     let (left, right) = if backwards { (p.look.right, p.look.left) } else { (p.look.left, p.look.right) }
-    let first = left + p.look.indent
+    // A first line that hangs out farther than the margin starts at the edge.
+    let first = (left + p.look.indent).max(0.0)
     if p.look.bullet != .None {
         let hang = p.look.indent.abs()
         let at = left.min(first).max(0.0)
@@ -258,7 +261,7 @@ priv fn TextLayout.set_paragraph(
     let share: f64 = match p.look.align {
         .Center => 0.5, .Left => if backwards { 1.0 } else { 0.0 }, .Right => if backwards { 0.0 } else { 1.0 }, _ => 0.0,
     }
-    let setter = LineSetter { paragraph: index.to_u32(), look: p.look, start: left, end, share }
+    let setter = LineSetter { paragraph: index.to_u32(), look: p.look, start: left, end, share, mark: if p.end_size is .Some(size) { .Some(s.scale.apply(size)) } else { .None } }
     l.break_lines(setter, set.shaped, first, part.options.limits, mut s)?
     if backwards { l.mirror(index.to_u32(), s.width, mut set) }
     l.paragraphs.push(move set)
@@ -326,7 +329,12 @@ priv fn TextLayout.break_lines(
         if from >= shaped.len() {
             if reason != .Newline { break }
             // Text that ends with a line break has one more, empty line.
-            l.place_line(mut s, p.look, s.line_metrics(shaped, shaped.len(), shaped.len()), SetLine {
+            let last = s.line_metrics(shaped, shaped.len(), shaped.len())
+            if p.mark is .Some(size) {
+                let k = size / shaped.pieces[shaped.pieces.len() - 1].size.max(0.1)
+                last = .{ ascent: last.ascent * k, descent: last.descent * k, line_gap: last.line_gap * k }
+            }
+            l.place_line(mut s, p.look, last, SetLine {
                 paragraph: p.paragraph, column: 0, from, to: from, x: p.start, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
                 width: 0.0, gaps: .{}, share: p.share, shift: 0.0, first: false,
             }, 1)
