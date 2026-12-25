@@ -1,0 +1,15 @@
+/// PPTX, XLSX and DOCX to PDF and PNG.
+Package {
+    name: "office"
+    version: "0.1.0"
+    entry: "office.cli.main"
+    toolchain: "0.0.22"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    test_caps: [.Fs, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "zip", source: .Blood, caps: [] }
+        Dep { name: "xml", source: .Blood, caps: [] }
+        Dep { name: "svg", source: .Blood, caps: [] }
+        Dep { name: "image", source: .Blood, caps: [] }
+    ]
+}
