@@ -111,23 +111,19 @@ priv fn draw_solid(mut page: office.scene.PageBuilder, from: office.base.Point, 
         office.base.Rect.from_edges(from.x - more, from.y - half, to.x + more, from.y + half)
     } else { office.base.Rect.from_edges(from.x - half, from.y - more, from.x + half, to.y + more) }, paint)
 }
+/// Draws a border along a line that is neither level nor upright.
+fn draw_slant(mut page: office.scene.PageBuilder, line: BorderLine, from: office.base.Point, to: office.base.Point, ink: Option<office.base.Color>) {
+    if line.kind == .None { return }
+    let paint = office.scene.Paint.solid(ink ?? line.color)
+    if line.kind != .Double { return page.line(from, to, .{ width: line.kind.width(), dash: line.kind.dashes() }, paint) }
+    let length = from.distance(to).max(0.01)
+    let across = office.base.Point { x: (to.y - from.y) / length * 0.75, y: (from.x - to.x) / length * 0.75 }
+    page.line(from.add(across), to.add(across), .{ width: 0.75 }, paint)
+    page.line(from.sub(across), to.sub(across), .{ width: 0.75 }, paint)
+}
 /// Draws the diagonal borders of a cell.
 fn draw_diagonals(mut page: office.scene.PageBuilder, b: Borders, area: office.base.Rect, ink: Option<office.base.Color>) {
     if b.diagonal.kind == .None { return }
-    let paint = office.scene.Paint.solid(ink ?? b.diagonal.color)
-    let ends: [(bool, office.base.Point, office.base.Point); 2] = [
-        (b.diagonal_down, area.origin(), .{ x: area.right(), y: area.bottom() }),
-        (b.diagonal_up, .{ x: area.x, y: area.bottom() }, .{ x: area.right(), y: area.y }),
-    ]
-    for (shown, from, to) in ends {
-        if !shown { continue }
-        let double = b.diagonal.kind == .Double
-        let length = from.distance(to).max(0.01)
-        let across = office.base.Point { x: (to.y - from.y) / length * 0.75, y: (from.x - to.x) / length * 0.75 }
-        let style = office.scene.StrokeStyle { width: if double { 0.75 } else { b.diagonal.kind.width() }, dash: b.diagonal.kind.dashes() }
-        if double {
-            page.line(from.add(across), to.add(across), style, paint)
-            page.line(from.sub(across), to.sub(across), style, paint)
-        } else { page.line(from, to, style, paint) }
-    }
+    if b.diagonal_down { draw_slant(mut page, b.diagonal, area.origin(), .{ x: area.right(), y: area.bottom() }, ink) }
+    if b.diagonal_up { draw_slant(mut page, b.diagonal, .{ x: area.x, y: area.bottom() }, .{ x: area.right(), y: area.y }, ink) }
 }

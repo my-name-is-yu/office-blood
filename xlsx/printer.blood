@@ -166,6 +166,7 @@ priv fn drop_blank_pages(
         limits.check_time()?
         let area = v.grid.area(page.cells)
         let shows = false
+        for l in formats.sparklines() { if page.cells.contains(l.row, l.column) { shows = true; break } }
         for o in objects { if o.box.intersect(area).is_some() { shows = true; break } }
         if shows || v.shows_cells(mut formats, page.cells) { kept.push(page) }
     }

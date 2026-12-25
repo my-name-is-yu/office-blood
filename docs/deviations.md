@@ -26,3 +26,5 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Equations: characters are drawn from a stand-in for Cambria Math of the same widths, with larger brackets and signs from any font with a `MATH` table.
 - XLSX tables: the table style is drawn (header, stripes, totals); the LibreOffice of the references shows only the cell formats.
 - PPTX insets of vertical text belong to the sides of the shape, as the widths of boxes that PowerPoint saved show; LibreOffice turns them with the text.
+- XLSX numbers that do not fit fill the cell with `#`; LibreOffice prints three.
+- XLSX white cell fills do not make a page print; empty pages with them are left out.

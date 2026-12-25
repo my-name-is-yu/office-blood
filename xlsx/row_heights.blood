@@ -1,13 +1,13 @@
 namespace office.xlsx
 
-/// The height in points of a row with one line of a font: that of the line on the screen, in pixels, with some room.
-/// The rule was found by comparing with the heights Excel gives to rows of common fonts.
-fn row_height_for(line: office.font.LineMetrics, size: f64) -> f64 {
-    row_height_of((size * 96.0 / 72.0).round() * line.height())
-}
-/// The same for a line as high as so many pixels on the screen.
-priv fn row_height_of(pixels: f64) -> f64 {
-    (pixels * 1.055 + 1.0 + 1e-6).floor().max(1.0) * 0.75
+/// The height in points of a row with one line of a font.
+fn row_height_for(line: office.font.LineMetrics, size: f64) -> f64 { row_height_of((size * 96.0 / 72.0).round() * line.height(), line.height()) }
+/// The same for a line as high as so many pixels on the screen, `ratio` times its type size. Excel leaves some room
+/// around the line, by a rule of its own; this one gives the heights that Excel stores for rows of Calibri, Arial, MS Gothic
+/// and Yu Gothic in common sizes, but for a pixel here and there.
+priv fn row_height_of(pixels: f64, ratio: f64) -> f64 {
+    let whole = if ratio >= 1.5 { (pixels - 0.1).ceil() } else if ratio <= 1.02 { (pixels * 1.11 + 1.7).floor() } else { (pixels * 1.055 + 1.0).floor() }
+    whole.max(1.0) * 0.75
 }
 /// A height from the file. Excel shows rows in whole pixels and cuts off what is left; `whole` says that Excel wrote it.
 fn stored_height(points: f64, whole: bool) -> f64 {
@@ -75,6 +75,7 @@ fn CellWriter.wanted_height(mut w: CellWriter, a: Alignment, width: f64, space: 
         return w.width * angle.sin().abs() + w.height * angle.cos().abs() + 3.0
     }
     let total: f64 = 0.0
-    for l in w.lines { total += row_height_of(l.height * 96.0 / 72.0) }
+    let size = w.shelf.fonts[w.font].runs[0].style.size
+    for l in w.lines { total += row_height_of(l.height * 96.0 / 72.0, l.height / size) }
     total
 }

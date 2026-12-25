@@ -94,3 +94,10 @@ Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. N
 - `sc/source/core/data/defaulttablestyles.inc`: the built-in table styles, compiled into `xlsx/table_styles_data.blood` by
   `tools/gen_table_styles.py`
 - `sc/source/ui/inc/SparklineRenderer.hxx`: which mark a point of a sparkline gets when several fit
+
+## xlsx page layout
+
+- `sc/source/filter/oox/{pagesettings,unitconverter,worksheethelper,worksheetfragment,sheetdatacontext}.cxx`: digit widths,
+  page setup defaults, row heights of files from Excel
+- `sc/source/ui/view/printfun.cxx`: how the scale for a number of pages is found, and that blank pages are left out
+- `filter/source/msfilter/util.cxx`: paper sizes by number, compiled into `xlsx/page_setup.blood`

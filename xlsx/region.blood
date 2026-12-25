@@ -24,13 +24,15 @@ struct RegionDrawer {
     ys: Vec<f64>
     slots: Vec<RegionSlot>
     merged: Vec<CellRange>
+    /// Rows, first columns and columns after the last one, as places of the block, that text spills over.
+    spills: Vec<(u64, u64, u64)>
 }
 /// What a place of the block shows. `cell` is its index in `Cells.cells` plus one, or 0; `merge` that in `merged`.
 @derive(Copy)
 struct RegionSlot { paint: CellPaint, cell: u32, merge: u32 }
 
 fn RegionDrawer.new() -> RegionDrawer {
-    RegionDrawer { writer: .new(), net: .new(), columns: [], rows: [], xs: [], ys: [], slots: [], merged: [] }
+    RegionDrawer { writer: .new(), net: .new(), columns: [], rows: [], xs: [], ys: [], slots: [], merged: [], spills: [] }
 }
 
 /// Draws a block of cells with its top left corner at the origin of `page`. Text of cells beside the block reaches into it.
@@ -43,11 +45,12 @@ fn RegionDrawer.draw(
     let origin = v.grid.area(range).origin()
     page.save()
     page.translate(-origin.x, -origin.y)
+    let lean = if v.ink.is_none() { d.draw_leaning_fills(formats, mut page) } else { 0.0 }
     page.push_clip_rect(v.grid.area(range).outset(1.2))
     if v.ink.is_none() { d.draw_fills(v, mut formats, mut page) }
-    if v.setup.gridlines { d.draw_gridlines(v, formats, mut page) }
     page.pop_clip()
-    page.push_clip_rect(v.grid.area(range))
+    // Slanted text goes on over the edge that its cell leans over.
+    page.push_clip_rect(v.grid.area(range).inset(lean.min(0.0), 0.0, -lean.max(0.0), 0.0))
     for r in 0..d.rows.len() {
         limits.check_time()?
         d.draw_row_text(v, mut formats, mut kit, mut page, fonts, range, r)
@@ -57,8 +60,10 @@ fn RegionDrawer.draw(
         if at.intersect(range).is_some() { formats.draw_sparkline(s, v.grid.area(at), mut page) }
     }
     page.pop_clip()
+    if v.setup.gridlines { d.draw_gridlines(v, formats, mut page) }
     d.collect_borders(v, formats)
     d.net.draw(mut page, d.xs, d.ys, v.ink)
+    d.draw_leaning_borders(formats, mut page, v.ink)
     page.restore()
 }
 
@@ -71,6 +76,7 @@ priv fn RegionDrawer.collect(mut d: RegionDrawer, v: SheetView, mut formats: She
     d.ys.clear()
     d.slots.clear()
     d.merged.clear()
+    d.spills.clear()
     for c in range.left..range.right + 1 {
         if v.grid.width(c) > 0.0 { d.columns.push(c); d.xs.push(v.grid.edge(c)) }
     }
@@ -150,7 +156,7 @@ priv fn RegionDrawer.draw_fills(d: RegionDrawer, v: SheetView, mut formats: Shee
         runs.clear()
         for c in 0..width {
             let s = d.slots[r * width + c]
-            if s.merge != 0 { continue }
+            if s.merge != 0 || formats.look(s.paint.look).leans() { continue }
             let color: Option<office.base.Color> = if s.paint.scale.is_some() { s.paint.scale } else {
                 match formats.look(s.paint.look).fill {
                     .Solid(color) => .Some(color),
@@ -196,7 +202,7 @@ priv fn RegionDrawer.fill_run(d: RegionDrawer, mut page: office.scene.PageBuilde
     page.fill_rect(office.base.Rect.from_edges(d.xs[run.from], d.ys[run.top], d.xs[run.to], d.ys[bottom]), .Solid(run.color))
 }
 
-/// Draws the lines between cells without a fill.
+/// Draws the lines between cells without a fill, but for those that text spills over.
 priv fn RegionDrawer.draw_gridlines(d: RegionDrawer, v: SheetView, formats: SheetFormats, mut page: office.scene.PageBuilder) {
     let (width, height) = (d.columns.len(), d.rows.len())
     let paint = office.scene.Paint.solid(GRID_COLOR)
@@ -216,7 +222,7 @@ priv fn RegionDrawer.draw_gridlines(d: RegionDrawer, v: SheetView, formats: Shee
     for c in 0..width + 1 {
         let start: Option<u64> = .None
         for r in 0..height + 1 {
-            let shown = r < height && d.edge_shows(formats, if c > 0 { .Some(r * width + c - 1) } else { .None }, if c < width { .Some(r * width + c) } else { .None })
+            let shown = r < height && !d.is_spilled(r, c) && d.edge_shows(formats, if c > 0 { .Some(r * width + c - 1) } else { .None }, if c < width { .Some(r * width + c) } else { .None })
             if shown && start.is_none() { start = .Some(r) }
             if !shown && start is .Some(s) {
                 page.fill_rect(.{ x: d.xs[c] - half, y: d.ys[s], w: GRID_WIDTH, h: d.ys[r] - d.ys[s] }, paint)
@@ -224,6 +230,16 @@ priv fn RegionDrawer.draw_gridlines(d: RegionDrawer, v: SheetView, formats: Shee
             }
         }
     }
+}
+priv fn RegionDrawer.is_spilled(d: RegionDrawer, r: u64, c: u64) -> bool {
+    // The spills are in the order of the rows.
+    let (low, high) = (0u64, d.spills.len())
+    while low < high { let mid = (low + high) / 2; if d.spills[mid].0 < r { low = mid + 1 } else { high = mid } }
+    while low < d.spills.len() && d.spills[low].0 == r {
+        if c > d.spills[low].1 && c < d.spills[low].2 { return true }
+        low += 1
+    }
+    false
 }
 const GRID_COLOR: office.base.Color = office.base.Color { r: 0, g: 0, b: 0, a: 255 }
 const GRID_WIDTH: f64 = 0.25
@@ -257,6 +273,8 @@ priv fn RegionDrawer.collect_borders(mut d: RegionDrawer, v: SheetView, formats:
                 )
             }
             let b = look.borders
+            // The sides and the top of a leaning cell are drawn apart.
+            if s.merge == 0 && look.leans() { b = .{ bottom: b.bottom } }
             if v.grid.mirrored { b = .{ left: b.right, right: b.left, ..b } }
             d.net.add(c, r, b, open)
         }
@@ -349,12 +367,27 @@ priv fn RegionDrawer.draw_text(
         if look.align.horizontal == .CenterContinuous { area = v.grid.area(.{ right: v.centered_end(range) - 1, ..range }) }
         d.writer.break_lines(.None)
         if d.writer.width > area.w - 3.0 || look.align.indent > 0 || look.align.rotation != 0 { reach = v.reach(range.top, range.left) }
+        if v.setup.gridlines && d.writer.width > area.w - 3.0 {
+            let (from, to) = d.writer.extent(look.align, area, v.grid.space)
+            let (left, right) = (from.max(area.x - reach.left), to.min(area.right() + reach.right))
+            let (first, last) = (d.place_at(left), d.place_at(right))
+            d.spills.push((place_from(d.rows, range.top), std.num.min(first, last), std.num.max(first, last) + 1))
+        }
         if seen is .Some(block) {
             let (from, to) = d.writer.extent(look.align, area, v.grid.space)
             if from.max(area.x - reach.left) >= block.right() || to.min(area.right() + reach.right) <= block.x { return }
         }
     }
     d.writer.place(mut kit, mut page, fonts, v.grid, look, area, reach)
+    if c.phonetic && look.align.rotation == 0 && (c.kind == .Shared || c.kind == .Inline) {
+        d.writer.draw_reading(mut kit, mut page, fonts, v.all[v.index].strings_of(c, v.workbook), c.text_id())
+    }
+}
+/// The place in the block of the column at `x` on the sheet.
+priv fn RegionDrawer.place_at(d: RegionDrawer, x: f64) -> u64 {
+    let n = d.columns.len()
+    for c in 0..n { if x < d.xs[c].max(d.xs[c + 1]) && x >= d.xs[c].min(d.xs[c + 1]) { return c } }
+    if (x < d.xs[0]) == (d.xs[0] < d.xs[n]) { 0 } else { n }
 }
 /// How much blank there is beside a cell, up to the next cells with content on both sides.
 priv fn SheetView.reach(v: SheetView, row: u32, column: u32) -> Reach {

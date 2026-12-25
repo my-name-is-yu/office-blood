@@ -1,0 +1,52 @@
+namespace office.xlsx
+
+/// Whether the cell leans with its text: Excel slants the sides of cells with borders whose text is turned, but not upright.
+fn CellLook.leans(l: CellLook) -> bool {
+    let (turn, b) = (l.align.rotation, l.borders)
+    turn != 0 && turn > -90 && turn < 90 && !l.align.stacked
+        && (b.left.kind != .None || b.right.kind != .None || b.top.kind != .None || b.bottom.kind != .None)
+}
+/// How far the top edge of a leaning cell is moved to the right.
+priv fn lean_of(look: CellLook, height: f64) -> f64 {
+    let angle = look.align.rotation.to_f64() * office.base.RADIANS
+    std.num.clamp(height * angle.cos() / angle.sin(), -height * 6.0, height * 6.0)
+}
+/// Fills the leaning cells of the block and gives the furthest that one of them leans.
+fn RegionDrawer.draw_leaning_fills(d: RegionDrawer, formats: SheetFormats, mut page: office.scene.PageBuilder) -> f64 {
+    let width = d.columns.len()
+    let most: f64 = 0.0
+    let path = office.base.Path.new()
+    for i in 0..d.slots.len() {
+        let s = d.slots[i]
+        let look = formats.look(s.paint.look)
+        if s.merge != 0 || !look.leans() { continue }
+        let (r, c) = (i / width, i % width)
+        let area = office.base.Rect.from_edges(d.xs[c], d.ys[r], d.xs[c + 1], d.ys[r + 1])
+        let lean = lean_of(look, area.h)
+        if lean.abs() > most.abs() { most = lean }
+        let paint = if s.paint.scale is .Some(color) { office.scene.Paint.solid(color) } else { look.fill.paint(area, mut page) }
+        path.clear()
+        path.move_to(.{ x: area.x + lean, y: area.y })
+        path.line_to(.{ x: area.right() + lean, y: area.y })
+        path.line_to(.{ x: area.right(), y: area.bottom() })
+        path.line_to(.{ x: area.x, y: area.bottom() })
+        path.close()
+        page.fill(path, .NonZero, paint)
+    }
+    most
+}
+/// Draws the sides and the top of the leaning cells.
+fn RegionDrawer.draw_leaning_borders(d: RegionDrawer, formats: SheetFormats, mut page: office.scene.PageBuilder, ink: Option<office.base.Color>) {
+    let width = d.columns.len()
+    for i in 0..d.slots.len() {
+        let s = d.slots[i]
+        let look = formats.look(s.paint.look)
+        if s.merge != 0 || !look.leans() { continue }
+        let (r, c) = (i / width, i % width)
+        let area = office.base.Rect.from_edges(d.xs[c], d.ys[r], d.xs[c + 1], d.ys[r + 1])
+        let lean = lean_of(look, area.h)
+        draw_border(mut page, look.borders.top, .{ x: area.x + lean, y: area.y }, .{ x: area.right() + lean, y: area.y }, ink)
+        draw_slant(mut page, look.borders.left, .{ x: area.x, y: area.bottom() }, .{ x: area.x + lean, y: area.y }, ink)
+        draw_slant(mut page, look.borders.right, .{ x: area.right(), y: area.bottom() }, .{ x: area.right() + lean, y: area.y }, ink)
+    }
+}

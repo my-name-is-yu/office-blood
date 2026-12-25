@@ -131,3 +131,14 @@ test "the heavier of two borders shows, and lines that go on are one" {
     // One line below, and three at the sides.
     assert page.finish().ops.len() == 4
 }
+
+priv fn heights_of(ascent: f64, descent: f64, gap: f64, sizes: [f64]) -> str {
+    let out = ""
+    for s in sizes { out.push("${row_height_for(.{ ascent, descent, line_gap: gap }, s)} ") }
+    out
+}
+test "rows are as high as Excel makes them" {
+    assert heights_of(0.952, 0.269, 0.0, [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0]) == "11.25 12.0 12.75 15.0 15.75 18.75 23.25 31.5 "
+    assert heights_of(0.859, 0.141, 0.0, [9.0, 11.0, 12.0, 18.0]) == "11.25 13.5 14.25 21.0 "
+    assert heights_of(1.205, 0.445, 0.0, [11.0, 14.0]) == "18.75 24.0 "
+}
