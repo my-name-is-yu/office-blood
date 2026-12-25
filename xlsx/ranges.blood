@@ -1,0 +1,129 @@
+namespace office.xlsx
+
+pub const MAX_ROWS: u32 = 1_048_576
+pub const MAX_COLUMNS: u32 = 16_384
+
+/// Cells from corner to corner, both included, counted from 0.
+@derive(Copy, Eq, Show)
+pub struct CellRange { pub top: u32, pub left: u32, pub bottom: u32, pub right: u32 }
+
+pub fn CellRange.cell(row: u32, col: u32) -> CellRange { CellRange { top: row, left: col, bottom: row, right: col } }
+pub fn CellRange.contains(r: CellRange, row: u32, col: u32) -> bool {
+    row >= r.top && row <= r.bottom && col >= r.left && col <= r.right
+}
+pub fn CellRange.intersect(a: CellRange, b: CellRange) -> Option<CellRange> {
+    let r = CellRange {
+        top: std.num.max(a.top, b.top), left: std.num.max(a.left, b.left),
+        bottom: std.num.min(a.bottom, b.bottom), right: std.num.min(a.right, b.right),
+    }
+    if r.top <= r.bottom && r.left <= r.right { .Some(r) } else { .None }
+}
+pub fn CellRange.union(a: CellRange, b: CellRange) -> CellRange {
+    CellRange {
+        top: std.num.min(a.top, b.top), left: std.num.min(a.left, b.left),
+        bottom: std.num.max(a.bottom, b.bottom), right: std.num.max(a.right, b.right),
+    }
+}
+/// Reads `B2`, `$A$1:C3`, `A:C` or `2:5`, without a sheet name. Corners in the wrong order are swapped and cells outside
+/// the sheet limited to it; anything else is `.None`.
+pub fn CellRange.parse(s: view str) -> Option<CellRange> {
+    let b: [u8] = s
+    let (first, at) = ranges_corner(b, 0)?
+    if at == b.len() {
+        if first.0.is_none() || first.1.is_none() { return .None }
+        return .Some(CellRange.cell(first.0 ?? 0, first.1 ?? 0))
+    }
+    if b[at] != ':' { return .None }
+    let (second, end) = ranges_corner(b, at + 1)?
+    if end != b.len() || first.0.is_some() != second.0.is_some() || first.1.is_some() != second.1.is_some() { return .None }
+    let (r1, r2) = (first.0 ?? 0, second.0 ?? MAX_ROWS - 1)
+    let (c1, c2) = (first.1 ?? 0, second.1 ?? MAX_COLUMNS - 1)
+    .Some(CellRange { top: std.num.min(r1, r2), left: std.num.min(c1, c2), bottom: std.num.max(r1, r2), right: std.num.max(c1, c2) })
+}
+/// The row and the column of one corner, each when it is given, and where it ends.
+priv fn ranges_corner(b: [u8], from: u64) -> Option<((Option<u32>, Option<u32>), u64)> {
+    let i = from
+    if i < b.len() && b[i] == '$' { i += 1 }
+    let col: u32 = 0
+    let letters = i
+    while i < b.len() && i - letters < 4 {
+        let c = b[i] | 32
+        if c < 'a' || c > 'z' { break }
+        col = col * 26 + (c - 'a').to_u32() + 1
+        i += 1
+    }
+    let has_col = i > letters
+    if has_col && i < b.len() && b[i] == '$' { i += 1 }
+    let row: u32 = 0
+    let digits = i
+    while i < b.len() && i - digits < 9 && b[i] >= '0' && b[i] <= '9' { row = row * 10 + (b[i] - '0').to_u32(); i += 1 }
+    let has_row = i > digits
+    if !has_col && !has_row || has_row && row == 0 { return .None }
+    let row_at: Option<u32> = if has_row { .Some(std.num.min(row, MAX_ROWS) - 1) } else { .None }
+    let col_at: Option<u32> = if has_col { .Some(std.num.min(col, MAX_COLUMNS) - 1) } else { .None }
+    .Some(((row_at, col_at), i))
+}
+/// The ranges of a list separated by spaces, as `sqref` attributes have them. Entries that cannot be read are left out.
+pub fn parse_ranges(s: view str) -> Vec<CellRange> {
+    let out: Vec<CellRange> = []
+    let from: u64 = 0
+    for i in 0..s.len() + 1 {
+        if i < s.len() && s.byte(i) > ' ' { continue }
+        if i > from { if CellRange.parse(s[from..i]) is .Some(r) { out.push(r) } }
+        from = i + 1
+    }
+    out
+}
+/// The letters of a column counted from 0: `A`, `Z`, `AA`.
+pub fn column_name(col: u32) -> str {
+    let letters: Vec<u8> = []
+    let n = col + 1
+    while n > 0 {
+        letters.push(((n - 1) % 26).to_u8() + 'A')
+        n = (n - 1) / 26
+    }
+    letters.reverse()
+    std.text.from_utf8_lossy(letters)
+}
+/// `B3` for row 2 and column 1, for warnings.
+pub fn cell_name(row: u32, col: u32) -> str { "${column_name(col)}${row + 1}" }
+/// The references in a list such as `'My sheet'!$A$1:$B$2,'My sheet'!$D:$D` that lie on `sheet`, in their order.
+pub fn ranges_on(sheet: str, formula: str) -> Vec<CellRange> {
+    let out: Vec<CellRange> = []
+    let b: [u8] = formula
+    let from: u64 = 0
+    let quoted = false
+    for i in 0..b.len() + 1 {
+        if i < b.len() && b[i] == '\'' { quoted = !quoted }
+        if i < b.len() && (quoted || b[i] != ',') { continue }
+        let (name, rest) = split_reference(formula[from..i])
+        from = i + 1
+        if name.is_empty() || name.lower() == sheet.lower() { if CellRange.parse(rest) is .Some(r) { out.push(r) } }
+    }
+    out
+}
+/// The ranges a built-in name such as `_xlnm.Print_Area` has on a sheet; none when it is not defined.
+pub fn Workbook.built_in(w: Workbook, sheet: u64, name: str) -> Vec<CellRange> {
+    for n in w.names {
+        if n.sheet == .Some(sheet) && n.name.lower() == name.lower() { return ranges_on(w.sheets[sheet].name, n.formula) }
+    }
+    []
+}
+/// The sheet name, without quotes and escapes, and the rest of a reference such as `'It''s'!$A$1`.
+pub fn split_reference(s: view str) -> (str, view str) {
+    let b: [u8] = s
+    let (start, end) = (0u64, b.len())
+    while start < end && (b[start] <= ' ' || b[start] == '(') { start += 1 }
+    while end > start && (b[end - 1] <= ' ' || b[end - 1] == ')') { end -= 1 }
+    let mark: Option<u64> = .None
+    let quoted = false
+    for i in start..end {
+        if b[i] == '\'' { quoted = !quoted }
+        if b[i] == '!' && !quoted { mark = .Some(i) }
+    }
+    let .Some(at) = mark else { return ("", s[start..end]) }
+    let quotes = at > start + 1 && b[start] == '\'' && b[at - 1] == '\''
+    let name = (if quotes { s[start + 1..at - 1] } else { s[start..at] }).clone()
+    if quotes { name = name.replace("''", "'") }
+    (name, s[at + 1..end])
+}

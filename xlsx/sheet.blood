@@ -1,0 +1,100 @@
+namespace office.xlsx
+
+/// What a sheet part holds beside its cells, which are in a `Cells` of their own.
+pub struct Sheet {
+    pub name: str
+    pub part: str
+    /// By rising column and without overlaps.
+    pub columns: Vec<ColumnSpan>
+    pub merges: Vec<CellRange>
+    /// The whole part except the cells: `x:sheetData` is there but empty.
+    pub tree: office.opc.Tree
+}
+/// An `x:col`: the columns `first..=last`.
+@derive(Copy, Eq, Show)
+pub struct ColumnSpan {
+    pub first: u32
+    pub last: u32
+    /// In characters of the default font, as in the file.
+    pub width: Option<f64>
+    pub style: u32
+    pub hidden: bool
+}
+
+/// Reads a worksheet and puts its cells into `cells`. A part that breaks off gives what stands before the error, with
+/// a warning, and a missing one an empty sheet.
+pub fn Sheet.load(
+    package: office.opc.Package, part: view str, name: str, mut cells: Cells, mut warnings: office.base.Warnings,
+) -> Sheet fails { office.base.Error } {
+    let place = part.to_owned()
+    warnings.set_location(place)
+    let bytes = try { package.read_xml(part)? } catch {
+        office.base.Error.LimitExceeded(limit) => fail .LimitExceeded(limit),
+        e => {
+            warnings.add(if package.has(part) { .MalformedPart } else { .MissingPart }, e.message())
+            b"<x/>".to_vec()
+        },
+    }
+    Sheet.parse(bytes, place, name, mut cells, package.limits, mut warnings)?
+}
+/// Reads the XML of a sheet; `part` names it in warnings.
+pub fn Sheet.parse(
+    bytes: [u8], part: str, name: str, mut cells: Cells, limits: office.base.Limits, mut warnings: office.base.Warnings,
+) -> Sheet fails { office.base.Error } {
+    let r = office.opc.Reader.open(bytes, part, limits)
+    let tree = try {
+        while r.next()? != .Start {}
+        r.subtree_with("x:sheetData") { mut inner => cells.read(mut inner, limits, mut warnings)? }?
+    } catch {
+        office.base.Error.LimitExceeded(limit) => fail .LimitExceeded(limit),
+        e => { warnings.add(.MalformedPart, e.message()); office.opc.Tree.parse_prefix(bytes, part, limits).0 },
+    }
+    let sheet = Sheet { name: name.clone(), part: part.clone(), columns: [], merges: [], tree: move tree }
+    sheet.read_columns()
+    for m in sheet.tree.each(sheet.element("x:mergeCells"), "x:mergeCell") {
+        if CellRange.parse(sheet.tree.attr(m, "ref") ?? "") is .Some(range) {
+            if range.top != range.bottom || range.left != range.right { sheet.merges.push(range) }
+        }
+    }
+    sheet
+}
+/// The child of the root of that name.
+pub fn Sheet.element(s: Sheet, name: str) -> office.opc.Node { s.tree.child(s.tree.root(), name) }
+/// Reads the `x:cols`, by rising column and without overlaps.
+priv fn Sheet.read_columns(mut s: Sheet) {
+    let spans: Vec<ColumnSpan> = []
+    for c in s.tree.each(s.element("x:cols"), "x:col") {
+        let first = s.tree.attr_i64(c, "min") ?? continue
+        let last = s.tree.attr_i64(c, "max") ?? first
+        if first < 1 || last < first || first > MAX_COLUMNS.to_i64() { continue }
+        let width = s.tree.attr_f64(c, "width")
+        spans.push(.{
+            first: (first - 1).to_u32(), last: (std.num.min(last, MAX_COLUMNS.to_i64()) - 1).to_u32(),
+            width: if width is .Some(w) { .Some(std.num.clamp(w, 0.0, 255.0)) } else { .None },
+            style: std.num.clamp(s.tree.attr_i64(c, "style") ?? 0, 0, std.u32.MAX.to_i64()).to_u32(),
+            hidden: s.tree.attr_bool(c, "hidden") ?? false,
+        })
+    }
+    spans.sort_by { a, b => a.first.cmp(b.first) }
+    for c in spans {
+        if s.columns.len() > 0 {
+            let last = s.columns[s.columns.len() - 1].last
+            if c.first <= last { if c.last <= last { continue }; s.columns.push(.{ first: last + 1, ..c }); continue }
+        }
+        s.columns.push(c)
+    }
+}
+/// The description of a column, or `.None` for one with the default width and format.
+pub fn Sheet.column(s: Sheet, col: u32) -> Option<ColumnSpan> {
+    let (low, high) = (0u64, s.columns.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if s.columns[mid].last < col { low = mid + 1 } else { high = mid }
+    }
+    if low < s.columns.len() && s.columns[low].first <= col { .Some(s.columns[low]) } else { .None }
+}
+/// The format of a cell that the file does not hold: that of its row, or else of its column.
+pub fn Sheet.empty_style(s: Sheet, row: Option<u32>, col: u32) -> u32 {
+    if row is .Some(style) { return style }
+    if s.column(col) is .Some(c) { c.style } else { 0 }
+}

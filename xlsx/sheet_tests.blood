@@ -1,0 +1,30 @@
+namespace office.xlsx
+
+/// A sheet from the XML inside `x:worksheet`.
+fn sheet_from(body: str) -> (Sheet, Cells) fails { office.base.Error } {
+    let xml = "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">$body</worksheet>"
+    let warnings = office.base.Warnings.new()
+    let cells = Cells.new()
+    (Sheet.parse(xml, "sheet1.xml", "Sheet1", mut cells, .{}, mut warnings)?, move cells)
+}
+
+test "columns and merged cells are read around the cells" {
+    let (s, _) = sheet_from("<cols><col min='5' max='9' width='300'/><col min='2' max='6' width='12.5' style='4'/></cols><sheetData><row r='1'/></sheetData><mergeCells><mergeCell ref='C3:B4'/><mergeCell ref='A1'/></mergeCells>")?
+    assert s.columns.len() == 2 && s.columns[1].first == 6 && s.columns[1].width == .Some(255.0)
+    assert s.column(1) == .Some(.{ first: 1, last: 5, width: .Some(12.5), style: 4, hidden: false }) && s.column(0).is_none()
+    assert s.empty_style(.None, 2) == 4 && s.empty_style(.Some(7), 2) == 7 && s.empty_style(.None, 0) == 0
+    assert s.merges.len() == 1 && s.merges[0] == CellRange { top: 2, left: 1, bottom: 3, right: 2 }
+    assert s.element("x:sheetData").exists() && !s.tree.first_child(s.element("x:sheetData")).exists()
+}
+
+test "references are read as Excel writes them" {
+    assert CellRange.parse("$$A$$1:C3") == .Some(.{ top: 0, left: 0, bottom: 2, right: 2 })
+    assert CellRange.parse("D:B") == .Some(.{ top: 0, left: 1, bottom: MAX_ROWS - 1, right: 3 })
+    assert CellRange.parse("$$2:$$5") == .Some(.{ top: 1, left: 0, bottom: 4, right: MAX_COLUMNS - 1 })
+    for bad in ["", "A", "1", "A1:", "A1:B", "#REF!", "A0", "ABCDE1", "OFFSET(A1)"] { assert CellRange.parse(bad).is_none() }
+    assert column_name(0) == "A" && column_name(25) == "Z" && column_name(26) == "AA" && column_name(16383) == "XFD"
+    let (name, rest) = split_reference("'It''s, ok!'!$$A$$1")
+    assert name == "It's, ok!" && rest == "$$A$$1"
+    let area = ranges_on("a,b", "'a,b'!$$A$$1:$$B$$2,'a,b'!$$C:$$C,other!A1")
+    assert area.len() == 2 && area[1].left == 2 && area[1].bottom == MAX_ROWS - 1
+}

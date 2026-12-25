@@ -287,3 +287,32 @@ fn Reader.build(mut r: Reader, mut t: TreeBuilder) fails { office.base.Error } {
         let _ = r.next()?
     }
 }
+/// Builds a tree of the current element with the children called `name` left empty in it: at the start of each,
+/// `special` reads as much as it wants, and what it leaves is passed over. For parts with one huge element.
+pub fn Reader.subtree_with<N: Name>(
+    mut r: Reader, name: N, special: (mut Reader) -> () fails E,
+) -> Tree fails { office.base.Error, E } {
+    let t = TreeBuilder.new()
+    if r.event != .Start { fail r.malformed("expected an element") }
+    let (depth, key) = (r.depth, name.key())
+    loop {
+        match r.event {
+            .Start => {
+                t.begin(r)?
+                if r.key == key && r.depth == depth + 1 {
+                    special(mut r)?
+                    while !(r.event == .End && r.depth <= depth + 1) && r.event != .Eof { let _ = r.next()? }
+                    continue
+                }
+            },
+            .Text => t.text(r),
+            .End => {
+                t.end()
+                if r.depth <= depth { break }
+            },
+            .Eof => break,
+        }
+        let _ = r.next()?
+    }
+    t.finish()
+}
