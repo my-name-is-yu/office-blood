@@ -157,6 +157,10 @@ priv fn Diagram.fit_font(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, 
 /// Lays the diagram out in `w` by `h` points, fonts as large as they fit. Nodes that a definition ties together have one size.
 fn Diagram.settle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, w: f64, h: f64) fails { office.base.Error } {
     if d.nodes.is_empty() { return }
+    // A group in a tree for which the definition chose no algorithm is a row like the others.
+    for i in 1..d.nodes.len() {
+        if d.nodes[i].algorithm.is_empty() && d.nodes[d.nodes[i].parent.to_u64()].algorithm == "hierRoot" { d.nodes[i].algorithm = "hierChild" }
+    }
     d.start_fonts()
     d.free_columns()
     let fresh: Vec<Vec<(str, f64)>> = []

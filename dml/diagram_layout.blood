@@ -94,7 +94,7 @@ priv fn Diagram.add_node(
     let set = walk.data.child(d.model.points[shown.to_u64()].node, "dgm:prSet")
     if walk.data.attr(set, "presStyleLbl") is .Some(s) { node.style = s.to_owned() }
     for v in walk.data.children(walk.data.child(set, "dgm:presLayoutVars")) {
-        node.variables.push((walk.data.name(v).to_owned(), (walk.data.attr(v, "val") ?? "norm").to_owned()))
+        node.variables.push((walk.data.name(v).to_owned(), set_value(walk.data, v)))
     }
     d.nodes.push(move node)
     if parent is .Some(p) { d.nodes[p.to_u64()].children.push(index) }
@@ -120,7 +120,7 @@ priv fn Diagram.fill_node(
             "dgm:presOf" => d.nodes[i].texts = d.model.select(t, c, point),
             "dgm:constrLst" => for k in t.each(c, "dgm:constr") { d.nodes[i].constraints.push(DiagramConstraint.read(t, k)) },
             "dgm:ruleLst" => for k in t.each(c, "dgm:rule") { d.nodes[i].rules.push(k) },
-            "dgm:varLst" => for v in t.children(c) { d.nodes[i].variables.push((t.name(v).to_owned(), (t.attr(v, "val") ?? "norm").to_owned())) },
+            "dgm:varLst" => for v in t.children(c) { d.nodes[i].variables.push((t.name(v).to_owned(), set_value(t, v))) },
             "dgm:layoutNode" => d.add_node(walk, c, point, .Some(index), depth + 1)?,
             "dgm:forEach" => {
                 let body = c
@@ -136,6 +136,11 @@ priv fn Diagram.fill_node(
             _ => {},
         }
     }
+}
+/// The value of a variable; without one it has its default, which is not that of a missing variable.
+priv fn set_value(t: office.opc.Tree, node: office.opc.Node) -> str {
+    if t.attr(node, "val") is .Some(v) { return v.to_owned() }
+    match t.name(node) { "dgm:hierBranch" => "std", "dgm:orgChart" | "dgm:bulletEnabled" => "0", "dgm:chMax" | "dgm:chPref" => "-1", _ => "norm" }
 }
 priv fn named_loop(t: office.opc.Tree, name: view str) -> office.opc.Node {
     for n in t.descendants(t.root(), "dgm:forEach") { if t.attr(n, "name") is .Some(s) && s == name { return n } }
