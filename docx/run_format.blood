@@ -237,8 +237,10 @@ fn read_word_color(t: office.opc.Tree, n: office.opc.Node, value: str, theme: st
     if hex == "auto" { return .None }
     if office.base.Color.from_hex(hex) is .Some(c) { return .Some(.{ a: 255, ..c }) }
     if hex.starts_with("#") { return office.base.Color.from_hex(hex[1..]) }
-    // Short values lack their zeros in front: `FF` is blue.
-    if hex.len() < 6 { office.base.Color.from_hex("${"000000"[hex.len()..]}$hex") } else { .None }
+    // Short values lack their zeros in front: `FF` is blue. Of anything else the digits at the start count, as in `darkblue`.
+    let digits: u64 = 0
+    while digits < hex.len() && digits < 6 && (hex.byte(digits) >= '0' && hex.byte(digits) <= '9' || hex.byte(digits) | 32 >= 'a' && hex.byte(digits) | 32 <= 'f') { digits += 1 }
+    if digits > 0 { office.base.Color.from_hex("${"000000"[digits..]}${hex[..digits]}") } else { .None }
 }
 priv fn hex_byte(s: view str) -> Option<u8> {
     let c = office.base.Color.from_hex(if s.len() == 2 { "0000$s" } else { return .None })?

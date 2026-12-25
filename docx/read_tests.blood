@@ -207,3 +207,17 @@ test "an empty body and an unknown style still make a page" {
     assert m.body.len() == 1 && m.sections.len() == 1
     assert text_of(p("<w:pPr><w:pStyle w:val='none'/><w:numPr><w:numId w:val='9'/></w:numPr></w:pPr>${run("a")}"))? == "a|"
 }
+test "HTML and documents inside the document are read in their place" {
+    let html = "<html><head><title>no</title></head><body>a <b>b</b>&amp;<br>c<h1>Head</h1><ul><li>x<li>y</ul><ol><li>z</ol><table border=1><tr><th>1<td>2</tr><tr><td><p>3</table>tail</b></td>"
+    let h = HtmlReader { styled: false }
+    h.read(html, .{})?
+    h.finish()
+    let body = "${h.out}"
+    assert text_of(body)? == "a b&\u{2028}c|Head|\u{2022}\tx|\u{2022}\ty|1.\tz|(1||2||)(3||)tail|" && !h.styled
+    for bad in ["<", "<table><table><td>", "</table></td>", "&#x;&", "<li>", "<!--", "<style"] {
+        let h = HtmlReader { styled: false }
+        h.read(bad, .{})?
+        h.finish()
+        let _ = text_of(h.out)?
+    }
+}

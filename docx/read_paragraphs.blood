@@ -27,7 +27,7 @@ fn DocReader.read_blocks(
             },
             "w:ins" | "w:moveTo" | "w:customXml" | "w:smartTag" => r.read_blocks(s, c, look, depth + 1, mut f, mut out)?,
             "w:bookmarkStart" => f.bookmark(t.attr(c, "w:name") ?? ""),
-            "w:altChunk" => r.read_chunk(s, c),
+            "w:altChunk" => r.read_chunk(s, c, look, depth, mut f, mut out)?,
             "m:oMathPara" | "m:oMath" => {
                 r.read_math(s, c, r.plain_run(look), mut f)?
                 r.finish_line(look, mut f, mut out)
@@ -322,9 +322,4 @@ fn DocReader.begin_control(mut r: DocReader, s: StoryPart, pr: office.opc.Node, 
     for n in t.descendants(content, "w:t") { saved.push(run_text(t, n)) }
     if saved == value { return }
     f.substitute = .Some(value.replace("\r\n", "\u{2028}").replace("\n", "\u{2028}"))
-}
-priv fn DocReader.read_chunk(mut r: DocReader, s: StoryPart, node: office.opc.Node) {
-    let rel = s.rels.by_id(s.tree.attr(node, "r:id") ?? "")
-    let name = if rel is .Some(x) { x.target.clone() } else { "" }
-    r.warnings.add(.EmbeddedDocument, if name.is_empty() { "altChunk" } else { "altChunk ${r.package.content_type(name)}" })
 }

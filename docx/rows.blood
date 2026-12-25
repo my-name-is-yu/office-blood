@@ -447,6 +447,7 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
         let room = height - above - c.margins.top
         // Text below a floating table may go on alone, as the table begins here.
         if c.story.items[0].y > room && e.table_begins(cx, c.story, room) { continue }
+        if !force && e.room_with_objects(cx, c.story, room) <= c.story.items[0].y { return .None }
         let first: u64 = 0
         if !force { while first + 1 < c.story.items.len() && e.keeps_with_next(cx, c.story.items[first]) { first += 1 } }
         if first > 0 && c.story.items[first].y > room || !e.can_begin(cx, c.story, first, room) { return .None }
@@ -458,7 +459,9 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
     let rest: f64 = 0.0
     for c in mut row.cells {
         let room = height - above - c.margins.top - c.margins.bottom
-        let tail: Option<Story> = if c.direction == .Horizontal && c.story.height > room { e.split_story(cx, mut c.story, room, true) } else { .None }
+        let kept = e.room_with_objects(cx, c.story, room)
+        if kept <= 0.0 { kept = room }
+        let tail: Option<Story> = if c.direction == .Horizontal && c.story.height > room { e.split_story(cx, mut c.story, kept, true) } else { .None }
         let story = tail ?? Story.empty()
         rest = rest.max(story.height + c.margins.top + c.margins.bottom)
         cells.push(CellBox { story: move story, offset: c.margins.top, align: .Top, ..c.clone_frame() })
@@ -484,6 +487,17 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
         line_below: row.line_below, outer: row.outer, cant_split: row.cant_split, keep_next: row.keep_next, first: false, last: row.last,
         right_to_left: row.right_to_left,
     })
+}
+/// `room`, or less when an object that the text goes around does not end within it: its paragraph moves on with it.
+priv fn Engine.room_with_objects(e: Engine, cx: Context, s: Story, room: f64) -> f64 {
+    let out = room
+    for x in s.floats {
+        if !(x.kind is .Drawing { .. }) || x.rect.y >= room || x.rect.bottom() <= room + 0.1 || !holds_open(cx, x) { continue }
+        for i in s.items {
+            if i.kind is .Lines { para, .. } && (e.boxes[para.to_u64()].anchors.any { a => a.drawing == x.source }) { out = out.min(i.y) }
+        }
+    }
+    out
 }
 /// Whether a floating table in the story shows its first line or row above `height`.
 priv fn Engine.table_begins(e: Engine, cx: Context, s: Story, height: f64) -> bool {

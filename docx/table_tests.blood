@@ -141,3 +141,15 @@ test "a frame without a width is as wide as its paragraph, or as the column when
     }
     assert found[0] > 30.0 && found[0] < 100.0 && found[1] > 175.0
 }
+test "a row goes to the next page with an object that does not fit on this one" {
+    let p = Paragraph { props: 0, mark: 0, text: "*ab", runs: [.{ end: 1, props: 0, kind: .Drawing(0) }, .{ end: 3, props: 0 }] }
+    let body = lines(6, 0)
+    body.push(.Table(Table { grid: [160.0], rows: [.{ cells: [Cell { width: .Points(160.0), blocks: [.Paragraph(move p), .Paragraph(words("more", 0))] }] }] }))
+    let m = sample(move body)
+    m.paras[0] = even_lines()
+    let anchor = Anchor { horizontal: .{ from: .Column, at: .Offset(60.0) }, vertical: .{ from: .Paragraph, at: .Offset(0.0) }, wrap: .Square }
+    m.drawings = [Drawing { width: 40.0, height: 60.0, anchor: .Some(move anchor) }]
+    let d = lay(m)?
+    // The two lines of the row would fit, but the object is three lines high.
+    assert d.pages.len() == 2 && page_texts(d.pages[0]).len() == 6 && page_texts(d.pages[1]).len() == 2
+}

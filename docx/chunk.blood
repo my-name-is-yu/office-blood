@@ -1,0 +1,241 @@
+/// Documents inside the document: `w:altChunk`. Word takes them in when it opens the file, in the styles of the document around them.
+namespace office.docx
+
+/// Reads what a `w:altChunk` refers to as if it stood there. Word documents, HTML and plain text are read; other kinds, and what the
+/// document inside has beyond text, tables and formats, give a warning.
+fn DocReader.read_chunk(mut r: DocReader, s: StoryPart, node: office.opc.Node, look: u32, depth: u64, mut f: RunFlow, mut out: Vec<Block>) fails { office.base.Error } {
+    let rel = s.rels.by_id(s.tree.attr(node, "r:id") ?? "")
+    let name = if rel is .Some(x) && !x.external { x.target.clone() } else { "" }
+    let kind = r.package.content_type(name).to_owned()
+    if name.is_empty() || !r.package.has(name) { r.warnings.add(.EmbeddedDocument, "altChunk"); return }
+    let bytes = r.package.read(name)?
+    let lower = name.lower()
+    if kind.contains("wordprocessingml") || kind.contains("ms-word") {
+        let inner = office.opc.Package.open(bytes, r.options.limits) catch { e => { r.warnings.add(.EmbeddedDocument, "altChunk: ${e.message()}"); return } }
+        let main = if inner.rels_or_empty("", mut r.warnings).by_kind("officeDocument") is .Some(x) { x.target.clone() } else { "word/document.xml" }
+        let tree = inner.tree_or_empty(main, mut r.warnings)
+        for part in ["w:drawing", "w:pict", "w:object", "w:numPr", "w:footnoteReference", "w:endnoteReference"] {
+            for _ in tree.descendants(tree.root(), part) { r.warnings.add(.EmbeddedDocument, "$part in altChunk"); break }
+        }
+        return r.read_foreign(move tree, name, look, depth, mut f, mut out)?
+    }
+    let is_html = kind.contains("html") || lower.ends_with(".html") || lower.ends_with(".htm")
+    if !is_html && !kind.starts_with("text/plain") { r.warnings.add(.EmbeddedDocument, "altChunk $kind"); return }
+    let text = std.text.from_utf8_lossy(bytes)
+    let h = HtmlReader { styled: false }
+    if is_html { h.read(text, r.options.limits)? } else { for line in text.split("\n") { h.open(""); h.text(line.replace("\r", ""), true); h.close() } }
+    if h.styled { r.warnings.add(.EmbeddedDocument, "styles or pictures in altChunk $kind") }
+    h.finish()
+    let tree = office.opc.Tree.parse("<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:body>${h.out}</w:body></w:document>", name, r.options.limits)?
+    r.read_foreign(move tree, name, look, depth, mut f, mut out)?
+}
+/// Reads the body of a tree that is no part of the package.
+priv fn DocReader.read_foreign(
+    mut r: DocReader, move tree: office.opc.Tree, name: str, look: u32, depth: u64, mut f: RunFlow, mut out: Vec<Block>,
+) fails { office.base.Error } {
+    r.finish_line(look, mut f, mut out)
+    let index = r.media.reserve(name)
+    let rels = office.opc.Rels.empty()
+    let story = StoryPart { tree, rels, part: name, index, running: false }
+    r.read_blocks(story, tree.child(tree.root(), "w:body"), look, depth + 1, mut f, mut out)?
+    r.finish_line(look, mut f, mut out)
+    r.media.fill(index, move tree, move rels)
+}
+
+/// Turns HTML into the elements of a Word document: paragraphs, headings, lists, tables and the usual formats of letters.
+struct HtmlReader {
+    out: str = ""
+    in_paragraph: bool = false
+    /// The last character was a blank, so that more of them add nothing.
+    blank: bool = true
+    /// How many elements of each kind are open: bold, italic, underlined, struck out, raised, lowered, links, kept as written.
+    looks: [u32; 8] = [0; 8]
+    /// The size of the heading that is open in half points, or 0.
+    heading: u32 = 0
+    /// Numbers of ordered lists that are open, and 0 for others.
+    lists: Vec<u32> = []
+    /// Open elements of tables: `t`, `r` and `c`.
+    tables: Vec<u8> = []
+    borders: Vec<bool> = []
+    /// Something was left out: style sheets, attributes of style, pictures.
+    styled: bool
+}
+priv fn HtmlReader.open(mut h: HtmlReader, more: str) {
+    if h.in_paragraph { return }
+    // Text between the cells of a table has no place there.
+    if h.tables.len() > 0 && h.tables[h.tables.len() - 1] != 'c' { h.open_cell() }
+    let spacing = if h.lists.is_empty() { "<w:spacing w:before='100' w:beforeAutospacing='1' w:after='100' w:afterAutospacing='1'/>" } else { "" }
+    let indent = if h.lists.is_empty() { "" } else { "<w:ind w:left='${h.lists.len() * 720}' w:hanging='360'/>" }
+    h.out.push("<w:p><w:pPr>$spacing$indent$more</w:pPr>")
+    h.in_paragraph = true
+    h.blank = true
+}
+priv fn HtmlReader.close(mut h: HtmlReader) {
+    if h.in_paragraph { h.out.push("</w:p>") }
+    h.in_paragraph = false
+    h.blank = true
+}
+priv fn HtmlReader.properties(h: HtmlReader) -> str {
+    let out = ""
+    if h.looks[0] > 0 || h.heading > 0 { out.push("<w:b/>") }
+    if h.looks[1] > 0 { out.push("<w:i/>") }
+    if h.looks[3] > 0 { out.push("<w:strike/>") }
+    if h.looks[6] > 0 { out.push("<w:color w:val='0563C1'/>") }
+    if h.heading > 0 { out.push("<w:sz w:val='${h.heading}'/>") }
+    if h.looks[2] > 0 || h.looks[6] > 0 { out.push("<w:u w:val='single'/>") }
+    if h.looks[4] > 0 { out.push("<w:vertAlign w:val='superscript'/>") } else if h.looks[5] > 0 { out.push("<w:vertAlign w:val='subscript'/>") }
+    out
+}
+/// Adds text whose entities are resolved. Blanks count once, unless they are to be `kept`.
+priv fn HtmlReader.text(mut h: HtmlReader, text: view str, kept: bool) {
+    let run = ""
+    for c in text.chars() {
+        let is_blank = c == ' ' || c == '\n' || c == '\t' || c == '\r'
+        if is_blank && !kept { if !h.blank { run.push(" ") }; h.blank = true; continue }
+        h.blank = false
+        match c { '<' => run.push("&lt;"), '>' => run.push("&gt;"), '&' => run.push("&amp;"), _ => if c >= 0x20 || c == '\t' || c == '\n' { run.push(char_text(c)); if c < 0x20 { run.push(" ") } } }
+    }
+    if run.is_empty() || run == " " && !h.in_paragraph { return }
+    h.open("")
+    h.out.push("<w:r><w:rPr>${h.properties()}</w:rPr><w:t xml:space='preserve'>$run</w:t></w:r>")
+}
+priv fn HtmlReader.open_cell(mut h: HtmlReader) {
+    let n = h.tables.len()
+    if n == 0 || h.tables[n - 1] == 'c' { return }
+    if h.tables[n - 1] == 't' { h.out.push("<w:tr>"); h.tables.push('r') }
+    h.out.push("<w:tc>")
+    h.tables.push('c')
+}
+/// Closes the elements of the innermost table down to `kind`.
+priv fn HtmlReader.close_table(mut h: HtmlReader, kind: u8) {
+    h.close()
+    while h.tables.len() > 0 {
+        let last = h.tables[h.tables.len() - 1]
+        // A row or a cell that is not open in this table stays so.
+        if last == 't' && kind != 't' || last == 'r' && kind == 'c' { return }
+        let _ = h.tables.try_pop()
+        match last {
+            'c' => h.out.push("<w:p/></w:tc>"),
+            'r' => h.out.push("</w:tr>"),
+            _ => { let _ = h.borders.try_pop(); h.out.push("</w:tbl>") },
+        }
+        if last == kind { return }
+    }
+}
+fn HtmlReader.finish(mut h: HtmlReader) { h.close(); while h.tables.len() > 0 { h.close_table('t') } }
+
+fn HtmlReader.read(mut h: HtmlReader, text: str, limits: office.base.Limits) fails { office.base.Error } {
+    let at: u64 = 0
+    let steps: u64 = 0
+    while at < text.len() {
+        steps += 1
+        if steps % 256 == 0 { limits.check_time()? }
+        if text.byte(at) != '<' {
+            let end = at + 1
+            while end < text.len() && text.byte(end) != '<' { end += 1 }
+            h.text(html_unescaped(text[at..end].clone()), h.looks[7] > 0)
+            at = end
+            continue
+        }
+        if text[at..].starts_with("<!--") { at = html_find(text, at + 4, "-->") + 3; continue }
+        let end = html_find(text, at, ">")
+        let tag = text[at + 1..std.num.max(std.num.min(end, text.len()), at + 1)].clone()
+        at = end + 1
+        let closing = tag.starts_with("/")
+        let i: u64 = if closing { 1 } else { 0 }
+        let from = i
+        while i < tag.len() && (tag.byte(i) | 32 >= 'a' && tag.byte(i) | 32 <= 'z' || tag.byte(i) >= '0' && tag.byte(i) <= '9') { i += 1 }
+        let name = tag[from..i].lower()
+        if tag.contains("style=") || tag.contains("class=") { h.styled = true }
+        if !closing && (name == "style" || name == "script" || name == "head" || name == "title") {
+            if name == "style" { h.styled = true }
+            let stop = html_find(text, at, "</$name")
+            at = html_find(text, stop, ">") + 1
+            continue
+        }
+        h.element(name, closing, tag)
+    }
+}
+priv fn HtmlReader.element(mut h: HtmlReader, name: str, closing: bool, tag: str) {
+    let look: Option<u64> = match name {
+        "b" | "strong" | "th" => .Some(0), "i" | "em" | "cite" | "var" => .Some(1), "u" | "ins" => .Some(2), "s" | "strike" | "del" => .Some(3),
+        "sup" => .Some(4), "sub" => .Some(5), "a" => .Some(6), "pre" => .Some(7), _ => .None,
+    }
+    if look is .Some(k) { h.looks[k] = if closing { std.num.max(h.looks[k], 1) - 1 } else { std.num.min(h.looks[k], 1000) + 1 } }
+    match name {
+        "p" | "div" | "blockquote" | "pre" | "section" | "article" | "header" | "footer" | "center" => {
+            h.close()
+            if name == "center" && !closing { h.open("<w:jc w:val='center'/>") }
+        },
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            h.close()
+            h.heading = if closing { 0 } else { match name { "h1" => 48, "h2" => 36, "h3" => 27, "h4" => 24, "h5" => 20, _ => 15 } }
+        },
+        "br" => { h.open(""); h.out.push("<w:r><w:br/></w:r>"); h.blank = true },
+        "hr" => { h.close(); h.open("<w:pBdr><w:bottom w:val='single' w:sz='6' w:space='1' w:color='auto'/></w:pBdr>"); h.close() },
+        "ul" | "ol" => {
+            h.close()
+            if closing { let _ = h.lists.try_pop() } else if h.lists.len() < 9 { h.lists.push(if name == "ol" { 1 } else { 0 }) }
+        },
+        "li" => {
+            h.close()
+            if closing { return }
+            let n = h.lists.len()
+            let number = if n > 0 { h.lists[n - 1] } else { 0 }
+            if number > 0 { h.lists[n - 1] = number + 1 }
+            h.open("")
+            h.out.push("<w:r><w:t>${if number > 0 { "$number." } else { "\u{2022}" }}</w:t><w:tab/></w:r>")
+        },
+        "table" => if closing { h.close_table('t') } else if h.tables.len() < 60 {
+            h.close()
+            if h.tables.len() > 0 { h.open_cell() }
+            let line = tag.contains("border=") && !tag.contains("border=\"0") && !tag.contains("border='0") && !tag.contains("border=0")
+            h.borders.push(line)
+            h.tables.push('t')
+            let edges = ""
+            if line { for e in ["top", "left", "bottom", "right", "insideH", "insideV"] { edges.push("<w:$e w:val='single' w:sz='4' w:space='0' w:color='auto'/>") } }
+            h.out.push("<w:tbl><w:tblPr><w:tblW w:w='0' w:type='auto'/><w:tblBorders>$edges</w:tblBorders></w:tblPr>")
+        },
+        "tr" => {
+            if h.tables.is_empty() { return }
+            h.close_table('r')
+            if !closing { h.out.push("<w:tr>"); h.tables.push('r') }
+        },
+        "td" | "th" => {
+            if h.tables.is_empty() { return }
+            h.close_table('c')
+            if !closing { h.open_cell() }
+        },
+        "img" | "svg" | "object" => h.styled = true,
+        _ => {},
+    }
+}
+priv fn html_find(text: str, from: u64, what: str) -> u64 { std.bytes.find(text, std.num.min(from, text.len()), text.len(), what) }
+/// Resolves the entities that are numbers or common names; others stay as they are.
+priv fn html_unescaped(text: str) -> str {
+    if !text.contains("&") { return text.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let next = html_find(text, at, "&")
+        out.push(text[at..next])
+        if next >= text.len() { break }
+        let end = next + 1
+        while end < text.len() && end - next < 12 && text.byte(end) != ';' { end += 1 }
+        let name = text[next + 1..end].clone()
+        let known: u32 = if name.starts_with("#x") || name.starts_with("#X") {
+            let v: u32 = 0
+            for c in name[2..].lower().chars() { v = (v << 4 | if c >= '0' && c <= '9' { c - 48 } else if c >= 'a' && c <= 'f' { c - 87 } else { 0 }) & 0x1FFFFF }
+            v
+        } else if name.starts_with("#") { ((try std.num.parse_u64(name[1..])).ok() ?? 0).to_u32() } else {
+            match name {
+                "amp" => '&', "lt" => '<', "gt" => '>', "quot" => '"', "apos" => 39, "nbsp" => 0xA0, "copy" => 0xA9, "reg" => 0xAE, "euro" => 0x20AC,
+                "ndash" => 0x2013, "mdash" => 0x2014, "lsquo" => 0x2018, "rsquo" => 0x2019, "ldquo" => 0x201C, "rdquo" => 0x201D, "bull" => 0x2022,
+                "hellip" => 0x2026, "trade" => 0x2122, "times" => 0xD7, "middot" => 0xB7, "laquo" => 0xAB, "raquo" => 0xBB, _ => 0,
+            }
+        }
+        let shown = char_text(known)
+        if shown.is_empty() || end >= text.len() || text.byte(end) != ';' { out.push("&"); at = next + 1 } else { out.push(shown); at = end + 1 }
+    }
+    out
+}
