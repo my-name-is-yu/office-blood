@@ -83,6 +83,13 @@ const WIDE: f64 = 100000.0
 fn Engine.inline_object(mut e: Engine, cx: Context, d: Drawing, index: u32, within: Within) -> ObjectBox fails { office.base.Error } {
     let (stories, height) = e.object_stories(cx, d, (d.width, d.height))?
     let x = d.extra
+    if e.vertical {
+        // Pictures stand upright in vertical text, with their middle on that of the letters.
+        return ObjectBox {
+            drawing: index, width: height + x.top + x.bottom, height: d.width + x.left + x.right, descent: ((d.width + x.left + x.right) / 2.0 - 0.36 * e.char_size).max(0.0),
+            size: (d.width, height), inset: (x.top, x.right), stories: move stories,
+        }
+    }
     ObjectBox {
         drawing: index,
         width: d.width + x.left + x.right,
@@ -137,7 +144,7 @@ fn add_link(cx: Context, mut page: office.scene.PageBuilder, link: u32, r: offic
 fn Engine.turned_story(mut e: Engine, cx: Context, blocks: [Block], within: Within, direction: TextDirection) -> Story fails { office.base.Error } {
     let was = e.vertical
     let grid = e.grid
-    e.vertical = direction == .Vertical || direction == .VerticalLeft
+    e.vertical = stands_upright(direction)
     e.depth += 1
     let story = if e.depth > MAX_NESTING { e.warnings.add(.LimitReached, "nested boxes"); Story.empty() } else { e.lay_story(cx, blocks, within)? }
     e.depth -= 1
@@ -154,7 +161,7 @@ fn Engine.draw_turned(
     let down = match align { .Top | .Justified => 0.0, .Center => free / 2.0, .Bottom => free }
     if down < 0.0 && align != .Bottom { down = 0.0 }
     let was = e.vertical
-    e.vertical = direction == .Vertical || direction == .VerticalLeft
+    e.vertical = stands_upright(direction)
     page.save()
     page.concat(turn_matrix(direction, box))
     page.translate(0.0, down)

@@ -49,7 +49,7 @@ fn Engine.note_story(mut e: Engine, cx: Context, index: u32, end: bool, width: f
     if index.to_u64() >= list.len() { return Story.empty() }
     let was = std.mem.replace(mut e.note_mark, e.note_number(cx, index, end))
     let table = e.in_table
-    let story = e.lay_story(cx, list[index.to_u64()].blocks, .{ width, height: 700.0 })?
+    let story = e.lay_story(cx, list[index.to_u64()].blocks, .{ width, height: 700.0, in_note: true })?
     e.in_table = table
     e.note_mark = move was
     story

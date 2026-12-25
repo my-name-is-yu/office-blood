@@ -8,13 +8,22 @@ struct Numbering {
     list_ids: Map<i64, u64>
     nums: Vec<ListNum>
     num_ids: Map<i64, u64>
+    /// By story, made when its first number comes.
+    counters: Vec<Counters> = [Counters {}, Counters {}, Counters {}, Counters {}]
+    story: NumberedStory = .Body
 }
+/// Texts that count for themselves. Every header and footer begins anew.
+@derive(Copy, Eq)
+enum NumberedStory { Body, Footnotes, Endnotes, Running }
+priv fn NumberedStory.index(s: NumberedStory) -> u64 { match s { .Body => 0, .Footnotes => 1, .Endnotes => 2, .Running => 3 } }
+/// `used` tells of each number whether its own first value has been given in a level.
+struct Counters { lists: Vec<ListCount> = [], used: Vec<[bool; 9]> = [] }
+/// The last number given in each level, while `started`.
+@derive(Copy)
+struct ListCount { counts: [i64; 9] = [0; 9], started: [bool; 9] = [false; 9] }
 priv const LEVELS: u64 = 9
 struct AbstractList {
     levels: [office.opc.Node; 9]
-    /// The last number given in each level, while `started`.
-    counts: [i64; 9] = [0; 9]
-    started: [bool; 9] = [false; 9]
     /// The style that holds the levels in place of this one.
     style_link: str = ""
     /// Paragraph styles by level: `w:pStyle`.
@@ -25,8 +34,6 @@ struct ListNum {
     /// Levels that replace those of the list, and first numbers.
     levels: [office.opc.Node; 9]
     starts: [Option<i64>; 9]
-    /// The levels whose first number has been used.
-    used: [bool; 9] = [false; 9]
 }
 
 /// `styles` holds the numbering styles that lists refer to.
@@ -54,8 +61,6 @@ fn Numbering.read(move tree: office.opc.Tree, styles: Styles) -> Numbering {
             let level = tree.child(o, "w:lvl")
             num.levels[i.to_u64()] = level
             num.starts[i.to_u64()] = tree.attr_i64(tree.child(o, "w:startOverride"), "w:val")
-            // A level that replaces another begins with its own number.
-            if level.exists() && num.starts[i.to_u64()].is_none() { num.starts[i.to_u64()] = tree.attr_i64(tree.child(level, "w:start"), "w:val") }
         }
         out.num_ids.insert(tree.attr_i64(n, "w:numId") ?? 0, out.nums.len())
         out.nums.push(move num)
@@ -116,27 +121,34 @@ priv fn Numbering.format(n: Numbering, node: office.opc.Node, mut warnings: offi
 /// number with a start of its own begins again.
 fn Numbering.next(mut n: Numbering, num: u64, level: u64, language: view str, mut warnings: office.base.Warnings) -> str {
     let list = n.nums[num].list
-    if n.nums[num].starts[level] is .Some(start) && !n.nums[num].used[level] {
-        n.lists[list].counts[level] = start
-        n.lists[list].started[level] = true
-    } else if n.lists[list].started[level] {
-        n.lists[list].counts[level] = n.lists[list].counts[level].saturating_add(1)
-    } else {
-        n.lists[list].counts[level] = n.start(num, level)
-        n.lists[list].started[level] = true
+    let k = n.story.index()
+    if n.counters[k].lists.is_empty() {
+        for _ in 0..n.lists.len() { n.counters[k].lists.push(.{}) }
+        for _ in 0..n.nums.len() { n.counters[k].used.push([false; 9]) }
     }
-    n.nums[num].used[level] = true
+    let c = n.counters[k].lists[list]
+    let used = n.counters[k].used[num]
+    c.counts[level] = if n.nums[num].starts[level] is .Some(start) && !used[level] { start } else if c.started[level] { c.counts[level].saturating_add(1) } else { n.start(num, level) }
+    c.started[level] = true
+    used[level] = true
     for i in level + 1..LEVELS {
         // `w:lvlRestart` 0 never starts again, and another number only below that level.
         let node = n.level(num, i)
         let restart = n.tree.attr_i64(n.tree.child(node, "w:lvlRestart"), "w:val")
         let again = if restart is .Some(r) { r != 0 && level.to_i64() < r } else { true }
         if again {
-            n.lists[list].started[i] = false
-            n.nums[num].used[i] = n.nums[num].used[i] && n.nums[num].starts[i].is_none()
+            c.started[i] = false
+            used[i] = used[i] && n.nums[num].starts[i].is_none()
         }
     }
+    n.counters[k].lists[list] = c
+    n.counters[k].used[num] = used
     n.label_text(num, level, language, mut warnings)
+}
+/// Goes on in another story, and returns the one before.
+fn Numbering.enter(mut n: Numbering, story: NumberedStory) -> NumberedStory {
+    if story == .Running { n.counters[story.index()] = Counters {} }
+    std.mem.replace(mut n.story, story)
 }
 priv fn Numbering.start(n: Numbering, num: u64, level: u64) -> i64 {
     n.tree.attr_i64(n.tree.child(n.level(num, level), "w:start"), "w:val") ?? if n.level(num, level).exists() { 0 } else { 1 }
@@ -160,7 +172,8 @@ fn Numbering.label_text(n: Numbering, num: u64, level: u64, language: view str, 
             if k > level { continue }
             let (format, digits) = n.format(n.level(num, k), mut warnings)
             // A level that no paragraph had yet shows its first number, and the first paragraph there has it as well.
-            let count = if n.lists[list].started[k] { n.lists[list].counts[k] } else { n.nums[num].starts[k] ?? n.start(num, k) }
+            let c: ListCount = if n.counters[n.story.index()].lists.is_empty() { .{} } else { n.counters[n.story.index()].lists[list] }
+            let count = if c.started[k] { c.counts[k] } else { n.nums[num].starts[k] ?? n.start(num, k) }
             out.push(if legal && k < level && format != .None { "$count" } else if digits > 0 { zero_padded(count, digits) } else { number_or_decimal(format, count, language, mut warnings) })
             continue
         }

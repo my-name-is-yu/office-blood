@@ -1,0 +1,61 @@
+/// Sections whose lines run down the page. Their text is laid out as if the page were turned, so that lines run to the right and follow
+/// each other downwards: the space of the lines. Headers, footers, borders and drawings keep to the page as it is.
+namespace office.docx
+
+/// Takes a rectangle on a page of the given size to the space of the lines.
+fn to_lines(direction: TextDirection, width: f64, height: f64, r: office.base.Rect) -> office.base.Rect {
+    match direction {
+        .Horizontal => r,
+        .Vertical | .TurnedRight => .{ x: r.y, y: width - r.right(), w: r.h, h: r.w },
+        .TurnedLeft => .{ x: height - r.bottom(), y: r.x, w: r.h, h: r.w },
+        .VerticalLeft => .{ x: r.y, y: r.x, w: r.h, h: r.w },
+    }
+}
+/// The other way.
+fn from_lines(direction: TextDirection, width: f64, height: f64, r: office.base.Rect) -> office.base.Rect {
+    match direction {
+        .Horizontal => r,
+        .Vertical | .TurnedRight => .{ x: width - r.bottom(), y: r.x, w: r.h, h: r.w },
+        .TurnedLeft => .{ x: r.y, y: height - r.right(), w: r.h, h: r.w },
+        .VerticalLeft => .{ x: r.y, y: r.x, w: r.h, h: r.w },
+    }
+}
+/// Puts a drawing upright into a box `width` by `height` in the space of the lines, whose corner is at the origin. On the page the
+/// drawing is `height` wide and `width` high.
+fn upright_matrix(direction: TextDirection, width: f64, height: f64) -> office.base.Matrix {
+    match direction {
+        .Horizontal => office.base.Matrix {},
+        .Vertical | .TurnedRight => .{ a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: 0.0, f: height },
+        .TurnedLeft => .{ a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: width, f: 0.0 },
+        .VerticalLeft => .{ a: 0.0, b: 1.0, c: 1.0, d: 0.0, e: 0.0, f: 0.0 },
+    }
+}
+/// Whether East Asian characters stand upright in such lines.
+fn stands_upright(direction: TextDirection) -> bool { direction == .Vertical || direction == .VerticalLeft }
+
+/// What floating objects refer to on the page, for a paragraph in the space of the lines.
+fn Frames.on_page(f: Frames, direction: TextDirection) -> Frames {
+    let (width, height) = (f.page.h, f.page.w)
+    let line = from_lines(direction, width, height, .{ x: f.character, y: f.line, w: 0.0, h: f.line_height })
+    Frames {
+        page: from_lines(direction, width, height, f.page), margin: from_lines(direction, width, height, f.margin),
+        column: from_lines(direction, width, height, f.column), paragraph: from_lines(direction, width, height, f.margin).y,
+        line: line.y, line_height: 0.0, character: line.x, even: f.even,
+    }
+}
+/// Takes what text goes around from the page to the space of the lines.
+fn Exclusion.to_lines(x: Exclusion, direction: TextDirection, width: f64, height: f64) -> Exclusion {
+    if direction == .Horizontal { return x.clone() }
+    let out = x.clone()
+    out.rect = to_lines(direction, width, height, x.rect)
+    if x.object is .Some(r) { out.object = .Some(to_lines(direction, width, height, r)) }
+    out.polygon.clear()
+    for p in x.polygon {
+        let r = to_lines(direction, width, height, .{ x: p.x, y: p.y, w: 0.0, h: 0.0 })
+        out.polygon.push(.{ x: r.x, y: r.y })
+    }
+    // No text above and below on the page is no text along the line here, but lines beside the object go on.
+    out.full = false
+    out.side = .Both
+    out
+}

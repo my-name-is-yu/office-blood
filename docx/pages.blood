@@ -21,6 +21,9 @@ struct PageArea {
     body: office.base.Rect
     /// Between the margins as the section gives them.
     margin: office.base.Rect
+    /// `body` in the space of the lines.
+    text: office.base.Rect
+    turn: TextDirection = .Horizontal
     header: Option<u32>
     footer: Option<u32>
     even: bool
@@ -89,7 +92,7 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
         if s + 1 >= sections.len() { break }
         s += 1
         let next = sections[s]
-        let here = page.area.width == next.width && page.area.height == next.height
+        let here = page.area.width == next.width && page.area.height == next.height && page.area.turn == next.direction
         let goes_on = match next.start { .Continuous => here, .NextColumn => here && next.columns.len() > 1, _ => false }
         if goes_on {
             if next.start == .NextColumn { page.column += 1; if page.column >= next.columns.len() { goes_on = false } } else { page.column = 0 }
@@ -112,7 +115,7 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
 
 priv fn blank_page(width: f64, height: f64, section: u64, number: i64, index: u64) -> PageDraft {
     let r = office.base.Rect.new(0.0, 0.0, width, height)
-    let area = PageArea { width, height, body: r, margin: r, header: .None, footer: .None, even: number % 2 == 0 }
+    let area = PageArea { width, height, body: r, margin: r, text: r, header: .None, footer: .None, even: number % 2 == 0 }
     PageDraft { body: office.scene.PageBuilder.new(width, height).finish(), section, number, index, area, first: false, blank: true }
 }
 
@@ -126,7 +129,7 @@ priv fn OpenPage.take(mut p: OpenPage, mut e: Engine, cx: Context, move l: Lefto
     p.f.table = move table
     let more = false
     for x in move floats {
-        x.rect.y = p.area.body.y
+        x.rect.y = p.area.text.y
         if e.settle_table(cx, mut p.f, move x)? { more = true }
     }
     more && !cx.model.settings.compat.text_after_floating_table_break
@@ -163,7 +166,7 @@ priv fn Engine.page_area(mut e: Engine, cx: Context, section: u64, first: bool, 
     if left + right > s.width - 10.0 { right = (s.width - left - 10.0).max(0.0) }
     let margin = office.base.Rect.from_edges(left, top, std.num.max(s.width - right, left + 10.0), std.num.max(s.height - s.margins.bottom, top + 10.0))
     let area = PageArea {
-        width: s.width, height: s.height, body: margin, margin, even,
+        width: s.width, height: s.height, body: margin, margin, text: margin, turn: s.direction, even,
         header: pick_story(cx, s, s.headers, first, number), footer: pick_story(cx, s, s.footers, first, number),
     }
     let (y0, y1) = (margin.y, margin.bottom())
@@ -172,6 +175,7 @@ priv fn Engine.page_area(mut e: Engine, cx: Context, section: u64, first: bool, 
     // Something of the page must stay for the text.
     if y1 - y0 < 20.0 { y0 = margin.y; y1 = margin.bottom() }
     area.body = .{ x: margin.x, y: y0, w: margin.w, h: y1 - y0 }
+    area.text = to_lines(area.turn, area.width, area.height, area.body)
     area
 }
 /// How high a header or footer is. Pages do not change that, so it is worked out once.
@@ -199,6 +203,7 @@ fn Engine.story_height(mut e: Engine, cx: Context, area: PageArea, story: u32, s
 /// Lays a header or footer out with its first line at `top`, in the space of the page.
 fn Engine.lay_on_page(mut e: Engine, cx: Context, area: PageArea, story: u32, top: f64) -> Flow fails { office.base.Error } {
     let grid = e.grid
+    let was = std.mem.replace(mut e.vertical, false)
     let blocks = cx.model.stories[story.to_u64()]
     let f = Flow {
         left: area.margin.x, width: area.margin.w, top, bottom: NO_BOTTOM, y: top, page: .{ x: 0.0, y: 0.0, w: area.width, h: area.height },
@@ -207,6 +212,7 @@ fn Engine.lay_on_page(mut e: Engine, cx: Context, area: PageArea, story: u32, to
     let pos = Pos {}
     loop { if e.fill(cx, mut f, blocks, mut pos, blocks.len())? == .End { break } }
     e.grid = grid
+    e.vertical = was
     f
 }
 
@@ -219,17 +225,18 @@ priv fn Engine.open_page(
     e.page = .{ number, format: s.page_format, section, index }
     e.grid = s.grid
     let area = e.page_area(cx, section, first, number)?
-    if s.line_numbers is .Some(l) && (l.restart == .Page || first && l.restart == .Section) { e.line_number = l.start - std.num.min(l.start, 1) }
-    let b = area.body
+    if s.line_numbers is .Some(l) && (l.restart == .Page || first && (l.restart == .Section || l.start > 0)) { e.line_number = l.start }
+    let b = area.text
+    let sheet = to_lines(area.turn, area.width, area.height, .{ x: 0.0, y: 0.0, w: area.width, h: area.height })
     let f = Flow {
-        left: b.x, width: b.w, top: b.y, bottom: b.bottom(), y: b.y, page: .{ x: 0.0, y: 0.0, w: area.width, h: area.height }, margin: b,
+        left: b.x, width: b.w, top: b.y, bottom: b.bottom(), y: b.y, page: sheet, margin: b, turn: area.turn,
         even: area.even, body: true, hard_top: hard,
     }
     if e.edge_outs.len() > 0 {
         for i in [area.header, area.footer] {
             let .Some(story) = i else { continue }
             if e.edge_outs.get_view(story.to_u64() << 32 | section) is .Some(list) {
-                for x in list.view_of() { if x.rect.intersect(b).is_some() { f.outs.push(x.clone()) } }
+                for x in list.view_of() { if x.rect.intersect(area.body).is_some() { f.outs.push(x.to_lines(area.turn, area.width, area.height)) } }
             }
         }
     }
@@ -253,8 +260,8 @@ priv fn Engine.empty_page(mut e: Engine, mut p: OpenPage) {
     p.f.prev = .None
     p.f.table = .None
     p.f.hard_top = p.hard_top
-    p.f.y = p.area.body.y
-    p.region_top = p.area.body.y
+    p.f.y = p.area.text.y
+    p.region_top = p.area.text.y
     p.column = 0
     for r in p.done { e.release_notes(r) }
     p.done.clear()
@@ -268,15 +275,15 @@ priv fn Engine.empty_page(mut e: Engine, mut p: OpenPage) {
 /// The left edges and widths of the columns of a section on a page.
 priv fn column_places(s: Section, area: PageArea) -> Vec<(f64, f64)> {
     let out: Vec<(f64, f64)> = []
-    if s.columns.len() <= 1 { out.push((area.margin.x, area.margin.w)); return out }
+    if s.columns.len() <= 1 { out.push((area.text.x, area.text.w)); return out }
     let sum: f64 = 0.0
     for i in 0..s.columns.len() { sum += s.columns[i].width + (if i + 1 < s.columns.len() { s.columns[i].gap } else { 0.0 }) }
-    let k = if sum > 0.0 { area.margin.w / sum } else { 0.0 }
+    let k = if sum > 0.0 { area.text.w / sum } else { 0.0 }
     if k > 0.98 && k < 1.02 { k = 1.0 }
-    let x = area.margin.x
+    let x = area.text.x
     for c in s.columns {
         let w = (c.width * k).max(5.0)
-        out.push((if s.right_to_left { area.margin.x * 2.0 + area.margin.w - x - w } else { x }, w))
+        out.push((if s.right_to_left { area.text.x * 2.0 + area.text.w - x - w } else { x }, w))
         x += w + c.gap * k
     }
     out
@@ -290,7 +297,8 @@ priv fn Engine.fill_region(mut e: Engine, cx: Context, mut p: OpenPage, section:
     e.grid = s.grid
     let places = column_places(s, p.area)
     let n = places.len()
-    let bottom = p.area.body.bottom() - p.reserved
+    let bottom = p.area.text.bottom() - p.reserved
+    e.vertical = stands_upright(p.area.turn)
     p.f.foot = bottom
     if n == 1 {
         let (x, w) = places[0]
@@ -438,7 +446,7 @@ priv fn Flow.add_notes(mut f: Flow, move c: ColumnNotes, top: f64, head: f64) {
 /// Draws the page and gives back what goes on over it.
 priv fn Engine.close_page(mut e: Engine, cx: Context, move p: OpenPage, mut out: Vec<PageDraft>) -> Leftover fails { office.base.Error } {
     let s = cx.model.sections[p.section]
-    let bottom = p.area.body.bottom()
+    let bottom = p.area.text.bottom()
     let text_end = p.f.items.len()
     e.place_notes(cx, mut p.f, bottom - p.reserved)
     let head = if p.done.len() > 0 { e.rule_height(cx) } else { 0.0 }
@@ -450,7 +458,7 @@ priv fn Engine.close_page(mut e: Engine, cx: Context, move p: OpenPage, mut out:
         for c in move columns { let y = foot - c.height; p.f.add_notes(move c, y, head) }
     }
     if s.align != .Top && text_end > 0 {
-        let end: f64 = p.area.body.y
+        let end: f64 = p.area.text.y
         for i in p.f.items[..text_end] { end = end.max(i.y + i.height) }
         let free = bottom - end
         if free > 0.0 {
@@ -466,12 +474,15 @@ priv fn Engine.close_page(mut e: Engine, cx: Context, move p: OpenPage, mut out:
     let wanted = match cx.options.only_page { .Some(n) => n == out.len(), .None => true }
     if wanted {
         e.recording = true
+        if p.area.turn != .Horizontal { page.concat(turn_matrix(p.area.turn, .{ x: 0.0, y: 0.0, w: p.area.width, h: p.area.height })) }
+        e.vertical = stands_upright(p.area.turn)
         e.draw_floats(cx, mut page, p.f.floats, true)?
-        e.draw_items(cx, mut page, p.f.items, p.area.body.w)?
+        e.draw_items(cx, mut page, p.f.items, p.area.text.w)?
         for r in p.rules { page.fill_rect(.{ x: r.0 - 0.25, y: r.1, w: 0.5, h: r.2 - r.1 }, .Solid(office.base.BLACK)) }
         if s.line_numbers is .Some(l) { e.draw_line_numbers(cx, mut page, p.f.items[..text_end], l) }
         e.draw_floats(cx, mut page, p.f.floats, false)?
         e.recording = false
+        e.vertical = false
     }
     out.push(.{ body: page.finish(), section: p.section, number: p.number, index: out.len(), area: p.area, first: p.first })
     e.held = .None

@@ -334,3 +334,48 @@ test "notes of balanced columns stand at the foot of the page" {
         }
     }
 }
+test "lines of a vertical section run down and follow each other to the left" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(9, 0))
+        m.paras[0] = even_lines()
+        m.sections[0].direction = .Vertical
+        let d = lay(m)?
+        assert d.pages.len() == 2 && d.pages[0].width == 200.0
+        let t = page_texts(d.pages[0])
+        // The columns are 20 points apart, from the right margin on.
+        assert t.len() == 8 && t[0].1 > 160.0 && t[0].1 < 180.0 && (t[0].1 - t[1].1 - 20.0).abs() < 1e-6 && t[0].2 == t[1].2
+        let r = office.base.Rect.new(10.0, 20.0, 30.0, 40.0)
+        for how in [TextDirection.Vertical, TextDirection.TurnedLeft, TextDirection.VerticalLeft, TextDirection.Horizontal] {
+            let there = to_lines(how, 100.0, 200.0, r)
+            assert from_lines(how, 100.0, 200.0, there) == r
+            // A drawing stands on the page where it was put.
+            let sheet = office.base.Rect.new(0.0, 0.0, 100.0, 200.0)
+            let turn = if how == .Horizontal { office.base.Matrix {} } else { turn_matrix(how, sheet) }
+            let at = turn.apply(upright_matrix(how, there.w, there.h).apply(.{ x: 0.0, y: 0.0 }).translate_by(there.x, there.y))
+            assert (at.x - 10.0).abs() < 1e-9 && (at.y - 20.0).abs() < 1e-9
+        }
+    }
+}
+priv fn office.base.Point.translate_by(p: office.base.Point, x: f64, y: f64) -> office.base.Point { .{ x: p.x + x, y: p.y + y } }
+test "the number of a centred paragraph stands beside its text" {
+    provide { std.tasks.PoolTasks } {
+        let p = words("text", 0)
+        p.label = .Some(Label { text: "1.", props: 0, suffix: .Space })
+        let m = sample([.Paragraph(move p)])
+        m.paras[0].align = .Center
+        let t = page_texts(lay(m)?.pages[0])
+        assert t.len() == 2 && (t[0].1 - t[1].1).abs() < 20.0 && t[0].1 > 60.0
+    }
+}
+test "frames that ask for the same height follow each other, and text goes on below them" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(3, 0))
+        let frame = Frame { width: .Some(100.0), vertical: .{ from: .Paragraph, at: .Offset(0.05) }, wrap: .NotBeside }
+        m.paras = [even_lines(), ParaProps { frame: .Some(frame), ..even_lines() }, ParaProps { frame: .Some(.{ space_y: 1.0, ..frame }), ..even_lines() }]
+        m.body[0] = .Paragraph(words("one", 1))
+        m.body[1] = .Paragraph(words("two", 2))
+        let at: [f64; 3] = [0.0, 0.0, 0.0]
+        for (text, _, y) in page_texts(lay(m)?.pages[0]) { at[match text { "one" => 0u64, "two" => 1u64, _ => 2u64 }] = y }
+        assert at[1] >= at[0] + 20.0 && at[2] >= at[1] + 20.0
+    }
+}

@@ -21,7 +21,13 @@ fn Engine.draw_floats(mut e: Engine, cx: Context, mut page: office.scene.PageBui
         page.save()
         page.translate(f.rect.x, f.rect.y)
         match f.kind {
-            .Drawing { index } => e.draw_object(cx, mut page, cx.model.drawings[index.to_u64()], (f.rect.w, f.rect.h), f.stories)?,
+            .Drawing { index } => {
+                let size = if f.turn == .Horizontal { (f.rect.w, f.rect.h) } else {
+                    page.concat(upright_matrix(f.turn, f.rect.w, f.rect.h))
+                    (f.rect.h, f.rect.w)
+                }
+                e.draw_object(cx, mut page, cx.model.drawings[index.to_u64()], size, f.stories)?
+            },
             .Frame | .Table => for s in f.stories { e.draw_items(cx, mut page, s.items, s.width)?; e.draw_floats(cx, mut page, s.floats, false)? },
         }
         page.restore()
@@ -290,6 +296,7 @@ priv fn Engine.draw_specials(
                 let o = b.objects[index.to_u64()]
                 page.save()
                 page.translate(left + o.inset.0, at.y - r.lift - o.height + o.descent + o.inset.1)
+                if e.vertical { page.concat(upright_matrix(.Vertical, o.size.1, o.size.0)) }
                 e.draw_object(cx, mut page, cx.model.drawings[o.drawing.to_u64()], o.size, o.stories)?
                 page.restore()
             },

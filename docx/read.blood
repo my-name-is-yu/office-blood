@@ -21,7 +21,7 @@ pub fn read_model(
         theme: move theme,
         latin_language: (settings_tree.attr(language, "w:val") ?? "en-US").to_owned(),
         east_asian_language: (settings_tree.attr(language, "w:eastAsia") ?? "").to_owned(),
-        complex_language: (settings_tree.attr(language, "w:bidi") ?? "").to_owned(),
+        complex_language: (settings_tree.attr(language, "w:bidi") ?? "ar-SA").to_owned(),
     }
     let styles = Styles.read(side_part(package, rels, "styles", mut warnings))
     let numbering = Numbering.read(side_part(package, rels, "numbering", mut warnings), styles)

@@ -45,6 +45,8 @@ struct DocReader {
     next_chain: u32
     /// The places in chains of VML text boxes that others name as the next.
     chain_places: Map<str, TextChain>
+    /// Reading a cell that a vertical merge covers.
+    covered: bool = false
     /// From `w:numPicBulletId` to an index in `Model.drawings`.
     bullet_pictures: Map<i64, u32>
 }
@@ -171,6 +173,10 @@ fn DocReader.resolve_para(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.
     let st = r.styles.tree
     let s = ParaState {}
     s.apply(st, r.styles.default_para, r.themed)
+    // Some programs write an empty frame there, which is none.
+    s.props.frame = .None
+    s.frame_anchored = false
+    s.frame_y = .None
     s.aligned = false
     for node in r.table_looks[place.look.to_u64()] { s.apply(st, st.child(node, "w:pPr"), r.themed) }
     let (table_aligned, table_align) = (s.aligned, s.props.align)
@@ -190,6 +196,7 @@ fn DocReader.resolve_para(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.
     }
     if direct.is_some() { if list is .Some(l) { s.apply(r.numbering.tree, r.level_para(l), r.themed) } }
     s.apply(t, ppr, r.themed)
+    s.settle_frame()
     s.props.style = if place.style is .Some(i) { i } else { std.u32.MAX }
     r.model.paras.push(s.props.clone())
     r.para_ids.insert(move key, r.para_forms.len())
@@ -214,6 +221,8 @@ priv fn DocReader.style_id(r: DocReader, i: u32) -> view str { r.styles.tree.att
 
 /// Counts the paragraph in its list and makes the label. `ppr` holds the format of the paragraph mark.
 fn DocReader.make_label(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.Node, list: (u64, u64), place: TextPlace) -> Option<Label> {
+    // Text that a merged cell covers is not there and does not count.
+    if r.covered { return .None }
     let (num, level) = list
     let node = r.numbering.level(num, level)
     let mark = t.child(ppr, "w:rPr")
@@ -226,9 +235,7 @@ fn DocReader.make_label(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.No
         s.props.underline = .None
         s.props.vertical_align = .Baseline
         s.props.raise = 0.0
-        s.props.highlight = .None
         s.props.border = .None
-        s.props.shade = .None
         s.props.fit_text = .None
         s.set(STRIKE | DOUBLE_STRIKE, false)
         s.set(VANISH, false)

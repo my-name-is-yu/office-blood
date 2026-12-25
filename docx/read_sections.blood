@@ -65,7 +65,7 @@ fn DocReader.read_section(mut r: DocReader, s: StoryPart, node: office.opc.Node,
                 }
                 out.line_numbers = .Some(.{
                     every: std.num.clamp(t.attr_i64(c, "w:countBy") ?? 1, 1, 100_000).to_u32(),
-                    start: std.num.clamp(t.attr_i64(c, "w:start") ?? 1, 0, 100_000).to_u32(),
+                    start: std.num.clamp(t.attr_i64(c, "w:start") ?? 0, 0, 100_000).to_u32(),
                     distance: measure(t, c, "w:distance", 0.05),
                     restart: match t.attr(c, "w:restart") { .Some("continuous") => .Never, .Some("newSection") => .Section, _ => .Page },
                     props,
@@ -144,7 +144,9 @@ priv fn DocReader.read_running(mut r: DocReader, s: StoryPart, id: view str, is_
     let rels = r.package.rels_or_empty(part, mut r.warnings)
     let index = r.media.reserve(part)
     let blocks: Vec<Block> = []
+    let story = r.numbering.enter(.Running)
     r.read_story(.{ tree, rels, part, index, running: true }, tree.root(), mut blocks)?
+    let _ = r.numbering.enter(story)
     r.media.fill(index, move tree, move rels)
     r.warnings.set_location(before)
     let i = r.model.stories.len().to_u32()
@@ -176,6 +178,7 @@ fn DocReader.read_notes(mut r: DocReader, part: str, ends: bool) fails { office.
     let rels = r.package.rels_or_empty(part, mut r.warnings)
     let index = r.media.reserve(part)
     let s = StoryPart { tree: t, rels, part, index, running: false }
+    let story = r.numbering.enter(if ends { .Endnotes } else { .Footnotes })
     for n in t.children(t.root()) {
         r.options.limits.check_time()?
         let blocks: Vec<Block> = []
@@ -198,6 +201,7 @@ fn DocReader.read_notes(mut r: DocReader, part: str, ends: bool) fails { office.
             },
         }
     }
+    let _ = r.numbering.enter(story)
     r.media.fill(index, move t, move rels)
 }
 /// Whether a separator is the usual line and nothing else.

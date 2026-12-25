@@ -136,6 +136,8 @@ struct PlacedFloat {
     gap: Edges = Edges {}
     /// Its height depends on the text, so that a header or cell grows with it.
     follows: bool = false
+    /// How the lines run around a drawing that keeps upright.
+    turn: TextDirection = .Horizontal
 }
 @derive(Copy, Eq)
 enum FloatKind { Drawing { index: u32 }, Frame, Table }

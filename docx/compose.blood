@@ -9,6 +9,7 @@ struct Within {
     /// The height that objects may take, for sizes given in parts and text boxes that turn.
     height: f64
     in_table: bool = false
+    in_note: bool = false
     /// What stands before the container in the text.
     above: Option<Above> = .None
 }

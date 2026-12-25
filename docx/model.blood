@@ -506,7 +506,8 @@ pub enum PageAlign { Top, Center, Bottom, Justified }
 @derive(Copy, Eq, Show)
 pub struct LineNumbers {
     pub every: u32 = 1
-    pub start: u32 = 1
+    /// The first line has the number after this one.
+    pub start: u32 = 0
     /// From the text; `.None` is automatic.
     pub distance: Option<f64> = .None
     pub restart: LineRestart = .Page

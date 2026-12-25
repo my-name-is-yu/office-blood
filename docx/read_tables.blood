@@ -276,8 +276,10 @@ priv fn DocReader.read_cell(
     }
     let look = r.table_look(move looks)
     let blocks: Vec<Block> = []
+    let covered = std.mem.replace(mut r.covered, r.covered || cell.merge == .Continue)
     r.read_blocks(s, node, look, depth + 1, mut f, mut blocks)?
     r.finish_line(look, mut f, mut blocks)
+    r.covered = covered
     // A cell ends with a paragraph, whatever the file says.
     let needs_end = if blocks.is_empty() { true } else { if blocks[blocks.len() - 1] is .Table(_) { true } else { false } }
     if needs_end {

@@ -147,7 +147,9 @@ priv fn Engine.fill_line(
         let reason: office.text.FitReason = if stretch is .Some(f) { f.reason } else if at >= n { .End } else { .Full }
         ends = match reason { .Newline => e.break_kind(b, at - 1), .End => .Last, _ => .Wrap }
         if at >= n && reason == .Full { ends = .Last }
-        align_span(cx, mut b, pp, begin, text_x, right, pen, stretch, ends)
+        let shift = align_span(cx, mut b, pp, begin, text_x, right, pen, stretch, ends)
+        // The number moves with the text.
+        if first && k == 0 && b.lines.is_empty() { b.label_x += shift }
         if ends != .Wrap { break }
     }
     (at, ends)
@@ -159,11 +161,11 @@ priv fn Engine.break_kind(e: Engine, b: ParaBox, at: u64) -> LineEnding {
     match b.runs[run].kind { .PageBreak => .PageBreak, .ColumnBreak => .ColumnBreak, .ClearBreak { .. } => .Clear, _ => .Break }
 }
 
-/// Moves and stretches what a free stretch of a line holds. The segments from `begin` on are its own.
+/// Moves and stretches what a free stretch of a line holds, and returns how far it moved. The segments from `begin` on are its own.
 priv fn align_span(
     cx: Context, mut b: ParaBox, pp: ParaProps, begin: u64, text_x: f64, right: f64, pen: f64, fit: Option<office.text.Fit>, ends: LineEnding,
-) {
-    if b.segs.len() == begin { return }
+) -> f64 {
+    if b.segs.len() == begin { return match pp.align { .Center => (right - pen) / 2.0, .End => right - pen, _ => 0.0 }.max(0.0) }
     let slack = right - pen
     let last = b.segs.len() - 1
     let stretched: Option<office.text.Justify> = match pp.align {
@@ -173,8 +175,8 @@ priv fn align_span(
         _ => .None,
     }
     if stretched is .Some(how) {
-        let .Some(f) = fit else { return }
-        if b.segs[last].tab { return }
+        let .Some(f) = fit else { return 0.0 }
+        if b.segs[last].tab { return 0.0 }
         let own = b.segs[last]
         let gaps = b.shaped.justify(own.from.to_u64(), f, right - text_x, how)
         if slack < -0.01 && how == .Full {
@@ -185,11 +187,12 @@ priv fn align_span(
         b.segs[last].gaps = gaps
         b.segs[last].width = right - text_x + f.hanging
         if gaps.space == 0.0 && gaps.ideograph == 0.0 && gaps.letter == 0.0 { b.segs[last].width = f.width }
-        return
+        return 0.0
     }
-    let shift = match pp.align { .Center => slack / 2.0, .End => slack, _ => return }
-    if shift <= 0.0 { return }
+    let shift = match pp.align { .Center => slack / 2.0, .End => slack, _ => return 0.0 }
+    if shift <= 0.0 { return 0.0 }
     for i in begin..b.segs.len() { b.segs[i].x += shift }
+    shift
 }
 
 /// Word takes one more word into a justified line when narrowing the spaces changes them less than widening them would.

@@ -17,10 +17,13 @@ struct Flow {
     outs: Vec<Exclusion> = []
     page: office.base.Rect
     margin: office.base.Rect
+    /// How the lines of the page run. Everything here counts in the space of the lines: see `to_lines`.
+    turn: TextDirection = .Horizontal
     even: bool = false
     /// Text of the body, which may go on in another column.
     body: bool = false
     in_cell: bool = false
+    in_note: bool = false
     prev: Option<Previous> = .None
     /// Nothing is in this column yet.
     at_top: bool = true
@@ -80,6 +83,7 @@ fn Engine.lay_story(mut e: Engine, cx: Context, blocks: [Block], within: Within)
     let was = e.in_table
     f.in_cell = within.in_table
     f.above = within.above
+    f.in_note = within.in_note
     e.in_table = within.in_table
     let pos = Pos {}
     let end = blocks.len()
@@ -168,7 +172,7 @@ fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, listed: bool) -
     let .Some(p) = f.prev else {
         if f.body && !f.hard_top { return 0.0 }
         // HTML paragraphs leave no space at the top.
-        if pp.before_auto { return 0.0 }
+        if pp.before_auto && !f.in_note { return 0.0 }
         let .Some(a) = f.above else { return before }
         if pp.contextual_spacing && a.style == pp.style { return 0.0 }
         // The space after the last paragraph counts across the break, though it stands on the page before.
@@ -401,20 +405,24 @@ priv fn Engine.place_anchors(
             frames.column.w -= left + right
         }
         let known = f.is_known(a.drawing)
+        let (width, height) = (f.page.h, f.page.w)
+        if f.turn != .Horizontal { frames = frames.on_page(f.turn) }
         let size = frames.size_of(d, anchor)
-        let (stories, height) = e.object_stories(cx, d, size)?
-        size.1 = height
+        let (stories, tall) = e.object_stories(cx, d, size)?
+        size.1 = tall
         let rect = office.base.Rect.new(frames.place_x(anchor.horizontal, size.0), frames.place_y(anchor.vertical, size.1), size.0, size.1)
         if known is .Some(r) { rect = .{ x: r.x, y: r.y, ..rect } } else {
-            rect = f.keep_apart(anchor, rect)
-            if exclusion_of(anchor, d, rect, a.drawing, f.page) is .Some(out) {
-                f.keep_clear(move out, rect, top)
+            if f.turn == .Horizontal { rect = f.keep_apart(anchor, rect) }
+            if exclusion_of(anchor, d, rect, a.drawing, frames.page) is .Some(own) {
+                let out = own.to_lines(f.turn, width, height)
+                f.keep_clear(move out, to_lines(f.turn, width, height, rect), top)
                 if f.refill { for s in stories { e.release_story(s) }; return }
             }
         }
+        if known.is_none() { rect = to_lines(f.turn, width, height, rect) } else if f.turn != .Horizontal { rect = .{ x: rect.x, y: rect.y, w: size.1, h: size.0 } }
         // Later versions put only objects without wrapping behind the text.
         let behind = anchor.behind && (anchor.wrap == .None || cx.model.settings.mode < 15 || !f.body && !f.in_cell)
-        f.floats.push(.{ kind: .Drawing(a.drawing), rect, behind, order: anchor.order, stories: move stories, source: a.drawing })
+        f.floats.push(.{ kind: .Drawing(a.drawing), rect, behind, order: anchor.order, stories: move stories, source: a.drawing, turn: f.turn })
     }
 }
 /// Makes text go around `out`. When text that is placed already stands there, the page has to be filled again.
@@ -471,6 +479,10 @@ priv fn Flow.keep_apart(f: Flow, a: Anchor, r: office.base.Rect) -> office.base.
     out
 }
 
+/// Whether the frame begins where its paragraph does.
+priv fn stands_at_text(f: Frame) -> bool { f.vertical.from == .Paragraph && match f.vertical.at { .Offset { points } => points.abs() <= 1.0, _ => false } }
+/// `Exclusion.source` of frames, with the number of the block added.
+const FRAME_SOURCE: u32 = 0x80000000
 /// Places neighbouring paragraphs that share a frame. Returns how many there are.
 priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], from: u64, end: u64) -> u64 fails { office.base.Error } {
     let .Paragraph(first) = blocks[from] else { return 1 }
@@ -501,8 +513,13 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
     if frame.drop_cap == .InText { rect.x = f.left; rect.y = top }
     if frame.vertical.at is .Inline { rect.y = top }
     if rect.y < f.page.y && f.body { rect.y = f.page.y }
+    let source = FRAME_SOURCE | from.to_u32()
+    // Frames that follow each other and ask for the same height stand below each other. Others may overlap.
+    if frame.drop_cap == .None && from > 0 && stands_at_text(frame) && blocks[from - 1] is .Paragraph(p) && (cx.para(p.props).frame is .Some(q) && stands_at_text(q) && q.vertical == frame.vertical) {
+        for x in f.outs { if x.source >= FRAME_SOURCE && x.source != source && (x.object ?? x.rect).intersect(rect).is_some() { rect.y = x.rect.bottom() } }
+    }
+    if f.is_known(source) is .Some(r) { rect = r }
     let aside = frame.drop_cap == .InMargin
-    let source = 0x80000000u32 | from.to_u32()
     if !aside {
         let out = rect.inset(-frame.space_x, -frame.space_y, -frame.space_x, -frame.space_y)
         // The line under a drop cap starts at the edge again.
