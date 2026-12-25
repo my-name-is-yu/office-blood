@@ -1,0 +1,16 @@
+namespace office.xlsx
+
+/// `styles.xml`, with every style already joined from its parts.
+pub struct Styles {
+    /// Indexed by the `s` attribute of cells, rows and columns. Never empty.
+    looks: Vec<CellLook>
+    formats: Vec<office.numfmt.Format>
+}
+/// The styles of a workbook without a styles part.
+pub fn Styles.standard() -> Styles { Styles { looks: [CellLook {}], formats: [office.numfmt.Format.parse("General")] } }
+/// The look of a cell style; the first one when there is no such style.
+pub fn Styles.cell(s: Styles, style: u32) -> view CellLook {
+    if style.to_u64() < s.looks.len() { s.looks[style.to_u64()] } else { s.looks[0] }
+}
+/// The format behind `CellLook.number_format`.
+pub fn Styles.number_format(s: Styles, id: u32) -> view office.numfmt.Format { s.formats[id.to_u64()] }

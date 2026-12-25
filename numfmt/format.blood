@@ -1,0 +1,47 @@
+/// Excel number formats: `Format.parse` reads a format code once, `Format.number` and `Format.text` show values
+/// with it as Excel does. Knows nothing of workbooks, so charts use it too.
+namespace office.numfmt
+
+/// What a value looks like.
+@derive(Eq, Show)
+pub struct Shown {
+    pub text: str = ""
+    /// From `[Red]` or `[Color 10]`; it goes before the colour of the font.
+    pub color: Option<office.base.Color> = .None
+    /// From `_x`: the space at this byte of `text` is as wide as the character `ch`.
+    pub gaps: Vec<Mark> = []
+    /// From `*x`: `ch` repeats at this byte of `text` until the cell is full. `text` does not hold it.
+    pub fill: Option<Mark> = .None
+    /// The value has no look in this format, such as a negative date: Excel fills the cell with `#`.
+    pub overflow: bool = false
+}
+@derive(Copy, Eq, Show)
+pub struct Mark { pub at: u64, pub ch: u32 }
+
+/// What the look of a number depends on besides its format.
+@derive(Copy)
+pub struct Context {
+    /// Days count from 1904-01-01 and not from 1900-01-01.
+    pub date1904: bool = false
+    /// Month, weekday and AM/PM names without a locale of their own are Japanese.
+    pub japanese: bool = false
+    /// The most characters `General` may use, sign and point included: as many digits as fit in the column.
+    pub width: u64 = 11
+}
+
+/// A number format that has been read. Reading never fails: what makes no sense gives `General` and `is_valid` false.
+pub struct Format {
+    pub is_valid: bool
+    pub is_general: bool
+    /// The first section shows a date, a time or a duration.
+    pub is_date: bool
+}
+pub fn Format.parse(code: view str) -> Format {
+    Format { is_valid: true, is_general: code == "General", is_date: false }
+}
+/// Shows a number.
+pub fn Format.number(f: Format, value: f64, context: Context) -> Shown { Shown { text: "$value" } }
+/// Shows text: only a section for text changes it.
+pub fn Format.text(f: Format, value: view str) -> Shown { Shown { text: value.to_owned() } }
+/// The code of a built-in `numFmtId`, those of East Asian Excel included. `.None` for ids that a workbook defines.
+pub fn builtin_code(id: u64, japanese: bool) -> Option<str> { if id == 0 { .Some("General") } else { .None } }

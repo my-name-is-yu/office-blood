@@ -1,0 +1,71 @@
+namespace office.xlsx
+
+/// All that decides, beside the cell style, how the cells of one sheet look: tables, pivot tables, conditional
+/// formats and sparklines. Fill it with the `add` functions, call `prepare` once all sheets are read, then ask `cell`.
+pub struct SheetFormats {
+    looks: Vec<CellLook>
+    sparklines: Vec<Sparkline>
+}
+/// What to draw in a cell. Drawing order: fill, `scale`, `bar`, `icon`, text, borders.
+@derive(Copy)
+pub struct CellPaint {
+    /// For `SheetFormats.look`. Equal numbers mean equal looks.
+    pub look: u32
+    /// The fill from a colour scale; it replaces that of the look.
+    pub scale: Option<office.base.Color> = .None
+    pub bar: Option<DataBar> = .None
+    pub icon: Option<CellIcon> = .None
+    /// Only the bar or the icon shows.
+    pub hide_value: bool = false
+}
+pub fn SheetFormats.new() -> SheetFormats { SheetFormats { looks: [CellLook {}], sparklines: [] } }
+/// Reads an `x:conditionalFormatting`.
+pub fn SheetFormats.add_conditional(mut f: SheetFormats, t: office.opc.Tree, node: office.opc.Node, workbook: Workbook, mut warnings: office.base.Warnings) {}
+/// Reads the `x:extLst` of a worksheet: newer conditional formats, and sparklines.
+pub fn SheetFormats.add_extensions(mut f: SheetFormats, t: office.opc.Tree, node: office.opc.Node, workbook: Workbook, mut warnings: office.base.Warnings) {}
+/// Reads the table and pivot table parts that the relationships of a sheet lead to.
+pub fn SheetFormats.add_parts(mut f: SheetFormats, package: office.opc.Package, sheet_part: str, workbook: Workbook, mut warnings: office.base.Warnings) {}
+/// Computes what depends on values. `sheets` are the cells of every sheet of the workbook, in its order, and `sheet` is this one.
+pub fn SheetFormats.prepare(
+    mut f: SheetFormats, workbook: Workbook, sheets: [Cells], sheet: u64, options: office.base.Options, mut warnings: office.base.Warnings,
+) fails { office.base.Error } {}
+/// `style` is that of the cell, or of its row or column when the file has no such cell.
+pub fn SheetFormats.cell(mut f: SheetFormats, workbook: Workbook, sheets: [Cells], sheet: u64, row: u32, column: u32, style: u32) -> CellPaint {
+    CellPaint { look: 0 }
+}
+pub fn SheetFormats.look(f: SheetFormats, look: u32) -> view CellLook { f.looks[look.to_u64()] }
+/// Whether the sheet has anything but cell styles inside the given range, so that empty cells there may show something.
+pub fn SheetFormats.touches(f: SheetFormats, first_row: u32, last_row: u32, first_column: u32, last_column: u32) -> bool { false }
+
+/// Sets the values of formulas that were saved without one. Call it once all sheets are read and before `prepare`.
+pub fn compute_missing(workbook: Workbook, mut sheets: Vec<Cells>, options: office.base.Options, mut warnings: office.base.Warnings) fails { office.base.Error } {}
+/// The text a cell shows. `width` is how many digits of the default font fit in it; only numbers with `General` need it.
+pub fn show_cell(workbook: Workbook, cells: Cells, cell: Cell, look: CellLook, width: u64) -> office.numfmt.Shown { .{} }
+
+@derive(Copy, Eq, Show)
+pub struct DataBar {
+    /// Parts of the cell width.
+    pub start: f64
+    pub end: f64
+    pub color: office.base.Color
+    pub gradient: bool
+    pub border: Option<office.base.Color>
+    pub axis: Option<(f64, office.base.Color)>
+}
+/// Draws a bar inside the inner edges of a cell.
+pub fn DataBar.draw(b: DataBar, area: office.base.Rect, mut page: office.scene.PageBuilder) {}
+
+/// A picture of an icon set: the number of the set and that of the picture, the lowest value first.
+@derive(Copy, Eq, Show)
+pub struct CellIcon { pub set: u8, pub index: u8 }
+/// Draws an icon into a square.
+pub fn CellIcon.draw(i: CellIcon, area: office.base.Rect, mut page: office.scene.PageBuilder) {}
+
+pub struct Sparkline {
+    pub row: u32
+    pub column: u32
+    values: Vec<Option<f64>>
+}
+pub fn SheetFormats.sparklines(f: SheetFormats) -> [Sparkline] { f.sparklines }
+/// Draws a sparkline into the area of its cell, or of the merged cells it stands in.
+pub fn SheetFormats.draw_sparkline(f: SheetFormats, line: Sparkline, area: office.base.Rect, mut page: office.scene.PageBuilder) {}

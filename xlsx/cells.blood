@@ -1,0 +1,73 @@
+namespace office.xlsx
+
+/// The cells of one sheet, row by row: 16 bytes for a cell, and nothing for one that is not in the file.
+pub struct Cells {
+    /// By rising index.
+    pub rows: Vec<Row>
+    pub cells: Vec<Cell>
+    /// The texts of `.Inline` cells.
+    pub strings: Strings
+}
+@derive(Copy, Eq, Show)
+pub struct Row {
+    /// Counted from 0, as columns are.
+    pub index: u32
+    /// The cells of the row are `cells[first..first + count]`, by rising column.
+    pub first: u32
+    pub count: u32
+    /// In points; negative when the file gives none.
+    pub height: f32 = -1.0
+    pub custom_height: bool = false
+    pub hidden: bool = false
+    /// The style of the cells of the row that the file does not hold; `.None` when it is that of the column.
+    pub style: Option<u32> = .None
+}
+@derive(Copy, Eq, Show)
+pub struct Cell {
+    /// The number, or 0 and 1 for false and true, the id of the text, or the number of the error.
+    pub value: f64
+    /// Index into the cell styles of the workbook.
+    pub style: u32
+    pub column: u16
+    pub kind: CellKind
+    /// `phonetic`: shows the reading of its text. `formula`: computed, whether or not the value was saved.
+    pub phonetic: bool
+    pub formula: bool
+}
+@derive(Copy, Eq, Show)
+pub enum CellKind { Empty, Number, Bool, Error, Shared, Inline }
+
+pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new() } }
+/// Reads `x:sheetData`; the reader stands at its start tag, and afterwards at its end tag.
+pub fn Cells.read(mut c: Cells, mut r: office.opc.Reader, limits: office.base.Limits, mut warnings: office.base.Warnings) fails { office.base.Error } {
+    r.skip()?
+}
+/// The place of a row in `rows`.
+pub fn Cells.find_row(c: Cells, row: u32) -> Option<u64> {
+    let (lo, hi) = (0u64, c.rows.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c.rows[mid].index < row { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < c.rows.len() && c.rows[lo].index == row { .Some(lo) } else { .None }
+}
+/// The cells of a row by its number on the sheet; none when the file has no such row.
+pub fn Cells.row(c: Cells, row: u32) -> [Cell] {
+    let i = c.find_row(row) ?? { return c.cells.view_of()[0..0] }
+    let r = c.rows[i]
+    c.cells.view_of()[r.first.to_u64()..(r.first + r.count).to_u64()]
+}
+pub fn Cells.at(c: Cells, row: u32, column: u32) -> Option<Cell> {
+    let cells = c.row(row)
+    let (lo, hi) = (0u64, cells.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if cells[mid].column.to_u32() < column { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < cells.len() && cells[lo].column.to_u32() == column { .Some(cells[lo]) } else { .None }
+}
+/// The text of a `.Shared` or `.Inline` cell and its runs are in `strings` under this id.
+pub fn Cell.text_id(c: Cell) -> u32 { c.value.to_u32() }
+pub fn Cells.strings_of(c: Cells, cell: Cell, workbook: Workbook) -> view Strings {
+    if cell.kind == .Inline { c.strings } else { workbook.strings }
+}

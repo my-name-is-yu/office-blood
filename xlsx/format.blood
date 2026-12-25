@@ -1,0 +1,130 @@
+/// XLSX: reading and layout. What a cell looks like once styles, tables and conditional formats are joined.
+namespace office.xlsx
+
+/// How a cell is drawn. `Styles.cell` gives the look of a style, `SheetFormats.cell` that of a cell in its sheet.
+pub struct CellLook {
+    pub font: CellFont = CellFont {}
+    pub fill: CellFill = .None
+    pub borders: Borders = Borders {}
+    pub align: Alignment = Alignment {}
+    /// Index of the number format, for `Styles.number_format`.
+    pub number_format: u32 = 0
+}
+
+@derive(Eq, Show)
+pub struct CellFont {
+    pub name: str = "Calibri"
+    /// In points.
+    pub size: f64 = 11.0
+    pub bold: bool = false
+    pub italic: bool = false
+    pub strike: bool = false
+    pub outline: bool = false
+    pub shadow: bool = false
+    pub underline: Underline = .None
+    pub script: Script = .Baseline
+    /// `.None` is the automatic colour: black.
+    pub color: Option<office.base.Color> = .None
+    /// The Windows character set, such as 128 for Japanese and 2 for symbols, and the family 1 (roman) to 5; 0 is unknown.
+    pub charset: u8 = 0
+    pub family: u8 = 0
+}
+@derive(Copy, Eq, Show) pub enum Underline { None, Single, Double, SingleAccounting, DoubleAccounting }
+@derive(Copy, Eq, Show) pub enum Script { Baseline, Superscript, Subscript }
+
+@derive(Eq)
+pub enum CellFill {
+    None
+    Solid { color: office.base.Color }
+    /// The bits, colours and cell size to pass to `PageBuilder.add_pattern`.
+    Pattern { pattern: office.scene.Pattern }
+    Gradient { gradient: CellGradient }
+}
+/// Colours along `degrees`, or from the edges of the inner box that `left` to `bottom` give as parts of the cell.
+@derive(Eq)
+pub struct CellGradient {
+    pub path: bool = false
+    pub degrees: f64 = 0.0
+    pub left: f64 = 0.0
+    pub right: f64 = 0.0
+    pub top: f64 = 0.0
+    pub bottom: f64 = 0.0
+    pub stops: Vec<office.scene.Stop> = []
+}
+/// The paint of the fill for a cell in `area`; `.None` when nothing is drawn.
+pub fn CellFill.paint(f: CellFill, area: office.base.Rect, mut page: office.scene.PageBuilder) -> office.scene.Paint {
+    match f {
+        .None => .None,
+        .Solid(color) => .Solid(color),
+        .Pattern(pattern) => page.add_pattern(pattern),
+        .Gradient(g) => {
+            let shape = if g.path {
+                office.scene.GradientShape.Rect {
+                    inner: gradient_center(g, area),
+                    outer: area,
+                }
+            } else { gradient_line(g.degrees, area) }
+            page.add_gradient(.{ shape, stops: g.stops.clone() })
+        },
+    }
+}
+priv fn gradient_center(g: CellGradient, area: office.base.Rect) -> office.base.Rect {
+    let (left, right) = (g.left.max(0.0).min(1.0), g.right.max(0.0).min(1.0))
+    let (top, bottom) = (g.top.max(0.0).min(1.0), g.bottom.max(0.0).min(1.0))
+    office.base.Rect.from_corners(
+        .{ x: area.x + area.w * left, y: area.y + area.h * top },
+        .{ x: area.x + area.w * right, y: area.y + area.h * bottom },
+    )
+}
+/// The line at an angle that the corners of the area reach at 0 and 1.
+priv fn gradient_line(degrees: f64, area: office.base.Rect) -> office.scene.GradientShape {
+    let a = (if degrees.is_finite() { degrees } else { 0.0 }) * office.base.RADIANS
+    let (dx, dy) = (a.cos(), a.sin())
+    let half = (area.w * dx.abs() + area.h * dy.abs()) / 2.0
+    let c = area.center()
+    .Linear {
+        from: .{ x: c.x - dx * half, y: c.y - dy * half },
+        to: .{ x: c.x + dx * half, y: c.y + dy * half },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Borders {
+    pub left: BorderLine = BorderLine {}
+    pub right: BorderLine = BorderLine {}
+    pub top: BorderLine = BorderLine {}
+    pub bottom: BorderLine = BorderLine {}
+    pub diagonal: BorderLine = BorderLine {}
+    /// The diagonal from the top left to the bottom right, and the one from the bottom left to the top right.
+    pub diagonal_down: bool = false
+    pub diagonal_up: bool = false
+}
+@derive(Copy, Eq, Show)
+pub struct BorderLine { pub kind: BorderKind = .None, pub color: office.base.Color = office.base.Color {} }
+/// In the order in which Excel lets one border of two cells win over the other: the later one is drawn.
+@derive(Copy, Eq, Ord, Show)
+pub enum BorderKind {
+    None, Hair, Dotted, DashDotDot, DashDot, Dashed, Thin,
+    MediumDashDotDot, SlantDashDot, MediumDashDot, MediumDashed, Medium, Thick, Double,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Alignment {
+    pub horizontal: HorizontalAlign = .General
+    pub vertical: VerticalAlign = .Bottom
+    pub wrap: bool = false
+    pub shrink: bool = false
+    /// In degrees, counterclockwise, -90 to 90.
+    pub rotation: i32 = 0
+    /// Upright letters one below the other.
+    pub stacked: bool = false
+    pub indent: u32 = 0
+    /// Spreads the last line as well: `distributed` with `justifyLastLine`.
+    pub justify_last: bool = false
+    /// 0 by the text, 1 left to right, 2 right to left.
+    pub reading_order: u8 = 0
+}
+@derive(Copy, Eq, Show)
+pub enum HorizontalAlign { General, Left, Center, Right, Fill, Justify, CenterContinuous, Distributed }
+@derive(Copy, Eq, Show)
+pub enum VerticalAlign { Top, Center, Bottom, Justify, Distributed }

@@ -1,0 +1,48 @@
+namespace office.xlsx
+
+/// Texts of cells: the shared strings of a workbook, or the texts written in the cells of one sheet.
+pub struct Strings {
+    priv text: std.bytes.Bytes
+    /// Text `i` ends at `ends[i]` and starts where the one before ends.
+    priv ends: Vec<u32>
+    runs: Vec<TextRun>
+    /// The runs of the texts that have any.
+    priv rich: Map<u32, (u32, u32)>
+    phonetics: Vec<Phonetic>
+    priv guides: Map<u32, (u32, u32)>
+    fonts: Vec<CellFont>
+}
+/// A stretch of a text with a font of its own.
+@derive(Copy, Eq, Show)
+pub struct TextRun {
+    /// Bytes in the text.
+    pub start: u32
+    pub end: u32
+    /// For `Strings.font`; `.None` is the font of the cell.
+    pub font: Option<u32>
+}
+/// Small letters above a stretch of a text that say how to read it. They show in cells with `Cell.phonetic`.
+@derive(Eq, Show)
+pub struct Phonetic { pub start: u32, pub end: u32, pub text: str }
+
+pub fn Strings.new() -> Strings {
+    Strings { text: std.bytes.Bytes.new(), ends: [], runs: [], rich: Map.new(), phonetics: [], guides: Map.new(), fonts: [] }
+}
+pub fn Strings.len(s: Strings) -> u64 { s.ends.len() }
+/// A text without its formatting. Empty for an id that does not exist.
+pub fn Strings.get(s: Strings, id: u32) -> [u8] {
+    let i = id.to_u64()
+    if i >= s.ends.len() { return s.text.view_of()[0..0] }
+    let start = if i == 0 { 0 } else { s.ends[i - 1].to_u64() }
+    s.text.view_of()[start..s.ends[i].to_u64()]
+}
+/// The runs of a rich text, side by side from its start to its end. None for a plain text.
+pub fn Strings.runs(s: Strings, id: u32) -> [TextRun] {
+    let (from, to) = s.rich.lookup(id) ?? (0, 0)
+    s.runs.view_of()[from.to_u64()..to.to_u64()]
+}
+pub fn Strings.phonetics(s: Strings, id: u32) -> [Phonetic] {
+    let (from, to) = s.guides.lookup(id) ?? (0, 0)
+    s.phonetics.view_of()[from.to_u64()..to.to_u64()]
+}
+pub fn Strings.font(s: Strings, font: u32) -> view CellFont { s.fonts[font.to_u64()] }

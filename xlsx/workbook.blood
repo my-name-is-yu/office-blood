@@ -1,0 +1,40 @@
+namespace office.xlsx
+
+/// What all sheets share.
+pub struct Workbook {
+    pub sheets: Vec<SheetEntry>
+    pub styles: Styles
+    pub strings: Strings
+    pub names: Vec<DefinedName>
+    pub theme: office.dml.Theme
+    pub palette: office.dml.Palette
+    pub date1904: bool
+    /// The workbook was made for Japanese readers, which decides what formats such as 14 mean.
+    pub japanese: bool
+    /// The part, the source of the relationships of `sheets`.
+    pub part: str
+    pub active: u64
+}
+pub struct SheetEntry {
+    pub name: str
+    /// The part of the sheet, empty when it is missing.
+    pub part: str
+    pub kind: SheetKind
+    pub hidden: bool
+}
+@derive(Copy, Eq, Show) pub enum SheetKind { Worksheet, Chartsheet, Other }
+pub struct DefinedName {
+    /// Such as `_xlnm.Print_Area`.
+    pub name: str
+    /// Index into `sheets` when the name belongs to one sheet.
+    pub sheet: Option<u64>
+    /// The formula without `=`.
+    pub formula: str
+    pub hidden: bool
+}
+/// Reads the workbook, its styles, theme and shared strings. Damaged or missing parts give warnings.
+pub fn Workbook.load(package: office.opc.Package, main: str, options: office.base.Options, mut warnings: office.base.Warnings) -> Workbook fails { office.base.Error } {
+    let theme = office.dml.Theme.standard()
+    let palette = theme.palette(office.dml.ColorMap.standard())
+    Workbook { sheets: [], styles: Styles.standard(), strings: Strings.new(), names: [], theme: move theme, palette, date1904: false, japanese: false, part: main.clone(), active: 0 }
+}
