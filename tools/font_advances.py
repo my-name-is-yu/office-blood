@@ -48,16 +48,13 @@ def family(name):
     name = re.sub(r"^/?([A-Z]{6}\+)?", "", name)
     if re.match(r"CIDFont|TT\d|F\d|T\d|\d", name):
         return None
-<<<<<<< HEAD
     # Quartz names an instance of a variable font by its weight and width in 1/65536: `AptosNarrow-2bc0000-578000` is bold.
     cut = re.fullmatch(r"(\w+)-([0-9a-f]{6,7})-[0-9a-f]{5,7}", name)
     if cut:
         name = cut[1] + ("-Bold" if int(cut[2], 16) >> 16 >= 600 else "")
-=======
     if not name.isascii():
         plain, comma, words = name.partition(",")
         name = misread(plain) + comma + words
->>>>>>> c152ad2 (Take Calibri or Cambria for fonts that Word does not know, give more fonts their own lines, and learn the widths of Japanese fonts)
     name = re.sub(r"(?<=JhengHei)(?=Bold|Regular)|(?<=JhengHeiUI)(?=Bold|Regular)", "-", name)
     style = re.search(r"(?:[-,]|PS-)(\w+)$", name)
     words = style[1].lower() if style else ""
@@ -105,7 +102,7 @@ def read(data):
     import pypdf
     pdf = pypdf.PdfReader(io.BytesIO(data))
     made = " ".join(str((pdf.metadata or {}).get(k, "")) for k in ("/Producer", "/Creator"))
-    if not re.search("Microsoft.*(Word|Excel|PowerPoint)", made):
+    if not re.search("Microsoft|Quartz", made) or not re.search("Word|Excel|PowerPoint", made):
         return []
     known, kern, lines = {}, collections.defaultdict(lambda: collections.defaultdict(list)), collections.defaultdict(collections.Counter)
     for page in pdf.pages[:60]:
@@ -127,7 +124,7 @@ def read(data):
     out = {}
     for f in filter(None, known.values()):
         out.setdefault(f["name"], {}).update(f["w"])
-    program = re.search("Word|Excel|PowerPoint", made)[0]
+    program = "Mac" if "Quartz" in made else re.search("Word|Excel|PowerPoint", made)[0]
     return [{"program": program, "font": n, "w": w, "kern": {p: [len(v), statistics.median_low(v)] for p, v in kern[n].items()},
              "lines": [[*k, v] for k, v in lines[n].items()]} for n, w in out.items() if w or lines[n]]
 
@@ -138,7 +135,8 @@ def read_font(f):
     if f["/Subtype"] == "/Type0":
         out.update(wide=2, w=composite(f), chars={g: chr(int(u, 16)) for g, u in glyph_widths(f)[1] if len(u) == 4 and not 0xD800 <= int(u, 16) < 0xE000})
     else:
-        out.update(w=simple(f), chars={c: bytes([c]).decode("cp1252", "replace") for c in range(32, 256)})
+        told = {c: chr(int(u, 16)) for c, u in unicode_pairs(f) if len(u) == 4 and not 0xD800 <= int(u, 16) < 0xE000} if "/Encoding" not in f else {}
+        out.update(w=simple(f), chars=told or {c: bytes([c]).decode("cp1252", "replace") for c in range(32, 256)})
     return out
 
 
@@ -338,8 +336,8 @@ def kerning(records):
     by = collections.defaultdict(list)
     for r in records:
         k = family_among(r["font"], names)
-        # Excel puts every letter on a dot of the printer, which hides the kerning.
-        if k and r.get("kern") and r["program"] != "Excel":
+        # Excel puts every letter on a dot of the printer, which hides the kerning, and macOS kerns by itself.
+        if k and r.get("kern") and r["program"] in ("Word", "PowerPoint"):
             by[k].append({p: v for p, v in r["kern"].items() if max(p) < "\u2100"})
     out = {}
     for k, some in by.items():
