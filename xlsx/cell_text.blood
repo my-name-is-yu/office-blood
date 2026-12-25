@@ -243,7 +243,7 @@ fn CellWriter.place(
     let upright = turn == 90 || turn == -90
     let how = if a.horizontal == .General { w.usual } else { a.horizontal }
     let indent = if how == .Left || how == .Right || how == .Distributed { a.indent.to_f64() * grid.indent } else { 0.0 }
-    let (across, down) = ((area.w - PAD_LEFT - PAD_RIGHT - indent).max(0.0), (area.h - PAD_TOP - PAD_BOTTOM).max(0.0))
+    let (across, down) = ((area.w - PAD_LEFT - PAD_RIGHT - indent).max(0.0), (area.h - if upright { 2.0 * PAD_LEFT } else { PAD_TOP + PAD_BOTTOM }).max(0.0))
     // The room along the lines.
     if how == .Distributed { across = (across - indent).max(0.0) }
     let along = if a.stacked || upright { down } else { across }
@@ -476,7 +476,9 @@ priv fn CellWriter.place_turned(
             else if (a.vertical == .Bottom) == (turn > 0) { middle + slant } else { middle - slant }
         },
     }
-    let at = office.base.Point { x: center, y: top_of(a.vertical, area, box_h) + box_h / 2.0 }
+    // The ends of upright lines stand as far from the edges as those of level ones.
+    let inner = if upright { area.inset(0.0, PAD_LEFT - PAD_TOP, 0.0, PAD_LEFT - PAD_BOTTOM) } else { area }
+    let at = office.base.Point { x: center, y: top_of(a.vertical, inner, box_h) + box_h / 2.0 }
     let clipped = box_h > area.h || upright && box_w > area.w
     if clipped {
         page.push_clip_rect(if upright { area } else { office.base.Rect.from_edges(area.x - 10000.0, area.y, area.right() + 10000.0, area.bottom()) })
@@ -491,7 +493,7 @@ priv fn CellWriter.place_turned(
             .Top => if turn > 0 { .Right } else { .Left },
         }
     }
-    let room = if side == .Distributed || side == .Justify { (area.h - PAD_TOP - PAD_BOTTOM).max(width) } else { width }
+    let room = if side == .Distributed || side == .Justify { (area.h - 2.0 * PAD_LEFT).max(width) } else { width }
     w.draw_lines(mut page, fonts, a, side, -room / 2.0, -height / 2.0, room, 0.0, scale)
     page.restore()
     if clipped { page.pop_clip() }
