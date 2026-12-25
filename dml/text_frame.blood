@@ -17,6 +17,10 @@ pub struct TextFrame {
     pub autofit: Autofit = .None
     /// Turns the text against the shape, clockwise.
     pub turn: f64 = 0.0
+    /// The turn of the finished text as a flat picture, which its area does not follow: that of `a:scene3d`.
+    pub view_turn: f64 = 0.0
+    /// Made by the WordArt of old: text along a line is stretched to its whole length.
+    pub word_art: bool = false
     /// The text stands upright however the shape is turned.
     pub upright: bool = false
     /// Cuts off what does not fit.
@@ -87,6 +91,8 @@ pub fn TextFrame.apply(mut f: TextFrame, t: office.opc.Tree, node: office.opc.No
     if t.attr(node, "vert") is .Some(v) { f.flow = TextFlow.from_name(v) }
     f.turn = angle_attr(t, node, "rot", f.turn)
     f.upright = t.attr_bool(node, "upright") ?? f.upright
+    f.word_art = t.attr_bool(node, "fromWordArt") ?? f.word_art
+    if t.has(node, "a:scene3d") { f.view_turn = camera_turn(t, node) }
     if t.attr(node, "vertOverflow") is .Some(v) { f.clip = v != "overflow" }
     f.outer_space = t.attr_bool(node, "spcFirstLastPara") ?? f.outer_space
     for c in t.children(node) {

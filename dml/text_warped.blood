@@ -142,7 +142,7 @@ priv fn TextLayout.along_line(l: TextLayout, warp: TextWarp, letters: [Letters],
         let (from, to, share) = ends[r]
         let room = warp.length(band, rise)
         let width = to - from
-        let k = if width > room && width > 0.0 { room / width } else { 1.0 }
+        let k = if width > 0.0 && (width > room || l.frame.word_art) { room / width } else { 1.0 }
         let start = (room - width * k) * share
         let face = part.fonts.face(s.run.font)
         let path = office.base.Path.new()

@@ -157,10 +157,12 @@ priv fn draw_shape<H: DrawingHost>(
 ) fails { office.base.Error } {
     let t = part.tree
     let SourcedLook { look, source } = look_of(mut kit, part, node, bases)
+    if t.is(node, "dsp:sp") { look.text_color = diagram_text_color(look, part.palette) }
     let body = child_named(t, node, "txBody")
     let frame = TextFrame.new()
     for b in bases { frame.apply(b.part.tree, body_properties(b.part.tree, b.node)) }
     frame.apply(t, body_properties(t, node))
+    warn_depth(t, body_properties(t, node), mut kit.warnings)
 
     let own = Placement { turn: given.turn + camera_turn(t, child_named(t, node, "spPr")), ..given }
     let geometry = geometry_of(mut kit, part, node, bases, own.box.w, own.box.h)
@@ -195,6 +197,14 @@ priv fn draw_shape<H: DrawingHost>(
     }
     if layer.is_some() { page.pop_layer() }
     page.restore()
+}
+/// The text colour of a shape in a saved diagram. PowerPoint writes `lt1` for every shape without a colour of its own and
+/// yet shows dark text on those that are light or have no fill, as the colours of the diagram say.
+priv fn diagram_text_color(look: Look, palette: Palette) -> Option<office.base.Color> {
+    let light = palette.scheme("lt1")
+    if look.text_color.is_none() || look.text_color != light { return look.text_color }
+    let open = match look.fill { .None | .Some(.None) => true, .Some(.Solid(c)) => c.a < 128 || .Some(c.with_opacity(1.0)) == light, _ => false }
+    if open { palette.scheme("dk1") } else { look.text_color }
 }
 /// Whether a text body has any run, break or field. Empty paragraphs show nothing.
 priv fn has_text(t: office.opc.Tree, body: office.opc.Node) -> bool {
@@ -316,6 +326,7 @@ priv fn TextPlace.new(
         more = frame.turn - turn
         if is_on_side(turn) { area = on_side(box) }
     } else if is_on_side(frame.turn) { area = on_side(box) }
+    if frame.view_turn != 0.0 { shape = shape.concat(office.base.Matrix.rotation_about(frame.view_turn, .{ x: w / 2.0, y: h / 2.0 })) }
     if more == 0.0 { return .{ box: area, matrix: shape } }
     .{ box: area, matrix: shape.concat(office.base.Matrix.rotation_about(more, box.center())) }
 }
