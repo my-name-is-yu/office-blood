@@ -74,7 +74,7 @@ fn Engine.notes_of_line(
         let story = e.note_story(cx, n.index, false, f.width)?
         let rest: Option<Story> = .None
         if sum + head + story.height > room + 0.1 {
-            rest = e.split_story(cx, mut story, room - sum - head, false)
+            rest = e.split_story(cx, mut story, room - sum - head, false, true)
             if story.items.is_empty() && !force {
                 if rest is .Some(r) { e.release_story(r) }
                 return .None

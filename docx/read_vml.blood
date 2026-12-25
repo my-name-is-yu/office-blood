@@ -174,18 +174,51 @@ priv fn DocReader.read_vml_text(
     box.grow = (style.get("mso-fit-shape-to-text") ?? shape_style.get("mso-fit-shape-to-text") ?? "").starts_with("t")
     box.wrap = shape_style.get("mso-wrap-style") != .Some("none")
     // A box can go on in another one, which has no text of its own.
-    let id = t.attr(node, "id") ?? ""
-    let next = style.get("mso-next-textbox") ?? ""
-    let earlier = r.chain_places.lookup_str("${s.index}/#$id")
-    if earlier is .Some(c) { box.chain = .Some(c) }
-    if next.starts_with("#") {
-        let here = box.chain ?? TextChain { id: r.chain(s, "vml $id"), sequence: 0 }
-        box.chain = .Some(here)
-        r.chain_places.insert("${s.index}/$next", .{ id: here.id, sequence: here.sequence + 1 })
-    }
+    if (style.get("mso-next-textbox") ?? "").starts_with("#") || !r.chain_places.is_empty() { r.link_vml_boxes(s) }
+    if t.attr(node, "id") is .Some(id) { box.chain = r.chain_places.lookup_str("${s.index}/#$id") }
     r.read_box_blocks(s, t.child(text, "w:txbxContent"), 0, depth, mut box.blocks)?
     if box.blocks.is_empty() && box.chain.is_none() { return }
     out.push(text_part(own, area, 0.0, false, move box))
+}
+
+/// Finds the places of all text boxes of a part in their chains, once. The file has them in any order.
+priv fn DocReader.link_vml_boxes(mut r: DocReader, s: StoryPart) {
+    let done = "${s.index}/"
+    if r.chain_places.contains_str(done) { return }
+    let t = s.tree
+    let ids: Vec<str> = []
+    let nexts: Vec<str> = []
+    let index: Map<str, u64> = Map.new()
+    for text in t.descendants(t.root(), "v:textbox") {
+        let .Some(id) = t.attr(t.parent(text), "id") else { continue }
+        let key = "#$id"
+        if index.contains(key) { continue }
+        nexts.push((VmlStyle.parse(t.attr(text, "style") ?? "").get("mso-next-textbox") ?? "").to_owned())
+        index.insert(key.clone(), ids.len())
+        ids.push(move key)
+    }
+    let follows: Vec<bool> = Vec.filled(ids.len(), false)
+    let next_of: Vec<Option<u64>> = []
+    for i in 0..ids.len() {
+        // A box that names itself is the last.
+        let n = if index.lookup(nexts[i]) is .Some(k) && k != i { Option.Some(k) } else { Option.None<u64> }
+        if n is .Some(k) { follows[k] = true }
+        next_of.push(n)
+    }
+    for i in 0..ids.len() {
+        if follows[i] || next_of[i].is_none() { continue }
+        let id = r.chain(s, "vml ${ids[i]}")
+        let at: Option<u64> = .Some(i)
+        let sequence: u32 = 0
+        while at is .Some(k) {
+            let key = "${s.index}/${ids[k]}"
+            if r.chain_places.contains(key) { break }
+            r.chain_places.insert(move key, .{ id, sequence })
+            sequence += 1
+            at = next_of[k]
+        }
+    }
+    r.chain_places.insert(move done, .{ id: 0, sequence: 0 })
 }
 
 /// Where a shape floats; `.None` for one in the line.

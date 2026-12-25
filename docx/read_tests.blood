@@ -202,6 +202,15 @@ test "VML shapes float by their style and stay in the line without it" {
     let .Text { frame, .. } = d.parts[1] else { assert false; return }
     assert frame.margins.left == 1.0 && frame.margins.top == 3.6 && (frame.margins.right - 8.504).abs() < 0.01 && frame.grow && frame.direction == .TurnedLeft
 }
+/// A VML text box called `id` that goes on in `next`.
+priv fn vml_chain_box(id: str, next: str) -> str {
+    "<w:r><w:pict><v:shape id='$id' style='width:9pt;height:9pt'><v:textbox style='mso-next-textbox:#$next'><w:txbxContent/></v:textbox></v:shape></w:pict></w:r>"
+}
+test "VML text boxes find their place in a chain in whatever order the file has them" {
+    let text = seen(p("${vml_chain_box("c", "c")}${vml_chain_box("b", "c")}${vml_chain_box("a", "b")}"))?
+    let (last, middle, first) = (text.find(" chain 0.2")?, text.find(" chain 0.1")?, text.find(" chain 0.0")?)
+    assert last < middle && middle < first
+}
 test "an empty body and an unknown style still make a page" {
     let (m, _) = read("", [])?
     assert m.body.len() == 1 && m.sections.len() == 1

@@ -83,8 +83,10 @@ priv fn Engine.chained_story(mut e: Engine, cx: Context, at: TextChain, width: f
         // The last box keeps what does not fit.
         if n + 1 < chain.boxes.len() { f.bottom = b.height }
         loop { match e.fill(cx, mut f, frame.blocks, mut pos, frame.blocks.len())? { .End | .Full => break, _ => {} } }
-        e.held = pos.para
+        // The paragraph that goes on from the box before stands in this one.
+        e.held = if f.items.len() > 0 && f.items[0].kind is .Lines { para, .. } { .Some(para) } else { pos.para }
         e.release_story(story)
+        e.held = pos.para
         story = .{ items: std.mem.take(mut f.items), floats: std.mem.take(mut f.floats), width: f.width, height: f.y }
     }
     e.held = held
@@ -97,6 +99,8 @@ priv fn Engine.chained_story(mut e: Engine, cx: Context, at: TextChain, width: f
 @derive(Copy)
 struct ChainBox { sequence: u32, order: u64, width: f64, height: f64 }
 priv fn part_scale(now: f64, stored: f64) -> f64 { if stored > 0.0 { now / stored } else { 1.0 } }
+/// Beyond every page.
+const FAR: f64 = 20000.0
 /// The width of text that must not wrap.
 const WIDE: f64 = 100000.0
 
@@ -143,7 +147,12 @@ fn Engine.draw_object(
                     if frame.fill.is_some() { e.backdrop = frame.fill }
                     let m = frame.margins
                     let box = office.base.Rect.new(m.left, m.top, width * sx - m.left - m.right, height * sy - m.top - m.bottom)
+                    // Text that does not fit is cut off at the inner edge of the box, but not in the first line.
+                    let across = frame.direction != .Horizontal
+                    let clip = stories[next].height > (if across { box.w } else { box.h }) + 0.5 && e.first_line_height(stories[next]) <= (if across { box.w } else { box.h })
+                    if clip { page.push_clip_rect(if across { .{ x: box.x, y: -FAR, w: box.w.max(0.0), h: 2.0 * FAR } } else { .{ x: -FAR, y: box.y, w: 2.0 * FAR, h: box.h.max(0.0) } }) }
                     e.draw_turned(cx, mut page, stories[next], box, frame.direction, frame.align)?
+                    if clip { page.pop_clip() }
                     e.backdrop = backdrop
                 }
                 next += 1
@@ -152,6 +161,12 @@ fn Engine.draw_object(
         page.restore()
     }
     if d.link is .Some(l) { add_link(cx, mut page, l, .{ x: 0.0, y: 0.0, w: size.0, h: size.1 }) }
+}
+/// How far the first line or row reaches down; 0 when there is none.
+priv fn Engine.first_line_height(e: Engine, s: Story) -> f64 {
+    if s.items.is_empty() { return 0.0 }
+    let i = s.items[0]
+    i.y + match i.kind { .Lines { para, from, .. } => e.boxes[para.to_u64()].lines[from.to_u64()].height, _ => i.height }
 }
 priv fn stretched(m: office.base.Matrix, sx: f64, sy: f64) -> office.base.Matrix { office.base.Matrix { e: m.e * sx, f: m.f * sy, ..m } }
 

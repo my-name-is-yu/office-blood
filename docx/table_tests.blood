@@ -140,6 +140,28 @@ test "a frame without a width is as wide as its paragraph, or as the column when
         found.push(right)
     }
     assert found[0] > 30.0 && found[0] < 100.0 && found[1] > 175.0
+test "from Word 2013 on, a paragraph whose object does not fit above the bottom margin starts the next page" {
+    let body = lines(4, 0)
+    body.push(.Paragraph(Paragraph { props: 0, mark: 0, text: "a*", runs: [.{ end: 1, props: 0 }, .{ end: 2, props: 0, kind: .Drawing(0) }] }))
+    let m = sample(move body)
+    m.paras[0] = even_lines()
+    let anchor = Anchor { horizontal: .{ from: .Margin, at: .Offset(80.0) }, vertical: .{ from: .Paragraph, at: .Offset(10.0) }, wrap: .Square }
+    m.drawings = [Drawing { width: 40.0, height: 90.0, anchor: .Some(move anchor) }]
+    assert page_texts(lay(m)?.pages[0]).len() == 4
+    m.settings.mode = 14
+    assert page_texts(lay(m)?.pages[0]).len() == 5
+    m.settings.mode = 15
+    m.drawings[0].height = 60.0
+    assert page_texts(lay(m)?.pages[0]).len() == 5
+}
+test "a floating table whose first row asks for more than is left moves to the next page as a whole" {
+    let body = lines(5, 0)
+    let row = Row { cells: [Cell { width: .Points(80.0), blocks: lines(4, 0) }], height: .Some(70.0) }
+    body.push(.Table(Table { grid: [80.0], rows: [move row], float: .Some(.{ vertical: .{ from: .Paragraph, at: .Offset(0.0) } }) }))
+    let m = sample(move body)
+    m.paras[0] = even_lines()
+    let d = lay(m)?
+    assert d.pages.len() == 2 && page_texts(d.pages[0]).len() == 5 && page_texts(d.pages[1]).len() == 4
 }
 test "a row goes to the next page with an object that does not fit on this one" {
     let p = Paragraph { props: 0, mark: 0, text: "*ab", runs: [.{ end: 1, props: 0, kind: .Drawing(0) }, .{ end: 3, props: 0 }] }

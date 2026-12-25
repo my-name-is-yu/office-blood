@@ -144,8 +144,8 @@ priv fn Engine.fill_line(
             }
             let (stop, leader, reach) = e.next_stop(cx, b, pp, pen, right, at, first)
             right = right.max(reach)
-            if stop > right + 0.01 && at > from {
-                // A default stop beyond the edge goes to the next line.
+            if (stop > right + 0.01 || stop < pen - 0.05) && at > from {
+                // A default stop beyond the edge goes to the next line, and so does a placed tab to somewhere before the pen.
                 ends = .Wrap
                 stretch = .None
                 break

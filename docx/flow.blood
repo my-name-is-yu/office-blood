@@ -45,6 +45,8 @@ struct Flow {
     /// Floats that turned out to stand over text above them, for another try at the page.
     known: Vec<KnownFloat> = []
     refill: bool = false
+    /// An object of the paragraph at hand needs more room than the page has below it.
+    too_low: bool = false
     /// The items before this belong to regions that are done.
     first_item: u64 = 0
 }
@@ -240,6 +242,17 @@ priv fn Engine.place_box(
         for _ in 0..2u64 {
             e.place_anchors(cx, mut f, mut b, (from, until), start, top, above)?
             if f.refill { return .Some(.Refill) }
+            if std.mem.take(mut f.too_low) {
+                e.release_floats(f.floats[floats..])
+                f.floats.truncate(floats)
+                f.outs.truncate(outs)
+                pos.para = .None
+                pos.line = 0
+                b.lines.clear()
+                e.release(id)
+                e.pull_back(cx, mut f, blocks, mut pos)
+                return .Some(.Full)
+            }
             if f.outs.len() == outs || !f.body || !b.has_anchor(from + 1, until) { break }
             e.break_lines(cx, mut b, start, .{ left: f.left, top, width: f.width, outs: f.outs })?
             let cut = b.cluster_below(start, f.bottom - f.notes_height - top)
@@ -464,6 +477,11 @@ priv fn Engine.place_anchors(
             continue
         }
         if known is .Some(r) { rect = .{ x: r.x, y: r.y, ..rect } } else {
+            if line == 0 && cx.model.settings.mode >= 15 && f.must_move(anchor, rect) {
+                f.too_low = true
+                for s in stories { e.release_story(s) }
+                return
+            }
             if f.turn == .Horizontal { rect = f.keep_apart(anchor, rect) }
             if exclusion_of(anchor, d, rect, a.drawing, frames.page) is .Some(own) {
                 let out = own.to_lines(f.turn, width, height)
@@ -530,6 +548,12 @@ fn Flow.below_objects(f: Flow, r: office.base.Rect) -> office.base.Rect {
         out.y = y
     }
     out
+}
+/// Whether a paragraph goes to the next page because an object that its text goes around does not end above the bottom margin, as in
+/// Word 2013 and later. Not when the object would not fit there either, nor from the top of a page.
+priv fn Flow.must_move(f: Flow, a: Anchor, r: office.base.Rect) -> bool {
+    f.body && !f.at_top && f.turn == .Horizontal && a.wrap is .Square | .Tight | .TopAndBottom && a.vertical.from is .Paragraph | .Line
+        && r.bottom() > f.margin.bottom() + 0.1 && match a.vertical.at { .Offset { points } => points + r.h <= f.margin.h, _ => false }
 }
 /// Moves an object that must not overlap others below them, and one that would leave the page back onto it.
 priv fn Flow.keep_apart(f: Flow, a: Anchor, r: office.base.Rect) -> office.base.Rect {
@@ -651,7 +675,8 @@ fn Engine.keeps_with_next(e: Engine, cx: Context, i: Item) -> bool {
     i.kind is .Lines { para, from, .. } && from == 0 && cx.para(e.boxes[para.to_u64()].props).keep_next
 }
 /// Cuts a story: what lies below `height` moves to the result, with its first line at the top. Without anything to cut there is none.
-fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64, in_cell: bool) -> Option<Story> {
+/// With `force`, a row that comes first is cut even where less than the height that it asks for is left.
+fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64, in_cell: bool, force: bool) -> Option<Story> {
     let cut = s.items.len()
     let tail: Vec<Item> = []
     for i in 0..s.items.len() {
@@ -688,7 +713,7 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64, in_
                 let y = it.y
                 let x = it.x
                 if s.items[i].take_row() is .Some(row) {
-                    if e.split_row(cx, mut row, height - y, true) is .Some(rest) {
+                    if e.split_row(cx, mut row, height - y, force && i == 0) is .Some(rest) {
                         let (h, own) = (rest.height, row.height)
                         // The two parts can be higher than the whole row: lines that may not stand alone leave room at the cut.
                         let more = own + h - s.items[i].height
@@ -755,7 +780,7 @@ priv fn Engine.split_floats(mut e: Engine, cx: Context, mut s: Story, height: f6
             continue
         }
         if x.kind != .Table || x.stories.is_empty() { s.floats.push(move x); continue }
-        let rest = e.split_story(cx, mut x.stories[0], height - x.rect.y, false)
+        let rest = e.split_story(cx, mut x.stories[0], height - x.rect.y, false, true)
         let begun = x.stories[0].items.len() > 0
         if move rest is .Some(tail) {
             let y: f64 = 0.0

@@ -43,7 +43,7 @@ struct DocReader {
     /// Text boxes that go on in others: `txbxId` to the number of the chain.
     chains: Map<str, u32>
     next_chain: u32
-    /// The places in chains of VML text boxes that others name as the next.
+    /// The places in chains of VML text boxes, by part and id; a part itself is here once they are known.
     chain_places: Map<str, TextChain>
     /// Reading a cell that a vertical merge covers.
     covered: bool = false

@@ -435,7 +435,7 @@ priv fn Engine.place_late_notes(mut e: Engine, cx: Context, mut f: Flow) {
         let head = if f.notes.is_empty() { e.rule_height(cx) } else { 0.0 }
         let room = (f.foot - f.top) * 0.9 - f.notes_height - head
         if n.height > room {
-            if room > 0.0 { if e.split_story(cx, mut n, room, false) is .Some(rest) { f.late_notes.push(rest.clone()) } } else { f.late_notes.push(move n); continue }
+            if room > 0.0 { if e.split_story(cx, mut n, room, false, true) is .Some(rest) { f.late_notes.push(rest.clone()) } } else { f.late_notes.push(move n); continue }
             if n.items.is_empty() { continue }
         }
         f.notes_height += head + n.height

@@ -569,3 +569,12 @@ test "an indent in characters counts from where a hanging line starts" {
     // Characters of 10 points: one before the first line, three before the others.
     assert found[0].1 == 30.0 && found[1].1 == 50.0
 }
+test "a placed tab to somewhere before the pen goes to the next line" {
+    let p = Paragraph {
+        props: 0, mark: 0, text: "ab\t7", runs: [.{ end: 2, props: 0 }, .{ end: 3, props: 0, kind: .PlacedTab { align: .Start, to_indent: false, leader: .None } }, .{ end: 4, props: 0 }],
+    }
+    let m = sample([.Paragraph(move p)])
+    m.paras[0] = ParaProps { align: .End, ..even_lines() }
+    let t = page_texts(lay(m)?.pages[0])
+    assert t[t.len() - 1].0 == "7" && t[t.len() - 1].2 == t[0].2 + 20.0
+}
