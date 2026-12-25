@@ -95,6 +95,13 @@ test "sums and statistics" {
         ("CORREL(A1:A5,A1:A5)", "1"), ("SLOPE(A1:A5,D1:D5)>0", "TRUE"), ("GEOMEAN(2,8)", "4"), ("DEVSQ(A1:A5)", "10"), ("AVERAGE(A6)", "#DIV/0!"), ("SUM(0.1,0.2)=0.3", "TRUE"), ("ROUND(NPV(0.1,100,100),4)", "173.5537"), ("ROUND(IRR({-100,60,60}),6)", "0.130662"),
     ])
 }
+test "counting equal values in a large area gives the same as walking through it" {
+    // Areas of 100 cells and more are counted once.
+    check_all([
+        ("COUNTIF(A1:J20,5)", "3"), ("COUNTIF(A1:J20,\"5\")", "3"), ("COUNTIF(A1:J20,12)", "1"), ("COUNTIF(A1:J20,\"APPLE\")", "1"), ("COUNTIF(A1:J20,\"app*\")", "2"),
+        ("COUNTIF(A1:J20,\"zzz\")", "0"), ("COUNTIF(A1:J20,B2)+COUNTIF(A1:J20,5)", "4"),
+    ])
+}
 test "looking up" {
     check_all([
         ("VLOOKUP(\"banana\",B1:C6,2,FALSE)", "7"), ("VLOOKUP(3.5,A1:C5,3,TRUE)", "7"), ("VLOOKUP(0,A1:C5,3)", "#N/A"), ("VLOOKUP(1,A1:C5,4,0)", "#REF!"), ("HLOOKUP(\"Count\",B1:C6,3,0)", "7"), ("MATCH(3,A1:A5,0)", "3"), ("MATCH(\"ch*\",B1:B6,0)", "5"),

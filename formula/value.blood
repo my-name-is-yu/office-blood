@@ -17,7 +17,7 @@ pub enum Value {
 /// Row by row; no item is itself an array or a reference.
 pub struct Array { pub rows: u32, pub columns: u32, pub items: Vec<Value> }
 /// Cells of one sheet from corner to corner, both included, counted from 0.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Hash, Show)
 pub struct Area { pub sheet: u32, pub top: u32, pub left: u32, pub bottom: u32, pub right: u32 }
 /// An error value: its place in `ERROR_NAMES`.
 @derive(Copy, Eq, Show)

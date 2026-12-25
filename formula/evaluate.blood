@@ -18,6 +18,8 @@ pub struct Evaluator<S> {
     /// Cells and names whose formula is being computed, to end circles.
     running: Vec<(u32, u32, u32)>
     steps: u64
+    /// Kept from formula to formula, and by the caller from one evaluator to the next while the cells stay the same.
+    pub counts: CountCache
 }
 /// The cell a formula stands in and the one its references are relative to.
 @derive(Copy)
@@ -31,7 +33,7 @@ const MAX_ITEMS: u64 = 2_000_000
 pub fn Evaluator.new<S>(move source: S, options: office.base.Options, date1904: bool) -> Evaluator<S> {
     Evaluator {
         source: move source, limits: options.limits, now: options.now, date1904, unknown: [], place: Place { sheet: 0, row: 0, column: 0, base_row: 0, base_column: 0 },
-        arrays: false, scope: [], computed: Map.new(), running: [], steps: 0,
+        arrays: false, scope: [], computed: Map.new(), running: [], steps: 0, counts: CountCache.new(),
     }
 }
 /// Computes a formula for one cell. The result is a single value: of a list or an area the one that Excel shows.

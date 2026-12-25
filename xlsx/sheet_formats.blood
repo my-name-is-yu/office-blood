@@ -24,6 +24,7 @@ pub struct SheetFormats {
     row_rules: Vec<u32>
     row_regions: Vec<u32>
     options: office.base.Options
+    counts: office.formula.CountCache
 }
 /// What to draw in a cell. Drawing order: fill, `scale`, `bar`, `icon`, text, borders.
 @derive(Copy)
@@ -40,7 +41,7 @@ pub struct CellPaint {
 pub fn SheetFormats.new() -> SheetFormats {
     SheetFormats {
         looks: [], plain: [], mixed: Map.new(), rules: [], rule_ids: Map.new(), own_dxfs: [], regions: [], sparklines: [], groups: [], pivots: [], row: .None,
-        row_rules: [], row_regions: [], options: .{},
+        row_rules: [], row_regions: [], options: .{}, counts: .new(),
     }
 }
 /// Reads the `x:extLst` of a worksheet: newer conditional formats, and sparklines.
@@ -98,11 +99,12 @@ priv fn SheetFormats.enter_row(mut f: SheetFormats, row: u32) {
     for i in 0..f.regions.len() { let b = f.regions[i].range; if row >= b.top && row <= b.bottom { f.row_regions.push(i.to_u32()) } }
 }
 /// Adds the differential formats of the rules that hold to `key`, the most important one first.
-priv fn SheetFormats.apply_rules(f: SheetFormats, workbook: Workbook, sheets: [Cells], sheet: u64, row: u32, column: u32, mut key: Vec<u32>) -> CellPaint {
+priv fn SheetFormats.apply_rules(mut f: SheetFormats, workbook: Workbook, sheets: [Cells], sheet: u64, row: u32, column: u32, mut key: Vec<u32>) -> CellPaint {
     let paint = CellPaint { look: 0 }
     if f.row_rules.is_empty() { return paint }
     let value: Option<office.formula.Value> = .None
     let e = office.formula.Evaluator.new<BookSource>(BookSource { workbook, sheets }, f.options, workbook.date1904)
+    e.counts = std.mem.replace(mut f.counts, office.formula.CountCache.new())
     let hides = false
     for i in f.row_rules {
         let r = f.rules[i.to_u64()]
@@ -129,6 +131,7 @@ priv fn SheetFormats.apply_rules(f: SheetFormats, workbook: Workbook, sheets: [C
         }
     }
     paint.hide_value = hides
+    f.counts = std.mem.replace(mut e.counts, office.formula.CountCache.new())
     paint
 }
 priv fn SheetFormats.plain_look(mut f: SheetFormats, workbook: Workbook, style: u32) -> u32 {

@@ -87,6 +87,7 @@ fn Evaluator.conditional<S: Source>(mut e: Evaluator<S>, name: str, args: [Value
         i += 2
     }
     let base = places[0]
+    if name == "COUNTIF" { if e.count_equal(base, tests[0])? is .Some(n) { return .Number(n.to_f64()) } }
     for p in places { if p.rows() != base.rows() || p.columns() != base.columns() { return error(BAD_VALUE) } }
     let values = base
     if !counts {
@@ -144,6 +145,39 @@ fn Evaluator.conditional<S: Source>(mut e: Evaluator<S>, name: str, args: [Value
         _ => if count > 0.0 { number(sum / count) } else { error(DIVISION) },
     }
 }
+
+/// How often each value stands in an area, for areas that formulas ask about again and again.
+pub struct CountCache { priv areas: Map<Area, Map<str, u32>> }
+pub fn CountCache.new() -> CountCache { CountCache { areas: Map.new() } }
+/// Smaller areas are walked through each time, and no more than so many are remembered.
+priv const COUNTED_CELLS: u64 = 100
+priv const COUNTED_AREAS: u64 = 64
+
+/// Counts the cells equal to a number or a text; `.None` for other conditions and small areas.
+priv fn Evaluator.count_equal<S: Source>(mut e: Evaluator<S>, area: Area, c: Criterion) -> Option<u32> fails { office.base.Error } {
+    if c.op != .Equal || c.pattern.is_some() || area.rows().to_u64() * area.columns().to_u64() < COUNTED_CELLS { return .None }
+    let key = match c.value { .Number(x) => "n$x", .Text(t) => if t.is_empty() { return .None } else { "t${t.lower()}" }, _ => return .None }
+    if !e.counts.areas.contains(area) {
+        if e.counts.areas.len() >= COUNTED_AREAS { return .None }
+        let counts: Map<str, u32> = Map.new()
+        let at = Cursor {}
+        loop {
+            let .Some(x) = e.next(area, mut at)? else { break }
+            match x.value {
+                .Number(v) => add_one(mut counts, "n$v"),
+                .Text(t) => {
+                    add_one(mut counts, "t${t.lower()}")
+                    if parse_number(t) is .Some(v) { add_one(mut counts, "n$v") }
+                },
+                _ => {},
+            }
+        }
+        e.counts.areas.insert(area, move counts)
+    }
+    let .Some(counts) = e.counts.areas.get_view(area) else { return .None }
+    .Some(counts.lookup_str(key) ?? 0)
+}
+priv fn add_one(mut counts: Map<str, u32>, key: str) { counts.insert(key.clone(), (counts.lookup_str(key) ?? 0) + 1) }
 
 /// DSUM and the like: the rows of a table with headings that a block of conditions takes.
 fn Evaluator.database<S: Source>(mut e: Evaluator<S>, name: str, args: [Value]) -> Value fails { office.base.Error } {
