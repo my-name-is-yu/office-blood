@@ -18,6 +18,26 @@ were edited by hand to reproduce a bug fail this, and their saved values with th
 **Fonts.** The real fonts are missing on this machine. Files whose fonts are all there, or have a stand-in of the same widths
 (Calibri, Cambria, Arial, Times New Roman, Courier New), are counted apart. Judge by these.
 
+## Results
+
+2026-12-25, files whose fonts are here or have a stand-in of the same widths. A value that a side does not have counts as wrong.
+
+| Check | Files | Values | Ours | LibreOffice |
+|---|---|---|---|---|
+| Word: `one page` | 485 | 485 | 99.8% | 98.1% |
+| Word: `pages` | 103 | 103 | 95.1% | 85.4% |
+| Word: `starts of all pages` | 40 | 40 | 80.0% | 57.5% |
+| Word: `line of page 1`, down | 18 | 263 | 88.2% | 72.6% |
+| PowerPoint: `picture of slide 1` | 227 | 227 | 84.6% | 71.4% |
+| PowerPoint: `line of slide 1`, down | 52 | 115 | 97.4% | 81.7% |
+| PowerPoint: `height of a box` | 18 | 30 | 86.7% | 50.0% |
+| Excel: `value of a formula` | 47 | 2381 | 88.2% | not measured |
+| Excel: `default row height` | 211 | 254 | 96.9% | not measured |
+
+Still wrong: shapes and scenes in 3-D, some diagrams without a saved drawing (`smartart-children`, `-multidirectional`, `-rotation`,
+`-autoTxRot`), text around the contour of a turned VML shape with a glow (`tdf143219ContourWrap_glow_rotate.docx`), two objects of which one must not be
+overlapped (`tdf134114_allowOverlap.docx`), low rows with empty cells in slide tables (`tdf135843_insideH.pptx`), and formulas over other workbooks.
+
 ## Word
 
 | Check | What Word saved |

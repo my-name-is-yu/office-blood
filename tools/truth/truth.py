@@ -41,9 +41,10 @@ def table(records):
             by[r["check"]].append(r)
         for check, rs in by.items():
             share = lambda k: "%.1f%%" % (100 * sum(r[k] for r in rs) / len(rs))
+            known = any(r["theirs"] is not None for r in rs)
             print("%-28s %6d %6d %8s %8s %9d %9d %9s %9s" % (
-                check, len({r["id"] for r in rs}), len(rs), share("ok"), share("ref_ok"),
-                sum(r["ok"] and not r["ref_ok"] for r in rs), sum(r["ref_ok"] and not r["ok"] for r in rs),
+                check, len({r["id"] for r in rs}), len(rs), share("ok"), share("ref_ok") if known else "-",
+                sum(r["ok"] and not r["ref_ok"] for r in rs) if known else 0, sum(r["ref_ok"] and not r["ok"] for r in rs),
                 _off(rs, "ours"), _off(rs, "theirs")))
 
 
