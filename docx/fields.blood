@@ -113,8 +113,8 @@ priv fn DocReader.field_mode(mut r: DocReader, s: StoryPart, code: FieldCode, fo
         },
         "LISTNUM" => return .Text(r.list_number(code, language_of(r, props))),
         "EQ" => return .Equation,
-        // Reports of a printer, marks of other programs and the direction of the text give no text.
-        "ADDIN" | "PRINT" | "BIDIOUTLINE" if !saved => return .Hide,
+        // Codes for a printer, marks of other programs, the direction of the text and links around nothing give no text.
+        "ADDIN" | "PRINT" | "BIDIOUTLINE" | "HYPERLINK" if !saved => return .Hide,
         _ => {},
     }
     if saved { return .Show }
