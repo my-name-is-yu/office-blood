@@ -83,6 +83,8 @@ enum Stop {
     Refill
 }
 const NO_BOTTOM: f64 = 1.0e12
+/// How far lines and rows may reach over the end of a page: no more than the difference between our sums and those of Word.
+const HAIR: f64 = 0.06
 
 fn Flow.box(width: f64, height: f64) -> Flow {
     let r = office.base.Rect.new(0.0, 0.0, width, height)
@@ -286,7 +288,7 @@ priv fn Engine.place_box(
         let bottom = y + b.span(start, k + 1) - b.lines[k].spare
         let more: Option<f64> = if f.body { e.notes_of_line(cx, f, b, k, f.foot - bottom - height, f.at_top && k == start, mut notes)? } else { .Some(0.0) }
         let .Some(extra) = more else { break }
-        if (bottom > f.bottom + 0.1 || bottom + height + extra > f.foot + 0.1) && !(f.at_top && k == start) { break }
+        if (bottom > f.bottom + HAIR || bottom + height + extra > f.foot + HAIR) && !(f.at_top && k == start) { break }
         height += extra
         ends = b.lines[k].ends
         k += 1
@@ -715,7 +717,8 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64, in_
             .Some((b.lines.len(), b.after))
         } else { .None }
         let below = if last is .Some((n, after)) && it.kind is .Lines { to, .. } && to.to_u64() == n { after } else { 0.0 }
-        if it.y + it.height + below <= height + 0.1 { continue }
+        if it.kind is .Row(r) { below = r.height_needed() - it.height }
+        if it.y + it.height + below <= height + HAIR { continue }
         cut = i
         match it.kind {
             .Lines { para, from, to } => {
@@ -723,7 +726,7 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64, in_
                 let pp = cx.para(b.props)
                 let (a, z) = (from.to_u64(), to.to_u64())
                 let k = a
-                while k < z && it.y + b.span(a, k + 1) + (if k + 1 == z { below } else { 0.0 }) <= height + 0.1 { k += 1 }
+                while k < z && it.y + b.span(a, k + 1) + (if k + 1 == z { below } else { 0.0 }) <= height + HAIR { k += 1 }
                 if pp.keep_lines && a == 0 { k = a } else if pp.widow_control {
                     if k + 1 == z && k > a { k -= 1 }
                     if a == 0 && k == 1 && z > 1 { k = 0 }

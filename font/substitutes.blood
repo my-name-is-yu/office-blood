@@ -76,22 +76,22 @@ struct Known {
     zero: f64 = 0.0
 }
 
-/// The fonts that come with Windows and Office. Line measures are those of their `OS/2` and `hhea` tables as far as
+/// The fonts that come with Windows and Office. The error of a third decimal adds up to a line on some pages. Line measures are those of their `OS/2` and `hhea` tables as far as
 /// known; those of Yu Gothic, Yu Mincho and MingLiU are worked out from the row heights Excel gives them and, for
 /// the Yu fonts, from their fitting the 18 pt grid of Word at 10.5 but not at 11 pt.
 priv const KNOWN: [Known; 96] = [
-    .{ key: "calibri", group: .LatinSans, like: "carlito", ascent: 0.952, descent: 0.269, gap: 0.0 },
-    .{ key: "cambria", group: .LatinSerif, like: "caladea", ascent: 0.950, descent: 0.222 },
-    .{ key: "cambriamath", group: .LatinSerif, like: "caladea", ascent: 0.950, descent: 0.222 },
-    .{ key: "arial", group: .LatinSans, like: "liberationsans arimo", ascent: 0.905, descent: 0.212, gap: 0.033 },
-    .{ key: "arialmt", group: .LatinSans, like: "arial liberationsans arimo", ascent: 0.905, descent: 0.212, gap: 0.033 },
-    .{ key: "helvetica", group: .LatinSans, like: "arial liberationsans arimo", ascent: 0.905, descent: 0.212, gap: 0.033 },
+    .{ key: "calibri", group: .LatinSans, like: "carlito", ascent: 0.95215, descent: 0.26855, gap: 0.0 },
+    .{ key: "cambria", group: .LatinSerif, like: "caladea", ascent: 0.95020, descent: 0.22217 },
+    .{ key: "cambriamath", group: .LatinSerif, like: "caladea", ascent: 0.95020, descent: 0.22217 },
+    .{ key: "arial", group: .LatinSans, like: "liberationsans arimo", ascent: 0.90527, descent: 0.21191, gap: 0.03271 },
+    .{ key: "arialmt", group: .LatinSans, like: "arial liberationsans arimo", ascent: 0.90527, descent: 0.21191, gap: 0.03271 },
+    .{ key: "helvetica", group: .LatinSans, like: "arial liberationsans arimo", ascent: 0.90527, descent: 0.21191, gap: 0.03271 },
     .{ key: "helveticaneue", group: .LatinSans, like: "arial liberationsans arimo" },
-    .{ key: "timesnewroman", group: .LatinSerif, like: "liberationserif tinos", ascent: 0.891, descent: 0.216, gap: 0.042 },
-    .{ key: "timesnewromanpsmt", group: .LatinSerif, like: "timesnewroman liberationserif tinos", ascent: 0.891, descent: 0.216, gap: 0.042 },
-    .{ key: "times", group: .LatinSerif, like: "timesnewroman liberationserif tinos", ascent: 0.891, descent: 0.216, gap: 0.042 },
-    .{ key: "couriernew", group: .LatinMono, like: "liberationmono cousine", ascent: 0.833, descent: 0.300, zero: 0.6001 },
-    .{ key: "courier", group: .LatinMono, like: "couriernew liberationmono cousine", ascent: 0.833, descent: 0.300, zero: 0.6001 },
+    .{ key: "timesnewroman", group: .LatinSerif, like: "liberationserif tinos", ascent: 0.89111, descent: 0.21631, gap: 0.04248 },
+    .{ key: "timesnewromanpsmt", group: .LatinSerif, like: "timesnewroman liberationserif tinos", ascent: 0.89111, descent: 0.21631, gap: 0.04248 },
+    .{ key: "times", group: .LatinSerif, like: "timesnewroman liberationserif tinos", ascent: 0.89111, descent: 0.21631, gap: 0.04248 },
+    .{ key: "couriernew", group: .LatinMono, like: "liberationmono cousine", ascent: 0.83252, descent: 0.30029, zero: 0.6001 },
+    .{ key: "courier", group: .LatinMono, like: "couriernew liberationmono cousine", ascent: 0.83252, descent: 0.30029, zero: 0.6001 },
     .{ key: "arialnarrow", group: .LatinSans, like: "liberationsansnarrow", ascent: 0.936, descent: 0.212, zero: 0.4561 },
     .{ key: "arialblack", group: .LatinSans, like: "archivoblack interblack", ascent: 1.101, descent: 0.310 },
     .{ key: "arialunicodems", group: .LatinSans, like: "arial liberationsans", ascent: 1.069, descent: 0.271 },

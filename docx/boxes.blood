@@ -171,6 +171,8 @@ struct RowBox {
     /// Room the lines above take before the content starts.
     line_above: f64
     line_below: f64
+    /// The lower margin of a table that ends the cells, which may reach below the end of a page.
+    foot: f64 = 0.0
     /// The table around the row when there are gaps between cells: its left edge, its width, its borders and its fill.
     outer: Option<OuterBox> = .None
     cant_split: bool = false

@@ -185,8 +185,8 @@ priv fn Engine.auto_widths(
                 let (least, best) = e.cell_widths(cx, c, room)?
                 let own = c.margins.left + c.margins.right
                 // A little more than the text, so that it does not wrap for want of a hair.
-                least += own + 0.05
-                best += own + 0.05
+                least += own + 0.02
+                best += own + 0.02
                 let wanted = match c.width { .Points { points } => points, .Part { part } => part * (target ?? room), .Auto => 0.0 }
                 let to = std.num.min(at, n)
                 if span == 1 {
@@ -238,7 +238,16 @@ priv fn Engine.auto_widths(
             widths[i] = goals[i] + spare * part
         }
     } else if least >= whole {
-        for i in 0..n { widths[i] = if least > 0.0 { wishes[i].least * whole / least } else { whole / n.to_f64() } }
+        // When next to nothing is missing, the columns give it that words made wider than they ask to be, so that no other word breaks.
+        let floors: Vec<f64> = []
+        let sum: f64 = 0.0
+        for w in wishes { let f = if w.wanted > 0.0 { w.least.min(w.wanted) } else { w.least }; floors.push(f); sum += f }
+        if sum >= whole || least > whole * 1.005 {
+            for i in 0..n { widths[i] = if least > 0.0 { wishes[i].least * whole / least } else { whole / n.to_f64() } }
+        } else {
+            let k = (whole - sum) / (least - sum)
+            for i in 0..n { widths[i] = floors[i] + (wishes[i].least - floors[i]) * k }
+        }
     } else {
         // Everything above the least shrinks alike.
         let k = (whole - least) / (goal - least)

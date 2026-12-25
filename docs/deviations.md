@@ -89,3 +89,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX floating tables: a row that asks for more height than is left on the page moves on as a whole, as the page starts that Word saved show; LibreOffice 24.2 cuts it.
 - DOCX shapes of VML: text stays upright when the shape is turned, and automatic text colours stay black on a dark fill, as in PDFs that Word exported; LibreOffice turns the text and makes it white.
 - DOCX tables that are not fixed: columns widen for their longest word, and what the table is too wide is taken from the columns in proportion to what they have beyond theirs, as the grids that Word saved and its PDFs show; LibreOffice breaks the words.
+- DOCX rows of tables: the line below a row has to fit on the page with it, while the lower margin of a nested table at its end may reach over, as in PDFs that Word exported.

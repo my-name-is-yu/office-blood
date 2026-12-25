@@ -223,9 +223,25 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
     }
     if t.right_to_left { for c in mut cells { c.x = grid.width() - c.x - c.width; let l = c.left; c.left = c.right; c.right = l } }
     RowBox {
-        cells: move cells, height, least, index: index.to_u32(), above: move above, below: move below, line_above, line_below, outer,
+        cells: move cells, height, least, index: index.to_u32(), above: move above, below: move below, line_above, line_below, foot: foot_within(cells, height - line_below, line_above), outer,
         cant_split: r.cant_split || r.exact_height, keep_next: row_keeps_next(cx, r), first: index == 0, last: index + 1 == t.rows.len(), right_to_left: t.right_to_left,
     }
+}
+/// What has to fit on a page: the row with the line below it, but without the lower margin of a table that ends its cells.
+fn RowBox.height_needed(r: RowBox) -> f64 {
+    let line: f64 = 0.0
+    if !r.last { for x in r.below { line = line.max(x.border.extent()) } }
+    r.height - r.foot + line
+}
+/// The lower margin of a table that ends the cells which make a row as high as it is.
+priv fn foot_within(cells: [CellBox], height: f64, above: f64) -> f64 {
+    let foot: Option<f64> = .None
+    for c in cells {
+        if above + c.margins.top + c.story.height + c.margins.bottom < height - 0.1 { continue }
+        let own = if c.story.items.len() > 0 && c.story.items[c.story.items.len() - 1].kind is .Row(r) && r.cells.len() > 0 { r.cells[0].margins.bottom + r.foot } else { 0.0 }
+        foot = .Some(own.min(foot ?? own))
+    }
+    foot ?? 0.0
 }
 /// The end of a cell, for the space of the paragraph that follows in the next one.
 priv fn Engine.last_of(e: Engine, cx: Context, c: Cell) -> Option<Above> { e.above(cx, c.blocks, c.blocks.len()) }
@@ -318,7 +334,7 @@ fn Engine.place_table(
                 notes.push(.{ line: 0, height: h, story: move story, rest: .None })
             }
         }
-        if row.height + extra <= room + 0.1 || !f.body {
+        if row.height_needed() + extra <= room + HAIR || !f.body {
             for n in move notes { f.notes_height += n.height; let LineNote { story, .. } = n; f.notes.push(move story) }
             e.push_row(mut f, run.x, move row)
             run.placed += 1
@@ -484,7 +500,7 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
     }
     .Some(.{
         cells: move cells, height: tail_height, index: row.index, above: row.above.clone(), below: row.below.clone(), line_above: 0.0,
-        line_below: row.line_below, outer: row.outer, cant_split: row.cant_split, keep_next: row.keep_next, first: false, last: row.last,
+        line_below: row.line_below, foot: row.foot, outer: row.outer, cant_split: row.cant_split, keep_next: row.keep_next, first: false, last: row.last,
         right_to_left: row.right_to_left,
     })
 }
@@ -526,9 +542,9 @@ priv fn Engine.can_begin(e: Engine, cx: Context, s: Story, i: u64, height: f64) 
             let pp = cx.para(b.props)
             let (a, z) = (from.to_u64(), to.to_u64())
             let least = if pp.keep_lines && a == 0 { z } else if pp.widow_control && a == 0 { if z - a <= 3 { if z - a == 3 { a + 3 } else { z } } else { a + 2 } } else { a + 1 }
-            it.y + b.span(a, std.num.min(least, z)) <= height + 0.1
+            it.y + b.span(a, std.num.min(least, z)) <= height + HAIR
         },
-        .Row(r) => if r.height <= height - it.y + 0.1 { true } else if r.cant_split { false } else {
+        .Row(r) => if r.height_needed() <= height - it.y + HAIR { true } else if r.cant_split { false } else {
             for c in r.cells { if c.story.items.len() > 0 && !e.can_begin(cx, c.story, 0, height - it.y - r.line_above - c.margins.top) { return false } }
             true
         },
@@ -685,7 +701,7 @@ priv fn Engine.split_story_anyway(mut e: Engine, cx: Context, mut s: Story, room
     for k in 1..s.items.len() { s.items[k].y -= less }
     s.height -= less
     if s.items.len() < 2 { return .None }
-    let h = s.items[0].y + s.items[0].height
+    let h = s.items[0].y + s.items[0].height + (if s.items[0].kind is .Row(r) { (r.height_needed() - r.height).max(0.0) } else { 0.0 })
     e.split_story(cx, mut s, h, false, true)
 }
 /// A row whose text fits needs no more than the page has, whatever height the file asks for.
