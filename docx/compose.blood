@@ -348,6 +348,8 @@ priv fn Engine.measure_indents(mut e: Engine, cx: Context, pp: ParaProps, mut b:
         n * (size + char_width - e.char_size)
     } else { pp.first_line }
     if pp.first_line_chars is .Some(n) && n < 0.0 && pp.start_chars.is_none() { b.first_line = pp.first_line }
+    // `w:leftChars` tells where the first line starts when it hangs: `w:left` is that and what hangs.
+    if pp.start_chars.is_some() { b.indent_start -= b.first_line.min(0.0) }
     if pp.mirror_indents && e.page.index % 2 == 1 { let s = b.indent_start; b.indent_start = b.indent_end; b.indent_end = s }
     b.before = if pp.before_auto { auto_space(cx) } else if pp.before_lines is .Some(n) { n * e.line_unit() } else { pp.space_before }
     b.after = e.space_after(cx, pp)

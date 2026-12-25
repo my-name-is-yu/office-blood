@@ -35,6 +35,10 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
   compares the PNG and the PDF with cairo and with the definitions in `scene/page.blood`. Run it after a change to
   `pdf` or `raster`, with a few hundred scenes and another `--seed`.
 
+- `python3 -I tools/samples/check.py` converts eight ordinary files kept in the repository and compares pages, warnings and the place of
+  every line with `tools/samples/expected.json`. After a change that is meant to move them, look at the pages and run it with `--write`.
+- `tools/font_advances.py` learns the widths of characters in fonts that are not here from PDFs that Office exported (`font/advances_data.blood`).
+
 ## Speed and memory
 
 - `tools/score/score.py speed` compares with LibreOffice on ordinary files. `tools/make_large.py` makes large ones, where work that grows with the square of
