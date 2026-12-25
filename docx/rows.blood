@@ -203,8 +203,13 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
         }
     }
     let outer: Option<OuterBox> = if gap > 0.0 { .Some(.{ x: 0.0, width: grid.width(), borders: visible_borders(t.borders), shade: t.shade }) } else { .None }
-    // Lines take room besides the least height that the file asks for, and in an exact one.
-    height = if r.exact_height && least > 0.0 { least } else { height.max(least) + line_above }
+    // The height that the file asks for leaves out the lower margin of the cells. A least height leaves out the lines above the row too, and
+    // where there are such lines the upper margin as well.
+    let (upper, lower): (f64, f64) = (0.0, 0.0)
+    if least > 0.0 { for c in cells { upper = upper.max(c.margins.top); lower = lower.max(c.margins.bottom) } }
+    height = if r.exact_height && least > 0.0 { least + lower } else {
+        height.max(if least > 0.0 { least + lower + (if line_above > 0.0 { upper } else { 0.0 }) } else { 0.0 }) + line_above
+    }
     height += line_below
     if gap > 0.0 {
         for c in mut cells { c.y = gap; c.margins.top += gap }
@@ -556,10 +561,12 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
 fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFloat) -> bool fails { office.base.Error } {
     let rest: Option<Story> = .None
     let r = x.rect
+    // Columns that are being balanced end higher than the page, which is what counts here.
+    let bottom = f.bottom.max(f.margin.bottom() - f.notes_height)
     // A table that is moved up from its paragraph or into the top margin gains no room by that.
-    let from = r.y.max(if x.follows { f.y } else { f.margin.y })
-    if f.body && r.h > 0.0 && from + r.h > f.bottom + 0.1 {
-        let room = f.bottom - from
+    let from = if f.is_known(x.source).is_some() { r.y } else { r.y.max(if x.follows { f.y } else { f.margin.y }) }
+    if f.body && r.h > 0.0 && from + r.h > bottom + 0.1 {
+        let room = bottom - from
         let whole = cx.model.settings.compat.do_not_break_wrapped_tables
         if !whole && room > 0.0 { rest = e.split_story(cx, mut x.stories[0], room, false) }
         let none = x.stories[0].items.is_empty()
@@ -579,7 +586,7 @@ fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFl
     let d = x.gap
     let more = rest.is_some()
     if move rest is .Some(tail) {
-        e.repeat_headers(cx, x.source, f.bottom - f.margin.y, mut tail)?
+        e.repeat_headers(cx, x.source, bottom - f.margin.y, mut tail)?
         f.late_floats.push(.{
             kind: .Table, rect: .{ x: r.x, y: f.margin.y, w: r.w, h: tail.height }, behind: false, order: 0, stories: [move tail], source: x.source, gap: d, follows: true,
         })

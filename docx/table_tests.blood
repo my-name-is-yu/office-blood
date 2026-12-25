@@ -61,3 +61,20 @@ test "objects in cells know the page: as a part of it, and in old documents by t
         assert page_texts(lay(m)?.pages[0])[0].1 == 120.0
     }
 }
+/// The distance between two rows that ask for 30 points, with margins of 5 and 7 points in their cells.
+priv fn row_pitch(exact: bool, line: Option<Border>) -> f64 needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } {
+    let rows: Vec<Row> = []
+    for _ in 0..2u64 {
+        let cell = Cell { width: .Points(80.0), margins: .{ top: 5.0, bottom: 7.0 }, borders: .{ top: line }, blocks: lines(1, 0) }
+        rows.push(.{ cells: [move cell], height: .Some(30.0), exact_height: exact })
+    }
+    let m = sample([.Table(Table { grid: [80.0], rows: move rows })])
+    m.paras[0] = even_lines()
+    distance(lay(m)?)
+}
+test "the height that a file asks for leaves out margins of the cells" {
+    provide { std.tasks.PoolTasks } {
+        assert row_pitch(true, .None)? == 37.0 && row_pitch(false, .None)? == 37.0
+        assert row_pitch(false, .Some(.{ width: 1.0 }))? == 43.0
+    }
+}
