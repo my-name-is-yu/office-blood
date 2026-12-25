@@ -7,6 +7,7 @@ process of its own with a limit on memory and time, since both files come from s
 import bisect
 import collections
 import datetime
+import functools
 import hashlib
 import itertools
 import json
@@ -285,6 +286,56 @@ def _slides(package, document):
 
 # ---- workbooks
 
+def date_styles(package):
+    """The cell styles that show dates and times, or nothing at all."""
+    root = package.tree("xl/styles.xml")
+    if root is None:
+        return set()
+    codes = {e.get("numFmtId"): re.sub(r'"[^"]*"|\\.|\[[^\]hms]*\]', "", e.get("formatCode", "")) for e in root.iter() if local(e) == "numFmt"}
+    styles = next((list(e) for e in root if local(e) == "cellXfs"), [])
+
+    def is_date(number):
+        code = codes.get(number)
+        return re.search("[ymdhs]", code, re.I) or code.startswith(";") if code is not None else number in ("14 15 16 17 18 19 20 21 22 45 46 47").split()
+    return {str(i) for i, x in enumerate(styles) if is_date(x.get("numFmtId", "0"))}
+
+
+def visible_fractions(root, dates):
+    """The numbers with a fraction in the cells that show numbers and are not hidden."""
+    hidden_columns = [(int(e.get("min")), int(e.get("max"))) for e in root.iter() if local(e) == "col" and e.get("hidden") in ("1", "true")]
+    out = []
+    for row in root.iter():
+        if local(row) != "row" or row.get("hidden") in ("1", "true"):
+            continue
+        for cell in row:
+            value = next((v.text for v in cell if local(v) == "v"), None) or ""
+            if cell.get("s", "0") in dates or cell.get("t", "n") != "n" or not re.fullmatch(r"-?\d+\.\d+(E-?\d+)?", value):
+                continue
+            column = functools.reduce(lambda n, c: n * 26 + ord(c) - 64, re.sub("[^A-Z]", "", cell.get("r", "")), 0)
+            if not any(a <= column <= b for a, b in hidden_columns):
+                out.append(float(value))
+    return out
+
+
+def shown_values(values, text):
+    """The share of the fractions among the values of cells that the PDF shows, to as many digits as it does, or None if there are few.
+    It is nearly always 1; other versions often differ in nothing else."""
+    values = {v for v in values if v != int(v) and 0.001 <= abs(v) < 1e9}
+    drawn = []
+    for word in set(re.findall(r"\d[\d.,']*", text.replace("\u00a0", ""))):
+        for grouping, point in ((",'", "."), (".'", ",")):
+            whole, _, rest = re.sub("[%s]" % grouping, "", word.rstrip(".,'")).partition(point)
+            if whole.isdigit() and (rest.isdigit() or not rest):
+                drawn.append((float(whole + "." + (rest or "0")), 0.51 * 10 ** -len(rest)))
+    drawn.sort()
+    places = [d[0] for d in drawn]
+
+    def shown(v):
+        near = drawn[bisect.bisect_left(places, v - 0.51):bisect.bisect_right(places, v + 0.51)]
+        return any(abs(v - at) <= slack <= 0.2 * v for at, slack in near)
+    return sum(any(shown(abs(v) * k) for k in (1, 100, 1e-3, 1e-6)) for v in values) / len(values) if len(values) >= 5 else None
+
+
 def _workbook(package, text, found, date):
     """Excel exports the selected sheets, mostly the one on top. Which ones they were shows in the words that only one sheet has."""
     strings = package.tree("xl/sharedStrings.xml")
@@ -292,7 +343,7 @@ def _workbook(package, text, found, date):
               for si in strings] if strings is not None else []
     known = ["page of sheet"]
     related = package.rels("xl/workbook.xml")
-    sheets, sheet_words, with_drawing = [], {}, {}
+    sheets, sheet_words, with_drawing, numbers, dates = [], {}, {}, {}, date_styles(package)
     for place, e in enumerate(e for e in package.tree("xl/workbook.xml").iter() if local(e) == "sheet"):
         part = related.get(e.get(source.R_ID), ("", "", True))[1]
         root = package.tree(part) if part else None
@@ -303,6 +354,7 @@ def _workbook(package, text, found, date):
             if e.get("state", "visible") == "visible":
                 sheets.append((place, collections.Counter(tokens("\n".join(words + drawings), True))))
                 sheet_words[place] = words + drawings
+                numbers[place] = visible_fractions(root, dates)
                 with_drawing[place] = any(kind == "drawing" for kind, _, _ in package.rels(part).values())
     drawn = collections.Counter(tokens(text, True))
     full = [s for s in sheets if s[1] or len(sheets) == 1]
@@ -321,6 +373,9 @@ def _workbook(package, text, found, date):
         unclear = unclear or 0.25 < there < 0.5
         if there >= 0.5:
             chosen.append((place, words))
+    fractions = shown_values([v for place, _ in chosen for v in numbers[place]], text)
+    if fractions is not None and fractions < 0.8 and "##" not in text:
+        return dict(found, why="values", values=round(fractions, 3))
     need = sum((w for _, w in chosen), collections.Counter())
     there = share(need, drawn)
     if not chosen or unclear and there < 0.95:

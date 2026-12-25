@@ -86,6 +86,12 @@ class Pairs(unittest.TestCase):
         self.assertEqual(pair_check.lost_lines(body, "The exam takes place on\nMonday One two three four five six"), 0)
         self.assertEqual(pair_check.lost_lines(body, "Final exam of September\nOne two three four five six"), 1)
 
+    def test_values_of_cells_are_found_as_they_are_shown(self):
+        values = [1234567.891, 0.4567, 12.5, 26.8756, 3017651.26, 9.125]
+        self.assertEqual(pair_check.shown_values(values, "1.234.567,89 45.7% 12,50 27 3.0M 9.13"), 1)
+        self.assertEqual(pair_check.shown_values(values, "1 0 0.0018"), 0)
+        self.assertIsNone(pair_check.shown_values([1.5], "1.5"))
+
     def test_hidden_text_is_not_expected(self):
         w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
         runs = "<w:r><w:t>a</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>b</w:t></w:r><w:r><w:rPr><w:vanish w:val='0'/></w:rPr><w:t>c</w:t></w:r>"
