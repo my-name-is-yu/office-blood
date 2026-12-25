@@ -519,17 +519,20 @@ priv fn Flow.covers_text(f: Flow, r: office.base.Rect) -> bool {
     }
     false
 }
+/// Moves what must not overlap other objects below them.
+fn Flow.below_objects(f: Flow, r: office.base.Rect) -> office.base.Rect {
+    let out = r
+    for _ in 0..8u64 {
+        let hit: Option<f64> = .None
+        for x in f.outs { if !x.full && x.rect.intersect(out).is_some() { hit = .Some(x.rect.bottom()) } }
+        let .Some(y) = hit else { break }
+        out.y = y
+    }
+    out
+}
 /// Moves an object that must not overlap others below them, and one that would leave the page back onto it.
 priv fn Flow.keep_apart(f: Flow, a: Anchor, r: office.base.Rect) -> office.base.Rect {
-    let out = r
-    if !a.allow_overlap && a.wrap != .None {
-        for _ in 0..8u64 {
-            let hit: Option<f64> = .None
-            for x in f.outs { if !x.full && x.rect.intersect(out).is_some() { hit = .Some(x.rect.bottom()) } }
-            let .Some(y) = hit else { break }
-            out.y = y
-        }
-    }
+    let out = if !a.allow_overlap && a.wrap != .None { f.below_objects(r) } else { r }
     // An object that text goes around does not reach over the right, the lower and the upper edge of the page.
     if f.body && a.wrap is .Square | .Tight | .TopAndBottom {
         if out.x > f.page.x && out.right() > f.page.right() { out.x = (f.page.right() - out.w).max(f.page.x) }
@@ -709,7 +712,9 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64, in_
         if floats.is_empty() { return .None }
         let h: f64 = 0.0
         for x in floats { h = h.max(x.rect.bottom()) }
-        s.height = height
+        s.height = 0.0
+        for x in s.items { s.height = s.height.max(x.y + x.height) }
+        for x in s.floats { if holds_open(cx, x) { s.height = s.height.max(x.rect.bottom().min(height)) } }
         return .Some(.{ items: [], floats: move floats, width: s.width, height: h })
     }
     let more: Vec<Item> = []

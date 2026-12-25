@@ -560,6 +560,9 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
     let rect = office.base.Rect.new(frames.place_x(p.horizontal, w), frames.place_y(p.vertical, story.height), w, story.height)
     // Up to Word 2010 the text of the first column lines up with the place, later the border does.
     if p.horizontal.at is .Offset { .. } { rect.x -= if cx.model.settings.mode < 15 { t.margins.left } else { -left_line(t) / 2.0 } }
+    if !t.overlap { rect = f.below_objects(rect) }
+    // A table within a cell does not leave it at the top.
+    if f.in_cell { rect.y = rect.y.max(0.0) }
     let source = 0x80000000u32 | block.to_u32()
     // On another try at the page it stays where it was.
     if f.is_known(source) is .Some(r) { rect.x = r.x; rect.y = r.y }

@@ -41,7 +41,7 @@ fn Engine.break_lines(mut e: Engine, cx: Context, mut b: ParaBox, keep: u64, roo
         // A break at the very end leaves an empty line behind it, but a page break does not.
         if from >= n {
             if line.ends == .PageBreak && !cx.model.settings.compat.split_page_break_and_paragraph_mark || line.ends == .ColumnBreak { break }
-            if line.ends != .Break && line.ends != .Clear { break }
+            if line.ends != .Break && line.ends != .Clear && line.ends != .PageBreak { break }
         }
     }
 }

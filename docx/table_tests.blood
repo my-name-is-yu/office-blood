@@ -98,3 +98,23 @@ test "cells of a row begin below its largest upper margin" {
         assert distance(lay(m)?) == 0.0
     }
 }
+test "a page break at the end of a paragraph leaves its mark behind where the file says so" {
+    provide { std.tasks.PoolTasks } {
+        let p = Paragraph { props: 0, mark: 0, text: "a\u{2028}", runs: [.{ end: 1, props: 0 }, .{ end: 4, props: 0, kind: .PageBreak }] }
+        let m = sample([.Paragraph(move p), .Paragraph(words("next", 0))])
+        m.paras[0] = even_lines()
+        let together = page_texts(lay(m)?.pages[1])[0].2
+        m.settings.compat.split_page_break_and_paragraph_mark = true
+        assert page_texts(lay(m)?.pages[1])[0].2 == together + 20.0
+    }
+}
+test "floating tables that must not overlap stand below each other" {
+    provide { std.tasks.PoolTasks } {
+        let one = Table { grid: [40.0], rows: [.{ cells: [Cell { width: .Points(40.0), blocks: lines(1, 0) }] }], float: .Some(.{ vertical: .{ from: .Paragraph, at: .Offset(0.0) } }), overlap: false }
+        let m = sample([.Table(one.clone()), .Table(move one)])
+        m.paras[0] = even_lines()
+        assert distance(lay(m)?) == 20.0
+        if m.body[1] is .Table(t) { m.body[1] = .Table(Table { overlap: true, ..t.clone() }) }
+        assert distance(lay(m)?) == 0.0
+    }
+}
