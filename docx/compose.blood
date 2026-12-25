@@ -52,16 +52,15 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
     e.scratch.runs = move runs
     e.measure_indents(cx, pp, mut b)
     let mark = e.style(cx, p.mark)
-    b.mark_line = mark_metrics(cx, mark, e.grid.kind == .None || !pp.snap_to_grid)
+    b.mark_line = mark_metrics(mark)
     if p.label is .Some(l) { e.compose_label(cx, l, mut b); b.list = .Some(l.list); b.level = l.level }
     b
 }
 /// The height that a paragraph mark asks for.
-priv fn mark_metrics(cx: Context, s: office.text.RunStyle, loose: bool) -> office.font.LineMetrics {
+priv fn mark_metrics(s: office.text.RunStyle) -> office.font.LineMetrics {
     let m = if s.east_asian_hint { s.east_asian } else if s.all_complex { s.complex } else { s.latin }
     let l = m.line
-    let lead = if loose && cx.fonts.face(m.id).metrics().east_asian { EAST_ASIAN_LEADING * l.height() } else { 0.0 }
-    .{ ascent: (l.ascent + lead) * s.size, descent: l.descent * s.size, line_gap: l.line_gap * s.size }
+    .{ ascent: l.ascent * s.size, descent: l.descent * s.size, line_gap: l.line_gap * s.size, leading: l.leading }
 }
 priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool) -> office.text.ShapeOptions {
     let s = cx.model.settings
@@ -79,6 +78,7 @@ priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool) -> office.text
         kinsoku: move kinsoku,
         space_latin: pp.space_latin,
         space_digits: pp.space_digits,
+        half_width_spaces: s.compat.balance_single_double_byte,
         compress_punctuation: s.compress_punctuation,
         hanging_punctuation: pp.overflow_punctuation,
     }
@@ -300,11 +300,11 @@ priv fn Engine.ruby_box(mut e: Engine, cx: Context, base: str, props: u32, ruby:
     let line = below.shaped.line_metrics(0, below.shaped.len())
     let small = above.shaped.line_metrics(0, above.shaped.len())
     above.y = -ruby.raise
-    let top = (line.ascent + line.line_gap).max(ruby.raise + small.ascent)
+    let (up, down) = line.in_word()
     let parts: Vec<MiniPart> = []
     parts.push(move below)
     parts.push(move above)
-    MiniBox { parts: move parts, width, ascent: top, descent: line.descent }
+    MiniBox { parts: move parts, width, ascent: up.max(ruby.raise + small.ascent), descent: down }
 }
 
 /// Spreads or squeezes the letters of runs that must fill a given width.

@@ -41,6 +41,7 @@ stands in for each here. Only pairs in which 99.5% of the characters have the sa
     python3 -I tools/truth/truth.py                          # every check, two conversions at once
     python3 -I tools/truth/truth.py --ext docx --id tdf1610  # some files
     python3 -I tools/truth/truth.py --saved --fails pages    # list where ours differ, from the run before
+    python3 -I tools/truth/truth.py --ext docx --src-dir DIR --ref-dir DIR   # other files that Office saved
     python3 -I tools/truth/test_truth.py
 
 **Which files count.** Those of the development set whose properties name the Office program of the format, and which nobody

@@ -60,12 +60,35 @@ pub fn Shaper.shape(
             }
             start = end
         }
+        if options.half_width_spaces && !options.vertical { out.balance_spaces(runs) }
     }
     let after_break = n > 0 && match text.byte(n - 1) { 10 | 11 | 12 | 13 => true, _ => text.ends_with("\u{2028}") || text.ends_with("\u{2029}") }
     out.clusters.push(.{
         text: n.to_u32(), glyph: out.glyphs.len().to_u32(), piece: out.pieces.len().to_u32(), advance: 0.0, glue: 0.0,
         blank: 0.0, kind: .End, before: if after_break { .Required } else { .No }, hangs: false,
     })
+}
+
+/// Makes the spaces beside ideographs, and those before all text, half as wide as an ideograph.
+priv fn Shaped.balance_spaces(mut out: Shaped, runs: [Run]) {
+    let n = out.clusters.len()
+    let i: u64 = 0
+    while i < n {
+        if out.clusters[i].kind != .Space { i += 1; continue }
+        let end = i + 1
+        while end < n && out.clusters[end].kind == .Space { end += 1 }
+        if end < n && (i == 0 || out.clusters[i - 1].kind == .Ideograph || out.clusters[end].kind == .Ideograph) {
+            for k in i..end {
+                let piece = out.pieces[out.clusters[k].piece.to_u64()]
+                let style = runs[std.num.min(piece.run.to_u64(), runs.len() - 1)].style
+                let advance = (0.5 * piece.size * style.width_scale + style.letter_spacing).to_f32()
+                out.clusters[k].advance = advance
+                let glyph = out.clusters[k].glyph.to_u64()
+                if glyph < out.glyphs.len() { out.glyphs[glyph].advance = advance }
+            }
+        }
+        i = end
+    }
 }
 
 /// The run at hand: its index and end, and whether `Shaper.bidi` holds levels for the text.
@@ -111,7 +134,7 @@ priv fn Shaped.enter(mut out: Shaped, fonts: office.font.Db, style: RunStyle, ru
         sideways,
         level: how.level,
         center,
-        line: .{ ascent: m.line.ascent * how.size, descent: m.line.descent * how.size, line_gap: m.line.line_gap * how.size },
+        line: .{ ascent: m.line.ascent * how.size, descent: m.line.descent * how.size, line_gap: m.line.line_gap * how.size, leading: m.line.leading },
     })
 }
 
@@ -294,7 +317,8 @@ priv fn Shaper.space(
         look = Look { gid: blank.gid, advance: width }
     }
     s.join(face, style, how, look.gid, true, mut out)
-    let advance = look.advance.to_f64() * how.size * style.stretch(how.font) + style.letter_spacing
+    let width = match how.font.known_advance(cp) { .Some(w) => w * style.width_scale, .None => look.advance.to_f64() * style.stretch(how.font) }
+    let advance = width * how.size + style.letter_spacing
     let glyph = out.glyphs.len()
     out.glyphs.push(.{ gid: look.gid, x: 0.0, y: 0.0, advance: advance.to_f32() })
     out.add(i, glyph, advance, kind, before)
@@ -349,10 +373,15 @@ priv fn Shaper.single(
     let look = s.look(face, shown, mode)
     let scale = how.size * (if column { 1.0 } else { style.stretch(how.font) })
     s.join(face, style, how, look.gid, !column, mut out)
-    let advance = look.advance.to_f64() * scale + style.letter_spacing
+    let (advance, x) = (look.advance.to_f64() * scale, look.x.to_f64() * how.size * style.stretch(how.font))
+    if !column && !style.features.proportional && how.font.known_advance(cp) is .Some(w) {
+        x += (w * how.size * style.width_scale - advance) / 2.0
+        advance = w * how.size * style.width_scale
+    }
+    advance += style.letter_spacing
     let glyph = out.glyphs.len()
     out.glyphs.push(.{
-        gid: look.gid, x: (look.x.to_f64() * how.size * style.stretch(how.font)).to_f32(), y: (look.y.to_f64() * how.size).to_f32(),
+        gid: look.gid, x: x.to_f32(), y: (look.y.to_f64() * how.size).to_f32(),
         advance: advance.to_f32(),
     })
     let full = look.advance > 0.75
@@ -471,6 +500,15 @@ priv fn Shaper.word(
         let last = out.glyphs.len() - 1
         if column {
             sum = stand_up(face, how.size, style.stretch(how.font), mut out.glyphs, glyph)
+        } else if how.font.advances != 0 {
+            // A ligature is as wide as its letters.
+            let to = if g < stop { s.word_glyphs[g].at.to_u64() } else { w.taken.to_u64() }
+            if known_width(how.font, out.text, i + at.to_u64(), i + to, style.caps == .All || lowered) is .Some(k) {
+                let change = k * how.size * style.width_scale - sum
+                for q in glyph..last + 1 { out.glyphs[q].x += (change / 2.0).to_f32() }
+                out.glyphs[last].advance += change.to_f32()
+                sum += change
+            }
         }
         out.glyphs[last].advance += style.letter_spacing.to_f32()
         last_at = i + at.to_u64()
@@ -499,6 +537,19 @@ priv fn Shaper.space_scripts(s: Shaper, options: ShapeOptions, info: CharInfo, s
     if other == .Latin && options.space_latin || other == .Digit && options.space_digits {
         out.clusters[k - 1].glue = (options.script_gap * (if left == .EastAsian { s.edge.size } else { size })).to_f32()
     }
+}
+
+/// The width of a few letters together in the font that was asked for, if it is known of each.
+priv fn known_width(font: office.font.Match, text: str, from: u64, to: u64, capitals: bool) -> Option<f64> {
+    let sum: f64 = 0.0
+    let i = from
+    while i < std.num.min(to, text.len()) {
+        let d = std.text.decode_char(text, i)
+        let cp: u32 = if capitals { std.text.upper_char(d.c) } else { d.c }
+        if !(char_info(cp).is_mark() && i > from) { sum += font.known_advance(cp)? }
+        i += std.num.max(d.len, 1)
+    }
+    .Some(sum)
 }
 
 /// Turns the glyphs of a cluster from `first` on, laid out side by side, into one cell of a column, and gives

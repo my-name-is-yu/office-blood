@@ -535,3 +535,22 @@ test "headers repeat the text in a character style and the number of a paragraph
     m.sections[0].headers.normal = .Some(0)
     assert lay(m)?.pages[0].text.contains("ALPHA/OMEGA/2.1")
 }
+test "text stands in the middle of the grid lines that it takes" {
+    let first: Vec<f64> = []
+    for of in [1.0f64, 1.5] {
+        let m = sample(lines(2, 0))
+        m.sections[0].grid = .{ kind: .Lines, pitch: 20.0 }
+        m.paras[0].line = .Multiple(of)
+        let found = page_texts(lay(m)?.pages[0])
+        assert (found[1].2 - found[0].2 - 20.0 * of).abs() < 0.01
+        first.push(found[0].2)
+    }
+    assert (first[1] - first[0] - 5.0).abs() < 0.01
+    // Higher text takes two whole lines and not one and a half times as many.
+    let m = sample(lines(2, 0))
+    m.sections[0].grid = .{ kind: .Lines, pitch: 20.0 }
+    m.paras[0].line = .Multiple(1.5)
+    m.runs[0].size = 25.0
+    let found = page_texts(lay(m)?.pages[0])
+    assert (found[1].2 - found[0].2 - 40.0).abs() < 0.01
+}

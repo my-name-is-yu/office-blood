@@ -78,3 +78,8 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Text of all formats set in capitals or small capitals reads as capitals in the PDF, as in the files that Word and PowerPoint write.
 - XLSX formulas saved as `#NAME?` by a version that did not know their function are computed again, as newer versions do on opening.
 - XLSX errors of dynamic arrays, such as `#SPILL!`, show their own name, which the file keeps beside the `#VALUE!` for older programs.
+- Fonts that are not here: a stand-in is drawn at the widths of the font that the file names, as PDFs of Office give them (some 100 faces); LibreOffice keeps the widths of the stand-in.
+- DOCX lines in East Asian fonts: 1.3 times ascent and descent, half of it above and half below, also against the document grid (Yu Gothic and Yu Mincho 1.67 sizes), as PDFs of Word show; LibreOffice adds nothing.
+- DOCX document grid with line spacing: text stands in the middle of its lines; LibreOffice puts the extra space below.
+- DOCX spaces beside ideographs and before all text are half an ideograph wide in files with `balanceSingleByteDoubleByteWidth`, which East Asian versions of Word write; LibreOffice keeps the space of the font.
+- DOCX document grid: line spacing counts in lines of the grid, but text and pictures higher than one line take whole lines without it; LibreOffice multiplies those too.

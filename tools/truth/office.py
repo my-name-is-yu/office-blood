@@ -83,9 +83,10 @@ class File:
         return sorted(out)
 
 
-def pick(ext, ids=()):
-    """The files of a format that Office wrote last, only those named in `ids` (by id or part of the path) if given."""
-    items, _ = sets.load("dev", sets.data_dir())
+def pick(ext, ids=(), folders=(None, None)):
+    """The files of a format that Office wrote last, only those named in `ids` (by id or part of the path) if given. They come
+    from the development set, or from a folder and one with the PDFs of LibreOffice."""
+    items, _ = sets.load("dev", None if folders[0] else sets.data_dir(), folders[1], folders[0])
     out = []
     for item in items:
         if item["ext"] != ext or ids and not any(i in item["id"] or i in item["source"] for i in ids):

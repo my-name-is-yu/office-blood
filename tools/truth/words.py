@@ -83,6 +83,21 @@ class Body:
                 self.references.append((m[1], int(result)))
 
 
+def in_order(pages):
+    """The indices of a longest run of `pages`, with gaps, that never goes back. The rest are characters that were matched
+    with the same words on another page."""
+    ends, last, before = [], [], [-1] * len(pages)
+    for i, p in enumerate(pages):
+        k = bisect.bisect_right(ends, p)
+        before[i] = last[k - 1] if k else -1
+        ends[k:k + 1], last[k:k + 1] = [p], [i]
+    out, i = [], last[-1] if last else -1
+    while i >= 0:
+        out.append(i)
+        i = before[i]
+    return out[::-1]
+
+
 class Pages:
     """Where the characters of a body are in one PDF."""
 
@@ -92,7 +107,8 @@ class Pages:
         self.at = metrics.align(body.text, self.text)
         found = sum(j >= 0 for j in self.at)
         self.known = found >= LEAST_ALIGNED * max(1, len(self.at))
-        self.found = [i for i, j in enumerate(self.at) if j >= 0]
+        found = [i for i, j in enumerate(self.at) if j >= 0]
+        self.found = [found[k] for k in in_order([self.text.page[self.at[i]] for i in found])]
         self.starts = []        # the characters of the body that come first on a page
         last = 0
         for i in self.found:

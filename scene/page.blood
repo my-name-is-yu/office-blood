@@ -187,7 +187,7 @@ pub struct GlyphRun {
 pub struct TextOutline { pub style: StrokeId, pub paint: Paint }
 
 /// The stroke width, as a part of the font size, that makes a face bold.
-pub const SYNTHETIC_BOLD: f64 = 0.03
+pub const SYNTHETIC_BOLD: f64 = 0.0285714
 /// The shift to the right per unit of height that makes a face italic.
 pub const SYNTHETIC_SLANT: f64 = 0.33
 

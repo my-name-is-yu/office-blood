@@ -188,7 +188,16 @@ test "missing families get a stand-in with close widths and keep their own line 
         let yu = db.find("游ゴシック Light", Style {})
         assert db.face(yu.id).names().family == "IPAGothic" && yu.east_asian
         assert db.face(db.find_latin("游ゴシック Light", Style {}).id).names().family == "Liberation Sans"
-        assert near(db.find("Consolas", Style {}).width_scale, 0.5498 / 0.6)
+        // Widths that Office wrote into PDFs count in place of those of the stand-in, for the letters of a font and for its kana.
+        let proportional = db.find_latin("ＭＳ Ｐゴシック", Style {})
+        assert proportional.known_advance('0') == .Some(0.5) && (proportional.known_advance('i') ?? 0.0) < 0.3
+        assert (db.find("ＭＳ Ｐゴシック", Style {}).known_advance(0x30C8) ?? 1.0) < 0.9
+        assert calibri.known_advance('0').is_none() && db.find("Aptos", Style {}).known_advance(0xE9) == db.find("Aptos", Style {}).known_advance('e')
+        // Word makes lines in East Asian fonts higher, half above and half below, but not those of the Yu fonts, which are high by themselves.
+        let (up, down) = db.find("ＭＳ 明朝", Style {}).line.in_word()
+        assert near(up, 1.009) && near(down, 0.291)
+        let (yu_up, yu_down) = yu.line.in_word()
+        assert (yu_up + yu_down - 1.6667).abs() < 0.001
         // The small square that Office uses as a bullet.
         let bullet = db.find("Wingdings", Style {})
         assert bullet.character(0xF0A7) == 0xE46F && bullet.character(0xA7) == 0xE46F

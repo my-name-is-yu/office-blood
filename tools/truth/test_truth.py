@@ -58,6 +58,11 @@ class Truth(unittest.TestCase):
         self.assertEqual(body.starts, [6, 8])       # a row has one mark
         self.assertEqual(body.forced, {8})
 
+    def test_pages_go_forward(self):
+        """Words that were matched with the same ones on a later page do not hide the starts of pages."""
+        self.assertEqual(words.in_order([0, 0, 5, 1, 1, 2, 0, 3]), [0, 1, 3, 4, 5, 7])
+        self.assertEqual(words.in_order([]), [])
+
     def test_saved_page_references(self):
         run = "<w:r>%s</w:r>"
         body = words.Body(etree.fromstring('<w:document %s><w:body><w:p>%s</w:p></w:body></w:document>' % (W, "".join((

@@ -28,13 +28,12 @@ pub fn Measures.new(workbook: Workbook, sheets: [Sheet], fonts: office.font.Db, 
     let found = fonts.find_latin(font.name, .new(font.bold, font.italic))
     let face = fonts.face(found.id)
     let widest: f64 = 0.0
-    for c in 48u32..58 { widest = widest.max(face.advance(face.glyph(c))) }
+    for c in 48u32..58 { widest = widest.max(found.advance(face, c)) }
     if widest <= 0.0 { widest = 0.5 }
-    let scale = found.width_scale
-    if found.substituted { if office.font.digit_advance(font.name) is .Some(known) { widest = known / scale } }
+    if found.substituted { if office.font.digit_advance(font.name) is .Some(known) { widest = known } }
     let size = font.size.max(1.0)
     let line = found.line.height()
-    Measures.of(widest * scale, line, size, if by_excel { screen_zoom(sheets, widest * scale, line, size) } else { 1.0 })
+    Measures.of(widest, line, size, if by_excel { screen_zoom(sheets, widest, line, size) } else { 1.0 })
 }
 /// For a font of `size` points with digits `advance` and lines `line` times as large, on a screen scaled by `zoom`.
 fn Measures.of(advance: f64, line: f64, size: f64, zoom: f64) -> Measures {

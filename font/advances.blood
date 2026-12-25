@@ -1,0 +1,73 @@
+/// The widths of characters in fonts that documents name but this machine may lack. A stand-in drawn at these widths
+/// breaks lines where Office does.
+namespace office.font
+
+/// Widths in thousandths of the type size; 0 where nothing is known.
+struct Advances {
+    /// The family as `name_key` gives it.
+    key: str
+    bold: bool = false
+    italic: bool = false
+    /// U+0020 to U+007E.
+    ascii: [u16; 95]
+    /// The signs of `ADVANCE_SIGNS`.
+    signs: [u16; 16]
+}
+/// The same for the kana and punctuation of proportional Japanese fonts, U+3000 to U+30FF.
+struct KanaAdvances { key: str, bold: bool = false, kana: [u16; 256] }
+
+priv const ADVANCE_SIGNS: [u32; 16] = [
+    0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0xB7, 0xD7, 0xB0, 0xA9, 0xAE, 0x2122, 0x20AC, 0xA7,
+]
+/// The letters below the accents of U+00C0 to U+00FF; a space where there is none.
+priv const ADVANCE_BASES: str = "AAAAAA CEEEEIIIIDNOOOOO OUUUUY saaaaaa ceeeeiiiidnooooo ouuuuy y"
+
+/// The tables that fit a family and style best, as `Match.advances`.
+fn advances_of(key: str, style: Style) -> u16 {
+    let bold = style.weight >= 600
+    let (best, least): (u64, u64) = (0, 4)
+    for i in 0..ADVANCES.len() {
+        if ADVANCES[i].key != key { continue }
+        let far = (if ADVANCES[i].bold != bold { 2u64 } else { 0 }) + (if ADVANCES[i].italic != style.italic { 1 } else { 0 })
+        if far < least { least = far; best = i + 1 }
+    }
+    let kana: u64 = 0
+    for i in 0..KANA_ADVANCES.len() {
+        if KANA_ADVANCES[i].key == key && (kana == 0 || KANA_ADVANCES[i].bold == bold) { kana = i + 1 }
+    }
+    (best | kana << 8).to_u16()
+}
+
+/// The width of a character in the font that was asked for, in parts of the type size, when a stand-in has it at another.
+/// `.None` for the font itself, and where the width is not known.
+pub fn Match.known_advance(m: Match, cp: u32) -> Option<f64> {
+    if m.advances == 0 { return .None }
+    let w: u16 = 0
+    if cp >= 0x3000 && cp <= 0x30FF {
+        let i = (m.advances >> 8).to_u64()
+        if i > 0 { w = KANA_ADVANCES[i - 1].kana[(cp - 0x3000).to_u64()] }
+    } else {
+        let i = (m.advances & 255).to_u64()
+        if i == 0 { return .None }
+        if cp >= 0x20 && cp <= 0x7E { w = ADVANCES[i - 1].ascii[(cp - 0x20).to_u64()] }
+        else if cp >= 0xC0 && cp <= 0xFF { w = ADVANCES[i - 1].ascii[(ADVANCE_BASES.byte((cp - 0xC0).to_u64()) - 0x20).to_u64()]; if cp == 0xC6 || cp == 0xE6 || cp == 0xD7 || cp == 0xF7 || cp == 0xDE || cp == 0xDF || cp == 0xFE { w = 0 } }
+        else if cp == 0xA0 { w = ADVANCES[i - 1].ascii[0] }
+        if w == 0 {
+            for k in 0..ADVANCE_SIGNS.len() { if ADVANCE_SIGNS[k] == cp { w = ADVANCES[i - 1].signs[k] } }
+        }
+    }
+    if w == 0 { .None } else { .Some(w.to_f64() / 1000.0) }
+}
+/// The width of a character as text in this font has it, in parts of the type size.
+pub fn Match.advance(m: Match, face: Face, cp: u32) -> f64 { m.known_advance(cp) ?? face.advance(face.glyph(cp)) * m.width_scale }
+
+/// How much wider the letters of the font asked for are than those of the face, on the average.
+fn Match.average_width(m: Match, face: Face) -> f64 {
+    let (known, own): (f64, f64) = (0.0, 0.0)
+    for c in "etaoinshrdlucmfwypvbgkETAOINSRHDLU0123456789".chars() {
+        let gid = face.glyph(c)
+        if gid == 0 { continue }
+        if m.known_advance(c) is .Some(w) { known += w; own += face.advance(gid) }
+    }
+    if own < 0.5 { 1.0 } else { std.num.clamp(known / own, 0.7, 1.4) }
+}

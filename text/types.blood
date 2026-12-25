@@ -63,6 +63,8 @@ pub struct ShapeOptions {
     /// `autoSpaceDN`.
     pub space_latin: bool = false
     pub space_digits: bool = false
+    /// Makes spaces half as wide as an ideograph where they stand beside one or before all text: Word's `balanceSingleByteDoubleByteWidth`.
+    pub half_width_spaces: bool = false
     /// As a part of the size of the East Asian side.
     pub script_gap: f64 = 0.25
     /// Sets full-width punctuation closer where two meet in runs with kerning, and lets `fit` take blank out of the rest of it.

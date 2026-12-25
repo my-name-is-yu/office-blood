@@ -3,17 +3,29 @@ namespace office.font
 /// The best face for a family name in any language, without regard to case, width and spaces. When the family
 /// is missing: a font made to the same widths, then one of the same kind, then any. Never fails; with an empty
 /// database it gives face 0. The answer costs a few hash lookups, but callers should keep it per style.
-pub fn Db.find(db: Db, family: view str, style: Style) -> Match { db.find_use(family, style, false) }
+pub fn Db.find(db: Db, family: view str, style: Style) -> Match { db.find_line(family, style, false) }
 
 /// The same for letters, digits and signs of European text. It differs from `find` only for a missing Japanese,
 /// Chinese or Korean family with proportional Latin letters, such as `Yu Gothic`: the East Asian stand-in often
 /// has letters of half an em, so a Latin font with closer widths takes this part.
-pub fn Db.find_latin(db: Db, family: view str, style: Style) -> Match { db.find_use(family, style, true) }
+pub fn Db.find_latin(db: Db, family: view str, style: Style) -> Match { db.find_line(family, style, true) }
 
 /// Whether a family is there under this name, so that a caller can try the other names a document gives.
 pub fn Db.has(db: Db, family: view str) -> bool {
     let key = name_key(family)
     db.named(key, Style {}).is_some() || db.named(english_key(key), Style {}).is_some()
+}
+
+/// `find_use` with the line that Office makes of the family. The tables of the Yu fonts say other than what Word and Excel make of them.
+priv fn Db.find_line(db: Db, family: view str, style: Style, latin: bool) -> Match {
+    let m = db.find_use(family, style, latin)
+    let key = english_key(name_key(family))
+    if !m.east_asian && key != "arialunicodems" { m.line.leading = 0.0; return m }
+    m.line.leading = WORD_LEADING
+    if key.starts_with("yugothic") && !key.contains("ui") || key.starts_with("yumincho") {
+        m.line = LineMetrics { ascent: YU_ASCENT, descent: YU_DESCENT, line_gap: 0.0, leading: YU_LEADING }
+    }
+    m
 }
 
 priv fn Db.find_use(db: Db, family: view str, style: Style, latin: bool) -> Match {
@@ -69,6 +81,13 @@ priv fn Db.find_use(db: Db, family: view str, style: Style, latin: bool) -> Matc
     m.east_asian = group.is_east_asian()
     m.symbols = symbol_set(base)
     if m.symbols != .Unicode && db.faces[i.to_u64()].info.kind != .Symbol { m.symbols = m.symbols.as_unicode() }
+    // Nearly all fonts from East Asia have the line of the old system fonts: those of the HG and GB2312 series, of foundries and governments.
+    if group.is_east_asian() && known.is_none() {
+        m.line = match group {
+            .TraditionalSans | .TraditionalSerif => LineMetrics { ascent: 0.801, descent: 0.199, line_gap: 0.2 },
+            _ => LineMetrics { ascent: 0.859, descent: 0.141, line_gap: 0.0 },
+        }
+    }
     if known is .Some(k) {
         if k.ascent > 0.0 { m.line = LineMetrics { ascent: k.ascent, descent: k.descent, line_gap: k.gap } }
         if k.zero > 0.0 {
@@ -77,6 +96,10 @@ priv fn Db.find_use(db: Db, family: view str, style: Style, latin: bool) -> Matc
             if w > 0.2 && (k.zero / w - 1.0).abs() > 0.01 { m.width_scale = std.num.clamp(k.zero / w, 0.6, 1.5) }
         }
     }
+    m.advances = advances_of(own, want)
+    if m.advances == 0 { m.advances = advances_of(base, want) }
+    // The Han characters of an East Asian family keep their square.
+    if m.advances & 255 != 0 && (latin || !group.is_east_asian()) { m.width_scale = m.average_width(db.face(m.id)) }
     m
 }
 
@@ -151,7 +174,7 @@ priv fn Db.made(db: Db, i: u32, style: Style, substituted: bool) -> Match {
         id: .{ index: i }, substituted,
         synthetic_bold: style.weight >= 600 && info.names.weight + 150 <= style.weight,
         synthetic_italic: style.italic && !info.names.italic,
-        line: info.metrics.office,
+        line: .{ leading: if info.metrics.east_asian { WORD_LEADING } else { 0.0 }, ..info.metrics.office },
         east_asian: info.metrics.east_asian,
     }
 }

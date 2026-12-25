@@ -16,9 +16,9 @@ import words  # noqa: E402
 CHECKS = {"docx": words.observe, "pptx": slides.observe, "xlsx": sheets.observe}
 
 
-def gather(ext, ids, binary, jobs):
+def gather(ext, ids, folders, binary, jobs):
     """Every observation of a format as a list of records, those of a file together."""
-    files = office.pick(ext, ids)
+    files = office.pick(ext, ids, folders)
     office.convert(files, binary, jobs)
     out = []
     for f in files:
@@ -58,6 +58,8 @@ def main():
     a = argparse.ArgumentParser(description=__doc__)
     a.add_argument("--ext", choices=sorted(CHECKS), action="append")
     a.add_argument("--id", action="append", default=[], help="part of an id or path; may be given again")
+    a.add_argument("--src-dir", type=os.path.abspath, help="take the files from this folder and not from the development set")
+    a.add_argument("--ref-dir", type=os.path.abspath, help="the PDFs that LibreOffice makes of them, with the same names")
     a.add_argument("--bin", default=os.path.join(office.REPO, "out", "office-blood"))
     a.add_argument("--jobs", type=int, default=2)
     a.add_argument("--fails", metavar="CHECK", help="list the values of a check that ours do not agree with")
@@ -75,7 +77,7 @@ def main():
     else:
         records = []
         for ext in a.ext or CHECKS:
-            records += gather(ext, a.id, os.path.abspath(a.bin), a.jobs)
+            records += gather(ext, a.id, (a.src_dir, a.ref_dir), os.path.abspath(a.bin), a.jobs)
         os.makedirs(office.OUT, exist_ok=True)
         with open(store, "w", encoding="utf-8") as f:
             json.dump(records, f, indent=0)

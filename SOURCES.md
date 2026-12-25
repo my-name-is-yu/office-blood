@@ -34,6 +34,8 @@ LibreOffice files consulted, by module.
   families and English names of localised ones, compiled into `font/substitutes_data.blood` by `tools/gen_font_data.py`
 - `unotools/source/misc/fontcvt.cxx`: codes of Symbol, Wingdings and similar fonts in OpenSymbol, compiled into
   `font/symbols_data.blood` by the same script
+- Widths of characters in fonts that are not here (`font/advances_data.blood`): the `/W` and `/Widths` arrays of some 400 public PDFs that Microsoft
+  Office exported, read by `tools/font_advances.py`
 - `vcl/source/font/fontmetric.cxx`: which of the line metrics in a font to trust
 
 ## pdf

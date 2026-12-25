@@ -173,8 +173,7 @@ priv fn CellWriter.widen_space(mut w: CellWriter, fonts: office.font.Db, m: offi
 priv fn CellWriter.char_width(w: CellWriter, fonts: office.font.Db, ch: u32) -> f64 {
     let s = w.shelf.fonts[w.font].runs[0].style
     let m = if ch < 0x2E80 { s.latin } else { s.east_asian }
-    let face = fonts.face(m.id)
-    face.advance(face.glyph(ch)) * m.width_scale * s.size
+    m.advance(fonts.face(m.id), ch) * s.size
 }
 /// Replaces a number that does not fit by `#` signs, as many as fit into `room`.
 fn CellWriter.load_hashes(mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, room: f64) {

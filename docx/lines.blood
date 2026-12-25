@@ -30,7 +30,7 @@ fn Engine.break_lines(mut e: Engine, cx: Context, mut b: ParaBox, keep: u64, roo
     b.only_breaks = holds_only_breaks(b.lines)
     let base = room.top - top
     let n = b.shaped.len()
-    let grid = if e.grid.kind != .None && e.grid.pitch > 0.0 && pp.snap_to_grid && (!e.in_table || cx.model.settings.compat.adjust_line_height_in_table) { e.grid.pitch } else { 0.0 }
+    let grid = e.line_grid(cx, pp, e.in_table)
     loop {
         if b.lines.len() % 64 == 63 { cx.options.limits.check_time()? }
         let guess = if b.lines.len() > 0 { b.lines[b.lines.len() - 1].height } else { b.mark_line.height() }
@@ -46,6 +46,11 @@ fn Engine.break_lines(mut e: Engine, cx: Context, mut b: ParaBox, keep: u64, roo
             if line.ends != .Break && line.ends != .Clear && line.ends != .PageBreak { break }
         }
     }
+}
+
+/// How far apart the lines of the document grid are that a paragraph follows; 0 when it follows none.
+fn Engine.line_grid(e: Engine, cx: Context, pp: ParaProps, in_table: bool) -> f64 {
+    if e.grid.kind == .None || !pp.snap_to_grid || in_table && !cx.model.settings.compat.adjust_line_height_in_table { 0.0 } else { e.grid.pitch.max(0.0) }
 }
 
 /// Lays out one line, moving it down while something stands in its way.
@@ -249,8 +254,7 @@ priv fn Engine.place_label(mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaP
 priv fn Engine.space_width(mut e: Engine, cx: Context, b: ParaBox) -> f64 {
     let .Some(l) = b.label else { return 0.0 }
     let s = e.style(cx, l.props)
-    let face = cx.fonts.face(s.latin.id)
-    face.advance(face.glyph(0x20)) * s.latin.width_scale * s.size
+    s.latin.advance(cx.fonts.face(s.latin.id), 0x20) * s.size
 }
 
 /// The next tab stop after `pen` and what fills the way there. Stops count from the edge of the container. The text after the
@@ -327,8 +331,6 @@ priv fn Engine.size_line(
     e: Engine, cx: Context, b: ParaBox, pp: ParaProps, from: u64, to: u64, seg: u64, ends: LineEnding, top: f64, grid: f64,
 ) -> Line {
     let s = b.shaped
-    // Word sets East Asian fonts wider apart unless a grid does it.
-    let loose = e.grid.kind == .None || !pp.snap_to_grid
     let (ascent, descent): (f64, f64) = (0.0, 0.0)
     // Of text alone, which proportional spacing multiplies.
     let (text_ascent, text_descent): (f64, f64) = (0.0, 0.0)
@@ -365,10 +367,11 @@ priv fn Engine.size_line(
                     let script = cx.run(r.props).vertical_align != .Baseline
                     let scale = if script { 1.5 } else { 1.0 }
                     let lift = if script { cx.run(r.props).raise } else { r.lift }
-                    let lead = if loose && cx.fonts.face(p.font).metrics().east_asian { EAST_ASIAN_LEADING * p.line.height() } else { 0.0 }
                     // The line around text makes room for itself.
                     let edge = if cx.run(r.props).border is .Some(x) { x.extent() + x.space } else { 0.0 }
-                    let (up, down) = ((p.line.ascent + p.line.line_gap + lead) * scale + lift + edge, p.line.descent * scale - lift + edge)
+                    let (up, down) = p.line.in_word()
+                    up = up * scale + lift + edge
+                    down = down * scale - lift + edge
                     let end = if k + 1 < s.pieces.len() { std.num.min(s.pieces[k + 1].cluster.to_u64(), to) } else { to }
                     if s.is_blank(std.num.max(p.cluster.to_u64(), from), end) {
                         blank_ascent = blank_ascent.max(up)
@@ -393,7 +396,8 @@ priv fn Engine.size_line(
             let m = l.shaped.line_metrics(0, l.shaped.len())
             if l.picture.is_none() {
                 // Only what a number has above the line counts, as with the letters of Courier New that serve as bullets.
-                text_ascent = text_ascent.max(m.ascent + m.line_gap)
+                let (up, _) = m.in_word()
+                text_ascent = text_ascent.max(up)
                 any = any || l.shaped.len() > 0 && from < to
             }
         }
@@ -403,8 +407,9 @@ priv fn Engine.size_line(
     let pictures = ascent > text_ascent
     // Word looks at the format of the mark only where it stands alone.
     if !any {
-        text_ascent = text_ascent.max(b.mark_line.ascent + b.mark_line.line_gap)
-        text_descent = text_descent.max(b.mark_line.descent)
+        let (up, down) = b.mark_line.in_word()
+        text_ascent = text_ascent.max(up)
+        text_descent = text_descent.max(down)
     }
     ascent = ascent.max(text_ascent)
     descent = descent.max(text_descent)
@@ -422,9 +427,9 @@ priv fn Engine.size_line(
         },
         .Multiple { of } => {
             if grid > 0.0 {
-                height = grid_height(natural, grid)
+                // Spacing counts in lines of the grid, and higher text and pictures take whole ones. All stand in the middle.
+                height = grid_height(natural, grid).max(grid * of)
                 baseline = ascent + (height - natural) / 2.0
-                if of > 1.0 { height *= of }
             } else if of < 1.0 && of > 0.0 {
                 height = natural * of
                 baseline = if descent > text_descent || ascent > text_ascent { ascent - (natural - height) } else { height * 0.8 }
@@ -444,8 +449,6 @@ priv fn office.text.Shaped.is_blank(s: office.text.Shaped, from: u64, to: u64) -
     for c in s.clusters[from..std.num.max(from, to)] { match c.kind { .Space | .Tab => {}, _ => return false } }
     true
 }
-/// What Word adds above lines in East Asian fonts, as a part of their height.
-const EAST_ASIAN_LEADING: f64 = 0.27
 /// The least number of grid lines that hold `natural`.
 priv fn grid_height(natural: f64, grid: f64) -> f64 { ((natural - 0.05) / grid).ceil().max(1.0) * grid }
 

@@ -55,8 +55,10 @@ pub struct Match {
     /// The family that was asked for is a Japanese, Chinese or Korean font, whether or not it is there.
     pub east_asian: bool = false
     /// How much wider to draw the glyphs so that a stand-in takes the room of the font that was asked for. It
-    /// differs from 1 only where one factor fits every letter: narrow and fixed-width families.
+    /// differs from 1 for narrow and fixed-width families, and where the widths of all letters are known.
     pub width_scale: f64 = 1.0
+    /// Tables with the width of each character in the family that was asked for; 0 without one. See `Match.known_advance`.
+    pub advances: u16 = 0
     /// What the characters of a run mean when the family asked for is a missing symbol font: see `Match.character`.
     pub symbols: SymbolSet = .Unicode
 }
@@ -189,6 +191,12 @@ fn Db.nothing(db: Db) -> Match {
         line: db.faces[0].info.metrics.office,
     }
 }
+/// The leading of East Asian fonts in Word: SimSun of 12 pt just fits a grid of 15.6 pt, and with 1.5 lines and no grid its lines are 23.4 pt apart.
+const WORD_LEADING: f64 = 0.3
+/// Yu Gothic and Yu Mincho: rows of 18.75 pt for 11 pt in Excel, lines of 20 pt for 12 pt in Word.
+const YU_ASCENT: f64 = 1.205
+const YU_DESCENT: f64 = 0.445
+const YU_LEADING: f64 = 0.0101
 
 /// The directories searched when the caller names none, those that exist or not: the user's first.
 /// `home` may be empty.
