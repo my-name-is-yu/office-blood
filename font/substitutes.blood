@@ -80,8 +80,9 @@ struct Known {
 /// used ones to five decimals, as an error in the third adds up to a line on some pages; those of Yu Gothic, Yu Mincho and MingLiU are worked out from the row heights Excel gives them and, for
 /// the Yu fonts, from their fitting the 18 pt grid of Word at 10.5 but not at 11 pt. The sums of Open Sans, Roboto, Book Antiqua, IBM Plex Sans,
 /// Cascadia Mono and Microsoft Sans Serif are the distances of lines in documents that Word exported (2 to 13 of each), and the measures of Rockwell,
-/// Gill Sans MT, Bookman Old Style, Lato to Tenorite and the ST fonts those that PDFs of Office state for them (4 to 35 of each).
-priv const KNOWN: [Known; 120] = [
+/// Gill Sans MT, Bookman Old Style, Lato to Tenorite and the ST fonts those that PDFs of Office state for them (4 to 35 of each). The descent of
+/// Constantia, Bookman Old Style and Tw Cen MT follows from where the first lines of presentations stand (2 or 3 decks of each).
+priv const KNOWN: [Known; 121] = [
     .{ key: "calibri", group: .LatinSans, like: "carlito", ascent: 0.95215, descent: 0.26855, gap: 0.0 },
     .{ key: "cambria", group: .LatinSerif, like: "caladea", ascent: 0.95020, descent: 0.22217 },
     .{ key: "cambriamath", group: .LatinSerif, like: "caladea", ascent: 0.95020, descent: 0.22217 },
@@ -124,6 +125,7 @@ priv const KNOWN: [Known; 120] = [
     .{ key: "raleway", group: .LatinSans, ascent: 0.940, descent: 0.234 },
     .{ key: "sourcesanspro", group: .LatinSans, ascent: 0.984, descent: 0.273 },
     .{ key: "nunito", group: .LatinSans, ascent: 1.011, descent: 0.353 },
+    .{ key: "twcenmt", group: .LatinSans, ascent: 0.856, descent: 0.230 },
     .{ key: "tenorite", group: .LatinSans, ascent: 0.953, descent: 0.247 },
     .{ key: "impact", group: .LatinSans, like: "anton oswald", ascent: 1.009, descent: 0.211 },
     .{ key: "comicsansms", group: .LatinScript, like: "comicneue comicrelief", ascent: 1.102, descent: 0.291 },
@@ -134,11 +136,11 @@ priv const KNOWN: [Known; 120] = [
     .{ key: "cascadiacode", group: .LatinMono, like: "cascadiamono liberationmono", ascent: 0.928, descent: 0.234, zero: 0.5859 },
     .{ key: "cascadiamono", group: .LatinMono, like: "cascadiacode liberationmono", ascent: 0.928, descent: 0.234, zero: 0.5859 },
     .{ key: "georgia", group: .LatinSerif, like: "gelasio dejavuserif", ascent: 0.917, descent: 0.219 },
-    .{ key: "constantia", group: .LatinSerif, like: "caladea cambria", ascent: 0.952, descent: 0.269 },
+    .{ key: "constantia", group: .LatinSerif, like: "caladea cambria", ascent: 0.900, descent: 0.321 },
     .{ key: "garamond", group: .LatinSerif, like: "ebgaramond garamondno8 liberationserif", ascent: 0.862, descent: 0.263 },
     .{ key: "bookantiqua", group: .LatinSerif, like: "palatinolinotype p052 texgyrepagella urwpalladiol", ascent: 0.923, descent: 0.283, gap: 0.037 },
     .{ key: "palatinolinotype", group: .LatinSerif, like: "p052 texgyrepagella urwpalladiol" },
-    .{ key: "bookmanoldstyle", group: .LatinSerif, like: "urwbookman texgyrebonum dejavuserif", ascent: 0.942, descent: 0.225, gap: 0.049 },
+    .{ key: "bookmanoldstyle", group: .LatinSerif, like: "urwbookman texgyrebonum dejavuserif", ascent: 0.942, descent: 0.240 },
     .{ key: "century", group: .LatinSerif, like: "c059 centuryschoolbookl texgyreschola centuryschoolbook liberationserif", ascent: 0.985, descent: 0.216 },
     .{ key: "centuryschoolbook", group: .LatinSerif, like: "c059 centuryschoolbookl texgyreschola century liberationserif", ascent: 0.985, descent: 0.216 },
     .{ key: "wingdings", group: .Symbols, ascent: 0.899, descent: 0.211 },
