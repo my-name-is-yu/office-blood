@@ -137,8 +137,12 @@ believing a number: some files were changed by a program after PowerPoint had sa
   Century Gothic, Segoe UI Light and DejaVu Sans Mono alike. LibreOffice takes the heights of the font.
 - **The baseline** divides the line as it divides ascent and descent of the font: it is 0.945 sizes below the top in Calibri (54 pt:
   0.948, 96 pt: 0.94) and 0.98 in Arial.
-- With line spacing in percent, height and baseline both grow or shrink by it (`tdf137367.pptx`, 150%: 1.37 sizes below the
-  top; `tdf51340.pptx`, 70% and 190%).
+- With line spacing in percent, the height grows and shrinks by it, and the baseline follows another rule, read off 24 decks that PowerPoint
+  exported. Above 100% it stands at three quarters of the line, 0.9 sizes times the spacing below the top, in every font: Arial 110%
+  0.991, Consolas 113% 1.019, Calibri 107% 0.964 and 150% 1.355, Corbel 200% 1.805. Below 100% what is taken away comes off above the
+  text: Calibri 0.936 at 100% and 0.816 at 90%, Verdana 0.979 and 0.858.
+- The 1.2 sizes and the division of the line hold in all fonts seen in exports: Calibri 0.936, Arial 0.973, Times New Roman 0.966, Georgia 0.968,
+  Consolas 0.945, Candara 0.938, Aptos 0.924, Segoe UI 0.972, SimSun 0.958, Microsoft YaHei 0.960 sizes from the top to the first baseline.
 - A path gradient without `a:fillToRect` starts in the middle (`tdf154858.pptx`).
 
 ### Charts

@@ -110,6 +110,12 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     assert layout_text(mut kit, part, bare.tree.first_child(bare.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?.lines.len() == 1
     true
 }
+test "a baseline stands at three quarters of a line that is spaced out" {
+    // Measured in PDFs of PowerPoint: Calibri at 100, 107, 90 and 80 per cent.
+    for (part, depth) in [(1.0f64, 0.936f64), (1.07, 0.963), (0.9, 0.816), (0.8, 0.72)] {
+        assert (even_ascent(0.936, 1.2, part) - depth).abs() < 1e-9
+    }
+}
 test "text stands around the middle of insets that cross" {
     provide { std.sys.Host } {
         let fonts = office.font.Db.scan(["/usr/share/fonts"])

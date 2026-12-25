@@ -149,6 +149,13 @@ priv struct TextSetter { width: f64, limit: f64, column: u32, y: f64, scale: Tex
 /// The height of an even line as a part of the type size, whatever the font: that of text in large pictures of slides. The
 /// baseline divides it as it divides the ascent and descent of the font. See `docs/truth.md`.
 priv const EVEN_HEIGHT: f64 = 1.2
+/// The depth of the baseline in an even line that is spaced `part` times as high as `natural`: what is added stands the
+/// baseline at three quarters of the line, and what is taken away comes off above the text until it is there.
+priv fn even_ascent(ascent: f64, natural: f64, part: f64) -> f64 {
+    let usual = natural * part * EVEN_BASELINE
+    if part > 1.0 { usual } else { usual.max(ascent - natural * (1.0 - part)) }
+}
+priv const EVEN_BASELINE: f64 = 0.75
 /// What the clusters `from..to` ask of the height of their line.
 priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from: u64, to: u64) -> office.font.LineMetrics {
     if !s.even { return shaped.line_metrics(from, to) }
@@ -412,8 +419,7 @@ priv fn TextLayout.settle_lines(mut l: TextLayout, mut s: TextSetter, look: Para
         .Lines(part) => {
             let part = (part - s.scale.cut).max(0.1)
             height = natural * part
-            // PowerPoint moves the baseline with the height of the line.
-            if s.even { ascent *= part } else if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
+            if s.even { ascent = even_ascent(ascent, natural, part) } else if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
         },
         .Points(points) => {
             height = points * (1.0 - s.scale.cut)
