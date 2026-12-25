@@ -99,6 +99,11 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     // A default tab that leads out of the area starts the next line.
     let last = set.lines[set.lines.len() - 1]
     assert last.top > set.lines[1].top && (last.x - 80.0).abs() < 1e-6
+    // A stop at the very start of the line takes the first tab.
+    let stop = TestPart.new("<p:txBody><a:p><a:pPr marL='457200' indent='-457200'><a:tabLst><a:tab pos='0'/></a:tabLst></a:pPr><a:r><a:t>\ta\tb</a:t></a:r></a:p></p:txBody>")
+    let part = DrawingPart { tree: stop.tree, ..part }
+    let set = layout_text(mut kit, part, stop.tree.first_child(stop.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?
+    assert set.lines[1].x == 0.0 && (set.lines[2].x - 36.0).abs() < 1e-6
     // The file takes 20 hundredths off lines of 90.
     let close = TestPart.new("<p:txBody><a:p><a:pPr><a:lnSpc><a:spcPct val='90000'/></a:lnSpc></a:pPr><a:r><a:t>one</a:t></a:r></a:p></p:txBody>")
     let part = DrawingPart { tree: close.tree, ..part }

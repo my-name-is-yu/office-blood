@@ -224,12 +224,15 @@ priv fn TextLayout.set_paragraph(
 ) fails { office.base.Error } {
     let flow = l.frame.flow
     let vertical = match flow { .EastAsian | .Mongolian | .Stacked | .StackedRightToLeft => true, _ => false }
+    let tag = p.look.run.language.clone()
+    for r in p.runs { if !script_of(r.look.language).is_empty() { tag = r.look.language.clone(); break } }
+    let language = office.font.HanStyle.from_tag(tag)
     let options = office.text.ShapeOptions {
         vertical, stacked: flow == .Stacked || flow == .StackedRightToLeft, right_to_left: p.look.right_to_left,
         kinsoku: .{
-            enabled: p.look.east_asian_breaks, language: office.font.HanStyle.from_tag(p.look.run.language), break_words: p.look.break_words,
+            enabled: p.look.east_asian_breaks, language, break_words: p.look.break_words,
         },
-        hanging_punctuation: p.look.hanging_punctuation,
+        hanging_punctuation: p.look.hanging_punctuation, hanging_questions: p.look.hanging_punctuation && language == .Simplified,
     }
     let set = SetParagraph { shaped: .new(), runs: [], equations: [], bullet: .None, font_align: p.look.font_align }
     let guess = guess_language(p.text)
@@ -336,6 +339,8 @@ priv fn TextLayout.break_lines(
             from = fit.end
             if reason != .Tab { break }
             let tab = next_tab(p.look, x + width)
+            // A stop right where the line begins takes the first tab, which then moves nothing.
+            if l.lines.len() == at + 1 && width == 0.0 { for t in p.look.tabs { if (t.at - x).abs() < 0.01 { tab = t } } }
             if wrap && tab.at > p.end + SLACK && is_default_tab(p.look, tab) {
                 // A tab that leads out of the area starts the next line, unless it already stands at the start of one.
                 if from > line_start { reason = .Full; break }

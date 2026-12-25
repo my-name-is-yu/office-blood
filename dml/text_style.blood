@@ -129,9 +129,16 @@ pub enum BulletSize { Part { part: f64 }, Points { points: f64 } }
 /// for inherited colours too.
 pub fn TextStyle.resolve(s: TextStyle, level: u64, palette: Palette, mut warnings: office.base.Warnings) -> ParagraphLook {
     let out = ParagraphLook { run: RunLook { size: s.size } }
+    let styled = false
     for source in s.sources {
         match source {
-            .List(list) => out.apply(list.part, list_level(list, level), palette, mut warnings),
+            .List(list) => {
+                let own = list_level(list, level)
+                // A style that says nothing of kerning has none; only where there is no style at all PowerPoint kerns. That is what
+                // PDFs of files show that other programs wrote.
+                if !styled && list.part.tree.first_child(list.node).exists() { styled = true; out.run.kern = .None }
+                out.apply(list.part, own, palette, mut warnings)
+            },
             .Given(index) => out.apply_given(s.given[index.to_u64()]),
         }
     }

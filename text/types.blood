@@ -73,6 +73,8 @@ pub struct ShapeOptions {
     pub kern_punctuation: bool = false
     /// Lets a full stop or comma stick out of the end of a line: Word's `overflowPunct`.
     pub hanging_punctuation: bool = false
+    /// Lets full-width question and exclamation marks, colons and semicolons stick out too, as PowerPoint does in Chinese text.
+    pub hanging_questions: bool = false
 }
 
 /// Which characters may not begin or end a line of Japanese, Chinese or Korean text.

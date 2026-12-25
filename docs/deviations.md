@@ -22,7 +22,9 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - XLSX pattern fills are drawn as patterns; LibreOffice mixes one colour. Icon sets are drawn in the colours of Office.
 - PPTX shrunk text: the scale that the file has stands even when the text does not fit, and text without one has its full size, as PDFs that PowerPoint exported show; LibreOffice works out its own.
 - PPTX shapes that fit their text (`spAutoFit`) have the size in the file, as PowerPoint fits them only when someone edits them; LibreOffice fits them again.
-- PPTX kerning: on for text that says nothing about `kern`, as the standard says and PowerPoint does.
+- PPTX kerning: on for text without `kern` where the file has no text styles at all, and off where its styles leave `kern` out, as in PDFs of PowerPoint.
+- PPTX Chinese text: full-width question and exclamation marks, colons and semicolons may stick out of the end of a line, as in a PDF of PowerPoint; LibreOffice lets only commas and full stops.
+- PPTX tabs: a stop at the very start of a line takes the first tab, which then moves nothing, as in PDFs of PowerPoint.
 - PPTX shrunk text: `lnSpcReduction` is taken off the line spacing (90% less 20% is 70%); the space between paragraphs stays; LibreOffice scales both.
 - PPTX right-to-left text, tabs beyond the right edge, insets that cross and arches of WordArt follow the slide pictures that PowerPoint saved in the files.
 - PPTX picture placeholders never show typed text, and bullets of several characters show the first, as in PowerPoint.
