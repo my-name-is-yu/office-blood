@@ -1,6 +1,7 @@
 """Pairs of an Office file and the PDF that Office exported from it. See docs/truth.md.
 
-    pairs.py fetch DIR            fetches the pairs of pairs.jsonl again, checks their hashes, and hides the sheets that were not exported
+    pairs.py fetch DIR            fetches the pairs of pairs.jsonl again, checks their hashes, and hides the sheets that were not exported;
+                                  exports of a Mac, through Adobe and through the PDF printer go to DIR-mac, DIR-acrobat and DIR-print
     pairs.py fonts DIR            finds the pairs whose fonts all have a stand-in of the same widths here: DIR/equal.txt
 """
 import argparse
@@ -92,16 +93,18 @@ def file_hash(path):
 
 
 def fetch(listing, folder):
-    os.makedirs(folder, exist_ok=True)
     bad = 0
     with open(listing, encoding="utf-8") as f:
         entries = [json.loads(line) for line in f if line.strip()]
     for e in entries:
-        target = os.path.join(folder, "%s.%s" % (e["id"], e["ext"]))
+        # `dev-mac` and the other kinds of export go beside the directory: DIR-mac.
+        room = folder + e["set"].removeprefix("dev")
+        os.makedirs(room, exist_ok=True)
+        target = os.path.join(room, "%s.%s" % (e["id"], e["ext"]))
         if os.path.exists(target) and os.path.exists(target + ".pdf"):
             continue
-        with tempfile.TemporaryDirectory(dir=folder) as room:
-            source, pdf = os.path.join(room, "source"), os.path.join(room, "pdf")
+        with tempfile.TemporaryDirectory(dir=room) as work:
+            source, pdf = os.path.join(work, "source"), os.path.join(work, "pdf")
             ok = all(download(e["repo"], e["commit"], e[k], p) and file_hash(p) == e[k + "_sha256"] for k, p in (("source", source), ("pdf", pdf)))
             if not ok:
                 bad += 1
@@ -237,7 +240,7 @@ def main():
     s.add_parser("fonts").add_argument("folder")
     a = a.parse_args()
     if a.command == "fetch":
-        sys.exit(1 if fetch(a.list, a.folder) else 0)
+        sys.exit(1 if fetch(a.list, a.folder.rstrip("/")) else 0)
     fonts(a.folder)
 
 

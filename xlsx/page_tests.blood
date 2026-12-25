@@ -240,6 +240,9 @@ test "text that does not reach the next page leaves it empty" {
     let cells = "<cols><col min='1' max='30' width='40'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii</v></c><c r='F1' t='str'><v>f</v></c></row></sheetData>$A4"
     let d = pages_of(cells, "")?
     assert text_on(d.pages[1]).is_empty() && text_on(d.pages[d.pages.len() - 1]) == "f"
+    // The wide empty column before a hidden one that ends the sheet is not printed either.
+    let hidden = "<cols><col min='2' max='11' width='40'/><col min='12' max='12' width='9' hidden='1'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c><c r='L1' t='str'><v>l</v></c></row></sheetData>$A4"
+    assert pages_of(hidden, "")?.pages.len() == 1
 }
 
 test "a row is as high as the font of its empty cells asks" {

@@ -1,7 +1,8 @@
 namespace office.xlsx
 
 /// The cells that Excel prints when the sheet has no print area: from A1 to the last cell with content, a fill or a
-/// border, and as far as text and objects reach. `.None` for an empty sheet.
+/// border, and as far as text and objects reach. What is hidden does not count, so an empty column before hidden ones is not
+/// printed. `.None` for an empty sheet.
 fn used_range(
     v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db,
     objects: [Floating], limits: office.base.Limits,
@@ -12,7 +13,7 @@ fn used_range(
     let visible: Map<u32, bool> = Map.new()
     for row in cells.rows {
         limits.check_time()?
-        if row.count == 0 { continue }
+        if row.count == 0 || v.grid.height(row.index) <= 0.0 { continue }
         let (first, end) = (row.first.to_u64(), (row.first + row.count).to_u64())
         // Only the last cell that shows something matters.
         let i = end
@@ -21,6 +22,7 @@ fn used_range(
             let c = cells.cells[i]
             let column = c.column.to_u32()
             if used is .Some(u) { if u.bottom >= row.index && u.right >= column { break } }
+            if v.grid.width(column) <= 0.0 { continue }
             let shows = c.kind != .Empty
             if !shows {
                 let paint = formats.cell(v.workbook, v.all, v.index, row.index, column, c.style)

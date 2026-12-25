@@ -5,7 +5,7 @@
     find_pairs.py trees WORK             lists the files of what was found, and the names that exist in both forms; runs until stopped
     find_pairs.py collect WORK PAIRS     fetches, checks and keeps pairs in PAIRS/dev and PAIRS/private; runs until stopped
     find_pairs.py tidy PAIRS             takes out files that were found twice; run it when nothing else runs
-    find_pairs.py sources PAIRS          writes tools/truth/pairs.jsonl from PAIRS/dev, with the licences
+    find_pairs.py sources PAIRS          writes tools/truth/pairs.jsonl from the development half, with the licences
 
 All steps go on where they were stopped, and may run at the same time. Everything fetched is untrusted. A repository belongs to
 one half as a whole. Of the private half nothing but numbers is printed.
@@ -312,7 +312,8 @@ def sources(out):
     target = os.path.join(HERE, "pairs.jsonl")
     known = {(e["repo"], e["commit"]): e["licence"] for e in read(target)}
     lines, personal = [], 0
-    for e in sorted(read(os.path.join(out, "dev", "sources.jsonl")), key=lambda e: e["id"]):
+    entries = [dict(e, set=f) for f in FOLDERS if f.startswith("dev") for e in read(os.path.join(out, f, "sources.jsonl"))]
+    for e in sorted(entries, key=lambda e: e["id"]):
         if PERSONAL.search(e["source"]):
             personal += 1
             continue
