@@ -1,0 +1,41 @@
+namespace office.docx
+
+test "VML paths use formulas, adjust values and curves" {
+    let n = VmlNumbers { adjust: [5400.0], width: 21600.0, height: 21600.0 }
+    n.add_formula("val #0")
+    n.add_formula("sum width 0 @0")
+    n.add_formula("prod @1 1 2")
+    n.add_formula("nonsense")
+    assert n.guides == [5400.0, 16200.0, 8100.0, 0.0]
+    let o = VmlOutline.read("m@0,l@1,21600,,21600xem,10800qy10800,,21600,10800nfe", n)
+    assert o.paths.len() == 2 && o.paths[0].fill && !o.paths[1].fill
+    assert o.paths[0].path.points[0].x == 250.0 && o.paths[0].path.points[1].x == 750.0 && o.paths[0].path.points[2].x == 0.0
+    let .Some(box) = o.paths[1].path.tight_bounds() else { assert false; return }
+    assert box.x.abs() < 0.5 && box.y.abs() < 0.5 && (box.w - 1000.0).abs() < 0.5
+}
+test "damaged VML paths do not trap" {
+    let n = VmlNumbers { adjust: [] }
+    for text in ["", "m", "m,", "c1", "at1,2,3", "qb1,1,2,2,3", "m@99,#4l\u{3042}5,,,-", "wr0,0,0,0,0,0,0,0", "ae1,1,1,1,1e9,99999999999", "zz,,", "m1e999,1"] { let _ = VmlOutline.read(text, n).paths.len() }
+}
+test "VML styles, lengths and colours" {
+    let s = VmlStyle.parse("position:absolute; Width:12.5PT;width:1in;;x;rotation:-90")
+    assert s.length("width", 1.0) == .Some(72.0) && s.get("position") == .Some("absolute") && s.get("x").is_none()
+    assert vml_length("10", 0.75) == .Some(7.5) && vml_length("12700emu", 1.0) == .Some(1.0) && vml_angle("5898240fd") == .Some(90.0) && vml_angle("-90") == .Some(270.0)
+    assert vml_fraction("32768f") == .Some(0.5) && vml_fraction(".5") == .Some(0.5) && vml_fraction("50%") == .Some(0.5)
+    let black = office.base.BLACK
+    assert vml_color("#f00 [3]", black) == .Some(office.base.Color.rgb(255, 0, 0)) && vml_color("Silver", black) == .Some(office.base.Color.rgb(192, 192, 192))
+    assert vml_color("fill darken(128)", office.base.WHITE) == .Some(office.base.Color.rgb(128, 128, 128)) && vml_color("rgb(1, 2,3)", black) == .Some(office.base.Color.rgb(1, 2, 3))
+    assert vml_color("none", black).is_none() && vml_color("#", black).is_none() && vml_color("", black).is_none()
+}
+test "scrambled fonts open with their key" {
+    let plain: Vec<u8> = []
+    for i in 0u64..40 { plain.push(i.to_u8()) }
+    let data = plain.clone()
+    let key = "{00112233-4455-6677-8899-AABBCCDDEEFF}"
+    unscramble_font(mut data, key)
+    assert data[0] == 0xFF && data[15] == 15 && data[16] == 16 ^ 0xFF && data[39] == 39
+    unscramble_font(mut data, key)
+    assert data == plain
+    unscramble_font(mut data, "{bad}")
+    assert data == plain && !is_font_restricted(plain) && !is_font_restricted([])
+}

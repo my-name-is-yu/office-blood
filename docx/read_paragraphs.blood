@@ -41,13 +41,16 @@ fn DocReader.plain_run(mut r: DocReader, look: u32) -> u32 {
     let none = office.opc.Tree.empty()
     r.resolve_run(none, office.opc.NIL, .{ look, style: r.styles.paragraph }, "")
 }
+/// A paragraph with nothing in it, in the default style.
+fn DocReader.empty_paragraph(mut r: DocReader, look: u32) -> Paragraph {
+    let none = office.opc.Tree.empty()
+    let form = r.resolve_para(none, office.opc.NIL, .{ look, style: r.styles.paragraph })
+    Paragraph { props: r.para_forms[form].props, mark: r.plain_run(look) }
+}
 /// Ends a paragraph whose own mark is gone, where no other follows that could take its text.
 fn DocReader.finish_line(mut r: DocReader, look: u32, mut f: RunFlow, mut out: Vec<Block>) {
     if f.text.is_empty() { return }
-    let none = office.opc.Tree.empty()
-    let place = TextPlace { look, style: r.styles.paragraph }
-    let form = r.resolve_para(none, office.opc.NIL, place)
-    let p = Paragraph { props: r.para_forms[form].props, mark: r.plain_run(look) }
+    let p = r.empty_paragraph(look)
     f.take_line(mut p)
     out.push(.Paragraph(move p))
 }

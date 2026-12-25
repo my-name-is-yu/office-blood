@@ -281,9 +281,7 @@ priv fn DocReader.read_cell(
     // A cell ends with a paragraph, whatever the file says.
     let needs_end = if blocks.is_empty() { true } else { if blocks[blocks.len() - 1] is .Table(_) { true } else { false } }
     if needs_end {
-        let none = office.opc.Tree.empty()
-        let form = r.resolve_para(none, office.opc.NIL, .{ look, style: r.styles.paragraph })
-        blocks.push(.Paragraph(.{ props: r.para_forms[form].props, mark: r.plain_run(look) }))
+        blocks.push(.Paragraph(r.empty_paragraph(look)))
     }
     cell.blocks = move blocks
     cell

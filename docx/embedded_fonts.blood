@@ -1,0 +1,47 @@
+namespace office.docx
+
+/// Adds the fonts that the document brings along to `fonts`. A font that must not be embedded, by its own licence bits, is left
+/// out, and so is one that cannot be read; both give a warning.
+fn add_embedded_fonts(package: office.opc.Package, table: view str, mut fonts: office.font.Db, mut warnings: office.base.Warnings) {
+    let t = package.tree_or_empty(table, mut warnings)
+    let rels = package.rels_or_empty(table, mut warnings)
+    let done: Set<str> = Set.new()
+    for font in t.each(t.root(), "w:font") {
+        for kind in ["w:embedRegular", "w:embedBold", "w:embedItalic", "w:embedBoldItalic"] {
+            let node = t.child(font, kind)
+            if !node.exists() || done.len() >= 200 { continue }
+            let name = (t.attr(font, "w:name") ?? "").to_owned()
+            let rel = rels.by_id(t.attr(node, "r:id") ?? "") ?? continue
+            if rel.external || !done.insert(rel.target.clone()) { continue }
+            let data = package.read(rel.target) catch { _ => { warnings.add(.EmbeddedFontUnusable, name); continue } }
+            unscramble_font(mut data, t.attr(node, "w:fontKey") ?? "")
+            if is_font_restricted(data) || fonts.add(move data).is_empty() { warnings.add(.EmbeddedFontUnusable, name) }
+        }
+    }
+}
+/// The first 32 bytes of an `.odttf` file are mixed with the 16 bytes of its key, whose digits run backwards.
+fn unscramble_font(mut data: Vec<u8>, key: view str) {
+    let digits: Vec<u8> = []
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if c >= '0' && c <= '9' { digits.push(c - '0') } else if c >= 'a' && c <= 'f' { digits.push(c - 'a' + 10) } else if c >= 'A' && c <= 'F' { digits.push(c - 'A' + 10) }
+    }
+    if digits.len() != 32 || data.len() < 32 { return }
+    for i in 0u64..32 {
+        let k = 15 - i % 16
+        data[i] = data[i] ^ (digits[2 * k] << 4 | digits[2 * k + 1])
+    }
+}
+/// Whether `fsType` in the `OS/2` table says that the font may not be embedded at all.
+fn is_font_restricted(b: [u8]) -> bool {
+    if b.len() < 12 { return false }
+    let tables = b[4].to_u64() << 8 | b[5].to_u64()
+    for i in 0..tables {
+        let at = 12 + 16 * i
+        if at + 16 > b.len() { return false }
+        if b[at] != 'O' || b[at + 1] != 'S' || b[at + 2] != '/' || b[at + 3] != '2' { continue }
+        let offset = b[at + 8].to_u64() << 24 | b[at + 9].to_u64() << 16 | b[at + 10].to_u64() << 8 | b[at + 11].to_u64()
+        return offset + 10 <= b.len() && b[offset + 9] & 15 == 2
+    }
+    false
+}

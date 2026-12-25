@@ -1,0 +1,174 @@
+namespace office.docx
+
+priv const NS: str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" xmlns:wpg=\"http://schemas.microsoft.com/office/word/2010/wordprocessingGroup\" xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:w10=\"urn:schemas-microsoft-com:office:word\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\""
+priv const REL: str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+/// Reads a document made of `body` and more parts: their names without the directory and the extension, and what is in them. Each part is
+/// a relationship of the document with its name as the id and, digits at the end left out, as the kind.
+priv fn read(body: str, parts: [(str, str)]) -> (Model, office.base.Warnings) fails { zip.Error, office.base.Error } {
+    let a = zip.Archive.new()
+    let rels = "<Relationship Id='web' Type='$REL/hyperlink' Target='http://a.test/' TargetMode='External'/>"
+    for (name, content) in parts {
+        let end = name.len()
+        while end > 0 && name.byte(end - 1) >= '0' && name.byte(end - 1) <= '9' { end -= 1 }
+        rels.push("<Relationship Id='$name' Type='$REL/${name[..end]}' Target='$name.xml'/>")
+        a.put("word/$name.xml", content, .Deflated)?
+    }
+    a.put("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Override PartName='/word/document.xml' ContentType='application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'/></Types>", .Deflated)?
+    a.put("word/document.xml", "<w:document $NS><w:body>$body</w:body></w:document>", .Deflated)?
+    a.put("word/_rels/document.xml.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>$rels</Relationships>", .Deflated)?
+    let package = office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
+    let fonts = office.font.Db.empty()
+    let warnings = office.base.Warnings.new()
+    let options = office.base.Options { now: 1_709_210_096, file_name: "a.docx" }
+    let result = try read_model(package, "word/document.xml", mut fonts, options, mut warnings)
+    fonts.close()
+    let (model, _) = match move result { .Ok(v) => v, .Err(e) => fail e }
+    (move model, move warnings)
+}
+/// The model of a body alone, as text.
+priv fn seen(body: str) -> str fails { zip.Error, office.base.Error } { dump(read(body, [])?.0) }
+priv fn texts(blocks: [Block], mut out: str) {
+    for b in blocks {
+        match b {
+            .Paragraph { paragraph } => { out.push(paragraph.text); out.push("|") },
+            .Table { table } => for r in table.rows { out.push("("); for c in r.cells { texts(c.blocks, mut out) }; out.push(")") },
+        }
+    }
+}
+priv fn text_of(body: str) -> str fails { zip.Error, office.base.Error } {
+    let (m, _) = read(body, [])?
+    let out = ""
+    texts(m.body, mut out)
+    out
+}
+priv fn part(name: str, content: str) -> str { "<w:$name $NS>$content</w:$name>" }
+priv fn p(content: str) -> str { "<w:p>$content</w:p>" }
+priv fn run(text: str) -> str { "<w:r><w:t xml:space='preserve'>$text</w:t></w:r>" }
+priv fn field(code: str, result: str) -> str {
+    "<w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText>$code</w:instrText></w:r><w:r><w:fldChar w:fldCharType='separate'/></w:r>${run(result)}<w:r><w:fldChar w:fldCharType='end'/></w:r>"
+}
+
+test "changes are accepted and lost paragraph marks join paragraphs" {
+    assert text_of(p("<w:ins>${run("a")}</w:ins><w:del><w:r><w:delText>b</w:delText></w:r></w:del>${run("c")}"))? == "ac|"
+    let gone = "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>"
+    assert text_of("${p("$gone${run("one ")}")}${p(run("two"))}")? == "one two|"
+    assert text_of(p("<w:moveFrom>${run("x")}</w:moveFrom><w:moveTo>${run("y")}</w:moveTo>"))? == "y|"
+    let hidden = "<w:r><w:rPr><w:vanish/></w:rPr><w:t>h</w:t></w:r>"
+    assert text_of("${p("$hidden${run("a")}")}")? == "a|"
+    assert text_of("<w:tbl><w:tr><w:trPr><w:del/></w:trPr><w:tc>${p(run("x"))}</w:tc></w:tr><w:tr><w:tc>${p(run("y"))}</w:tc></w:tr></w:tbl>")? == "(y|)"
+}
+test "special characters and blanks" {
+    assert text_of(p("<w:r><w:t> a </w:t><w:tab/><w:noBreakHyphen/><w:softHyphen/><w:br/><w:cr/><w:t xml:space='preserve'> b\nc</w:t></w:r>"))? == "a\t\u{2011}\u{AD}\u{2028}\u{2028} b c|"
+    let (m, _) = read(p("<w:r><w:sym w:font='Wingdings' w:char='F0FC'/></w:r>"), [])?
+    let .Paragraph(q) = m.body[0] else { assert false; return }
+    assert q.text == "\u{F0FC}" && m.runs[q.runs[0].props.to_u64()].fonts.latin == "Wingdings"
+}
+test "fields keep their results unless pages, dates or forms decide" {
+    assert text_of(p(field("REF x", "saved")))? == "saved|" && text_of(p(field("SET x 1", "1")))? == "|"
+    assert text_of(p(field("DATE \\@ &quot;yyyy-MM-dd&quot;", "old")))? == "2024-02-29|"
+    assert text_of(p(field("IF ${field("PAGE", "1")} = 1 a b", "a")))? == "a|"
+    let (m, _) = read(p(field("NUMPAGES \\* ROMAN", "3")), [])?
+    let .Paragraph(q) = m.body[0] else { assert false; return }
+    assert q.text == "3" && q.runs[0].kind is .Field(f) && f is .PageCount(n) && n == .Some(.UpperRoman)
+    let empty = "<w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText>FILENAME</w:instrText></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r>"
+    assert text_of(p("<w:fldSimple w:instr='SEQ a'/><w:fldSimple w:instr='SEQ a \\* roman'/>$empty"))? == "1iia.docx|"
+    let box = "<w:r><w:fldChar w:fldCharType='begin'><w:ffData><w:checkBox><w:default w:val='1'/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText>FORMCHECKBOX</w:instrText></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r>"
+    assert text_of(p(box))? == "\u{2612}|"
+    // A field that never ends, one that never begins, and a result over two paragraphs.
+    assert text_of("${p("<w:r><w:fldChar w:fldCharType='end'/></w:r>${run("a")}")}${p("<w:r><w:fldChar w:fldCharType='begin'/></w:r>${run("b")}")}")? == "a||"
+}
+test "links lead out and to bookmarks" {
+    let s = seen(p("<w:bookmarkStart w:name='here'/><w:hyperlink r:id='web' w:anchor='x'>${run("a")}</w:hyperlink><w:hyperlink w:anchor='here'>${run("b")}</w:hyperlink>${field("HYPERLINK \\l &quot;here&quot;", "c")}${run("d")}"))?
+    assert s.contains("#here@0") && s.contains("-> http://a.test/#x|a]") && s.contains("-> #here|bc]") && s.contains("10.0|d]")
+}
+test "content controls show the data they are bound to" {
+    let control = "<w:sdt><w:sdtPr><w:dataBinding w:xpath='/ns0:r[1]/ns0:v[2]' w:storeItemID='{a}'/><w:text/></w:sdtPr><w:sdtContent>${run("old ")}${run("text")}</w:sdtContent></w:sdt>"
+    let tree = office.opc.Tree.parse("<r xmlns='urn:x'><v>1</v><v at='7'>new</v></r>", "", .{})?
+    let store = DataStore { items: [.{ id: "{A}", tree: move tree }] }
+    let none = office.opc.Properties { title: "T" }
+    assert store.lookup(none, "{a}", "/ns0:r[1]/ns0:v[2]") == .Some("new") && store.lookup(none, "{A}", "/r/v[2]/@at") == .Some("7")
+    assert store.lookup(none, "", "/r/v") == .Some("1") && store.lookup(none, "{b}", "/r/v").is_none() && store.lookup(none, "{A}", "/r/v[3]").is_none()
+    assert store.lookup(none, "{6C3C8BC8-F283-45AE-878A-BAB7291924A1}", "/cp:coreProperties[1]/dc:title[1]") == .Some("T")
+    assert text_of(p(control))? == "old text|"
+}
+priv const TABLE_STYLES: str = "<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val='20'/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type='paragraph' w:default='1' w:styleId='N'><w:rPr><w:sz w:val='24'/></w:rPr></w:style><w:style w:type='table' w:styleId='T'><w:rPr><w:sz w:val='16'/></w:rPr><w:tblPr><w:tblBorders><w:top w:val='single' w:sz='8'/><w:insideH w:val='single' w:sz='4'/><w:insideV w:val='dotted' w:sz='4'/></w:tblBorders><w:tblCellMar><w:left w:w='200' w:type='dxa'/></w:tblCellMar></w:tblPr><w:tblStylePr w:type='firstRow'><w:rPr><w:b/></w:rPr><w:tcPr><w:tcBorders><w:bottom w:val='double' w:sz='6'/></w:tcBorders><w:shd w:val='clear' w:fill='FF0000'/></w:tcPr></w:tblStylePr><w:tblStylePr w:type='band2Horz'><w:tcPr><w:shd w:val='clear' w:fill='00FF00'/></w:tcPr></w:tblStylePr></w:style>"
+test "table styles reach the cells by their place" {
+    let cell = "<w:tc>${p(run("x"))}</w:tc>"
+    let table = "<w:tbl><w:tblPr><w:tblStyle w:val='T'/><w:tblLook w:val='0020'/></w:tblPr><w:tblGrid><w:gridCol w:w='1000'/><w:gridCol w:w='1000'/></w:tblGrid><w:tr>$cell$cell</w:tr><w:tr>$cell$cell</w:tr><w:tr><w:tc><w:tcPr><w:tcBorders><w:top w:val='nil'/></w:tcBorders></w:tcPr>${p(run("x"))}</w:tc>$cell</w:tr></w:tbl>"
+    let (m, _) = read(table, [("styles", part("styles", TABLE_STYLES))])?
+    let .Table(t) = m.body[0] else { assert false; return }
+    let first = t.rows[0].cells[0]
+    assert first.borders.top is .Some(top) && top.width == 1.0 && first.borders.bottom is .Some(b) && b.style == .Double && first.borders.left.is_none()
+    assert first.shade is .Some(red) && red.r == 255 && first.margins.left == 10.0 && first.borders.right is .Some(d) && d.style == .Dotted
+    assert t.rows[1].cells[0].shade.is_none() && t.rows[2].cells[0].shade is .Some(g) && g.g == 255
+    assert t.rows[2].cells[0].borders.top is .Some(off) && off.style == .None
+    // 12 points in the default style give way to the size of the table style.
+    let .Paragraph(q) = first.blocks[0] else { assert false; return }
+    let look = m.runs[q.runs[0].props.to_u64()]
+    assert look.size == 8.0 && look.bold
+}
+test "merged cells, widths and cells without paragraphs" {
+    let (m, _) = read("<w:tbl><w:tr><w:trPr><w:trHeight w:val='400' w:hRule='exact'/><w:tblHeader/></w:trPr><w:tc><w:tcPr><w:tcW w:w='2500' w:type='pct'/><w:gridSpan w:val='2'/><w:vMerge w:val='restart'/></w:tcPr></w:tc><w:tc><w:tcPr><w:tcW w:w='300' w:type='dxa'/><w:hMerge w:val='restart'/></w:tcPr>${p("")}</w:tc><w:tc><w:tcPr><w:tcW w:w='300' w:type='dxa'/><w:hMerge/></w:tcPr>${p("")}</w:tc></w:tr></w:tbl>", [])?
+    let .Table(t) = m.body[0] else { assert false; return }
+    let r = t.rows[0]
+    assert r.header && r.exact_height && r.height == .Some(20.0) && r.cells.len() == 2 && r.cells[0].span == 2 && r.cells[0].merge == .Start
+    assert r.cells[0].width == .Part(0.5) && r.cells[0].blocks.len() == 1 && r.cells[1].span == 2 && r.cells[1].width == .Points(30.0)
+}
+test "sections inherit headers and count columns" {
+    let first = "<w:pPr><w:sectPr><w:headerReference w:type='default' r:id='header1'/><w:headerReference w:type='first' r:id='header2'/><w:cols w:num='2' w:space='200'/><w:pgSz w:w='4000' w:h='5000'/><w:pgMar w:left='500' w:right='500' w:top='-100' w:bottom='100'/></w:sectPr></w:pPr>"
+    let (m, _) = read("${p(first)}${p(run("a"))}<w:sectPr><w:type w:val='continuous'/><w:headerReference w:type='default' r:id='header2'/></w:sectPr>",
+        [("header1", part("hdr", p(run("one")))), ("header2", part("hdr", p(field("PAGE", "9"))))])?
+    let a = m.sections[0]
+    let b = m.sections[1]
+    assert m.sections.len() == 2 && a.end == 1 && b.end == 2 && b.start == .Continuous && a.exact_top && a.margins.top == 5.0
+    assert a.columns.len() == 2 && a.columns[0].width == 70.0 && a.columns[0].gap == 10.0
+    assert a.headers.normal != b.headers.normal && b.headers.first == a.headers.first && b.headers.normal == a.headers.first && m.stories.len() == 2
+    assert m.body[0] is .Paragraph(q) && q.only_section_break
+}
+test "notes are read once and found by their ids" {
+    let notes = part("footnotes", "<w:footnote w:type='separator' w:id='-1'>${p("<w:r><w:separator/></w:r>")}</w:footnote><w:footnote w:id='5'>${p("<w:r><w:footnoteRef/></w:r>${run("note")}")}</w:footnote>")
+    let (m, _) = read(p("<w:r><w:footnoteReference w:id='5'/></w:r><w:r><w:footnoteReference w:id='5' w:customMarkFollows='1'/><w:t>*</w:t></w:r><w:r><w:footnoteReference w:id='6'/></w:r>"), [("footnotes", notes)])?
+    let .Paragraph(q) = m.body[0] else { assert false; return }
+    assert m.footnotes.len() == 1 && m.note_separators.footnote.is_empty() && q.text == "\u{FFFC}*" && q.runs.len() == 2
+    assert q.runs[1].kind is .Footnote { index, custom } && index == 0 && custom
+}
+test "numbered paragraphs get labels and the indents of their level" {
+    let list = part("numbering", "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:pStyle w:val='S'/><w:lvlText w:val='%1.'/><w:lvlJc w:val='right'/><w:pPr><w:ind w:left='720' w:hanging='360'/></w:pPr><w:rPr><w:b/></w:rPr></w:lvl></w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num>")
+    let styles = part("styles", "<w:style w:type='paragraph' w:styleId='S'><w:pPr><w:numPr><w:numId w:val='1'/></w:numPr></w:pPr></w:style><w:style w:type='paragraph' w:styleId='U'><w:basedOn w:val='S'/><w:pPr><w:ind w:left='100'/></w:pPr></w:style>")
+    let with = "<w:pPr><w:pStyle w:val='S'/>"
+    let (m, _) = read("${p("$with</w:pPr>${run("a")}")}${p("<w:pPr><w:pStyle w:val='U'/></w:pPr>${run("b")}")}${p("$with<w:numPr><w:numId w:val='0'/></w:numPr></w:pPr>${run("c")}")}", [("numbering", list), ("styles", styles)])?
+    let s = dump(m)
+    assert s.contains("p indent 36.0 -18.0 label \"1.\"") && s.contains("p indent 5.0 -18.0 label \"2.\"") && s.contains("\np [Times New Roman 10.0|c]")
+    let .Paragraph(q) = m.body[0] else { assert false; return }
+    assert q.label is .Some(l) && l.align == .End && m.runs[l.props.to_u64()].bold && !m.runs[q.mark.to_u64()].bold
+}
+test "drawings become art and text boxes" {
+    let box = "<wps:wsp><wps:spPr><a:xfrm><a:off x='127000' y='0'/><a:ext cx='254000' cy='127000'/></a:xfrm></wps:spPr><wps:txbx><w:txbxContent>${p(run("in"))}</w:txbxContent></wps:txbx><wps:bodyPr lIns='0' anchor='ctr'><a:spAutoFit/></wps:bodyPr></wps:wsp>"
+    let around = "<wp:extent cx='1270000' cy='635000'/><wp:positionH relativeFrom='page'><wp:align>right</wp:align></wp:positionH><wp:positionV relativeFrom='line'><wp:posOffset>-12700</wp:posOffset></wp:positionV><wp:wrapTight wrapText='left'><wp:wrapPolygon><wp:start x='0' y='0'/><wp:lineTo x='21600' y='10800'/></wp:wrapPolygon></wp:wrapTight>"
+    let group = "<wpg:wgp><wpg:grpSpPr><a:xfrm><a:off x='0' y='0'/><a:ext cx='1270000' cy='635000'/><a:chOff x='0' y='0'/><a:chExt cx='635000' cy='635000'/></a:xfrm></wpg:grpSpPr>$box</wpg:wgp>"
+    let (m, _) = read(p("<w:r><w:drawing><wp:anchor behindDoc='1' relativeHeight='7'>$around<a:graphic><a:graphicData uri='x'>$group</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"), [])?
+    let d = m.drawings[0]
+    assert d.width == 100.0 && d.height == 50.0 && d.parts.len() == 2
+    let .Some(a) = d.anchor else { assert false; return }
+    assert a.behind && a.order == 7 && a.wrap == .Tight && a.side == .Left && a.horizontal == Place { from: .Page, at: .High } && a.vertical.at == .Offset(-1.0)
+    assert a.polygon.len() == 2 && a.polygon[1].y == 0.5
+    let .Text { frame, width, matrix, .. } = d.parts[1] else { assert false; return }
+    // The group is twice as wide as the space of its children.
+    assert width == 40.0 && matrix.e == 20.0 && frame.grow && frame.align == .Center && frame.margins.left == 0.0 && frame.margins.right == 7.2
+}
+test "VML shapes float by their style and stay in the line without it" {
+    let text = "<v:textbox inset='1pt,,3mm' style='mso-fit-shape-to-text:t;layout-flow:vertical;mso-layout-flow-alt:bottom-to-top'><w:txbxContent>${p(run("v"))}</w:txbxContent></v:textbox>"
+    let (m, _) = read(p("<w:r><w:pict><v:shapetype id='t' path='m,l21600,21600e' coordsize='21600,21600'/><v:shape type='#t' style='position:absolute;margin-left:10pt;margin-top:1in;width:100px;height:2cm;z-index:-3;mso-position-horizontal-relative:page;mso-position-vertical:center'>$text<w10:wrap type='square'/></v:shape></w:pict></w:r><w:r><w:pict><v:rect style='width:3pt;height:4pt'/></w:pict></w:r>"), [])?
+    let d = m.drawings[0]
+    let .Some(a) = d.anchor else { assert false; return }
+    assert d.width == 75.0 && a.behind && a.wrap == .Square && a.distance.left == 9.0 && m.drawings[1].anchor.is_none()
+    assert a.horizontal == Place { from: .Page, at: .Offset(10.0) } && a.vertical == Place { from: .Paragraph, at: .Center }
+    let .Text { frame, .. } = d.parts[1] else { assert false; return }
+    assert frame.margins.left == 1.0 && frame.margins.top == 3.6 && (frame.margins.right - 8.504).abs() < 0.01 && frame.grow && frame.direction == .TurnedLeft
+}
+test "an empty body and an unknown style still make a page" {
+    let (m, _) = read("", [])?
+    assert m.body.len() == 1 && m.sections.len() == 1
+    assert text_of(p("<w:pPr><w:pStyle w:val='none'/><w:numPr><w:numId w:val='9'/></w:numPr></w:pPr>${run("a")}"))? == "a|"
+}
