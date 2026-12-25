@@ -1,0 +1,116 @@
+namespace office.xlsx
+
+/// A bar to draw in a cell.
+@derive(Copy, Eq, Show)
+pub struct DataBar {
+    /// Where the bar starts and ends, as parts of the cell width; `end` lies left of `start` for a bar that runs to the left.
+    pub start: f64
+    pub end: f64
+    pub color: office.base.Color
+    /// Fades towards the end.
+    pub gradient: bool
+    pub border: Option<office.base.Color>
+    /// Where the axis stands, when there is one.
+    pub axis: Option<(f64, office.base.Color)>
+}
+
+struct BarRule {
+    low: Limit
+    high: Limit
+    /// The shortest and longest bar as parts of the width.
+    shortest: f64
+    longest: f64
+    color: office.base.Color
+    negative: office.base.Color
+    border: Option<office.base.Color>
+    negative_border: Option<office.base.Color>
+    axis_color: office.base.Color
+    axis: BarAxis
+    gradient: bool
+    show_value: bool
+    right_to_left: bool
+}
+@derive(Copy, Eq)
+priv enum BarAxis {
+    /// As before Excel 2010: the lowest value has the shortest bar, and all start at the same edge.
+    Old
+    Automatic
+    Middle
+    None
+}
+
+/// Reads an `x:dataBar` or `x14:dataBar`.
+fn BarRule.read(t: office.opc.Tree, n: office.opc.Node, prefix: str, colors: Colors, mut warnings: office.base.Warnings) -> BarRule {
+    let limits = limit_nodes(t, n, prefix, mut warnings)
+    let newer = prefix == "x14:"
+    let blue = office.base.Color.rgb(0x63, 0x8E, 0xC6)
+    let color = colors.read(t, t.child(n, if newer { "x14:fillColor" } else { "x:color" })) ?? blue
+    let border = colors.read(t, t.child(n, "x14:borderColor"))
+    let has_border = t.attr_bool(n, "border") ?? false
+    let same = t.attr_bool(n, "negativeBarColorSameAsPositive") ?? false
+    let same_border = t.attr_bool(n, "negativeBarBorderColorSameAsPositive") ?? true
+    let edge: Option<office.base.Color> = if has_border { .Some(border ?? color) } else { .None }
+    let high = limits.try_pop() ?? Limit { kind: .Max, value: 0.0, formula: .None, inclusive: true }
+    let low = limits.try_pop() ?? Limit { kind: .Min, value: 0.0, formula: .None, inclusive: true }
+    BarRule {
+        low: move low, high: move high,
+        shortest: (t.attr_f64(n, "minLength") ?? (if newer { 0.0 } else { 10.0 })).max(0.0).min(100.0) / 100.0,
+        longest: (t.attr_f64(n, "maxLength") ?? (if newer { 100.0 } else { 90.0 })).max(0.0).min(100.0) / 100.0,
+        color,
+        negative: if same { color } else { colors.read(t, t.child(n, "x14:negativeFillColor")) ?? (if newer { office.base.Color.rgb(255, 0, 0) } else { color }) },
+        border: edge,
+        negative_border: if has_border && !same_border { .Some(colors.read(t, t.child(n, "x14:negativeBorderColor")) ?? office.base.Color.rgb(255, 0, 0)) } else { edge },
+        axis_color: colors.read(t, t.child(n, "x14:axisColor")) ?? office.base.BLACK,
+        axis: if !newer { .Old } else { match t.attr(n, "axisPosition") ?? "" { "middle" => .Middle, "none" => .None, _ => .Automatic } },
+        gradient: t.attr_bool(n, "gradient") ?? true,
+        show_value: t.attr_bool(n, "showValue") ?? true,
+        right_to_left: t.attr(n, "direction") is .Some("rightToLeft"),
+    }
+}
+/// The bar for a number.
+fn BarRule.bar(b: BarRule, x: f64, facts: RangeFacts, mut e: office.formula.Evaluator<BookSource>, place: office.formula.Place) -> Option<DataBar> {
+    let low = b.low.resolve(facts, mut e, place)?
+    let high = b.high.resolve(facts, mut e, place)?
+    if low > high { let t = low; low = high; high = t }
+    let v = x.max(low).min(high)
+    let negative = x < 0.0 && b.axis != .Old
+    // Where the bars start, and how much of the width a unit takes.
+    let (origin, length): (f64, f64) = if b.axis == .Old || b.axis == .None || low >= 0.0 {
+        let part = if high > low { (v - low) / (high - low) } else { 1.0 }
+        (0.0, b.shortest + part * (b.longest - b.shortest))
+    } else if b.axis == .Middle {
+        let size = high.abs().max(low.abs())
+        (0.5, if size > 0.0 { v / size * 0.5 * b.longest } else { 0.0 })
+    } else if high <= 0.0 {
+        (1.0, if low < 0.0 { v / -low * b.longest } else { 0.0 })
+    } else { (-low / (high - low), v / (high - low) * b.longest) }
+    let shows_axis = (b.axis == .Automatic || b.axis == .Middle) && low < 0.0
+    let (start, end, axis) = if b.right_to_left { (1.0 - origin, 1.0 - origin - length, 1.0 - origin) } else { (origin, origin + length, origin) }
+    .Some(DataBar {
+        start, end, color: if negative { b.negative } else { b.color }, gradient: b.gradient, border: if negative { b.negative_border } else { b.border },
+        axis: if shows_axis { .Some((axis, b.axis_color)) } else { .None },
+    })
+}
+/// Draws a bar inside the inner edges of a cell.
+pub fn DataBar.draw(b: DataBar, area: office.base.Rect, mut page: office.scene.PageBuilder) {
+    let (from, to) = (area.x + area.w * b.start, area.x + area.w * b.end)
+    if (to - from).abs() > 0.01 {
+        let bar = office.base.Rect.from_edges(from.min(to), area.y, from.max(to), area.bottom())
+        let paint: office.scene.Paint = if b.gradient {
+            page.add_gradient(.{
+                shape: .Linear { from: .{ x: from, y: area.y }, to: .{ x: to, y: area.y } },
+                stops: [office.scene.Stop { offset: 0.0, color: b.color }, office.scene.Stop { offset: 1.0, color: b.color.lerp(office.base.WHITE, 0.9) }],
+            })
+        } else { .Solid(b.color) }
+        page.fill_rect(bar, paint)
+        if b.border is .Some(color) {
+            let edge = office.base.Path.new()
+            edge.rect(bar.inset(0.375, 0.375, 0.375, 0.375))
+            page.stroke(edge, .{ width: 0.75 }, .Solid(color))
+        }
+    }
+    if b.axis is .Some((at, color)) {
+        let x = area.x + area.w * at
+        page.line(.{ x, y: area.y }, .{ x, y: area.bottom() }, .{ width: 0.75, dash: [2.25, 0.75] }, .Solid(color))
+    }
+}

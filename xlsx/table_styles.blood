@@ -9,9 +9,9 @@ struct TableElement {
     part: TablePart
     /// How many rows or columns a stripe takes.
     size: u32
-    format: ElementFormat
+    /// Index into the differential formats.
+    dxf: u64
 }
-enum ElementFormat { Index { dxf: u64 }, Own { dxf: Dxf } }
 
 /// In the order in which they are laid over each other.
 @derive(Copy, Eq, Ord, Hash, Show)
@@ -45,7 +45,7 @@ fn TableStyle.read(t: office.opc.Tree, node: office.opc.Node) -> TableStyle {
         let dxf = t.attr_i64(n, "dxfId") ?? continue
         if dxf < 0 || out.elements.len() >= 64 { continue }
         let size = std.num.clamp(t.attr_i64(n, "size") ?? 1, 1, 1000).to_u32()
-        out.elements.push(.{ part, size, format: .Index(dxf.to_u64()) })
+        out.elements.push(.{ part, size, dxf: dxf.to_u64() })
     }
     out
 }

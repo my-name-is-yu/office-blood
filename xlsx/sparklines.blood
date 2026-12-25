@@ -1,0 +1,216 @@
+namespace office.xlsx
+
+/// A small chart in a cell.
+pub struct Sparkline {
+    pub row: u32
+    pub column: u32
+    group: u32
+    source: Option<office.formula.Formula>
+    values: Vec<Option<f64>>
+    /// Where each value lies along a date axis, from 0 to 1.
+    places: Vec<f64>
+}
+struct SparklineGroup {
+    kind: SparklineKind
+    weight: f64
+    low: AxisEnd
+    high: AxisEnd
+    empty: EmptyCells
+    markers: bool
+    mark_high: bool
+    mark_low: bool
+    mark_first: bool
+    mark_last: bool
+    mark_negative: bool
+    axis: bool
+    hidden: bool
+    right_to_left: bool
+    dates: Option<office.formula.Formula>
+    series: office.base.Color
+    negative: office.base.Color
+    axis_color: office.base.Color
+    marker: office.base.Color
+    first: office.base.Color
+    last: office.base.Color
+    highest: office.base.Color
+    lowest: office.base.Color
+}
+@derive(Copy, Eq) enum SparklineKind { Line, Columns, WinLoss }
+@derive(Copy, Eq) enum EmptyCells { Gap, Zero, Span }
+@derive(Copy, Eq) enum AxisEnd { Own, Group, At { value: f64 } }
+
+/// Reads an `x14:sparklineGroups`.
+fn SheetFormats.add_sparklines(mut f: SheetFormats, t: office.opc.Tree, node: office.opc.Node, workbook: Workbook) {
+    let colors = workbook.styles.colors
+    for g in t.each(node, "x14:sparklineGroup") {
+        let blue = office.base.Color.rgb(0x37, 0x60, 0x92)
+        let dates = t.child(g, "xm:f")
+        let dated = t.attr_bool(g, "dateAxis") ?? false
+        let group = SparklineGroup {
+            kind: match t.attr(g, "type") ?? "line" { "column" => .Columns, "stacked" | "stem" => .WinLoss, _ => .Line },
+            weight: (t.attr_f64(g, "lineWeight") ?? 0.75).max(0.0).min(100.0),
+            low: axis_end(t, g, "minAxisType", "manualMin"), high: axis_end(t, g, "maxAxisType", "manualMax"),
+            empty: match t.attr(g, "displayEmptyCellsAs") ?? "zero" { "gap" => .Gap, "span" => .Span, _ => .Zero },
+            markers: t.attr_bool(g, "markers") ?? false, mark_high: t.attr_bool(g, "high") ?? false, mark_low: t.attr_bool(g, "low") ?? false,
+            mark_first: t.attr_bool(g, "first") ?? false, mark_last: t.attr_bool(g, "last") ?? false, mark_negative: t.attr_bool(g, "negative") ?? false,
+            axis: t.attr_bool(g, "displayXAxis") ?? false, hidden: t.attr_bool(g, "displayHidden") ?? false, right_to_left: t.attr_bool(g, "rightToLeft") ?? false,
+            dates: if dated && dates.exists() { parse_formula(t.text(dates)) } else { .None },
+            series: colors.read(t, t.child(g, "x14:colorSeries")) ?? blue, negative: colors.read(t, t.child(g, "x14:colorNegative")) ?? blue,
+            axis_color: colors.read(t, t.child(g, "x14:colorAxis")) ?? office.base.BLACK, marker: colors.read(t, t.child(g, "x14:colorMarkers")) ?? blue,
+            first: colors.read(t, t.child(g, "x14:colorFirst")) ?? blue, last: colors.read(t, t.child(g, "x14:colorLast")) ?? blue,
+            highest: colors.read(t, t.child(g, "x14:colorHigh")) ?? blue, lowest: colors.read(t, t.child(g, "x14:colorLow")) ?? blue,
+        }
+        let id = f.groups.len().to_u32()
+        f.groups.push(move group)
+        for s in t.each(t.child(g, "x14:sparklines"), "x14:sparkline") {
+            let ranges = parse_ranges(t.text(t.child(s, "xm:sqref")))
+            if ranges.is_empty() { continue }
+            f.sparklines.push(.{
+                row: ranges[0].top, column: ranges[0].left, group: id, source: parse_formula(t.text(t.child(s, "xm:f"))), values: [], places: [],
+            })
+        }
+    }
+}
+priv fn axis_end(t: office.opc.Tree, g: office.opc.Node, kind: str, value: str) -> AxisEnd {
+    match t.attr(g, kind) ?? "individual" { "group" => .Group, "custom" => .At(t.attr_f64(g, value) ?? 0.0), _ => .Own }
+}
+
+/// The most points of one sparkline: more than there are pixels in a cell.
+priv const MAX_POINTS: u64 = 20_000
+/// Collects the values, and the ends of the axis that a group shares.
+fn SheetFormats.fill_sparklines(mut f: SheetFormats, workbook: Workbook, sheets: [Cells], sheet: u64) fails { office.base.Error } {
+    if f.sparklines.is_empty() { return }
+    let e = office.formula.Evaluator.new<BookSource>(BookSource { workbook, sheets }, f.options, workbook.date1904)
+    let ends: Vec<(f64, f64)> = []
+    for _ in f.groups { ends.push((std.f64.INFINITY, std.f64.NEG_INFINITY)) }
+    for s in mut f.sparklines {
+        f.options.limits.check_time()?
+        let g = f.groups[s.group.to_u64()]
+        let place = office.formula.Place { sheet: sheet.to_u32(), row: s.row, column: s.column, base_row: s.row, base_column: s.column }
+        let .Some(formula) = s.source else { continue }
+        for area in e.areas(formula, place)? { read_points(workbook, sheets, area, g.hidden, mut s.values) }
+        for v in s.values { if v is .Some(x) { let (a, b) = ends[s.group.to_u64()]; ends[s.group.to_u64()] = (a.min(x), b.max(x)) } }
+        if g.dates is .Some(dates) {
+            let days: Vec<Option<f64>> = []
+            for area in e.areas(dates, place)? { read_points(workbook, sheets, area, g.hidden, mut days) }
+            s.places = date_places(days, s.values.len())
+        }
+        if s.places.is_empty() {
+            let last = std.num.max(s.values.len(), 2) - 1
+            for i in 0..s.values.len() { s.places.push(i.to_f64() / last.to_f64()) }
+        }
+        if g.right_to_left { for p in mut s.places { p = 1.0 - p } }
+    }
+    for i in 0..f.groups.len() {
+        let (a, b) = ends[i]
+        if f.groups[i].low == .Group && a.is_finite() { f.groups[i].low = .At(a) }
+        if f.groups[i].high == .Group && b.is_finite() { f.groups[i].high = .At(b) }
+    }
+}
+priv fn read_points(workbook: Workbook, sheets: [Cells], area: office.formula.Area, hidden: bool, mut out: Vec<Option<f64>>) {
+    if area.sheet.to_u64() >= sheets.len() { return }
+    let cells = sheets[area.sheet.to_u64()]
+    for row in area.top..area.bottom + 1 {
+        if !hidden { if cells.find_row(row) is .Some(i) { if cells.rows[i].hidden { continue } } }
+        for column in area.left..area.right + 1 {
+            if out.len() >= MAX_POINTS { return }
+            let c = cells.at(row, column)
+            out.push(match c {
+                .Some(cell) => match cell.kind { .Number | .Bool => .Some(cell.value), .Empty => .None, _ => .Some(0.0) },
+                .None => .None,
+            })
+        }
+    }
+}
+/// Dates as places between the first and the last of them; none when they do not fit the values.
+priv fn date_places(days: Vec<Option<f64>>, count: u64) -> Vec<f64> {
+    if days.len() != count || count == 0 { return [] }
+    let (low, high) = (std.f64.INFINITY, std.f64.NEG_INFINITY)
+    for d in days { if d is .Some(x) { low = low.min(x); high = high.max(x) } }
+    if !(high > low) { return [] }
+    let out: Vec<f64> = []
+    for d in days { out.push(((d ?? low) - low) / (high - low)) }
+    out
+}
+pub fn SheetFormats.sparklines(f: SheetFormats) -> [Sparkline] { f.sparklines }
+
+/// The colour of a point that is marked for what it is; `.None` for an ordinary one.
+priv fn SparklineGroup.point_color(g: SparklineGroup, i: u64, last: u64, v: f64, low: f64, high: f64) -> Option<office.base.Color> {
+    if g.mark_first && i == 0 { return .Some(g.first) }
+    if g.mark_last && i == last { return .Some(g.last) }
+    if g.mark_high && v == high { return .Some(g.highest) }
+    if g.mark_low && v == low { return .Some(g.lowest) }
+    if g.mark_negative && v < 0.0 { return .Some(g.negative) }
+    .None
+}
+/// Draws a sparkline into the area of its cell, or of the merged cells it stands in.
+pub fn SheetFormats.draw_sparkline(f: SheetFormats, line: Sparkline, area: office.base.Rect, mut page: office.scene.PageBuilder) {
+    let g = f.groups[line.group.to_u64()]
+    let n = line.values.len()
+    if n == 0 || line.places.len() != n { return }
+    let margin = (area.w * 0.05).min(3.0).max(1.0)
+    let box = area.inset(margin, (area.h * 0.1).min(3.0).max(1.0), margin, (area.h * 0.1).min(3.0).max(1.0))
+    if box.is_empty() { return }
+    // What empty cells stand for.
+    let values: Vec<Option<f64>> = []
+    for v in line.values {
+        values.push(match v { .Some(x) => .Some(if g.kind == .WinLoss { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 } } else { x }), .None => if g.empty == .Zero && g.kind != .WinLoss { .Some(0.0) } else { .None } })
+    }
+    let (low, high) = (std.f64.INFINITY, std.f64.NEG_INFINITY)
+    for v in values { if v is .Some(x) { low = low.min(x); high = high.max(x) } }
+    if !low.is_finite() { return }
+    let bottom = match g.low { .At(value) => value, _ => low }
+    let top = match g.high { .At(value) => value, _ => high }
+    if g.kind == .WinLoss { bottom = -1.0; top = 1.0 }
+    if !(top > bottom) { if g.kind == .Columns { bottom = bottom.min(0.0); top = top.max(0.0) }; if !(top > bottom) { bottom -= 0.5; top += 0.5 } }
+    page.push_clip_rect(area)
+    if g.axis && bottom <= 0.0 && top >= 0.0 {
+        let y = level(0.0, bottom, top, box)
+        page.line(.{ x: box.x, y }, .{ x: box.right(), y }, .{ width: 0.5 }, .Solid(g.axis_color))
+    }
+    if g.kind == .Line { g.draw_line(values, line.places, bottom, top, low, high, box, mut page) } else { g.draw_columns(values, bottom, top, low, high, box, mut page) }
+    page.pop_clip()
+}
+priv fn level(v: f64, bottom: f64, top: f64, box: office.base.Rect) -> f64 { box.bottom() - box.h * ((v - bottom) / (top - bottom)).max(-1.0).min(2.0) }
+priv fn SparklineGroup.draw_line(
+    g: SparklineGroup, values: Vec<Option<f64>>, places: [f64], bottom: f64, top: f64, low: f64, high: f64, box: office.base.Rect, mut page: office.scene.PageBuilder,
+) {
+    let path = office.base.Path.new()
+    let marks: Vec<(office.base.Point, office.base.Color)> = []
+    let broken = true
+    let last = values.len() - 1
+    for i in 0..values.len() {
+        let .Some(v) = values[i] else { if g.empty == .Gap { broken = true }; continue }
+        let at = office.base.Point { x: box.x + box.w * places[i], y: level(v, bottom, top, box) }
+        if broken { path.move_to(at) } else { path.line_to(at) }
+        broken = false
+        if g.point_color(i, last, v, low, high) is .Some(color) { marks.push((at, color)) } else if g.markers { marks.push((at, g.marker)) }
+    }
+    page.stroke(path, .{ width: g.weight, join: .Round, cap: .Round }, .Solid(g.series))
+    let half = (g.weight * 1.5).max(1.1)
+    for (at, color) in marks {
+        let diamond = office.base.Path.new()
+        diamond.rect(.{ x: at.x - half, y: at.y - half, w: 2.0 * half, h: 2.0 * half })
+        diamond.transform(office.base.Matrix.rotation_about(45.0, at))
+        page.fill(diamond, .NonZero, .Solid(color))
+    }
+}
+priv fn SparklineGroup.draw_columns(
+    g: SparklineGroup, values: Vec<Option<f64>>, bottom: f64, top: f64, low: f64, high: f64, box: office.base.Rect, mut page: office.scene.PageBuilder,
+) {
+    let step = box.w / values.len().to_f64()
+    let width = step * 0.72
+    let zero = level(0.0f64.max(bottom).min(top), bottom, top, box)
+    let last = values.len() - 1
+    for i in 0..values.len() {
+        let .Some(v) = values[i] else { continue }
+        if v == 0.0 { continue }
+        let y = level(v, bottom, top, box)
+        // Even the lowest column shows.
+        if (y - zero).abs() < 0.75 { y = if v < 0.0 { zero + 0.75 } else { zero - 0.75 } }
+        let k = if g.right_to_left { last - i } else { i }
+        let x = box.x + step * k.to_f64() + (step - width) / 2.0
+        let color = g.point_color(i, last, v, low, high) ?? g.series
+        page.fill_rect(office.base.Rect.from_edges(x, y.min(zero), x + width, y.max(zero)), .Solid(color))
+    }
+}

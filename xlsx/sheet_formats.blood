@@ -3,8 +3,27 @@ namespace office.xlsx
 /// All that decides, beside the cell style, how the cells of one sheet look: tables, pivot tables, conditional
 /// formats and sparklines. Fill it with the `add` functions, call `prepare` once all sheets are read, then ask `cell`.
 pub struct SheetFormats {
+    /// Every look that `cell` has given so far.
     looks: Vec<CellLook>
+    /// The look of a cell style without anything over it; 0 when it has not been asked for, or one more than its place.
+    plain: Vec<u32>
+    /// Looks by the cell style and all that lies over it.
+    mixed: Map<Vec<u32>, u32>
+    /// By rising priority once prepared.
+    rules: Vec<ConditionalRule>
+    /// Places in `rules` of rules that the extension list may describe again.
+    rule_ids: Map<str, u64>
+    /// Differential formats that rules bring themselves.
+    own_dxfs: Vec<Dxf>
+    regions: Vec<Region>
     sparklines: Vec<Sparkline>
+    groups: Vec<SparklineGroup>
+    pivots: Vec<PivotTable>
+    /// The rules and regions that cross the row that was asked for last.
+    row: Option<u32>
+    row_rules: Vec<u32>
+    row_regions: Vec<u32>
+    options: office.base.Options
 }
 /// What to draw in a cell. Drawing order: fill, `scale`, `bar`, `icon`, text, borders.
 @derive(Copy)
@@ -18,28 +37,164 @@ pub struct CellPaint {
     /// Only the bar or the icon shows.
     pub hide_value: bool = false
 }
-pub fn SheetFormats.new() -> SheetFormats { SheetFormats { looks: [CellLook {}], sparklines: [] } }
-/// Reads an `x:conditionalFormatting`.
-pub fn SheetFormats.add_conditional(mut f: SheetFormats, t: office.opc.Tree, node: office.opc.Node, workbook: Workbook, mut warnings: office.base.Warnings) {}
+pub fn SheetFormats.new() -> SheetFormats {
+    SheetFormats {
+        looks: [], plain: [], mixed: Map.new(), rules: [], rule_ids: Map.new(), own_dxfs: [], regions: [], sparklines: [], groups: [], pivots: [], row: .None,
+        row_rules: [], row_regions: [], options: .{},
+    }
+}
 /// Reads the `x:extLst` of a worksheet: newer conditional formats, and sparklines.
-pub fn SheetFormats.add_extensions(mut f: SheetFormats, t: office.opc.Tree, node: office.opc.Node, workbook: Workbook, mut warnings: office.base.Warnings) {}
-/// Reads the table and pivot table parts that the relationships of a sheet lead to.
-pub fn SheetFormats.add_parts(mut f: SheetFormats, package: office.opc.Package, sheet_part: str, workbook: Workbook, mut warnings: office.base.Warnings) {}
+pub fn SheetFormats.add_extensions(mut f: SheetFormats, t: office.opc.Tree, node: office.opc.Node, workbook: Workbook, mut warnings: office.base.Warnings) {
+    for ext in t.each(node, "x:ext") {
+        let c = t.child(ext, "x14:conditionalFormattings")
+        if c.exists() { f.add_newer_conditional(t, c, workbook, mut warnings) }
+        let s = t.child(ext, "x14:sparklineGroups")
+        if s.exists() { f.add_sparklines(t, s, workbook) }
+    }
+}
+/// Reads the pivot table parts that the relationships of a sheet lead to.
+pub fn SheetFormats.add_parts(mut f: SheetFormats, package: office.opc.Package, sheet_part: str, workbook: Workbook, mut warnings: office.base.Warnings) {
+    let rels = package.rels_or_empty(sheet_part, mut warnings)
+    for rel in rels.items {
+        if rel.kind != "pivotTable" || rel.external { continue }
+        let place = warnings.location().to_owned()
+        warnings.set_location(rel.target)
+        if PivotTable.read(package.tree_or_empty(rel.target, mut warnings)) is .Some(p) { f.pivots.push(p.clone()) }
+        warnings.set_location(place)
+    }
+}
 /// Computes what depends on values. `sheets` are the cells of every sheet of the workbook, in its order, and `sheet` is this one.
 pub fn SheetFormats.prepare(
     mut f: SheetFormats, workbook: Workbook, sheets: [Cells], sheet: u64, options: office.base.Options, mut warnings: office.base.Warnings,
-) fails { office.base.Error } {}
+) fails { office.base.Error } {
+    f.options = options.clone()
+    for t in workbook.tables { if t.sheet == sheet { table_regions(t, workbook.styles, mut warnings, mut f.regions) } }
+    for p in f.pivots { p.add_regions(workbook.styles, mut warnings, mut f.regions) }
+    for r in mut f.rules { options.limits.check_time()?; r.collect(sheets, sheet, workbook, options.limits)? }
+    f.rule_ids.clear()
+    f.rules.sort_by { a, b => a.priority.cmp(b.priority) }
+    f.fill_sparklines(workbook, sheets, sheet)?
+}
 /// `style` is that of the cell, or of its row or column when the file has no such cell.
 pub fn SheetFormats.cell(mut f: SheetFormats, workbook: Workbook, sheets: [Cells], sheet: u64, row: u32, column: u32, style: u32) -> CellPaint {
-    CellPaint { look: 0 }
+    if f.rules.is_empty() && f.regions.is_empty() { return CellPaint { look: f.plain_look(workbook, style) } }
+    if f.row != .Some(row) { f.enter_row(row) }
+    let key: Vec<u32> = [style]
+    for i in f.row_regions {
+        if f.regions[i.to_u64()].edges(row, column) is .Some(e) {
+            key.push(i << 4 | (if e.left { 1u32 } else { 0 }) | (if e.right { 2u32 } else { 0 }) | (if e.top { 4u32 } else { 0 }) | (if e.bottom { 8u32 } else { 0 }))
+        }
+    }
+    let region_end = key.len()
+    let paint = f.apply_rules(workbook, sheets, sheet, row, column, mut key)
+    paint.look = if key.len() == 1 { f.plain_look(workbook, style) } else { f.mixed_look(workbook, move key, region_end) }
+    paint
 }
+priv fn SheetFormats.enter_row(mut f: SheetFormats, row: u32) {
+    f.row = .Some(row)
+    f.row_rules.clear()
+    f.row_regions.clear()
+    for i in 0..f.rules.len() { let b = f.rules[i].box; if row >= b.top && row <= b.bottom { f.row_rules.push(i.to_u32()) } }
+    for i in 0..f.regions.len() { let b = f.regions[i].range; if row >= b.top && row <= b.bottom { f.row_regions.push(i.to_u32()) } }
+}
+/// Adds the differential formats of the rules that hold to `key`, the most important one first.
+priv fn SheetFormats.apply_rules(f: SheetFormats, workbook: Workbook, sheets: [Cells], sheet: u64, row: u32, column: u32, mut key: Vec<u32>) -> CellPaint {
+    let paint = CellPaint { look: 0 }
+    if f.row_rules.is_empty() { return paint }
+    let value: Option<office.formula.Value> = .None
+    let e = office.formula.Evaluator.new<BookSource>(BookSource { workbook, sheets }, f.options, workbook.date1904)
+    let hides = false
+    for i in f.row_rules {
+        let r = f.rules[i.to_u64()]
+        if !r.covers(row, column) { continue }
+        if value.is_none() {
+            let c = sheets[sheet].at(row, column)
+            value = .Some(if c is .Some(cell) { cell_value(workbook, sheets[sheet], cell) } else { .Empty })
+        }
+        let v = value ?? .Empty
+        let place = office.formula.Place { sheet: sheet.to_u32(), row, column, base_row: r.box.top, base_column: r.box.left }
+        match r.kind {
+            .Scale(stops) => { if paint.scale.is_none() { if v is .Number(x) { paint.scale = scale_color(stops, x, r.facts, mut e, place) } } },
+            .Bar(bar) => {
+                if paint.bar.is_none() { if v is .Number(x) { paint.bar = bar.bar(x, r.facts, mut e, place); if !bar.show_value { hides = true } } }
+            },
+            .Icons(icons) => {
+                if paint.icon.is_none() { if v is .Number(x) { paint.icon = icons.icon(x, r.facts, mut e, place); if !icons.show_value { hides = true } } }
+            },
+            _ => {
+                if !r.holds(v, mut e, place) { continue }
+                if r.dxf is .Some(d) { key.push(d) }
+                if r.stop { break }
+            },
+        }
+    }
+    paint.hide_value = hides
+    paint
+}
+priv fn SheetFormats.plain_look(mut f: SheetFormats, workbook: Workbook, style: u32) -> u32 {
+    let i = if style.to_u64() < workbook.styles.looks.len() { style.to_u64() } else { 0 }
+    while f.plain.len() <= i { f.plain.push(0) }
+    if f.plain[i] == 0 {
+        f.looks.push(workbook.styles.looks[i].clone())
+        f.plain[i] = f.looks.len().to_u32()
+    }
+    f.plain[i] - 1
+}
+priv fn SheetFormats.mixed_look(mut f: SheetFormats, workbook: Workbook, move key: Vec<u32>, region_end: u64) -> u32 {
+    // Regions and rules must not be confused with each other.
+    key.push(region_end.to_u32())
+    if f.mixed.lookup(key) is .Some(i) { return i }
+    let look = workbook.styles.cell(key[0]).to_owned()
+    if region_end > 1 {
+        let below = CellLook { font: workbook.styles.cell(0).font.clone() }
+        for i in 1..region_end {
+            let k = key[i]
+            below.apply(f.regions[(k >> 4).to_u64()].dxf, .{ left: k & 1 != 0, right: k & 2 != 0, top: k & 4 != 0, bottom: k & 8 != 0 })
+        }
+        look.fill_from(below, workbook.styles.cell(0))
+    }
+    let i = key.len() - 1
+    while i > region_end {
+        i -= 1
+        let d = key[i].to_u64()
+        let count = workbook.styles.dxfs.len()
+        if d < count { look.apply(workbook.styles.dxfs[d], .{}) } else { look.apply(f.own_dxfs[d - count], .{}) }
+    }
+    f.looks.push(move look)
+    let id = (f.looks.len() - 1).to_u32()
+    f.mixed.insert(move key, id)
+    id
+}
+/// Takes what a cell leaves as in the `Normal` style from the table below it.
+priv fn CellLook.fill_from(mut look: CellLook, table: CellLook, normal: CellLook) {
+    if look.fill == .None { look.fill = table.fill.clone() }
+    if look.font.bold == normal.font.bold { look.font.bold = table.font.bold }
+    if look.font.italic == normal.font.italic { look.font.italic = table.font.italic }
+    if look.font.strike == normal.font.strike { look.font.strike = table.font.strike }
+    if look.font.underline == normal.font.underline { look.font.underline = table.font.underline }
+    if look.font.color == normal.font.color { look.font.color = table.font.color }
+    if look.borders.left.kind == .None { look.borders.left = table.borders.left }
+    if look.borders.right.kind == .None { look.borders.right = table.borders.right }
+    if look.borders.top.kind == .None { look.borders.top = table.borders.top }
+    if look.borders.bottom.kind == .None { look.borders.bottom = table.borders.bottom }
+    if table.own_format.is_some() && look.number_format == normal.number_format { look.own_format = table.own_format.clone() }
+}
+/// A look that `cell` gave.
 pub fn SheetFormats.look(f: SheetFormats, look: u32) -> view CellLook { f.looks[look.to_u64()] }
 /// Whether the sheet has anything but cell styles inside the given range, so that empty cells there may show something.
-pub fn SheetFormats.touches(f: SheetFormats, first_row: u32, last_row: u32, first_column: u32, last_column: u32) -> bool { false }
+pub fn SheetFormats.touches(f: SheetFormats, first_row: u32, last_row: u32, first_column: u32, last_column: u32) -> bool {
+    let range = CellRange { top: first_row, left: first_column, bottom: last_row, right: last_column }
+    for r in f.rules { if r.box.intersect(range).is_some() { return true } }
+    for r in f.regions { if r.range.intersect(range).is_some() { return true } }
+    false
+}
 
 /// The text a cell shows. `width` is how many digits of the default font fit in it; only numbers with `General` need it.
 pub fn show_cell(workbook: Workbook, cells: Cells, cell: Cell, look: CellLook, width: u64) -> office.numfmt.Shown {
-    let format = workbook.styles.number_format(look.number_format)
+    if look.own_format is .Some(own) { return show_with(workbook, cells, cell, own, width) }
+    show_with(workbook, cells, cell, workbook.styles.number_format(look.number_format), width)
+}
+priv fn show_with(workbook: Workbook, cells: Cells, cell: Cell, format: office.numfmt.Format, width: u64) -> office.numfmt.Shown {
     match cell.kind {
         .Empty => .{},
         .Number => format.number(cell.value, .{ date1904: workbook.date1904, japanese: workbook.japanese, width }),
@@ -48,31 +203,3 @@ pub fn show_cell(workbook: Workbook, cells: Cells, cell: Cell, look: CellLook, w
         .Shared | .Inline => format.text(std.text.from_utf8_lossy(cells.strings_of(cell, workbook).get(cell.text_id()))),
     }
 }
-
-@derive(Copy, Eq, Show)
-pub struct DataBar {
-    /// Parts of the cell width.
-    pub start: f64
-    pub end: f64
-    pub color: office.base.Color
-    pub gradient: bool
-    pub border: Option<office.base.Color>
-    pub axis: Option<(f64, office.base.Color)>
-}
-/// Draws a bar inside the inner edges of a cell.
-pub fn DataBar.draw(b: DataBar, area: office.base.Rect, mut page: office.scene.PageBuilder) {}
-
-/// A picture of an icon set: the number of the set and that of the picture, the lowest value first.
-@derive(Copy, Eq, Show)
-pub struct CellIcon { pub set: u8, pub index: u8 }
-/// Draws an icon into a square.
-pub fn CellIcon.draw(i: CellIcon, area: office.base.Rect, mut page: office.scene.PageBuilder) {}
-
-pub struct Sparkline {
-    pub row: u32
-    pub column: u32
-    values: Vec<Option<f64>>
-}
-pub fn SheetFormats.sparklines(f: SheetFormats) -> [Sparkline] { f.sparklines }
-/// Draws a sparkline into the area of its cell, or of the merged cells it stands in.
-pub fn SheetFormats.draw_sparkline(f: SheetFormats, line: Sparkline, area: office.base.Rect, mut page: office.scene.PageBuilder) {}

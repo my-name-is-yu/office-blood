@@ -51,6 +51,10 @@ pub fn Styles.read(t: office.opc.Tree, palette: office.dml.Palette, limits: offi
     for n in t.each(t.child(root, "x:numFmts"), "x:numFmt") {
         if t.attr_i64(n, "numFmtId") is .Some(id) { if id >= 0 { s.codes.insert(id.to_u64(), (t.attr(n, "formatCode") ?? "").to_owned()) } }
     }
+    // A workbook may give built-in ids codes of its own.
+    s.formats.clear()
+    s.format_ids.clear()
+    let _ = s.format_index(0)
     let fills: Vec<CellFill> = []
     for n in t.each(t.child(root, "x:fills"), "x:fill") { fills.push(read_fill(t, n, s.colors, false) ?? .None) }
     let borders: Vec<Borders> = []
@@ -72,7 +76,7 @@ pub fn Styles.read(t: office.opc.Tree, palette: office.dml.Palette, limits: offi
     }
     if !xfs.is_empty() { s.looks = move xfs }
     s.normal_font = normal_font(t, fonts)
-    for n in t.each(t.child(root, "x:dxfs"), "x:dxf") { s.dxfs.push(s.read_dxf(t, n)) }
+    for n in t.each(t.child(root, "x:dxfs"), "x:dxf") { s.dxfs.push(Dxf.read(t, n, s.colors)) }
     let tables = t.child(root, "x:tableStyles")
     s.default_table_style = (t.attr(tables, "defaultTableStyle") ?? "").to_owned()
     for n in t.each(tables, "x:tableStyle") { s.table_styles.push(TableStyle.read(t, n)) }
@@ -123,28 +127,4 @@ fn Styles.format_index(mut s: Styles, id: u64) -> u32 {
     s.formats.push(office.numfmt.Format.parse(code))
     s.format_ids.insert(id, i)
     i
-}
-/// Reads an `x:dxf` or `x14:dxf`.
-fn Styles.read_dxf(mut s: Styles, t: office.opc.Tree, node: office.opc.Node) -> Dxf {
-    let number = t.child(node, "x:numFmt")
-    let number_format: Option<u32> = .None
-    if t.attr(number, "formatCode") is .Some(code) {
-        // The ids of differential formats repeat those of cell formats with other codes.
-        number_format = .Some(s.formats.len().to_u32())
-        s.formats.push(office.numfmt.Format.parse(code))
-    }
-    let b = t.child(node, "x:border")
-    let align = t.child(node, "x:alignment")
-    Dxf {
-        font: FontChange.read(t, t.child(node, "x:font"), s.colors),
-        fill: read_fill(t, t.child(node, "x:fill"), s.colors, true),
-        left: read_side(t, b, "x:left", "x:start", s.colors),
-        right: read_side(t, b, "x:right", "x:end", s.colors),
-        top: read_line(t, b, "x:top", s.colors),
-        bottom: read_line(t, b, "x:bottom", s.colors),
-        vertical: read_line(t, b, "x:vertical", s.colors),
-        horizontal: read_line(t, b, "x:horizontal", s.colors),
-        align: if align.exists() { .Some(read_alignment(t, align)) } else { .None },
-        number_format,
-    }
 }

@@ -1,2 +1,2 @@
-* text=auto eol=lf
 SOURCES.md merge=union
+docs/deviations.md merge=union

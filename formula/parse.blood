@@ -64,6 +64,15 @@ pub fn Formula.parse(code: view str) -> Formula fails { SyntaxError } {
     p.out
 }
 
+/// The names of the functions it calls that `Evaluator` does not know, one each.
+pub fn Formula.unknown_functions(f: Formula) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in f.nodes {
+        if n is .Call { name, kind, .. } { let text = f.texts[name.to_u64()]; if kind == .Unknown && !out.contains(text) { out.push(text.clone()) } }
+    }
+    out
+}
+
 priv struct FormulaParser { at: u64, depth: u64, out: Formula }
 
 priv fn FormulaParser.peek(p: FormulaParser, s: view str) -> u8 { if p.at < s.len() { s.byte(p.at) } else { 0 } }

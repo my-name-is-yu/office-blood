@@ -14,20 +14,10 @@ pub struct TableArea {
     last_column: bool
     row_stripes: bool
     column_stripes: bool
-    /// Indexes of differential formats for the header, the data and the totals, and of the borders of table and header.
-    header_dxf: Option<u64>
-    data_dxf: Option<u64>
-    totals_dxf: Option<u64>
-    border_dxf: Option<u64>
-    header_border_dxf: Option<u64>
-    totals_border_dxf: Option<u64>
 }
-pub struct TableColumn { pub name: str, header_dxf: Option<u64>, data_dxf: Option<u64>, totals_dxf: Option<u64> }
+/// Formats that a table keeps for new cells of a column are not read: the cells that exist have them already.
+pub struct TableColumn { pub name: str }
 
-priv fn dxf_id(t: office.opc.Tree, n: office.opc.Node, name: str) -> Option<u64> {
-    let i = t.attr_i64(n, name)?
-    if i >= 0 { .Some(i.to_u64()) } else { .None }
-}
 /// Reads a table part, or `.None` when it has no range.
 fn TableArea.read(t: office.opc.Tree, sheet: u64) -> Option<TableArea> {
     let root = t.root()
@@ -35,10 +25,7 @@ fn TableArea.read(t: office.opc.Tree, sheet: u64) -> Option<TableArea> {
     let columns: Vec<TableColumn> = []
     for c in t.each(t.child(root, "x:tableColumns"), "x:tableColumn") {
         if columns.len() >= MAX_COLUMNS.to_u64() { break }
-        columns.push(.{
-            name: unescape(t.attr(c, "name") ?? ""), header_dxf: dxf_id(t, c, "headerRowDxfId"), data_dxf: dxf_id(t, c, "dataDxfId"),
-            totals_dxf: dxf_id(t, c, "totalsRowDxfId"),
-        })
+        columns.push(.{ name: unescape(t.attr(c, "name") ?? "") })
     }
     let info = t.child(root, "x:tableStyleInfo")
     let size = range.bottom - range.top + 1
@@ -49,9 +36,6 @@ fn TableArea.read(t: office.opc.Tree, sheet: u64) -> Option<TableArea> {
         style: (t.attr(info, "name") ?? "").to_owned(),
         first_column: t.attr_bool(info, "showFirstColumn") ?? false, last_column: t.attr_bool(info, "showLastColumn") ?? false,
         row_stripes: t.attr_bool(info, "showRowStripes") ?? false, column_stripes: t.attr_bool(info, "showColumnStripes") ?? false,
-        header_dxf: dxf_id(t, root, "headerRowDxfId"), data_dxf: dxf_id(t, root, "dataDxfId"), totals_dxf: dxf_id(t, root, "totalsRowDxfId"),
-        border_dxf: dxf_id(t, root, "tableBorderDxfId"), header_border_dxf: dxf_id(t, root, "headerRowBorderDxfId"),
-        totals_border_dxf: dxf_id(t, root, "totalsRowBorderDxfId"),
     })
 }
 /// All tables of all sheets.

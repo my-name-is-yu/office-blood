@@ -1,0 +1,122 @@
+namespace office.xlsx
+
+/// A stretch of a table that one format is laid over, such as its header row or the odd stripes.
+struct Region { range: CellRange, dxf: Dxf, stripe: Stripe }
+@derive(Copy, Eq)
+enum Stripe {
+    /// The whole range is one block with outer and inner lines.
+    None
+    /// Blocks of `first` rows, after gaps of `second` rows; `odd` takes the gaps instead.
+    Rows { first: u32, second: u32, odd: bool }
+    Columns { first: u32, second: u32, odd: bool }
+}
+/// Where a cell lies in the region: which outer edges it touches, or `.None` when it is not in it.
+fn Region.edges(r: Region, row: u32, column: u32) -> Option<Edges> {
+    if !r.range.contains(row, column) { return .None }
+    let e = Edges { left: column == r.range.left, right: column == r.range.right, top: row == r.range.top, bottom: row == r.range.bottom }
+    match r.stripe {
+        .None => .Some(e),
+        .Rows { first, second, odd } => {
+            let (at, size) = stripe_place(row - r.range.top, first, second, odd)?
+            .Some(.{ top: at == 0, bottom: at + 1 == size || row == r.range.bottom, ..e })
+        },
+        .Columns { first, second, odd } => {
+            let (at, size) = stripe_place(column - r.range.left, first, second, odd)?
+            .Some(.{ left: at == 0, right: at + 1 == size || column == r.range.right, ..e })
+        },
+    }
+}
+priv fn stripe_place(at: u32, first: u32, second: u32, odd: bool) -> Option<(u32, u32)> {
+    let place = at % (first + second)
+    if place < first { if odd { .None } else { .Some((place, first)) } } else if odd { .Some((place - first, second)) } else { .None }
+}
+
+/// The elements of a table style, by part. Styles of the workbook go before built-in ones of the same name.
+struct StyleParts { items: Vec<(TablePart, u32, Dxf)> }
+fn StyleParts.get(s: StyleParts, part: TablePart) -> Option<(u32, Dxf)> {
+    for (p, size, dxf) in s.items { if p == part { return .Some((size, dxf.clone())) } }
+    .None
+}
+fn Styles.table_style(s: Styles, name: str) -> Option<StyleParts> {
+    for t in s.table_styles {
+        if t.name != name { continue }
+        let out = StyleParts { items: [] }
+        for e in t.elements { if e.dxf < s.dxfs.len() { out.items.push((e.part, e.size, s.dxfs[e.dxf].clone())) } }
+        return .Some(move out)
+    }
+    if name.starts_with("TableStyle") { return built_in_style(name[10..], s.colors) }
+    .None
+}
+priv fn table_color(index: u8, colors: Colors) -> office.base.Color {
+    let (theme, tint) = TABLE_COLORS[index.to_u64() - 1]
+    office.dml.excel_tint(colors.palette.workbook(theme.to_u64()) ?? office.base.BLACK, tint)
+}
+priv fn built_in_style(name: view str, colors: Colors) -> Option<StyleParts> {
+    let out = StyleParts { items: [] }
+    let parts: [TablePart; 9] = [.WholeTable, .FirstColumnStripe, .SecondColumnStripe, .FirstRowStripe, .SecondRowStripe, .LastColumn, .FirstColumn, .HeaderRow, .TotalRow]
+    for i in built_in_elements(name)? {
+        let (part, format) = TABLE_ELEMENTS[i.to_u64()]
+        out.items.push((parts[part.to_u64()], 1, table_dxf(format, colors)))
+    }
+    .Some(move out)
+}
+priv fn table_dxf(index: u8, colors: Colors) -> Dxf {
+    let parts = TABLE_FORMATS[index.to_u64() - 1]
+    let (fill, border, font) = (parts[0], parts[1], parts[2])
+    let d = Dxf {}
+    if fill > 0 { d.fill = .Some(.Solid(table_color(TABLE_FILLS[fill.to_u64() - 1], colors))) }
+    if font > 0 {
+        let (bold, color) = TABLE_FONTS[font.to_u64() - 1]
+        if bold { d.font.bold = .Some(true) }
+        d.font.color = .Some(.Some(table_color(color, colors)))
+    }
+    if border > 0 {
+        let lines = TABLE_BORDERS[border.to_u64() - 1]
+        d.top = table_line(lines[0], colors)
+        d.bottom = table_line(lines[1], colors)
+        d.left = table_line(lines[2], colors)
+        d.right = table_line(lines[3], colors)
+        d.horizontal = table_line(lines[4], colors)
+        d.vertical = table_line(lines[5], colors)
+    }
+    d
+}
+priv fn table_line(index: u8, colors: Colors) -> Option<BorderLine> {
+    if index == 0 { return .None }
+    let (kind, color) = TABLE_LINES[index.to_u64() - 1]
+    .Some(.{ kind: match kind { 1 => .Thin, 2 => .Medium, 3 => .Thick, _ => .Double }, color: table_color(color, colors) })
+}
+
+/// The regions of a table, in the order in which they are laid over each other.
+fn table_regions(t: TableArea, styles: Styles, mut warnings: office.base.Warnings, mut out: Vec<Region>) {
+    let r = t.range
+    let body = CellRange { top: r.top + t.header_rows, bottom: r.bottom - std.num.min(t.totals_rows, r.bottom), ..r }
+    let (has_header, has_totals, has_body) = (t.header_rows > 0, t.totals_rows > 0, body.top <= body.bottom)
+    let header = CellRange { bottom: r.top + std.num.max(t.header_rows, 1) - 1, ..r }
+    let totals = CellRange { top: r.bottom + 1 - std.num.max(t.totals_rows, 1), ..r }
+    if !t.style.is_empty() && t.style != "None" {
+        if styles.table_style(t.style) is .Some(s) {
+            add_region(mut out, s, .WholeTable, r)
+            if t.column_stripes && has_body { add_stripes(mut out, s, .FirstColumnStripe, .SecondColumnStripe, body, false) }
+            if t.row_stripes && has_body { add_stripes(mut out, s, .FirstRowStripe, .SecondRowStripe, body, true) }
+            if t.last_column { add_region(mut out, s, .LastColumn, .{ left: r.right, ..r }) }
+            if t.first_column { add_region(mut out, s, .FirstColumn, .{ right: r.left, ..r }) }
+            if has_header { add_region(mut out, s, .HeaderRow, header) }
+            if has_totals { add_region(mut out, s, .TotalRow, totals) }
+            if has_header && t.first_column { add_region(mut out, s, .FirstHeaderCell, .{ right: r.left, ..header }) }
+            if has_header && t.last_column { add_region(mut out, s, .LastHeaderCell, .{ left: r.right, ..header }) }
+            if has_totals && t.first_column { add_region(mut out, s, .FirstTotalCell, .{ right: r.left, ..totals }) }
+            if has_totals && t.last_column { add_region(mut out, s, .LastTotalCell, .{ left: r.right, ..totals }) }
+        } else { warnings.add(.TableStyle, t.style) }
+    }
+}
+fn add_region(mut out: Vec<Region>, s: StyleParts, part: TablePart, range: CellRange) {
+    if s.get(part) is .Some((_, dxf)) { out.push(.{ range, dxf: dxf.clone(), stripe: .None }) }
+}
+fn add_stripes(mut out: Vec<Region>, s: StyleParts, a: TablePart, b: TablePart, range: CellRange, rows: bool) {
+    let (one, two) = (s.get(a), s.get(b))
+    let first = if one is .Some((size, _)) { size } else { 1 }
+    let second = if two is .Some((size, _)) { size } else { 1 }
+    if one is .Some((_, dxf)) { out.push(.{ range, dxf: dxf.clone(), stripe: if rows { .Rows { first, second, odd: false } } else { .Columns { first, second, odd: false } } }) }
+    if two is .Some((_, dxf)) { out.push(.{ range, dxf: dxf.clone(), stripe: if rows { .Rows { first, second, odd: true } } else { .Columns { first, second, odd: true } } }) }
+}

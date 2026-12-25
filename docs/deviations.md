@@ -16,3 +16,5 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - XLSX default column width: 8 digits and 5 pixels, widened to a multiple of 8 pixels (64 pixels with Calibri 11); LibreOffice leaves out the last step, so its columns are 2 pt narrower.
 - XLSX objects with "Print object" switched off are not printed; LibreOffice prints them.
 - XLSX fit to pages: the stored scale is used when it agrees with the page count, as Excel saves what it came to.
+- XLSX pivot tables: drawn from the saved cells with the pivot style laid over them; LibreOffice computes them again, renames their labels and draws no style.
+- XLSX pattern fills are drawn as patterns; LibreOffice mixes one colour. Icon sets are drawn in the colours of Office.

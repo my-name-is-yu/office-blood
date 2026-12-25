@@ -1,0 +1,157 @@
+namespace office.xlsx
+
+/// A sheet with its formats, ready to ask.
+priv struct Bench { book: Workbook, sheets: Vec<Cells>, formats: SheetFormats }
+priv const NS: str = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\" xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\""
+priv const DXFS: str = "<dxfs><dxf><font><b/></font></dxf><dxf><font><i/><color rgb='FFFF0000'/></font></dxf><dxf><fill><patternFill><bgColor rgb='FF00FF00'/></patternFill></fill></dxf></dxfs>"
+
+priv fn bench(rows: str, conditional: str, extensions: str) -> Bench fails { office.base.Error } {
+    let w = office.base.Warnings.new()
+    let theme = office.dml.Theme.standard()
+    let palette = theme.palette(office.dml.ColorMap.standard())
+    let book = Workbook {
+        sheets: [SheetEntry { name: "S", part: "s.xml", kind: .Worksheet, hidden: false }], styles: test_styles(DXFS)?, strings: Strings.new(), names: [], tables: [],
+        theme: move theme, palette, date1904: false, japanese: false, part: "", active: 0,
+    }
+    let formats = SheetFormats.new()
+    let t = office.opc.Tree.parse("<x $NS>$conditional<extLst>$extensions</extLst></x>", "t.xml", .{})?
+    for n in t.each(t.root(), "x:conditionalFormatting") { formats.add_conditional(t, n, book, mut w) }
+    formats.add_extensions(t, t.child(t.root(), "x:extLst"), book, mut w)
+    let sheets: Vec<Cells> = [test_cells(rows)?]
+    formats.prepare(book, sheets, 0, .{}, mut w)?
+    assert w.is_clean()
+    Bench { book: move book, sheets: move sheets, formats: move formats }
+}
+priv fn Bench.at(mut b: Bench, row: u32, column: u32) -> CellPaint { b.formats.cell(b.book, b.sheets, 0, row, column, 0) }
+/// Marks each of the first rows of column A with what holds there: `b`old, `i`talic or filled `f`, and `.`.
+priv fn Bench.marks(mut b: Bench, count: u32) -> str {
+    let out = ""
+    for row in 0..count {
+        let p = b.at(row, 0)
+        let l = b.formats.look(p.look)
+        out.push(if l.font.bold { "b" } else if l.font.italic { "i" } else if l.fill != .None { "f" } else { "." })
+    }
+    out
+}
+priv const NUMBERS: str = "<row><c><v>1</v></c><c><v>5</v></c></row><row><c><v>2</v></c><c><v>1</v></c></row><row><c><v>3</v></c><c><v>1</v></c></row><row><c><v>4</v></c><c><v>9</v></c></row><row><c><v>4</v></c></row><row><c t='str'><v>four</v></c></row>"
+priv fn rule(attributes: str, body: str) -> str { "<conditionalFormatting sqref='A1:A7'><cfRule $attributes>$body</cfRule></conditionalFormatting>" }
+priv fn marks_of(attributes: str, body: str) -> str fails { office.base.Error } {
+    let b = bench(NUMBERS, rule("priority='1' dxfId='0' $attributes", body), "")?
+    b.marks(7)
+}
+
+test "rules with a differential format hold for the right cells" {
+    // Text is above every number, and an empty cell counts as 0.
+    assert marks_of("type='cellIs' operator='greaterThan'", "<formula>2</formula>")? == "..bbbb."
+    assert marks_of("type='cellIs' operator='lessThan'", "<formula>2</formula>")? == "b.....b"
+    assert marks_of("type='cellIs' operator='between'", "<formula>3</formula><formula>2</formula>")? == ".bb...."
+    assert marks_of("type='cellIs' operator='notBetween'", "<formula>2</formula><formula>3</formula>")? == "b..bbbb"
+    assert marks_of("type='cellIs' operator='equal'", "<formula>B2+1</formula>")? == ".b....."
+    assert marks_of("type='cellIs' operator='equal'", "<formula>\"FOUR\"</formula>")? == ".....b."
+    assert marks_of("type='expression'", "<formula>MOD(ROW(),2)=0</formula>")? == ".b.b.b."
+    assert marks_of("type='expression'", "<formula>A1&lt;B1</formula>")? == "b..b..."
+    assert marks_of("type='expression'", "<formula>$$A1=MAX($$A$$1:$$A$$7)</formula>")? == "...bb.."
+    assert marks_of("type='top10' rank='2'", "")? == "...bb.."
+    assert marks_of("type='top10' rank='1' bottom='1'", "")? == "b......"
+    assert marks_of("type='top10' rank='50' percent='1'", "")? == "...bb.."
+    assert marks_of("type='aboveAverage'", "")? == "..bbb.."
+    assert marks_of("type='aboveAverage' aboveAverage='0'", "")? == "bb....."
+    assert marks_of("type='aboveAverage' stdDev='1'", "")? == "......."
+    assert marks_of("type='duplicateValues'", "")? == "...bb.."
+    assert marks_of("type='uniqueValues'", "")? == "bbb..b."
+    assert marks_of("type='containsText' text='OU'", "<formula>NOT(ISERROR(SEARCH(\"OU\",A1)))</formula>")? == ".....b."
+    assert marks_of("type='containsText' text='OU'", "")? == ".....b."
+    assert marks_of("type='containsBlanks'", "<formula>LEN(TRIM(A1))=0</formula>")? == "......b"
+    assert marks_of("type='containsErrors'", "")? == "......."
+}
+test "the first rule wins, joins with later ones, and may stop them" {
+    let rules = "<conditionalFormatting sqref='A1:A7'><cfRule type='cellIs' operator='greaterThan' priority='2' dxfId='1'><formula>1</formula></cfRule><cfRule type='cellIs' operator='greaterThan' priority='1' dxfId='2'><formula>3</formula></cfRule></conditionalFormatting>"
+    let b = bench(NUMBERS, rules, "")?
+    let look = b.formats.look(b.at(3, 0).look)
+    assert look.font.italic && look.fill == .Solid(office.base.Color.rgb(0, 255, 0))
+    assert b.at(3, 0).look == b.at(4, 0).look && b.at(1, 0).look != b.at(3, 0).look
+    let c = bench(NUMBERS, rules.replace("priority='1'", "priority='1' stopIfTrue='1'"), "")?
+    assert !c.formats.look(c.at(3, 0).look).font.italic && c.formats.look(c.at(1, 0).look).font.italic
+    assert c.at(3, 1).look == c.at(6, 5).look && c.formats.touches(0, 0, 0, 0) && !c.formats.touches(0, 99, 1, 5)
+}
+test "colour scales run between their limits" {
+    let b = bench(NUMBERS, rule("type='colorScale' priority='1'", "<colorScale><cfvo type='min'/><cfvo type='percentile' val='50'/><cfvo type='num' val='5'/><color rgb='FF000000'/><color rgb='FF640000'/><color rgb='FFC80000'/></colorScale>"), "")?
+    assert b.at(0, 0).scale == .Some(office.base.BLACK) && b.at(1, 0).scale == .Some(office.base.Color.rgb(50, 0, 0))
+    assert b.at(2, 0).scale == .Some(office.base.Color.rgb(100, 0, 0)) && b.at(3, 0).scale == .Some(office.base.Color.rgb(150, 0, 0)) && b.at(5, 0).scale.is_none()
+}
+test "old data bars start at a tenth, new ones have an axis for negative numbers" {
+    let old = bench(NUMBERS, rule("type='dataBar' priority='1'", "<dataBar showValue='0'><cfvo type='min'/><cfvo type='max'/><color rgb='FF638EC6'/></dataBar>"), "")?
+    let p = old.at(0, 0)
+    let bar = p.bar ?? { assert false; return }
+    assert p.hide_value && bar.start == 0.0 && (bar.end - 0.1).abs() < 1e-9 && bar.gradient && bar.axis.is_none()
+    assert ((old.at(4, 0).bar ?? bar).end - 0.9).abs() < 1e-9 && old.at(5, 0).bar.is_none()
+    let linked = "<conditionalFormatting sqref='A1:A3'><cfRule type='dataBar' priority='1'><dataBar><cfvo type='min'/><cfvo type='max'/><color rgb='FF638EC6'/></dataBar><extLst><ext><x14:id>{1}</x14:id></ext></extLst></cfRule></conditionalFormatting>"
+    let newer = "<ext><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type='dataBar' id='{1}'><x14:dataBar minLength='0' maxLength='100' gradient='0' border='1'><x14:cfvo type='autoMin'/><x14:cfvo type='autoMax'/><x14:borderColor rgb='FF112233'/><x14:negativeFillColor rgb='FFFF0000'/><x14:axisColor rgb='FF000000'/></x14:dataBar></x14:cfRule><xm:sqref>A1:A3</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext>"
+    let b = bench("<row><c><v>-1</v></c></row><row><c><v>3</v></c></row><row><c><v>0</v></c></row>", linked, newer)?
+    assert b.formats.rules.len() == 1
+    let (low, high) = (b.at(0, 0).bar ?? bar, b.at(1, 0).bar ?? bar)
+    assert low.start == 0.25 && low.end == 0.0 && low.color == office.base.Color.rgb(255, 0, 0) && low.axis == .Some((0.25, office.base.BLACK))
+    assert high.start == 0.25 && high.end == 1.0 && !high.gradient && high.border == .Some(office.base.Color.rgb(0x11, 0x22, 0x33))
+}
+test "icon sets split at their limits" {
+    let b = bench(NUMBERS, rule("type='iconSet' priority='1'", "<iconSet iconSet='3Arrows'><cfvo type='percent' val='0'/><cfvo type='percent' val='33'/><cfvo type='num' val='4' gte='0'/></iconSet>"), "")?
+    let got = ""
+    for row in 0u32..6 { got.push(if b.at(row, 0).icon is .Some(i) { "${i.index}" } else { "-" }) }
+    assert got == "01111-"
+    let r = bench(NUMBERS, rule("type='iconSet' priority='1'", "<iconSet iconSet='3Arrows' reverse='1' showValue='0'><cfvo type='percent' val='0'/><cfvo type='num' val='2'/><cfvo type='num' val='4'/></iconSet>"), "")?
+    assert (r.at(0, 0).icon ?? CellIcon { set: 9, index: 9 }).index == 2 && r.at(0, 0).hide_value
+}
+test "rules of the extension list bring their own format" {
+    let ext = "<ext><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type='expression' priority='3'><xm:f>S!B1&gt;4</xm:f><x14:dxf><font><b/></font><numFmt numFmtId='0' formatCode='0.0'/></x14:dxf></x14:cfRule><xm:sqref>A1:A4</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext>"
+    let b = bench(NUMBERS, "", ext)?
+    assert b.marks(5) == "b..b."
+    let cell = b.sheets[0].at(0, 0) ?? { assert false; return }
+    assert show_cell(b.book, b.sheets[0], cell, b.formats.look(b.at(0, 0).look), 9).text == "1.0"
+}
+test "sparklines take their values from other cells" {
+    let ext = "<ext><x14:sparklineGroups><x14:sparklineGroup type='column' negative='1' displayXAxis='1' minAxisType='group'><x14:colorSeries rgb='FF00FF00'/><x14:sparklines><x14:sparkline><xm:f>S!A1:A7</xm:f><xm:sqref>D1</xm:sqref></x14:sparkline><x14:sparkline><xm:f>S!B1:B4</xm:f><xm:sqref>D2</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext>"
+    let b = bench(NUMBERS, "", ext)?
+    let lines = b.formats.sparklines()
+    assert lines.len() == 2 && lines[0].row == 0 && lines[0].column == 3 && lines[0].values.len() == 7 && lines[0].values[6].is_none() && lines[1].values[3] == .Some(9.0)
+    let page = office.scene.PageBuilder.new(100.0, 100.0)
+    b.formats.draw_sparkline(lines[0], .{ x: 0.0, y: 0.0, w: 60.0, h: 15.0 }, mut page)
+    assert page.op_count() > 5
+}
+test "every icon and bar draws inside its area" {
+    let page = office.scene.PageBuilder.new(100.0, 100.0)
+    for set in 0u8..21 { for index in 0u8..6 { CellIcon { set, index }.draw(.{ x: 10.0, y: 10.0, w: 12.0, h: 12.0 }, mut page) } }
+    let done = page.finish()
+    assert done.ops.len() > 70
+    let box = done.geometry.tight_bounds() ?? { assert false; return }
+    assert box.x >= 9.9 && box.y >= 9.9 && box.right() <= 22.1 && box.bottom() <= 22.1
+}
+
+priv fn table_book(info: str) -> (Workbook, SheetFormats) fails { office.base.Error } {
+    let b = bench("", "", "")?
+    let t = office.opc.Tree.parse("<table $NS name='T' ref='B2:D6' totalsRowCount='1'><tableColumns><tableColumn name='a'/></tableColumns><tableStyleInfo $info/></table>", "t.xml", .{})?
+    b.book.tables.push(TableArea.read(t, 0) ?? { fail .Unsupported("no table") })
+    let w = office.base.Warnings.new()
+    let f = SheetFormats.new()
+    f.prepare(b.book, b.sheets, 0, .{}, mut w)?
+    assert w.is_clean()
+    (b.book, move f)
+}
+test "built-in table styles colour header, stripes and totals under the cell's own format" {
+    let (book, f) = table_book("name='TableStyleMedium2' showRowStripes='1' showFirstColumn='1'")?
+    let sheets: Vec<Cells> = [Cells.new()]
+    let header = f.look(f.cell(book, sheets, 0, 1, 1, 0).look).font.clone()
+    assert header.bold && header.color == .Some(office.base.WHITE)
+    let odd = f.look(f.cell(book, sheets, 0, 2, 2, 0).look).fill.clone()
+    let even = f.look(f.cell(book, sheets, 0, 3, 2, 0).look).fill.clone()
+    assert odd is .Solid(_) && even == .None && f.look(f.cell(book, sheets, 0, 4, 2, 0).look).fill == odd
+    assert f.look(f.cell(book, sheets, 0, 3, 1, 0).look).font.bold && !f.look(f.cell(book, sheets, 0, 3, 2, 0).look).font.bold
+    assert f.look(f.cell(book, sheets, 0, 5, 2, 0).look).borders.top.kind == .Double
+    assert f.look(f.cell(book, sheets, 0, 0, 0, 0).look).fill == .None && f.look(f.cell(book, sheets, 0, 1, 4, 0).look).fill == .None
+}
+test "all built-in table styles exist" {
+    let colors = test_styles("")?.colors
+    for (family, count) in [("Light", 21u64), ("Medium", 28), ("Dark", 11)] {
+        for i in 1..count + 1 { let s = test_styles("")?; assert s.table_style("TableStyle$family$i").is_some() }
+    }
+    assert test_styles("")?.table_style("TableStyleLight99").is_none()
+}

@@ -1,0 +1,351 @@
+namespace office.xlsx
+
+/// One rule of a conditional format.
+struct ConditionalRule {
+    ranges: Vec<CellRange>
+    /// The smallest range around `ranges`; its corner is what relative references count from.
+    box: CellRange
+    priority: i64
+    stop: bool
+    /// Index into the differential formats: of the styles, or of `SheetFormats.own_dxfs` counted on after those.
+    dxf: Option<u32>
+    kind: RuleKind
+    /// What the values of the whole range say; filled by `prepare`.
+    facts: RangeFacts
+}
+enum RuleKind {
+    CellIs { op: CellTest, first: Option<office.formula.Formula>, second: Option<office.formula.Formula> }
+    Expression { formula: office.formula.Formula }
+    Scale { stops: Vec<ScaleStop> }
+    Bar { bar: BarRule }
+    Icons { icons: IconRule }
+    Top { rank: u64, percent: bool, bottom: bool }
+    Average { above: bool, or_equal: bool, deviations: f64 }
+    Repeated { unique: bool }
+    /// For rules that a file gives without a formula.
+    Contains { how: TextTest, text: str }
+    Blank { wanted: bool }
+    Failed { wanted: bool }
+    Never
+}
+@derive(Copy, Eq) enum CellTest { Less, LessEqual, Equal, NotEqual, GreaterEqual, Greater, Between, NotBetween }
+@derive(Copy, Eq) enum TextTest { Contains, NotContains, Begins, Ends }
+
+/// An `x:cfvo`: a limit that a value, or its place among the others, is compared with.
+struct Limit {
+    kind: LimitKind
+    value: f64
+    formula: Option<office.formula.Formula>
+    /// Icons: whether the value of the limit itself is in the upper part.
+    inclusive: bool
+}
+@derive(Copy, Eq) enum LimitKind { Number, Percent, Percentile, Formula, Min, Max, AutoMin, AutoMax }
+struct ScaleStop { limit: Limit, color: office.base.Color }
+
+struct RangeFacts {
+    /// All numbers in the range, sorted, for the rules that look at them.
+    numbers: Vec<f64>
+    mean: f64
+    deviation: f64
+    /// How often each value occurs, text in lower case.
+    counts: Map<str, u32>
+}
+priv fn RangeFacts.empty() -> RangeFacts { RangeFacts { numbers: [], mean: 0.0, deviation: 0.0, counts: Map.new() } }
+
+priv fn parse_formula(text: view str) -> Option<office.formula.Formula> {
+    if text.is_empty() { return .None }
+    .Some(office.formula.Formula.parse(text) ?? { return .None })
+}
+priv fn around(ranges: Vec<CellRange>) -> CellRange {
+    let out = ranges[0]
+    for r in ranges { out = out.union(r) }
+    out
+}
+
+/// Reads an `x:conditionalFormatting`.
+pub fn SheetFormats.add_conditional(mut f: SheetFormats, t: office.opc.Tree, node: office.opc.Node, workbook: Workbook, mut warnings: office.base.Warnings) {
+    let ranges = parse_ranges(t.attr(node, "sqref") ?? "")
+    if ranges.is_empty() { return }
+    for n in t.each(node, "x:cfRule") {
+        // A bar or icon set described again in the extension list is read there.
+        let newer = t.child(t.child(t.child(n, "x:extLst"), "x:ext"), "x14:id")
+        let dxf: Option<u32> = if t.attr_i64(n, "dxfId") is .Some(i) { if i >= 0 && i < workbook.styles.dxfs.len().to_i64() { .Some(i.to_u32()) } else { .None } } else { .None }
+        let kind = read_rule(t, n, "x:", workbook, mut warnings)
+        let id = if newer.exists() { t.text(newer).to_owned() } else { "" }
+        f.add_rule(t, n, ranges.clone(), dxf, move kind, id)
+    }
+}
+priv fn SheetFormats.add_rule(mut f: SheetFormats, t: office.opc.Tree, n: office.opc.Node, move ranges: Vec<CellRange>, dxf: Option<u32>, move kind: RuleKind, id: str) {
+    if kind is .Never { return }
+    let box = around(ranges)
+    if !id.is_empty() { f.rule_ids.insert(id.clone(), f.rules.len()) }
+    f.rules.push(.{
+        ranges: move ranges, box, priority: t.attr_i64(n, "priority") ?? std.i64.MAX, stop: t.attr_bool(n, "stopIfTrue") ?? false, dxf, kind: move kind,
+        facts: RangeFacts.empty(),
+    })
+}
+/// Reads an `x14:conditionalFormattings` of the extension list.
+fn SheetFormats.add_newer_conditional(mut f: SheetFormats, t: office.opc.Tree, node: office.opc.Node, workbook: Workbook, mut warnings: office.base.Warnings) {
+    for c in t.each(node, "x14:conditionalFormatting") {
+        let ranges = parse_ranges(t.text(t.child(c, "xm:sqref")))
+        if ranges.is_empty() { continue }
+        for n in t.each(c, "x14:cfRule") {
+            let kind = read_rule(t, n, "x14:", workbook, mut warnings)
+            if f.rule_ids.lookup_str(t.attr(n, "id") ?? "") is .Some(i) {
+                // The same rule in more detail.
+                if !(kind is .Never) { f.rules[i].kind = move kind }
+                continue
+            }
+            let own = t.child(n, "x14:dxf")
+            let dxf: Option<u32> = .None
+            if own.exists() {
+                dxf = .Some((workbook.styles.dxfs.len() + f.own_dxfs.len()).to_u32())
+                f.own_dxfs.push(Dxf.read(t, own, workbook.styles.colors))
+            }
+            f.add_rule(t, n, ranges.clone(), dxf, move kind, "")
+        }
+    }
+}
+priv fn child_text(t: office.opc.Tree, n: office.opc.Node, index: u64) -> str {
+    let i: u64 = 0
+    for c in t.children(n) {
+        if t.is(c, "x:formula") || t.is(c, "xm:f") { if i == index { return t.text(c).to_owned() }; i += 1 }
+    }
+    ""
+}
+/// Reads what a rule asks for. `prefix` is that of its elements.
+priv fn read_rule(t: office.opc.Tree, n: office.opc.Node, prefix: str, workbook: Workbook, mut warnings: office.base.Warnings) -> RuleKind {
+    let kind = t.attr(n, "type") ?? ""
+    let colors = workbook.styles.colors
+    match kind {
+        "cellIs" => {
+            let op: CellTest = match t.attr(n, "operator") ?? "" {
+                "lessThan" => .Less, "lessThanOrEqual" => .LessEqual, "equal" => .Equal, "notEqual" => .NotEqual, "greaterThanOrEqual" => .GreaterEqual,
+                "greaterThan" => .Greater, "between" => .Between, "notBetween" => .NotBetween, _ => return .Never,
+            }
+            let (a, b) = (read_formula(child_text(t, n, 0), mut warnings), read_formula(child_text(t, n, 1), mut warnings))
+            return .CellIs { op, first: move a, second: move b }
+        },
+        "colorScale" => return .Scale(read_scale(t, t.child(n, "${prefix}colorScale"), prefix, colors, mut warnings)),
+        "dataBar" => return .Bar(BarRule.read(t, t.child(n, "${prefix}dataBar"), prefix, colors, mut warnings)),
+        "iconSet" => {
+            let icons = IconRule.read(t, t.child(n, "${prefix}iconSet"), prefix, mut warnings) ?? { return .Never }
+            return .Icons(move icons)
+        },
+        "top10" => return .Top {
+            rank: std.num.max(t.attr_i64(n, "rank") ?? 10, 0).to_u64(), percent: t.attr_bool(n, "percent") ?? false, bottom: t.attr_bool(n, "bottom") ?? false,
+        },
+        "aboveAverage" => return .Average {
+            above: t.attr_bool(n, "aboveAverage") ?? true, or_equal: t.attr_bool(n, "equalAverage") ?? false, deviations: (t.attr_f64(n, "stdDev") ?? 0.0),
+        },
+        "duplicateValues" => return .Repeated { unique: false },
+        "uniqueValues" => return .Repeated { unique: true },
+        _ => {},
+    }
+    // All others come with a formula that says the same.
+    let text = child_text(t, n, 0)
+    if !text.is_empty() {
+        let f = read_formula(text, mut warnings) ?? { return .Never }
+        return .Expression { formula: move f }
+    }
+    let words = (t.attr(n, "text") ?? "").to_owned()
+    match kind {
+        "containsText" => .Contains { how: .Contains, text: words },
+        "notContainsText" => .Contains { how: .NotContains, text: words },
+        "beginsWith" => .Contains { how: .Begins, text: words },
+        "endsWith" => .Contains { how: .Ends, text: words },
+        "containsBlanks" => .Blank { wanted: true },
+        "notContainsBlanks" => .Blank { wanted: false },
+        "containsErrors" => .Failed { wanted: true },
+        "notContainsErrors" => .Failed { wanted: false },
+        "timePeriod" => .Expression { formula: parse_formula(period_formula(t.attr(n, "timePeriod") ?? "")) ?? { return .Never } },
+        _ => { warnings.add(.ConditionalFormat, "rule $kind"); .Never },
+    }
+}
+/// The formula of a period, for a cell that `RC` stands for.
+priv fn period_formula(period: view str) -> str {
+    let at = "INDIRECT(\"RC\",FALSE)"
+    match period {
+        "today" => "FLOOR($at,1)=TODAY()",
+        "yesterday" => "FLOOR($at,1)=TODAY()-1",
+        "tomorrow" => "FLOOR($at,1)=TODAY()+1",
+        "last7Days" => "AND(TODAY()-FLOOR($at,1)<=6,FLOOR($at,1)<=TODAY())",
+        "thisWeek" => "AND(TODAY()-ROUNDDOWN($at,0)<=WEEKDAY(TODAY())-1,ROUNDDOWN($at,0)-TODAY()<=7-WEEKDAY(TODAY()))",
+        "lastWeek" => "AND(TODAY()-ROUNDDOWN($at,0)>=WEEKDAY(TODAY()),TODAY()-ROUNDDOWN($at,0)<WEEKDAY(TODAY())+7)",
+        "nextWeek" => "AND(ROUNDDOWN($at,0)-TODAY()>7-WEEKDAY(TODAY()),ROUNDDOWN($at,0)-TODAY()<=14-WEEKDAY(TODAY()))",
+        "thisMonth" => "AND(MONTH($at)=MONTH(TODAY()),YEAR($at)=YEAR(TODAY()))",
+        "lastMonth" => "AND(MONTH($at)=MONTH(EDATE(TODAY(),-1)),YEAR($at)=YEAR(EDATE(TODAY(),-1)))",
+        "nextMonth" => "AND(MONTH($at)=MONTH(EDATE(TODAY(),1)),YEAR($at)=YEAR(EDATE(TODAY(),1)))",
+        _ => "",
+    }
+}
+/// Reads a formula and warns about functions it needs and that are not there.
+fn read_formula(text: str, mut warnings: office.base.Warnings) -> Option<office.formula.Formula> {
+    if text.is_empty() { return .None }
+    let f = parse_formula(text) ?? { warnings.add(.ConditionalFormat, "formula $text"); return .None }
+    for name in f.unknown_functions() { warnings.add(.ConditionalFormat, "function $name") }
+    .Some(move f)
+}
+fn read_limit(t: office.opc.Tree, n: office.opc.Node, mut warnings: office.base.Warnings) -> Limit {
+    let kind: LimitKind = match t.attr(n, "type") ?? "num" {
+        "percent" => .Percent, "percentile" => .Percentile, "formula" => .Formula, "min" => .Min, "max" => .Max, "autoMin" => .AutoMin, "autoMax" => .AutoMax, _ => .Number,
+    }
+    let text = (t.attr(n, "val") ?? "").to_owned()
+    if text.is_empty() { text = child_text(t, n, 0) }
+    let value = office.formula.parse_number(text)
+    let formula: Option<office.formula.Formula> = if value.is_none() && !text.is_empty() { read_formula(text, mut warnings) } else { .None }
+    Limit { kind, value: value ?? 0.0, formula: move formula, inclusive: t.attr_bool(n, "gte") ?? true }
+}
+fn limit_nodes(t: office.opc.Tree, n: office.opc.Node, prefix: str, mut warnings: office.base.Warnings) -> Vec<Limit> {
+    let out: Vec<Limit> = []
+    for c in t.each(n, "${prefix}cfvo") { if out.len() < 16 { out.push(read_limit(t, c, mut warnings)) } }
+    out
+}
+priv fn read_scale(t: office.opc.Tree, n: office.opc.Node, prefix: str, colors: Colors, mut warnings: office.base.Warnings) -> Vec<ScaleStop> {
+    let shades: Vec<office.base.Color> = []
+    for c in t.each(n, "${prefix}color") { shades.push(colors.read(t, c) ?? office.base.WHITE) }
+    let out: Vec<ScaleStop> = []
+    for limit in move limit_nodes(t, n, prefix, mut warnings) {
+        if out.len() >= shades.len() { break }
+        let color = shades[out.len()]
+        out.push(.{ limit: move limit, color })
+    }
+    out
+}
+
+/// The value of a limit; `.None` when its formula gives no number.
+fn Limit.resolve(l: Limit, facts: RangeFacts, mut e: office.formula.Evaluator<BookSource>, place: office.formula.Place) -> Option<f64> {
+    let numbers = facts.numbers
+    let v = l.value
+    if l.formula is .Some(f) {
+        v = (e.run(f, place, false) ?? { return .None }).to_number() ?? { return .None }
+    }
+    if l.kind == .Number || l.kind == .Formula { return .Some(v) }
+    if numbers.is_empty() { return .None }
+    let (low, high) = (numbers[0], numbers[numbers.len() - 1])
+    .Some(match l.kind {
+        .Min => low,
+        .Max => high,
+        .AutoMin => low.min(0.0),
+        .AutoMax => high.max(0.0),
+        .Percent => low + (high - low) * v / 100.0,
+        _ => office.formula.quantile(numbers, (v / 100.0).max(0.0).min(1.0)),
+    })
+}
+
+/// Collects what the rules need to know about the values of their ranges.
+fn ConditionalRule.collect(mut r: ConditionalRule, sheets: [Cells], sheet: u64, workbook: Workbook, limits: office.base.Limits) fails { office.base.Error } {
+    let wants_numbers = r.kind is .Scale(_) | .Bar(_) | .Icons(_) | .Top { .. } | .Average { .. }
+    let wants_counts = r.kind is .Repeated { .. }
+    if !wants_numbers && !wants_counts { return }
+    let source = BookSource { workbook, sheets }
+    let seen: u64 = 0
+    for range in r.ranges {
+        let area = office.formula.Area { sheet: sheet.to_u32(), top: range.top, left: range.left, bottom: range.bottom, right: range.right }
+        let at = office.formula.Cursor {}
+        loop {
+            let .Some(x) = source.next_cell(area, mut at) else { break }
+            seen += 1
+            if seen % 4096 == 0 { limits.check_time()? }
+            if wants_numbers { if x.value is .Number(v) { r.facts.numbers.push(v) } } else {
+                let key = value_key(x.value)
+                if !key.is_empty() { let n = r.facts.counts.lookup_str(key) ?? 0; r.facts.counts.insert(move key, n + 1) }
+            }
+        }
+    }
+    if r.facts.numbers.is_empty() { return }
+    r.facts.numbers.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let n = r.facts.numbers.len().to_f64()
+    let sum: f64 = 0.0
+    for v in r.facts.numbers { sum += v }
+    let mean = sum / n
+    let square: f64 = 0.0
+    for v in r.facts.numbers { square += (v - mean) * (v - mean) }
+    r.facts.mean = mean
+    r.facts.deviation = if n > 1.0 { (square / (n - 1.0)).sqrt() } else { 0.0 }
+}
+/// Equal texts for values that count as the same.
+priv fn value_key(v: office.formula.Value) -> str {
+    match v {
+        .Text(t) => if t.is_empty() { "" } else { "t${t.lower()}" },
+        .Number(x) => "n$x",
+        .Bool(b) => "b$b",
+        _ => "",
+    }
+}
+
+fn ConditionalRule.covers(r: ConditionalRule, row: u32, column: u32) -> bool {
+    if !r.box.contains(row, column) { return false }
+    for a in r.ranges { if a.contains(row, column) { return true } }
+    false
+}
+/// Whether a rule with a differential format holds for a cell.
+fn ConditionalRule.holds(r: ConditionalRule, v: office.formula.Value, mut e: office.formula.Evaluator<BookSource>, place: office.formula.Place) -> bool {
+    match r.kind {
+        .Expression { formula } => (e.run(formula, place, true) ?? { return false }).to_bool() ?? false,
+        .CellIs { op, first, second } => {
+            if v.is_error() { return false }
+            let .Some(f) = first else { return false }
+            let a = e.run(f, place, true) ?? { return false }
+            if a.is_error() { return false }
+            let o = office.formula.compare(v, a)
+            match op {
+                .Less => o == .Less,
+                .LessEqual => o != .Greater,
+                .Equal => o == .Equal,
+                .NotEqual => o != .Equal,
+                .GreaterEqual => o != .Less,
+                .Greater => o == .Greater,
+                .Between | .NotBetween => {
+                    let .Some(g) = second else { return false }
+                    let b = e.run(g, place, true) ?? { return false }
+                    if b.is_error() { return false }
+                    // The limits may stand in either order.
+                    let (low, high) = if office.formula.compare(a, b) == .Greater { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }
+                    let inside = office.formula.compare(v, low) != .Less && office.formula.compare(v, high) != .Greater
+                    inside == (op == .Between)
+                },
+            }
+        },
+        .Top { rank, percent, bottom } => {
+            let .Number(x) = v else { return false }
+            let n = r.facts.numbers.len()
+            if n == 0 { return false }
+            let k = if percent { std.num.max(n * std.num.min(rank, 100) / 100, 1) } else { rank }
+            if k == 0 { return false }
+            let k = std.num.min(k, n)
+            if bottom { x <= r.facts.numbers[k - 1] } else { x >= r.facts.numbers[n - k] }
+        },
+        .Average { above, or_equal, deviations } => {
+            let .Number(x) = v else { return false }
+            if r.facts.numbers.is_empty() { return false }
+            let limit = r.facts.mean + (if above { deviations } else { -deviations }) * r.facts.deviation
+            if or_equal && x == limit { true } else if above { x > limit } else { x < limit }
+        },
+        .Repeated { unique } => {
+            let key = value_key(v)
+            if key.is_empty() { return false }
+            ((r.facts.counts.lookup_str(key) ?? 0) > 1) != unique
+        },
+        .Contains { how, text } => {
+            let t = (v.to_text() ?? "").lower()
+            let w = text.lower()
+            match how { .Contains => t.contains(w), .NotContains => !t.contains(w), .Begins => t.starts_with(w), .Ends => t.ends_with(w) }
+        },
+        .Blank { wanted } => (match v { .Empty => true, .Text(t) => t.trim().is_empty(), _ => false }) == wanted,
+        .Failed { wanted } => v.is_error() == wanted,
+        _ => false,
+    }
+}
+/// The colour a scale gives a number.
+fn scale_color(stops: Vec<ScaleStop>, x: f64, facts: RangeFacts, mut e: office.formula.Evaluator<BookSource>, place: office.formula.Place) -> Option<office.base.Color> {
+    let points: Vec<(f64, office.base.Color)> = []
+    for s in stops { points.push((s.limit.resolve(facts, mut e, place)?, s.color)) }
+    if points.is_empty() { return .None }
+    if x <= points[0].0 { return .Some(points[0].1) }
+    for i in 1..points.len() {
+        let ((a, from), (b, to)) = (points[i - 1], points[i])
+        if x <= b { return .Some(if b > a { from.lerp(to, (x - a) / (b - a)) } else { to }) }
+    }
+    .Some(points[points.len() - 1].1)
+}

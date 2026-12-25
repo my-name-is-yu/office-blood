@@ -9,6 +9,8 @@ pub struct CellLook {
     pub align: Alignment = Alignment {}
     /// Index of the number format, for `Styles.number_format`.
     pub number_format: u32 = 0
+    /// A format from a conditional format or table style, which goes before that one.
+    pub own_format: Option<office.numfmt.Format> = .None
 }
 
 @derive(Eq, Show)

@@ -12,8 +12,7 @@ pub struct Dxf {
     pub vertical: Option<BorderLine> = .None
     pub horizontal: Option<BorderLine> = .None
     pub align: Option<Alignment> = .None
-    /// For `Styles.number_format`.
-    pub number_format: Option<u32> = .None
+    pub number_format: Option<office.numfmt.Format> = .None
 }
 pub struct FontChange {
     pub name: Option<str> = .None
@@ -44,7 +43,7 @@ fn CellLook.apply(mut look: CellLook, d: Dxf, edges: Edges) {
     set_line(mut look.borders.top, if edges.top { d.top } else { d.horizontal })
     set_line(mut look.borders.bottom, if edges.bottom { d.bottom } else { d.horizontal })
     if d.align is .Some(a) { look.align = a }
-    if d.number_format is .Some(n) { look.number_format = n }
+    if d.number_format is .Some(n) { look.own_format = .Some(n.clone()) }
 }
 priv fn set_line(mut line: BorderLine, change: Option<BorderLine>) { if change is .Some(l) { line = l } }
 
@@ -63,6 +62,24 @@ fn CellFont.change(mut f: CellFont, c: FontChange) {
     f.family = c.family ?? f.family
 }
 
+/// Reads an `x:dxf` or `x14:dxf`.
+fn Dxf.read(t: office.opc.Tree, node: office.opc.Node, colors: Colors) -> Dxf {
+    let b = t.child(node, "x:border")
+    let align = t.child(node, "x:alignment")
+    let code = t.attr(t.child(node, "x:numFmt"), "formatCode")
+    Dxf {
+        font: FontChange.read(t, t.child(node, "x:font"), colors),
+        fill: read_fill(t, t.child(node, "x:fill"), colors, true),
+        left: read_side(t, b, "x:left", "x:start", colors),
+        right: read_side(t, b, "x:right", "x:end", colors),
+        top: read_line(t, b, "x:top", colors),
+        bottom: read_line(t, b, "x:bottom", colors),
+        vertical: read_line(t, b, "x:vertical", colors),
+        horizontal: read_line(t, b, "x:horizontal", colors),
+        align: if align.exists() { .Some(read_alignment(t, align)) } else { .None },
+        number_format: if code is .Some(text) { .Some(office.numfmt.Format.parse(text)) } else { .None },
+    }
+}
 /// Reads an `x:font` or an `x:rPr`.
 fn FontChange.read(t: office.opc.Tree, node: office.opc.Node, colors: Colors) -> FontChange {
     let f = FontChange {}

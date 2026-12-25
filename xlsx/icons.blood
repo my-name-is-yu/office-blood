@@ -1,0 +1,182 @@
+namespace office.xlsx
+
+/// A picture of an icon set: the number of the set and that of the picture, the one for the lowest values first.
+@derive(Copy, Eq, Show)
+pub struct CellIcon { pub set: u8, pub index: u8 }
+
+struct IconRule {
+    set: u8
+    limits: Vec<Limit>
+    reverse: bool
+    show_value: bool
+    /// Icons picked one by one, from the lowest value up; `.None` shows nothing.
+    custom: Vec<Option<CellIcon>>
+}
+/// Names, and how many pictures a set has.
+priv const ICON_SETS: [(str, u8); 20] = [
+    ("3Arrows", 3), ("3ArrowsGray", 3), ("3Flags", 3), ("3TrafficLights1", 3), ("3TrafficLights2", 3), ("3Signs", 3), ("3Symbols", 3), ("3Symbols2", 3),
+    ("4Arrows", 4), ("4ArrowsGray", 4), ("4RedToBlack", 4), ("4Rating", 4), ("4TrafficLights", 4),
+    ("5Arrows", 5), ("5ArrowsGray", 5), ("5Rating", 5), ("5Quarters", 5), ("3Stars", 3), ("3Triangles", 3), ("5Boxes", 5),
+]
+priv fn icon_set(name: view str) -> Option<u8> {
+    for i in 0..ICON_SETS.len() { if name == ICON_SETS[i].0 { return .Some(i.to_u8()) } }
+    .None
+}
+/// Reads an `x:iconSet` or `x14:iconSet`.
+fn IconRule.read(t: office.opc.Tree, n: office.opc.Node, prefix: str, mut warnings: office.base.Warnings) -> Option<IconRule> {
+    let name = t.attr(n, "iconSet") ?? "3TrafficLights1"
+    let set = icon_set(name) ?? { warnings.add(.ConditionalFormat, "icon set $name"); return .None }
+    let custom: Vec<Option<CellIcon>> = []
+    for c in t.each(n, "x14:cfIcon") {
+        if custom.len() >= 5 { break }
+        let own = t.attr(c, "iconSet") ?? ""
+        let index = std.num.clamp(t.attr_i64(c, "iconId") ?? 0, 0, 4).to_u8()
+        custom.push(if icon_set(own) is .Some(s) { .Some(CellIcon { set: s, index }) } else { .None })
+    }
+    .Some(IconRule {
+        set, limits: limit_nodes(t, n, prefix, mut warnings), reverse: t.attr_bool(n, "reverse") ?? false, show_value: t.attr_bool(n, "showValue") ?? true,
+        custom: move custom,
+    })
+}
+/// The icon for a number.
+fn IconRule.icon(r: IconRule, x: f64, facts: RangeFacts, mut e: office.formula.Evaluator<BookSource>, place: office.formula.Place) -> Option<CellIcon> {
+    let index: u64 = 0
+    for i in 1..r.limits.len() {
+        let l = r.limits[i]
+        let v = l.resolve(facts, mut e, place) ?? continue
+        if x > v || l.inclusive && x == v { index = i }
+    }
+    if r.custom.len() > 0 { return if index < r.custom.len() { r.custom[index] } else { .None } }
+    let count = ICON_SETS[r.set.to_u64()].1.to_u64()
+    index = std.num.min(index, count - 1)
+    .Some(.{ set: r.set, index: (if r.reverse { count - 1 - index } else { index }).to_u8() })
+}
+
+priv const RED: u32 = 0xD65532
+priv const YELLOW: u32 = 0xEAC282
+priv const GREEN: u32 = 0x68A490
+priv const GRAY: u32 = 0x777777
+priv const DARK: u32 = 0x4D4D4D
+priv const PALE: u32 = 0xD9D9D9
+
+/// Collects paths in a unit square and fills them in an area.
+priv struct IconPen { page: office.base.Rect, path: office.base.Path }
+priv fn IconPen.at(p: IconPen, x: f64, y: f64) -> office.base.Point { .{ x: p.page.x + p.page.w * x, y: p.page.y + p.page.h * y } }
+priv fn IconPen.polygon(mut p: IconPen, points: [(f64, f64)]) {
+    for i in 0..points.len() {
+        let to = p.at(points[i].0, points[i].1)
+        if i == 0 { p.path.move_to(to) } else { p.path.line_to(to) }
+    }
+    p.path.close()
+}
+priv fn IconPen.circle(mut p: IconPen, x: f64, y: f64, r: f64) {
+    let c = p.at(x - r, y - r)
+    p.path.ellipse(.{ x: c.x, y: c.y, w: p.page.w * 2.0 * r, h: p.page.h * 2.0 * r })
+}
+priv fn IconPen.fill(mut p: IconPen, rgb: u32, mut page: office.scene.PageBuilder) {
+    page.fill(p.path, .NonZero, .Solid(office.base.Color.from_rgb24(rgb)))
+    p.path.clear()
+}
+/// Draws an icon into a square.
+pub fn CellIcon.draw(i: CellIcon, area: office.base.Rect, mut page: office.scene.PageBuilder) {
+    let p = IconPen { page: area, path: office.base.Path.new() }
+    let n = i.index.to_u64()
+    let three = [RED, YELLOW, GREEN]
+    let name = if i.set.to_u64() < ICON_SETS.len() { ICON_SETS[i.set.to_u64()].0 } else { return }
+    if n >= ICON_SETS[i.set.to_u64()].1.to_u64() { return }
+    match name {
+        // Angles from pointing right, clockwise.
+        "3Arrows" | "3ArrowsGray" => p.arrow([90.0f64, 0.0, -90.0][n], if name == "3Arrows" { three[n] } else { GRAY }, mut page),
+        "4Arrows" | "4ArrowsGray" => p.arrow([90.0f64, 45.0, -45.0, -90.0][n], if name == "4Arrows" { [RED, YELLOW, YELLOW, GREEN][n] } else { GRAY }, mut page),
+        "5Arrows" | "5ArrowsGray" => p.arrow([90.0f64, 45.0, 0.0, -45.0, -90.0][n], if name == "5Arrows" { [RED, YELLOW, YELLOW, YELLOW, GREEN][n] } else { GRAY }, mut page),
+        "3Flags" => {
+            p.polygon([(0.2, 0.08), (0.28, 0.08), (0.28, 0.95), (0.2, 0.95)])
+            p.fill(DARK, mut page)
+            p.polygon([(0.28, 0.1), (0.9, 0.35), (0.28, 0.6)])
+            p.fill(three[n], mut page)
+        },
+        "3TrafficLights1" => { p.circle(0.5, 0.5, 0.42); p.fill(three[n], mut page) },
+        "3TrafficLights2" => {
+            p.path.round_rect(.{ x: area.x + area.w * 0.05, y: area.y + area.h * 0.05, w: area.w * 0.9, h: area.h * 0.9 }, area.w * 0.12, area.h * 0.12)
+            p.fill(DARK, mut page)
+            p.circle(0.5, 0.5, 0.34)
+            p.fill(three[n], mut page)
+        },
+        "4TrafficLights" => { p.circle(0.5, 0.5, 0.42); p.fill([DARK, RED, YELLOW, GREEN][n], mut page) },
+        "4RedToBlack" => { p.circle(0.5, 0.5, 0.42); p.fill([DARK, 0xB1B1B1, 0xF0A98F, RED][n], mut page) },
+        "3Signs" => {
+            if n == 0 { p.polygon([(0.5, 0.05), (0.95, 0.5), (0.5, 0.95), (0.05, 0.5)]) } else if n == 1 { p.polygon([(0.5, 0.08), (0.96, 0.92), (0.04, 0.92)]) } else { p.circle(0.5, 0.5, 0.42) }
+            p.fill(three[n], mut page)
+        },
+        "3Symbols" => { p.circle(0.5, 0.5, 0.45); p.fill(three[n], mut page); p.mark(n, 0.6, 0xFFFFFF, mut page) },
+        "3Symbols2" => p.mark(n, 1.0, three[n], mut page),
+        "3Stars" => {
+            p.star(1.0)
+            p.fill(if n == 2 { YELLOW } else { PALE }, mut page)
+            if n == 1 { page.push_clip_rect(.{ x: area.x, y: area.y, w: area.w / 2.0, h: area.h }); p.star(1.0); p.fill(YELLOW, mut page); page.pop_clip() }
+        },
+        "3Triangles" => {
+            if n == 0 { p.polygon([(0.1, 0.3), (0.9, 0.3), (0.5, 0.75)]) } else if n == 1 { p.polygon([(0.1, 0.42), (0.9, 0.42), (0.9, 0.6), (0.1, 0.6)]) } else { p.polygon([(0.1, 0.72), (0.9, 0.72), (0.5, 0.27)]) }
+            p.fill(three[n], mut page)
+        },
+        "4Rating" | "5Rating" => {
+            let filled = if name == "4Rating" { n + 1 } else { n }
+            for k in 0u64..4 {
+                let x = 0.06 + 0.23 * k.to_f64()
+                let top = 0.7 - 0.2 * k.to_f64()
+                p.polygon([(x, top), (x + 0.18, top), (x + 0.18, 0.92), (x, 0.92)])
+                p.fill(if k < filled { 0x4F81BD } else { PALE }, mut page)
+            }
+        },
+        "5Quarters" => {
+            p.circle(0.5, 0.5, 0.44)
+            p.fill(DARK, mut page)
+            // The white part, from the top on clockwise.
+            if n == 0 { p.circle(0.5, 0.5, 0.38); p.fill(0xFFFFFF, mut page) } else if n < 4 {
+                let c = p.at(0.5, 0.5)
+                p.path.move_to(c)
+                p.path.line_to(p.at(0.5, 0.12))
+                p.path.arc(c, area.w * 0.38, area.h * 0.38, -90.0, -90.0 * (4 - n).to_f64())
+                p.path.close()
+                p.fill(0xFFFFFF, mut page)
+            }
+        },
+        _ => {
+            for k in 0u64..4 {
+                // Bottom left, bottom right, top left, top right.
+                let x: f64 = if k % 2 == 0 { 0.06 } else { 0.52 }
+                let y: f64 = if k < 2 { 0.52 } else { 0.06 }
+                p.polygon([(x, y), (x + 0.42, y), (x + 0.42, y + 0.42), (x, y + 0.42)])
+                p.fill(if k < n { 0x4F81BD } else { PALE }, mut page)
+            }
+        },
+    }
+}
+priv fn IconPen.arrow(mut p: IconPen, degrees: f64, rgb: u32, mut page: office.scene.PageBuilder) {
+    let a = degrees * office.base.RADIANS
+    let shape: [(f64, f64); 7] = [(-0.42, -0.14), (0.02, -0.14), (0.02, -0.38), (0.45, 0.0), (0.02, 0.38), (0.02, 0.14), (-0.42, 0.14)]
+    let points: Vec<(f64, f64)> = []
+    for i in 0..7u64 { let (x, y) = shape[i]; points.push((0.5 + x * a.cos() - y * a.sin(), 0.5 + x * a.sin() + y * a.cos())) }
+    p.polygon(points)
+    p.fill(rgb, mut page)
+}
+/// A cross, an exclamation mark or a tick around the middle.
+priv fn IconPen.mark(mut p: IconPen, which: u64, size: f64, rgb: u32, mut page: office.scene.PageBuilder) {
+    let shape: Vec<(f64, f64)> = if which == 0 {
+        [(-0.4, -0.28), (-0.28, -0.4), (0.0, -0.12), (0.28, -0.4), (0.4, -0.28), (0.12, 0.0), (0.4, 0.28), (0.28, 0.4), (0.0, 0.12), (-0.28, 0.4), (-0.4, 0.28), (-0.12, 0.0)]
+    } else if which == 1 { [(-0.09, -0.42), (0.09, -0.42), (0.06, 0.16), (-0.06, 0.16)] } else { [(-0.42, 0.04), (-0.3, -0.08), (-0.12, 0.1), (0.3, -0.34), (0.42, -0.22), (-0.12, 0.34)] }
+    let points: Vec<(f64, f64)> = []
+    for (x, y) in shape { points.push((0.5 + x * size, 0.5 + y * size)) }
+    p.polygon(points)
+    if which == 1 { p.circle(0.5, 0.5 + 0.33 * size, 0.09 * size) }
+    p.fill(rgb, mut page)
+}
+priv fn IconPen.star(mut p: IconPen, size: f64) {
+    let points: Vec<(f64, f64)> = []
+    for k in 0u64..10 {
+        let r = (if k % 2 == 0 { 0.47 } else { 0.19 }) * size
+        let a = (36.0 * k.to_f64() - 90.0) * office.base.RADIANS
+        points.push((0.5 + r * a.cos(), 0.54 + r * a.sin()))
+    }
+    p.polygon(points)
+}

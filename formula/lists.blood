@@ -285,8 +285,8 @@ priv fn Evaluator.truths<S: Source>(mut e: Evaluator<S>, v: Value) -> Vec<bool> 
     }
     out
 }
-/// The value a part `k` of the way through sorted numbers.
-fn quantile(xs: [f64], k: f64) -> f64 {
+/// The value a part `k` of the way through sorted numbers, of which there must be one.
+pub fn quantile(xs: [f64], k: f64) -> f64 {
     let at = k * (xs.len() - 1).to_f64()
     let i = at.floor().to_u64()
     if i + 1 >= xs.len() { return xs[xs.len() - 1] }

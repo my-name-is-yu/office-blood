@@ -86,3 +86,11 @@ Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. N
 - `oox/source/drawingml/diagram/{datamodel_oox,layoutatomvisitors,layoutnodecontext}.cxx`: what the parts of a data model and
   of a layout definition refer to. The layout itself follows ECMA-376 and the drawings that PowerPoint saves beside its diagrams;
   `tools/check_diagrams.py` compares the two
+
+## xlsx styles, formats and sparklines
+
+- `sc/source/filter/oox/stylesbuffer.cxx`: which colour a solid fill of a differential format has
+- `sc/source/filter/oox/condformatbuffer.cxx`: the cell that formulas of conditional formats are relative to
+- `sc/source/core/data/defaulttablestyles.inc`: the built-in table styles, compiled into `xlsx/table_styles_data.blood` by
+  `tools/gen_table_styles.py`
+- `sc/source/ui/inc/SparklineRenderer.hxx`: which mark a point of a sparkline gets when several fit
