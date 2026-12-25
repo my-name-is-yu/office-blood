@@ -155,12 +155,19 @@ pub fn Db.close(move db: Db) {
 }
 /// Adds the faces of a font that came inside a document and gives their ids; none when it cannot be read.
 /// They take part in `find` like the others, before them.
-pub fn Db.add(mut db: Db, move data: Vec<u8>) -> Vec<office.base.FontId> {
+pub fn Db.add(mut db: Db, move data: Vec<u8>) -> Vec<office.base.FontId> { db.add_named(move data, "", 400, false) }
+/// The same under the family, weight and slant that the document gives the font, whatever its own names are; an empty family
+/// keeps those.
+pub fn Db.add_named(mut db: Db, move data: Vec<u8>, family: str, weight: u16, italic: bool) -> Vec<office.base.FontId> {
     let before = db.faces.len()
     let seen: Set<str> = Set.new()
     let ids: Vec<office.base.FontId> = []
     if db.take(std.ReadMap.from_bytes(std.bytes.Bytes.from_vec(move data)), mut seen) {
         for i in before..db.faces.len() {
+            if !family.is_empty() {
+                let own = db.faces[i].info.names.postscript.clone()
+                db.faces[i].info.names = .{ family: family.clone(), aliases: [family.clone()], family_names: 1, postscript: move own, weight, italic }
+            }
             db.embedded.insert(db.faces[i].info.names, i.to_u32())
             ids.push(.{ index: i.to_u32() })
         }

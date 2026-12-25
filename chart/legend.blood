@@ -111,20 +111,30 @@ struct LegendBox {
 }
 priv struct LegendCell { entry: u64, x: f64, y: f64, block: TextBlock }
 
-/// Lays the entries out within `room`. `size` is the box that the file gives. The numbers are those of LibreOffice.
+/// The space between the entries of a row: so many points, and a part of the type size. Keys are `KEY_SIZE` type sizes large and
+/// stand `KEY_GAP` before the text. Measured in PDFs that PowerPoint and Word exported.
+priv const ENTRY_SPACE: f64 = 13.3
+priv const ENTRY_SHARE: f64 = 0.28
+priv const KEY_SIZE: f64 = 0.55
+priv const KEY_GAP: f64 = 0.26
+/// The part of the free room of a cell that lies before its entry.
+priv const CELL_BEFORE: f64 = 0.6
+
+/// Lays the entries out within `room`. `size` is the box that the file gives.
 fn LegendBox.lay(
     mut pen: Pen, source: Source, entries: [LegendEntry], side: Side, room: office.base.Rect, size: Option<(f64, f64)>,
 ) -> Option<LegendBox> {
     if entries.is_empty() { return .None }
     let font: f64 = 0.0
     for e in entries { font = font.max(e.style.size) }
-    let (pad_x, gap_x) = (2.83f64.max(font * 0.33), 2.83f64.max(font * 0.66))
+    let gap_x = ENTRY_SPACE + ENTRY_SHARE * font
+    let pad_x = if side.is_upright() { 2.83f64.max(font * 0.33) } else { gap_x / 2.0 }
     let (pad_y, gap_y) = (2.83f64.max(font * 0.2), 2.83f64.max(font * 0.2))
-    let key_height = font * 0.6
+    let key_height = font * KEY_SIZE
     let key_width = key_height
     for e in entries { if e.key is .Line { line, .. } { if line.is_visible() { key_width = key_width.max(if is_dashed(line) { 45.35 } else { 22.7 }) } } }
     key_width = key_width.min(room.w / 3.0)
-    let key = key_width + 2.83f64.max(font * 0.22)
+    let key = key_width + font * KEY_GAP
     let (width, height) = if size is .Some(s) { s } else { (room.w, room.h) }
     let limit = (if size.is_none() && side.is_upright() { width * 0.3 } else { width - key }).max(font)
     let blocks: Vec<TextBlock> = []
@@ -141,11 +151,15 @@ fn LegendBox.lay(
         // As many columns as fit, each as wide as its widest entry.
         columns = n
         while columns > 1 && total(column_widths(blocks, columns, key)) > width { columns -= 1 }
+        // Several rows have columns of one width.
+        if columns < n { columns = std.num.max(std.num.min((width / (key + widest)).floor().max(1.0).to_u64(), n), 1) }
     } else if side.is_upright() {
         let rows = ((height - 2.0 * pad_y) / (tallest + gap_y)).floor().max(1.0).to_u64()
         columns = (n + rows - 1) / rows
     } else {
-        let most = ((width - 2.0 * pad_x) / (gap_x + key + widest)).floor().max(1.0).to_u64()
+        let row: f64 = 0.0
+        for b in blocks { row += b.width + key + gap_x }
+        let most = if row <= width { n } else { std.num.max(((width - 2.0 * pad_x) / (gap_x + key + widest)).floor().max(1.0).to_u64(), 1) }
         let rows = (n + most - 1) / most
         columns = (n + rows - 1) / rows
     }
@@ -167,8 +181,15 @@ fn LegendBox.lay(
         }
         pad_y = spread(free_y, pad_y, gap_y, rows)
         gap_y = pad_y
-        pad_x = spread(width - total(widths), pad_x, gap_x, columns)
-        gap_x = pad_x
+        if columns < n {
+            let cell = width / columns.to_f64()
+            for w in mut widths { w = key + widest }
+            gap_x = cell - key - widest
+            pad_x = gap_x * CELL_BEFORE
+        } else {
+            pad_x = spread(width - total(widths), pad_x, gap_x, columns)
+            gap_x = pad_x
+        }
     }
     let usual = (gap_x + key + widest, gap_y + tallest + 2.83f64.max(font * 0.2))
     let out = LegendBox { width: 0.0, height: 0.0, taken: (0.0, 0.0), cells: [], key_width, key_height }
@@ -220,7 +241,7 @@ fn LegendBox.draw(l: LegendBox, mut pen: Pen, source: Source, entries: [LegendEn
         let line = c.block.first_line()
         let box = office.base.Rect { x: at.x + c.x, y: at.y + c.y + (line - l.key_height) / 2.0, w: l.key_width, h: l.key_height }
         draw_key(mut pen, source, e.key, box)
-        c.block.draw(mut pen, .{ x: box.right() + 2.83f64.max(e.style.size * 0.22), y: at.y + c.y })
+        c.block.draw(mut pen, .{ x: box.right() + e.style.size * KEY_GAP, y: at.y + c.y })
     }
 }
 /// Draws the key of a series into a box.

@@ -20,8 +20,10 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - XLSX fit to pages: the stored scale is used when it agrees with the page count, as Excel saves what it came to.
 - XLSX pivot tables: drawn from the saved cells with the pivot style laid over them; LibreOffice computes them again, renames their labels and draws no style.
 - XLSX pattern fills are drawn as patterns; LibreOffice mixes one colour. Icon sets are drawn in the colours of Office.
-- PPTX shrunk text: the scale that the file has stands as long as the text fits; LibreOffice works out its own. Two of its test files hold pictures of what PowerPoint draws, which ours match within a point.
-- PPTX shrunk text: `lnSpcReduction` is taken off the line spacing (90% less 20% is 70%), and paragraph spacing loses half as large a part; LibreOffice scales both.
+- PPTX shrunk text: the scale that the file has stands even when the text does not fit, and text without one has its full size, as PDFs that PowerPoint exported show; LibreOffice works out its own.
+- PPTX shapes that fit their text (`spAutoFit`) have the size in the file, as PowerPoint fits them only when someone edits them; LibreOffice fits them again.
+- PPTX kerning: on for text that says nothing about `kern`, as the standard says and PowerPoint does.
+- PPTX shrunk text: `lnSpcReduction` is taken off the line spacing (90% less 20% is 70%); the space between paragraphs stays; LibreOffice scales both.
 - PPTX right-to-left text, tabs beyond the right edge, insets that cross and arches of WordArt follow the slide pictures that PowerPoint saved in the files.
 - PPTX picture placeholders never show typed text, and bullets of several characters show the first, as in PowerPoint.
 - SmartArt without a saved drawing: laid out by the rules of its layout definition, as PowerPoint does; LibreOffice approximates several of them.
@@ -38,11 +40,12 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Charts, pie of pie and bar of pie: the second plot is drawn; LibreOffice 24.2 draws one pie.
 - Charts, surfaces: drawn as bands of colour with a legend of bands; LibreOffice draws columns.
 - Charts, types of Office 2016 (waterfall, funnel, treemap, sunburst, histogram, Pareto, box plot): drawn; LibreOffice shows the fallback.
-- Charts, spaces: title, legend, labels and plot area keep the fixed distances of Office, measured on thumbnails that PowerPoint and Excel saved; the distances of LibreOffice grow with the chart, and it leaves 18 pt more above the plot of a chart that fills a slide.
+- Charts, spaces: title, legend, labels and plot area keep the distances of Office, measured in PDFs that it exported; the distances of LibreOffice grow with the chart, and it leaves 18 pt more above the plot of a chart that fills a slide.
 - Charts, error bars count for the scale of the axis, and labels of value axes along the page keep some space between them; LibreOffice goes by the values, and lets labels touch.
 - Charts, line series without `c:marker` have markers, 7 pt large; LibreOffice draws none.
 - Charts, `invertIfNegative`: negative bars turn white or take the second colour of the file; LibreOffice ignores it.
 - Charts, crowded category labels: level and thinned when turning them would not show more, else at 45 degrees, else upright; LibreOffice stays at 45 degrees and thins.
+- Charts, titles of axes: they stay when the axis is deleted; LibreOffice drops them.
 - Charts, titles: every run keeps its own size and colour; LibreOffice 24.2 uses those of the first run.
 - Charts, axes with a fixed start count their steps from it.
 - DOCX pictures: what line spacing adds to a line that holds only a picture follows from the format of its run, and is left out by LibreOffice.

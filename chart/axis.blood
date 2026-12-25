@@ -3,6 +3,7 @@ namespace office.chart
 /// The length of a tick, and the space from there to the label, as Excel and PowerPoint show them.
 const TICK_LENGTH: f64 = 4.25
 const MINOR_TICK_LENGTH: f64 = 2.55
+/// About as far as labels stand from their axis.
 const LABEL_GAP: f64 = 8.0
 /// Between the levels of category labels.
 priv const LEVEL_GAP: f64 = 2.83
@@ -221,17 +222,19 @@ fn Categories.label(c: Categories, i: u64, format: NumberLook, own_format: bool,
     if i < c.texts.len() { c.texts[i].clone() } else { "" }
 }
 
-/// How far labels stand from the axis line.
-priv fn label_distance(axis: Axis, same_edge: bool) -> f64 {
-    let ticks = same_edge && (axis.major_mark == .Out || axis.major_mark == .Cross)
-    (if ticks { TICK_LENGTH } else { 0.0 }) + LABEL_GAP * (if axis.kind == .Category || axis.kind == .Date { axis.offset.min(5.0) } else { 1.0 })
+/// How far labels stand from the axis line, as parts of their type size: exact in PDFs that PowerPoint and Word exported, from 9
+/// to 18 pt. Ticks take no room of their own.
+priv const GAP_BESIDE: f64 = 0.92
+priv const GAP_BELOW: f64 = 0.64
+priv fn AxisView.label_distance(v: AxisView, axis: Axis, flat: bool) -> f64 {
+    v.style.size * (if flat { GAP_BELOW } else { GAP_BESIDE }) * (if axis.kind == .Category || axis.kind == .Date { axis.offset.min(5.0) } else { 1.0 })
 }
 /// The labels of the axis with their places. Outer category levels are not among them.
 fn AxisView.place(v: AxisView, axis: Axis, field: Field) -> Vec<PlacedLabel> {
     let out: Vec<PlacedLabel> = []
     let scale = field.scale(v.run)
     let edge = field.label_edge(v.run, axis)
-    let near = label_distance(axis, axis.label_place == .NextTo)
+    let near = v.label_distance(axis, edge.out.x == 0.0)
     let sine = (v.turn * office.base.RADIANS).sin()
     for i in 0..v.labels.len() {
         let l = v.labels[i]
@@ -326,7 +329,7 @@ priv fn AxisView.draw_dividers(v: AxisView, mut pen: Pen, axis: Axis, field: Fie
     let edge = field.label_edge(v.run, axis)
     let flat = field.is_flat(v.run)
     let path = office.base.Path.new()
-    let far = label_distance(axis, true) + v.inner_reach(flat)
+    let far = v.label_distance(axis, flat) + v.inner_reach(flat)
     for level in v.outer {
         far += level_size(level, flat) + LEVEL_GAP
         for k in 0..=level.len() {
@@ -355,7 +358,7 @@ fn AxisView.draw_labels(v: AxisView, mut pen: Pen, axis: Axis, field: Field) {
     let scale = field.scale(v.run)
     let edge = field.label_edge(v.run, axis)
     let flat = field.is_flat(v.run)
-    let near = label_distance(axis, true) + v.inner_reach(flat)
+    let near = v.label_distance(axis, flat) + v.inner_reach(flat)
     for level in v.outer {
         let size = level_size(level, flat)
         for g in level {

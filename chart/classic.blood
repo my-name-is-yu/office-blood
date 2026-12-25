@@ -1,16 +1,16 @@
 namespace office.chart
 
-/// The spaces of Office in points, which do not grow with the chart. They were measured on pictures that PowerPoint and
-/// Excel saved in their files.
-priv const TITLE_TOP: f64 = 8.0
+/// The spaces of Office in points, which do not grow with the chart. They were measured in PDFs that PowerPoint and Word exported:
+/// see `docs/truth.md`.
+priv const TITLE_TOP: f64 = 7.5
 /// Around the plot area with its labels.
-priv const PLOT_LEFT: f64 = 6.7
-priv const PLOT_TOP: f64 = 6.0
+priv const PLOT_LEFT: f64 = 6.5
+priv const PLOT_TOP: f64 = 6.5
 priv const PLOT_RIGHT: f64 = 11.0
-priv const PLOT_BOTTOM: f64 = 5.4
+priv const PLOT_BOTTOM: f64 = 6.4
 /// From the text of an axis title to the labels, and to what comes after it.
-priv const AXIS_TITLE_GAP: f64 = 3.5
-priv const AXIS_TITLE_EDGE: f64 = 4.9
+priv const AXIS_TITLE_GAP: f64 = 3.0
+priv const AXIS_TITLE_EDGE: f64 = 6.0
 /// From a legend to the edge of the chart or to the title.
 priv const LEGEND_SIDE: f64 = 5.95
 priv const LEGEND_EDGE: f64 = 6.5
@@ -84,6 +84,14 @@ priv fn room_beside(side: Side, box: LegendBox, room: office.base.Rect) -> offic
 /// An axis title on its way to the page.
 priv struct AxisTitle { set: u64, run: Run, block: TitleBlock, layout: Layout, flat: bool, far: bool, unit: bool }
 
+/// The room that a pie leaves free around itself: so much on each side, and a part of the rest.
+priv const PIE_SPACE: f64 = 15.0
+priv const PIE_SHARE: f64 = 0.06
+priv fn pie_room(room: office.base.Rect) -> office.base.Rect {
+    let free = PIE_SPACE + (room.w.min(room.h) - 2.0 * PIE_SPACE).max(0.0) * PIE_SHARE
+    room.inset(free, free, free, free)
+}
+
 /// Draws the plot area with its axes and their titles into what the legend and the title leave.
 priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, space: office.base.Rect) fails { office.base.Error } {
     let (w, h) = (source.width, source.height)
@@ -98,7 +106,7 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
             for run in [Run.Across, Run.Up] {
                 let axis = if run == .Across { sets[i].x_axis } else { sets[i].y_axis }
                 let flat = (run == .Across) != sets[i].swap
-                if axis.deleted { continue }
+                // An axis that was deleted keeps its title.
                 // The name of the display units stands beside the labels, and the title beyond it.
                 for unit in [true, false] {
                     let t = (if unit { axis.unit_label } else { axis.title }) ?? { continue }
@@ -122,7 +130,7 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
     }
     // Small charts keep most of their space for the plot.
     let k = (room.w.min(room.h) / 100.0).min(1.0)
-    room = if round { room.inset(9.92, 9.92, 9.92, 9.92) } else { room.inset(PLOT_LEFT * k, PLOT_TOP * k, PLOT_RIGHT * k, PLOT_BOTTOM * k) }
+    room = if round { pie_room(room) } else { room.inset(PLOT_LEFT * k, PLOT_TOP * k, PLOT_RIGHT * k, PLOT_BOTTOM * k) }
     let fixed: Option<office.base.Rect> = .None
     let l = chart.plot_layout
     if !l.is_auto() {

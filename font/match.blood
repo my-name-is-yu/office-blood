@@ -31,6 +31,17 @@ priv fn Db.find_line(db: Db, family: view str, style: Style, latin: bool) -> Mat
 }
 /// Whether a family is there or has a stand-in that was chosen for it, and not only guessed from its name.
 pub fn Db.knows(db: Db, family: view str) -> bool { db.has(family) || known_font(english_key(name_key(family))).is_some() }
+/// Whether the family is there, or anything is known about it that leads to a font like it. False for names whose stand-in is a
+/// mere guess, so that a caller can put in what its program takes then.
+pub fn Db.recognizes(db: Db, family: view str) -> bool {
+    let base = english_key(name_key(family))
+    loop {
+        if base.is_empty() || db.named(base, Style {}).is_some() || known_font(base).is_some() || listed_substitutes(base).is_some() || guess_group(base).is_east_asian() { return true }
+        let .Some(w) = name_without_style(base) else { break }
+        base = english_key(w.0)
+    }
+    family.contains(";") || family.contains(",")
+}
 
 priv fn Db.find_use(db: Db, family: view str, style: Style, latin: bool) -> Match {
     let key = name_key(family)

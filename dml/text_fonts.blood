@@ -24,10 +24,15 @@ priv fn DrawingKit.font_set(mut kit: DrawingKit, part: DrawingPart, look: RunLoo
     let complex: view str = if look.complex.is_empty() { "+mn-cs" } else { look.complex }
     // Theme fonts depend on the language, which many files do not give for East Asian text.
     let language: view str = if !guess.is_empty() && asian.starts_with("+m") && script_of(look.language).is_empty() { guess } else { look.language }
-    let key = "$latin\n$asian\n$complex\n$language\n${style.weight} ${style.italic}\n${part.theme.part}"
+    let key = "${look.latin_pitch} $latin\n$asian\n$complex\n$language\n${style.weight} ${style.italic}\n${part.theme.part}"
     if kit.font_sets.get_view(key) is .Some(set) { return set.to_owned() }
     let names = office.text.FontNames {
         latin: part.theme.typeface(latin, language), east_asian: part.theme.typeface(asian, language), complex: part.theme.typeface(complex, language),
+    }
+    if !names.latin.is_empty() && !part.fonts.recognizes(names.latin) {
+        let stand_in = unknown_font(look.latin_pitch)
+        kit.warnings.add(.FontSubstituted, "${names.latin}: $stand_in")
+        names.latin = stand_in
     }
     let found = office.text.RunStyle.new(part.fonts, names, style, 10.0, mut kit.warnings)
     let set = FontSet { latin: found.latin, east_asian: found.east_asian, complex: found.complex }
@@ -35,6 +40,9 @@ priv fn DrawingKit.font_set(mut kit: DrawingKit, part: DrawingPart, look: RunLoo
     if kit.font_sets.len() < 10_000 { kit.font_sets.insert(move key, set) }
     set
 }
+/// What PowerPoint takes for a font that nobody knows, such as the `-apple-system` of text pasted from the web: one of the kind that
+/// `pitchFamily` tells, and Calibri without it, whatever the theme has. That is how PDFs look that it exported.
+priv fn unknown_font(pitch: i64) -> str { match pitch / 16 { 1 => "Times New Roman", 2 => "Arial", 3 => "Courier New", _ => "Calibri" } }
 /// The East Asian language of a text that names none: Korean when it has Hangul, and otherwise Japanese when it has any
 /// East Asian letter, as Han alone does not tell.
 fn guess_language(text: str) -> str {

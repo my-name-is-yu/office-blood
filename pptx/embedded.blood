@@ -11,7 +11,10 @@ fn add_embedded_fonts(package: office.opc.Package, presentation: LoadedPart, mut
             let rel = presentation.rels.by_id(t.attr(face, "r:id") ?? "") ?? continue
             if rel.external { continue }
             let data = (try package.read(rel.target)).ok() ?? []
-            let added = if eot_font(data) is .Some(bytes) { fonts.add(move bytes).len() > 0 } else { false }
+            let kind = t.name(face)
+            let (weight, italic) = (if kind == "p:bold" || kind == "p:boldItalic" { 700u16 } else { 400u16 }, kind == "p:italic" || kind == "p:boldItalic")
+            // Some programs embed a `Semi-Bold` that calls itself by the name of the whole family.
+            let added = if eot_font(data) is .Some(bytes) { fonts.add_named(move bytes, family.to_owned(), weight, italic).len() > 0 } else { false }
             if !added && !known { warnings.add(.EmbeddedFontUnusable, family.to_owned()); break }
         }
     }

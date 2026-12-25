@@ -36,7 +36,7 @@ priv fn LineEndSize.factor(s: LineEndSize, open: bool) -> f64 {
 /// How wide and long the head is on a line of `width` points. Lines under 2 points get the head of 2 points.
 pub fn LineEnd.size(e: LineEnd, width: f64) -> (f64, f64) {
     let base = width.max(2.0)
-    (e.width.factor(e.kind == .Arrow) * base, e.length.factor(e.kind == .Arrow) * base)
+    (e.width.factor(e.kind == .Arrow) * base, e.length.factor(false) * base)
 }
 
 /// A line with heads: stroke `line` and fill `heads` (non-zero rule) with the paint of the line.
@@ -248,15 +248,21 @@ priv fn place_line_end(pieces: Vec<Bend>, at_end: bool, width: f64, e: LineEnd, 
             0.0
         },
         .Arrow => {
-            // The arms are strokes as wide as the line, cut square at their ends.
+            // The arms are strokes as wide as the line with round ends, whose outer edges meet at the tip. Their middles
+            // meet behind it, so that the head is longer than its size says, as in PDFs of PowerPoint.
+            let t = half.max(0.375)
             let arm = r.hypot(l)
-            let (ux, uy) = (r / arm, l / arm)
-            let t = width.max(0.75)
-            let (ix, iy) = (uy * t, ux * t)
-            let depth = t * arm / r
-            polygon(mut heads, m, [(0.0, 0.0), (r, l), (r - ix, l + iy), (0.0, depth), (ix - r, l + iy), (-r, l)])
+            let behind = t * arm / r
+            let (nx, ny) = (l / arm * t, r / arm * t)
+            let foot = behind + l
+            polygon(mut heads, m, [(0.0, 0.0), (r + nx, foot - ny), (r - nx, foot + ny), (0.0, 2.0 * behind), (nx - r, foot + ny), (-r - nx, foot - ny)])
+            for side in [r, -r] {
+                let round: Vec<(f64, f64)> = []
+                for i in 0u64..24 { let a = i.to_f64() * 15.0 * office.base.RADIANS; round.push((side + t * a.cos(), foot + t * a.sin())) }
+                polygon(mut heads, m, round)
+            }
             // Where the arms are as wide as the line.
-            (half * l / r).min(depth)
+            (half * l / r).min(2.0 * behind)
         },
         .None => 0.0,
     }

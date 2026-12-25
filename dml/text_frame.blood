@@ -64,9 +64,8 @@ pub enum Autofit {
     None
     /// The shape has the height of its text.
     Shape
-    /// The text shrinks to fit. With `scale`, as the file has it: sizes times `scale`, and `cut` taken off the line
-    /// spacing. Without, as much as it needs.
-    Shrink { scale: Option<f64>, cut: f64 }
+    /// The text has been shrunk to fit: sizes times `scale`, and `cut` taken off the line spacing.
+    Shrink { scale: f64, cut: f64 }
 }
 
 pub fn TextFrame.new() -> TextFrame { TextFrame {} }
@@ -100,7 +99,7 @@ pub fn TextFrame.apply(mut f: TextFrame, t: office.opc.Tree, node: office.opc.No
             "a:noAutofit" => f.autofit = .None,
             "a:spAutoFit" => f.autofit = .Shape,
             "a:normAutofit" => f.autofit = .Shrink {
-                scale: if t.attr(c, "fontScale").is_some() { .Some(percent_attr(t, c, "fontScale", 1.0).max(0.01).min(4.0)) } else { .None },
+                scale: percent_attr(t, c, "fontScale", 1.0).max(0.01).min(4.0),
                 cut: percent_attr(t, c, "lnSpcReduction", 0.0).max(0.0).min(0.9),
             },
             "a:prstTxWarp" => {

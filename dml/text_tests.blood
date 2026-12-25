@@ -85,8 +85,9 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     let plain = TextFrame { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
     let set = layout_text(mut kit, part, body, TextStyle.empty(), plain, 200.0, 50.0)?
     assert set.lines.len() == 3 && (set.height - 3.0 * 21.6).abs() < 1e-6 && (set.lines[1].y - set.lines[0].y - 21.6).abs() < 1e-6
-    let tight = layout_text(mut kit, part, body, TextStyle.empty(), .{ autofit: .Shrink { scale: .None, cut: 0.0 }, ..plain.clone() }, 200.0, 50.0)?
-    assert tight.height <= 50.01 && tight.height > 40.0
+    let tight = layout_text(mut kit, part, body, TextStyle.empty(), .{ autofit: .Shrink { scale: 0.5, cut: 0.0 }, ..plain.clone() }, 200.0, 50.0)?
+    // Half of 18 pt is 9, and that is all, although the text would fit with more.
+    assert (tight.height - 3.0 * 10.8).abs() < 1e-6
     // Two columns of 25 points hold a line each, and the last takes the rest.
     let columns = layout_text(mut kit, part, body, TextStyle.empty(), .{ columns: 2, ..plain.clone() }, 200.0, 25.0)?
     assert columns.lines[0].column == 0 && columns.lines[1].column == 1 && columns.lines[2].column == 1
@@ -101,7 +102,7 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     // The file takes 20 hundredths off lines of 90.
     let close = TestPart.new("<p:txBody><a:p><a:pPr><a:lnSpc><a:spcPct val='90000'/></a:lnSpc></a:pPr><a:r><a:t>one</a:t></a:r></a:p></p:txBody>")
     let part = DrawingPart { tree: close.tree, ..part }
-    let shrunk = TextFrame { autofit: .Shrink { scale: .Some(1.0), cut: 0.2 }, ..plain.clone() }
+    let shrunk = TextFrame { autofit: .Shrink { scale: 1.0, cut: 0.2 }, ..plain.clone() }
     let cut = layout_text(mut kit, part, close.tree.first_child(close.tree.root()), TextStyle.empty(), shrunk, 200.0, 50.0)?
     assert (cut.height - 21.6 * 0.7).abs() < 1e-6
     // The space between paragraphs is a part of the line height, or whole points, and does not shrink with the lines.

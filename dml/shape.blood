@@ -174,14 +174,8 @@ priv fn draw_shape<H: DrawingHost>(
         let style = host.text_style(part, node)
         style.push_look(look)
         if frame.warp.is_empty() {
-            let set = layout_text(mut kit, part, body, style, frame, place.box.w, place.box.h)?
-            let more = set.height + frame.top + frame.bottom - place.box.h
-            if frame.autofit == .Shape && more > 0.5 && !frame.flow.is_vertical() {
-                own = own.grown(more, frame.anchor)
-                geometry = geometry_of(mut kit, part, node, bases, own.box.w, own.box.h)
-                place = TextPlace.new(t, node, own, geometry.text, frame, around)
-            }
-            text = .Some(move set)
+            // PowerPoint fits a shape to its text only when someone edits it: the size in the file stands.
+            text = .Some(layout_text(mut kit, part, body, style, frame, place.box.w, place.box.h)?)
         }
     }
 

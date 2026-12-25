@@ -93,13 +93,8 @@ pub fn layout_string(
 /// paragraphs loses half as large a part.
 @derive(Copy)
 priv struct TextScale { size: f64 = 1.0, cut: f64 = 0.0 }
-/// The steps that PowerPoint goes through until the text fits; the first is full size.
-priv const SHRINK_STEPS: [(f64, f64); 13] = [
-    (1.0, 0.0), (1.0, 0.1), (0.925, 0.1), (0.85, 0.1), (0.85, 0.2), (0.775, 0.2), (0.7, 0.2), (0.625, 0.2), (0.55, 0.2), (0.475, 0.2),
-    (0.4, 0.2), (0.325, 0.2), (0.25, 0.2),
-]
 /// The size of shrunk text, which is a whole number of points.
-priv fn TextScale.apply(s: TextScale, size: f64) -> f64 { if s.size == 1.0 { size } else { ((size + 0.5).floor() * s.size + 0.5).floor().max(1.0) } }
+priv fn TextScale.apply(s: TextScale, size: f64) -> f64 { if s.size == 1.0 { size } else { (size * s.size + 0.5).floor().max(1.0) } }
 
 fn set_paragraphs(
     mut kit: DrawingKit, part: DrawingPart, paragraphs: [ParagraphText], frame: TextFrame, w: f64, h: f64, move links: Vec<TextLink>,
@@ -111,39 +106,14 @@ fn set_paragraphs(
         width: 0.0, height: 0.0, along, across, wraps: true, from_edge: 0.0, to_edge: 0.0, depth: 0.0, frame: frame.clone(), paragraphs: [],
         lines: [], links: move links,
     }
-    match frame.autofit {
-        .Shrink { scale: .Some(size), cut } => {
-            out.set(mut kit, part, paragraphs, .{ size, cut })?
-            // The file knows what fits in its own fonts; wider ones that stand in for them may need more.
-            for (less, more) in SHRINK_STEPS {
-                if across <= 0.0 || out.fitted_depth(paragraphs) <= across + 1.0 { break }
-                if less > size || less == size && more <= cut { continue }
-                part.options.limits.check_time()?
-                out.set(mut kit, part, paragraphs, .{ size: less, cut: more })?
-            }
-        },
-        .Shrink { .. } if across > 0.0 => {
-            for (size, cut) in SHRINK_STEPS {
-                part.options.limits.check_time()?
-                out.set(mut kit, part, paragraphs, .{ size, cut })?
-                if out.fitted_depth(paragraphs) <= across + 0.01 { break }
-            }
-        },
-        _ => out.set(mut kit, part, paragraphs, .{})?,
-    }
+    // PowerPoint works out how much a text has to shrink only when someone edits it. When it opens a file, the scale in there
+    // stands, whether the text fits or not, and without one the text has its full size.
+    out.set(mut kit, part, paragraphs, match frame.autofit { .Shrink { scale, cut } => .{ size: scale, cut }, _ => .{} })?
     let (extent, depth) = ((out.to_edge - out.from_edge).max(0.0), out.depth)
     out.width = if turned { depth } else { extent }
     out.height = if turned { extent } else { depth }
     out
 }
-/// The depth that counts for shrinking: empty paragraphs at the end do not.
-priv fn TextLayout.fitted_depth(l: TextLayout, paragraphs: [ParagraphText]) -> f64 {
-    if l.frame.columns > 1 { return l.depth }
-    let depth: f64 = 0.0
-    for line in l.lines { if !paragraphs[line.paragraph.to_u64()].text.is_empty() { depth = line.top + line.height } }
-    depth
-}
-
 /// The state of setting one text at one scale.
 priv struct TextSetter { width: f64, limit: f64, column: u32, y: f64, scale: TextScale, even: bool }
 /// The height of an even line as a part of the type size, whatever the font: that of text in large pictures of slides. The

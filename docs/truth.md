@@ -167,10 +167,15 @@ believing a number: some files were changed by a program after PowerPoint had sa
 ### Charts
 
 `tools/check_thumbnails.py` compares first slides with their thumbnails pixel by pixel; `--charts` takes those with charts.
-What was read off ten of them, and off the metafile in `tdf135184RoundLineCap.xlsx`, whose coordinates are exact, is in
-`chart/classic.blood` and `chart/axis.blood`. The text of a title starts 8 pt below the top of the chart, a plot starts
-6 pt below the title, labels stand 8 pt from their axis (and beyond its ticks), and that text ends 9.3 pt above the bottom in a legend.
-None of these distances depends on the size of the chart (360 by 216 to 640 by 427 pt) or of the type.
+Exact coordinates come from ten charts in a presentation and one in a document that Office exported as PDF (type from 9 to 21.6 pt):
+
+- The text of the title starts 7.5 pt below the top of the chart. A plot starts 6.5 pt below the title, 6.5 pt from the left, and ends 11 pt from the
+  right and 6.4 pt above the bottom, labels included.
+- Labels stand 0.92 type sizes beside an upright axis and 0.64 below a level one. Ticks add nothing.
+- Entries of a legend are 13.3 pt and 0.28 type sizes apart; keys are 0.55 type sizes large, 0.26 before their text. When they need several rows, the
+  columns are equally wide.
+- The title of an axis stays when the axis is deleted.
+- A pie leaves 15 pt and another 6% of the room free on each side (two pies, with labels at the inner edge).
 
 ## Excel
 

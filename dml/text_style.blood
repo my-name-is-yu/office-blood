@@ -74,10 +74,12 @@ pub struct RunLook {
     pub spacing: f64 = 0.0
     /// How far it is raised, as a part of the size; raised and lowered text is smaller.
     pub baseline: f64 = 0.0
-    /// Kerning works from this size on, in points; `.None` is off.
-    pub kern: Option<f64> = .None
+    /// Kerning works from this size on, in points: at every size when the file does not say, as PDFs of PowerPoint show. `.None` is off.
+    pub kern: Option<f64> = .Some(0.0)
     /// Font names as written: a family, or a theme font such as `+mn-lt`. Empty for that of the theme's body text.
     pub latin: str = ""
+    /// `pitchFamily` of the Latin font, which tells its kind; 0 when the file does not say.
+    pub latin_pitch: i64 = 0
     pub east_asian: str = ""
     pub complex: str = ""
     pub symbol: str = ""
@@ -243,7 +245,7 @@ pub fn RunLook.apply(
                 let line = LineStyle.read(t, c, palette, mut warnings)
                 r.outline = .Some(if r.outline is .Some(below) { line.over(below) } else { move line })
             },
-            "a:latin" => if t.attr(c, "typeface") is .Some(f) { r.latin = f.to_owned() },
+            "a:latin" => if t.attr(c, "typeface") is .Some(f) { r.latin = f.to_owned(); r.latin_pitch = t.attr_i64(c, "pitchFamily") ?? 0 },
             "a:ea" => if t.attr(c, "typeface") is .Some(f) { r.east_asian = f.to_owned() },
             "a:cs" => if t.attr(c, "typeface") is .Some(f) { r.complex = f.to_owned() },
             "a:sym" => if t.attr(c, "typeface") is .Some(f) { r.symbol = f.to_owned() },

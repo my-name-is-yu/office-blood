@@ -82,9 +82,3 @@ fn on_side(box: office.base.Rect) -> office.base.Rect {
     let c = box.center()
     .{ x: c.x - box.h / 2.0, y: c.y - box.w / 2.0, w: box.h, h: box.w }
 }
-/// The box made higher by `more`, with the edge that the text is anchored to left in place.
-fn Placement.grown(p: Placement, more: f64, anchor: TextAnchor) -> Placement {
-    let down = match anchor { .Top => more / 2.0, .Middle => 0.0, .Bottom => -more / 2.0 }
-    let step = office.base.Matrix.rotation(p.turn).apply_vector(.{ x: 0.0, y: if p.flip_y { -down } else { down } })
-    Placement { box: .{ x: p.box.x + step.x, y: p.box.y + step.y - more / 2.0, w: p.box.w, h: p.box.h + more }, ..p }
-}
