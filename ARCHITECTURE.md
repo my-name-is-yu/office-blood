@@ -12,7 +12,7 @@ A module may use only modules listed before it (plus the Blood packages `zip xml
 | `base` | `Point Rect Matrix Color Path` geometry in points (f64, y down), `Error`, `Warnings` (typed kind + location, deduplicated), unit conversion (EMU, twip, half-point, px) |
 | `scene` | The display list. Pages of ops: fill path, stroke path (dash, cap, join, arrow heads already expanded), glyph run, image, clip push/pop, layer push/pop (group alpha, soft shadow), link. Paint: solid, linear, radial/rect gradient, pattern/tile. Immutable once built. No format knowledge |
 | `font` | SFNT/TTC parsing, cmap 4/12/14, hmtx/vmtx, glyf (composite) and CFF/CFF2 outlines, kern/GPOS pairs, GSUB (liga, calt basics, vert), OS/2 metrics, colour bitmaps for emoji (CBDT), font database (scan dirs, family/weight/style match, metric-compatible substitution table, per-character fallback), subsetting |
-| `text` | Itemisation, shaping, UAX#14 line breaking with Japanese kinsoku, bidi hooks, justification, tab stops, vertical text. Gives measured clusters; owns no paragraph semantics |
+| `text` | Itemisation, shaping, UAX#14 line breaking adapted to Word with Japanese kinsoku, UAX#9 bidi, justification, vertical text. Gives measured clusters; owns no paragraph semantics or tab stops |
 | `pdf` | Scene to PDF 1.7: compressed streams, Type0 fonts with subsets and ToUnicode, images (JPEG passthrough, SMask), shadings, transparency, links, metadata |
 | `raster` | Scene page to RGBA at a DPI, then PNG |
 | `opc` | ZIP container with limits, content types, relationships, a compact read-only XML tree with resolved namespaces, `mc:AlternateContent` choice |
@@ -53,6 +53,7 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
   so that output does not depend on the number of threads.
 - Layout owns one `scene.ImageStore` (it becomes `Document.images`) and any number of `scene.PageBuilder`s. The two
   are separate values, so a function can take both as `mut`.
+- Keep one `text.Shaper` per thread: it remembers shaped words.
 - Reuse scratch buffers: `Path.clear`, `text.Shaped`, `Vec<Glyph>`. `PageBuilder` copies out of what it is given.
 - Content that comes back on many pages (masters, headers, metafiles) is built once as a `Page` and drawn with
   `PageBuilder.append` under the current transform. The same call puts layers built in another order on top of each other.

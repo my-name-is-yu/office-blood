@@ -1,0 +1,221 @@
+namespace office.text
+
+/// Shapes paragraphs, and remembers the glyphs of words and characters it has met. Keep one per thread and per
+/// `font.Db`; call `forget` before using it with another database, or after `Db.drop_embedded`.
+pub struct Shaper {
+    /// One entry per hash of a character and its face, the last one that came by.
+    priv looks: Vec<LookSlot>
+    priv kerns: Vec<KernSlot>
+    /// A hash table with open addressing; its size is a power of two.
+    priv words: Vec<WordSlot>
+    priv word_count: u64
+    priv word_bytes: Vec<u8>
+    word_glyphs: Vec<WordGlyph>
+    priv fallbacks: Map<FallbackKey, Option<office.font.Match>>
+    breaks: Vec<LineBreak>
+    bidi: Bidi
+    refs: Vec<office.font.GlyphRef>
+    letters: Vec<FormLetter>
+    /// What the next cluster needs to know of the last one.
+    edge: Edge
+}
+
+/// A character on its own in one face, in parts of the font size with y down.
+@derive(Copy)
+struct Look { gid: u16 = 0, advance: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0 }
+@derive(Copy) priv struct LookSlot { key: u64 = 0xFFFF_FFFF_FFFF_FFFF, look: Look = Look {} }
+@derive(Copy) priv struct KernSlot { key: u64 = 0xFFFF_FFFF_FFFF_FFFF, value: f32 = 0.0 }
+
+/// How `Shaper.look` reads a glyph.
+const LOOK_VERTICAL: u64 = 1
+const LOOK_PROPORTIONAL: u64 = 2
+priv const LOOK_SLOTS: u64 = 4096
+priv const KERN_SLOTS: u64 = 4096
+
+/// A glyph of a word. `at` is where its cluster starts in the word.
+@derive(Copy)
+struct WordGlyph { gid: u16, at: u16, x: f32, y: f32, advance: f32 }
+/// The glyphs of the first `taken` bytes of a word; the face lacks the character after them.
+@derive(Copy)
+struct WordSlot {
+    key: u64 = 0
+    hash: u64 = 0
+    text: u32 = 0
+    len: u16 = 0
+    taken: u16 = 0
+    glyph: u32 = 0
+    glyph_end: u32 = 0
+    /// Rules that the glyphs would have needed and the engine lacks.
+    unshaped: bool = false
+    used: bool = false
+}
+priv const MAX_WORDS: u64 = 1 << 16
+priv const MAX_WORD_BYTES: u64 = 1 << 21
+
+@derive(Copy, Eq, Hash)
+priv struct FallbackKey { latin: u32, other: u32, cp: u32, weight: u16, italic: bool, han: office.font.HanStyle }
+
+@derive(Copy)
+struct Edge {
+    info: CharInfo = CharInfo { bits: 0 }
+    size: f64 = 0.0
+    font: office.base.FontId = office.base.FontId { index: 0 }
+    gid: u16 = 0
+    /// Whether kerning may reach across.
+    kerned: bool = false
+    full_width: bool = false
+}
+
+pub fn Shaper.new() -> Shaper {
+    Shaper {
+        looks: [], kerns: [], words: [], word_count: 0, word_bytes: [], word_glyphs: [], fallbacks: Map.new(), breaks: [],
+        bidi: Bidi.new(), refs: [], letters: [], edge: .{},
+    }
+}
+/// Drops everything remembered.
+pub fn Shaper.forget(mut s: Shaper) {
+    s.looks.clear()
+    s.kerns.clear()
+    s.fallbacks = Map.new()
+    s.forget_words()
+}
+priv fn Shaper.forget_words(mut s: Shaper) {
+    s.words.clear()
+    s.word_bytes.clear()
+    s.word_glyphs.clear()
+    s.word_count = 0
+}
+
+@inline @overflow(wrap)
+priv fn mix(h: u64, v: u64) -> u64 {
+    let x = (h ^ v) * 0x9E37_79B9_7F4A_7C15
+    x ^ (x >> 32)
+}
+
+/// The glyph of a character in a face. `mode` is a sum of `LOOK_` constants.
+@inline
+fn Shaper.look(mut s: Shaper, face: office.font.Face, cp: u32, mode: u64) -> Look {
+    let key = (face.id.index.to_u64() << 32) | (mode << 24) | cp.to_u64()
+    let k = mix(0, key) & (LOOK_SLOTS - 1)
+    if k < s.looks.len() && s.looks[k].key == key { return s.looks[k].look }
+    s.look_up(face, cp, mode, key, k)
+}
+@inline(never)
+priv fn Shaper.look_up(mut s: Shaper, face: office.font.Face, cp: u32, mode: u64, key: u64, k: u64) -> Look {
+    if s.looks.is_empty() { s.looks = std.Vec.filled(LOOK_SLOTS, LookSlot {}) }
+    let gid = face.glyph(cp)
+    let vertical = mode & LOOK_VERTICAL != 0
+    if vertical && gid != 0 {
+        let one: Vec<office.font.GlyphRef> = [.{ gid, cluster: 0 }]
+        face.substitute(.{ vertical: true }, "kana", mut one)
+        if one.len() == 1 { gid = one[0].gid }
+    }
+    let (shift, change): (f64, f64) = if mode & LOOK_PROPORTIONAL != 0 { face.proportional(gid, vertical) } else { (0.0, 0.0) }
+    let look = if vertical {
+        let origin = face.vertical_origin(gid)
+        Look {
+            gid, advance: (face.vertical_advance(gid) + change).to_f32(), x: (-origin.x).to_f32(), y: (origin.y + shift).to_f32(),
+        }
+    } else {
+        Look { gid, advance: (face.advance(gid) + change).to_f32(), x: shift.to_f32(), y: 0.0 }
+    }
+    s.looks[k] = .{ key, look }
+    look
+}
+
+@inline
+fn Shaper.kern(mut s: Shaper, face: office.font.Face, left: u16, right: u16) -> f32 {
+    let key = (face.id.index.to_u64() << 32) | (left.to_u64() << 16) | right.to_u64()
+    let k = mix(1, key) & (KERN_SLOTS - 1)
+    if k < s.kerns.len() && s.kerns[k].key == key { return s.kerns[k].value }
+    if s.kerns.is_empty() { s.kerns = std.Vec.filled(KERN_SLOTS, KernSlot {}) }
+    let value = face.kern(left, right).to_f32()
+    s.kerns[k] = .{ key, value }
+    value
+}
+
+@overflow(wrap)
+priv fn hash_word(key: u64, b: [u8]) -> u64 {
+    let h = mix(key, b.len)
+    let i: u64 = 0
+    while i + 8 <= b.len {
+        h = mix(h, std.bytes.load_u64_le(b, i))
+        i += 8
+    }
+    let last: u64 = 0
+    while i < b.len {
+        last = (last << 8) | b[i].to_u64()
+        i += 1
+    }
+    mix(h, last)
+}
+/// Where a word is in `words`, or the free slot for it. The table must not be empty.
+priv fn Shaper.probe(s: Shaper, key: u64, hash: u64, b: [u8]) -> u64 {
+    let mask = s.words.len() - 1
+    let k = hash & mask
+    loop {
+        let w = s.words[k]
+        if !w.used { break k }
+        if w.hash == hash && w.key == key && w.len.to_u64() == b.len {
+            let from = w.text.to_u64()
+            if s.word_bytes.view_of()[from..from + b.len] == b { break k }
+        }
+        k = (k + 1) & mask
+    }
+}
+/// The remembered glyphs of a word in the style that `key` stands for.
+fn Shaper.find_word(s: Shaper, key: u64, b: [u8]) -> Option<WordSlot> {
+    if s.words.is_empty() { return .None }
+    let w = s.words[s.probe(key, hash_word(key, b), b)]
+    if w.used { .Some(w) } else { .None }
+}
+/// Makes room for a word before its glyphs are added to `word_glyphs`.
+fn Shaper.make_room(mut s: Shaper) {
+    if s.word_count >= MAX_WORDS / 2 || s.word_bytes.len() > MAX_WORD_BYTES || s.word_glyphs.len() > MAX_WORD_BYTES {
+        s.forget_words()
+    }
+    if s.word_count * 2 < s.words.len() { return }
+    let size = std.num.max(s.words.len() * 2, 1024)
+    let bigger: Vec<WordSlot> = std.Vec.filled(size, WordSlot {})
+    let old = std.mem.replace(mut s.words, move bigger)
+    for w in old {
+        if !w.used { continue }
+        let k = w.hash & (size - 1)
+        while s.words[k].used { k = (k + 1) & (size - 1) }
+        s.words[k] = w
+    }
+}
+/// Remembers a word whose glyphs are in `word_glyphs` from `glyph` on.
+fn Shaper.add_word(mut s: Shaper, key: u64, b: [u8], taken: u64, glyph: u64, unshaped: bool) -> WordSlot {
+    let hash = hash_word(key, b)
+    let k = s.probe(key, hash, b)
+    let w = WordSlot {
+        key, hash, text: s.word_bytes.len().to_u32(), len: b.len.to_u16(), taken: taken.to_u16(), glyph: glyph.to_u32(),
+        glyph_end: s.word_glyphs.len().to_u32(), unshaped, used: true,
+    }
+    for c in b { s.word_bytes.push(c) }
+    s.words[k] = w
+    s.word_count += 1
+    w
+}
+
+/// The font for a character that `first` may lack: another font of the run, or one from the database.
+/// `.None` when no font has it.
+fn Shaper.pick(
+    mut s: Shaper, fonts: office.font.Db, style: RunStyle, first: office.font.Match, cp: u32,
+) -> Option<office.font.Match> {
+    if s.look(fonts.face(first.id), cp, 0).gid != 0 { return .Some(first) }
+    let key = FallbackKey {
+        latin: first.id.index, other: style.east_asian.id.index, cp, weight: style.style.weight, italic: style.style.italic,
+        han: style.han,
+    }
+    if s.fallbacks.get_view(key) is .Some(m) { return m.to_owned() }
+    let found: Option<office.font.Match> = .None
+    for m in [style.east_asian, style.latin, style.complex] {
+        if found.is_none() && fonts.face(m.id).glyph(cp) != 0 { found = .Some(m) }
+    }
+    if found.is_none() { found = fonts.fallback_for(cp, style.style, first.id, style.han) }
+    if s.fallbacks.len() > MAX_WORDS { s.fallbacks = Map.new() }
+    s.fallbacks.insert(key, found)
+    found
+}

@@ -1,11 +1,27 @@
 namespace office.text
 
-pub fn Shaped.new() -> Shaped { Shaped { text: "", clusters: [], glyphs: [], pieces: [], vertical: false } }
+pub fn Shaped.new() -> Shaped {
+    Shaped { text: "", clusters: [], glyphs: [], pieces: [], vertical: false, level: 0, mixed: false }
+}
+
+/// Shapes one paragraph without remembering anything. For more than one, keep a `Shaper`.
+pub fn shape(
+    fonts: office.font.Db,
+    text: str,
+    runs: [Run],
+    options: ShapeOptions,
+    mut out: Shaped,
+    mut warnings: office.base.Warnings,
+) {
+    let s = Shaper.new()
+    s.shape(fonts, text, runs, options, mut out, mut warnings)
+}
 
 /// Shapes `text` into `out`, replacing what was there. `runs` cover the text in order; text after the last run
 /// takes its style, and without runs the result is empty. Missing glyphs and unsupported scripts add warnings.
-/// It only reads `fonts`, so paragraphs may be shaped on several threads.
-pub fn shape(
+/// It only reads `fonts`, so paragraphs may be shaped on several threads, each with its own `Shaper`.
+pub fn Shaper.shape(
+    mut s: Shaper,
     fonts: office.font.Db,
     text: str,
     runs: [Run],
@@ -18,58 +34,495 @@ pub fn shape(
     out.glyphs.clear()
     out.pieces.clear()
     out.vertical = options.vertical
-    if runs.len() > 0 { out.text.push(text) }
-    let run: u64 = 0
-    let line_start = false
-    let after_space = false
-    let i: u64 = 0
-    let all = out.text.len()
-    while i < all {
-        while run + 1 < runs.len() && i >= runs[run].end { run += 1 }
-        let d = std.text.decode_char(out.text, i)
-        let kind: ClusterKind = if runs[run].object.is_some() { .Object } else {
-            match d.c { 32 => .Space, 9 => .Tab, 10 | 11 | 13 | 0x2028 | 0x2029 => .Newline, _ => .Letter }
+    out.level = if options.right_to_left { 1 } else { 0 }
+    out.mixed = false
+    s.edge = .{}
+    // Offsets are 32 bits wide.
+    if runs.len() > 0 && text.len() < 0xFFFF_FFFF { out.text.push(text) }
+    let n = out.text.len()
+    if n > 0 {
+        let rules = BreakRules.new(options.kinsoku)
+        rules.scan(text, mut s.breaks)
+        let bidi = options.right_to_left || needs_bidi(text)
+        if bidi { s.bidi.resolve(text, out.level) }
+        out.clusters.reserve(n / 2 + 1)
+        let start: u64 = 0
+        for k in 0..runs.len() {
+            let end = if k + 1 < runs.len() { text.floor_char_boundary(std.num.min(runs[k].end, n)) } else { n }
+            if end <= start { continue }
+            let job = Job { run: k, end, bidi }
+            if runs[k].object.is_some() || runs[k].combined && options.vertical && !options.stacked {
+                s.whole_run(fonts, runs[k], options, job, start, mut out, mut warnings)
+            } else {
+                let i = start
+                while i < end { i = s.advance(fonts, runs[k].style, options, job, i, mut out, mut warnings) }
+            }
+            start = end
         }
-        let style = runs[run].style
-        let n = out.pieces.len()
-        if n == 0 || out.pieces[n - 1].run.to_u64() != run { out.pieces.push(plain_piece(style, run, out.clusters.len())) }
-        let face = fonts.face(style.latin.id)
-        let glyph = out.glyphs.len().to_u32()
-        let advance: f64 = 0.0
-        if kind == .Object { advance = runs[run].object ?? 0.0 } else if kind == .Letter || kind == .Space {
-            let gid = face.glyph(d.c)
-            advance = face.advance(gid) * style.size * style.width_scale + style.letter_spacing
-            if gid == 0 { warnings.add(.GlyphMissing, "U+${std.text.show(d.c.to_u64())}") }
-            out.glyphs.push(.{ gid, x: 0.0, y: 0.0, advance: advance.to_f32() })
-        }
-        let before: LineBreak = if line_start { .Required } else if after_space && kind != .Space { .Allowed } else { .No }
-        out.clusters.push(.{
-            text: i.to_u32(), glyph, piece: (out.pieces.len() - 1).to_u32(), advance: advance.to_f32(), kind, before,
-        })
-        let last = out.pieces.len() - 1
-        out.pieces[last].cluster_end = out.clusters.len().to_u32()
-        line_start = kind == .Newline
-        after_space = kind == .Space
-        i += d.len
     }
+    let after_break = n > 0 && match text.byte(n - 1) { 10 | 11 | 12 | 13 => true, _ => text.ends_with("\u{2028}") || text.ends_with("\u{2029}") }
     out.clusters.push(.{
-        text: all.to_u32(), glyph: out.glyphs.len().to_u32(), piece: out.pieces.len().to_u32(), advance: 0.0, kind: .End,
-        before: if line_start { .Required } else { .No },
+        text: n.to_u32(), glyph: out.glyphs.len().to_u32(), piece: out.pieces.len().to_u32(), advance: 0.0, glue: 0.0,
+        blank: 0.0, kind: .End, before: if after_break { .Required } else { .No }, hangs: false,
     })
 }
-priv fn plain_piece(style: RunStyle, run: u64, cluster: u64) -> Piece {
-    let m = style.latin
-    Piece {
-        cluster: cluster.to_u32(),
-        cluster_end: cluster.to_u32(),
+
+/// The run at hand: its index and end, and whether `Shaper.bidi` holds levels for the text.
+@derive(Copy)
+priv struct Job { run: u64, end: u64, bidi: bool }
+
+/// What the clusters of a piece have in common.
+@derive(Copy)
+priv struct Setting {
+    font: office.font.Match
+    size: f64
+    level: u8
+    upright: bool
+}
+
+/// Opens a new piece for the next cluster unless the last one is alike.
+priv fn Shaped.enter(mut out: Shaped, fonts: office.font.Db, style: RunStyle, run: u64, how: Setting) {
+    let at = out.clusters.len().to_u32()
+    let sideways = out.vertical && !how.upright
+    let n = out.pieces.len()
+    if n > 0 {
+        let p = out.pieces[n - 1]
+        if p.run.to_u64() == run && p.font == how.font.id && p.size == how.size && p.level == how.level && p.sideways == sideways
+            && p.width_scale == style.width_scale { return }
+    }
+    if how.level != 0 || out.level != 0 { out.mixed = true }
+    let m = how.font
+    let center: f64 = 0.0
+    if sideways {
+        let typo = fonts.face(style.east_asian.id).metrics().typo
+        center = std.num.clamp((typo.ascent - typo.descent) / 2.0, 0.25, 0.45) * how.size
+    }
+    out.pieces.push(.{
+        cluster: at,
+        cluster_end: at,
         run: run.to_u32(),
         font: m.id,
-        size: style.size,
+        size: how.size,
         width_scale: style.width_scale,
         synthetic_bold: m.synthetic_bold,
         synthetic_italic: m.synthetic_italic,
-        sideways: false,
-        right_to_left: false,
-        line: .{ ascent: m.line.ascent * style.size, descent: m.line.descent * style.size, line_gap: m.line.line_gap * style.size },
+        sideways,
+        level: how.level,
+        center,
+        line: .{ ascent: m.line.ascent * how.size, descent: m.line.descent * how.size, line_gap: m.line.line_gap * how.size },
+    })
+}
+
+/// Adds a cluster to the last piece. `glyph` is where its glyphs start.
+@inline
+priv fn Shaped.add(mut out: Shaped, at: u64, glyph: u64, advance: f64, kind: ClusterKind, before: LineBreak) {
+    let piece = out.pieces.len() - 1
+    out.clusters.push(.{
+        text: at.to_u32(), glyph: glyph.to_u32(), piece: piece.to_u32(), advance: advance.to_f32(), glue: 0.0, blank: 0.0,
+        kind, before, hangs: false,
+    })
+    out.pieces[piece].cluster_end = out.clusters.len().to_u32()
+}
+
+/// Which of the fonts of a run a character asks for.
+priv fn RunStyle.font_for(style: RunStyle, cp: u32, slot: FontSlot) -> office.font.Match {
+    if style.all_complex { return style.complex }
+    match slot {
+        .EastAsian => style.east_asian,
+        .Complex => style.complex,
+        .Shared if style.east_asian_hint => style.east_asian,
+        _ => if cp < 128 { style.latin } else { style.high_ansi ?? style.latin },
     }
+}
+
+/// Shapes the text at `i` as far as one step goes, a word at most, and returns where it ends.
+priv fn Shaper.advance(
+    mut s: Shaper, fonts: office.font.Db, style: RunStyle, options: ShapeOptions, job: Job, i: u64, mut out: Shaped,
+    mut warnings: office.base.Warnings,
+) -> u64 {
+    let cp: u32 = std.text.decode_char(out.text, i).c
+    let end = std.num.min(std.text.next_grapheme(out.text, i), job.end)
+    let level = if job.bidi { s.bidi.levels[i] } else { 0 }
+    let info = char_info(cp)
+    let slot = if style.all_complex { FontSlot.Complex } else { info.slot() }
+    let asked = style.font_for(cp, slot)
+    let how = Setting { font: asked, size: style.size, level, upright: options.stacked }
+    let before = s.breaks[i]
+    if cp <= 32 || cp >= 0x7F && cp <= 0x9F || cp == 0x2028 || cp == 0x2029 {
+        let kind: ClusterKind = match cp {
+            32 => .Space,
+            9 => .Tab,
+            10 | 11 | 12 | 13 | 0x85 | 0x2028 | 0x2029 => .Newline,
+            _ => .FixedSpace,
+        }
+        // A space with a mark on it is a letter.
+        if kind == .Space && end == i + 1 {
+            s.space(fonts, style, job, how, i, kind, before, mut out)
+            return end
+        }
+        if kind != .Space {
+            out.enter(fonts, style, job.run, how)
+            out.add(i, out.glyphs.len(), 0.0, kind, before)
+            s.edge = .{}
+            return end
+        }
+    }
+    match cp {
+        0xA0 | 0x202F | 0x2000 | 0x2001 | 0x2002 | 0x2003 | 0x2004 | 0x2005 | 0x2006 | 0x2007 | 0x2008 | 0x2009 | 0x200A | 0x205F => {
+            s.space(fonts, style, job, how, i, .FixedSpace, before, mut out)
+            return end
+        },
+        0xAD => {
+            out.enter(fonts, style, job.run, how)
+            let glyph = out.glyphs.len()
+            let look = s.look(fonts.face(asked.id), '-', 0)
+            out.glyphs.push(.{ gid: look.gid, x: 0.0, y: 0.0, advance: (look.advance.to_f64() * style.size * style.width_scale).to_f32() })
+            out.add(i, glyph, 0.0, .SoftHyphen, before)
+            return end
+        },
+        _ => (),
+    }
+    if info.is_ignorable() && !info.is_mark() {
+        // Nothing to see, and nothing that a missing glyph would tell.
+        out.enter(fonts, style, job.run, how)
+        out.add(i, out.glyphs.len(), 0.0, .FixedSpace, before)
+        return end
+    }
+    let found = s.pick(fonts, style, asked, plain_hyphen(fonts, asked.id, cp))
+    if found is .Some(m) { how.font = m } else {
+        warnings.add(.GlyphMissing, "U+${hex4(cp)}")
+    }
+    let single = i + std.num.max(std.text.decode_char(out.text, i).len, 1) >= end
+    if options.vertical {
+        how.upright = options.stacked || match info.orientation() {
+            .Upright | .TransformedUpright => true,
+            .Rotated => false,
+            .TransformedRotated => {
+                let face = fonts.face(how.font.id)
+                s.look(face, cp, LOOK_VERTICAL).gid != s.look(face, cp, 0).gid
+            },
+        }
+    }
+    let alone = slot == .EastAsian || how.upright
+    if alone && single && found.is_some() && (style.caps == .AsWritten || !info.is_lower()) {
+        s.single(fonts, style, options, job, how, i, cp, info, before, mut out)
+        return end
+    }
+    let word_end = if alone || found.is_none() { end } else { s.word_end(fonts, style, options, job, how, slot, asked.id, i, end, out.text) }
+    s.word(fonts, style, options, job, how, i, word_end, found.is_none(), mut out, mut warnings)
+}
+
+/// U+2011 stands for a hyphen that does not break, which many fonts lack: Office draws it as a hyphen.
+priv fn plain_hyphen(fonts: office.font.Db, font: office.base.FontId, cp: u32) -> u32 {
+    if cp != 0x2011 || fonts.face(font).glyph(cp) != 0 { cp } else { '-' }
+}
+priv fn hex4(cp: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    for shift in [20u32, 16u32, 12u32, 8u32, 4u32, 0u32] {
+        let digit = ((cp >> shift) & 15).to_u8()
+        if shift < 16 || cp >> shift != 0 { b.push_byte(if digit < 10 { '0' + digit } else { 'A' + digit - 10 }) }
+    }
+    b.to_str() ?? ""
+}
+
+/// Adds a cluster for a kind of space.
+priv fn Shaper.space(
+    mut s: Shaper, fonts: office.font.Db, style: RunStyle, job: Job, how: Setting, i: u64, kind: ClusterKind, before: LineBreak,
+    mut out: Shaped,
+) {
+    out.enter(fonts, style, job.run, how)
+    let cp: u32 = std.text.decode_char(out.text, i).c
+    let face = fonts.face(how.font.id)
+    let look = s.look(face, cp, 0)
+    if look.gid == 0 {
+        // Fonts leave out the rarer spaces: these are their widths by definition, U+00A0 and U+2008 apart.
+        let blank = s.look(face, 32, 0)
+        let width: f32 = match cp {
+            0x2000 | 0x2002 => 0.5,
+            0x2001 | 0x2003 => 1.0,
+            0x2004 => 0.333333,
+            0x2005 => 0.25,
+            0x2006 => 0.166667,
+            0x2007 => s.look(face, '0', 0).advance,
+            0x2009 | 0x202F => 0.2,
+            0x200A => 0.1,
+            0x205F => 0.222222,
+            _ => blank.advance,
+        }
+        look = Look { gid: blank.gid, advance: width }
+    }
+    s.join(face, style, how, look.gid, true, mut out)
+    let advance = look.advance.to_f64() * how.size * style.width_scale + style.letter_spacing
+    let glyph = out.glyphs.len()
+    out.glyphs.push(.{ gid: look.gid, x: 0.0, y: 0.0, advance: advance.to_f32() })
+    out.add(i, glyph, advance, kind, before)
+    s.edge = Edge { font: how.font.id, gid: look.gid, kerned: style.kern && how.level % 2 == 0, size: how.size }
+}
+
+/// Kerns the last cluster against the glyph that comes next, when the same piece goes on.
+priv fn Shaper.join(
+    mut s: Shaper, face: office.font.Face, style: RunStyle, how: Setting, gid: u16, horizontal: bool, mut out: Shaped,
+) {
+    if !s.edge.kerned || !style.kern || !horizontal || s.edge.font != face.id || s.edge.size != how.size { return }
+    let k = s.kern(face, s.edge.gid, gid)
+    if k == 0.0 { return }
+    let (last, glyph) = (out.clusters.len() - 1, out.glyphs.len() - 1)
+    // The cluster must be the last of the piece that goes on.
+    if out.clusters[last].piece.to_u64() + 1 != out.pieces.len() || out.pieces[out.pieces.len() - 1].cluster.to_u64() > last { return }
+    let by = (k.to_f64() * how.size * style.width_scale).to_f32()
+    out.clusters[last].advance += by
+    out.glyphs[glyph].advance += by
+}
+
+/// Adds the glue that belongs between the last cluster and the one just added, which `info` starts.
+priv fn Shaper.glue(mut s: Shaper, options: ShapeOptions, info: CharInfo, size: f64, full_width: bool, mut out: Shaped) {
+    let k = out.clusters.len() - 1
+    if k == 0 { return }
+    s.space_scripts(options, info, size, k, mut out)
+    let e = s.edge
+    if options.compress_punctuation && e.full_width && full_width {
+        let (a, b) = (e.info.blank_side(), info.blank_side())
+        if a == .After && b != .None {
+            out.clusters[k - 1].glue = -out.clusters[k - 1].blank
+            out.clusters[k - 1].blank = 0.0
+        } else if a == .Before && b == .Before {
+            out.clusters[k - 1].glue = out.clusters[k].blank
+            out.clusters[k].blank = 0.0
+        }
+    }
+}
+
+/// Adds one character that stands alone: an East Asian one, or any upright one in a column.
+priv fn Shaper.single(
+    mut s: Shaper, fonts: office.font.Db, style: RunStyle, options: ShapeOptions, job: Job, how: Setting, i: u64, cp: u32,
+    info: CharInfo, before: LineBreak, mut out: Shaped,
+) {
+    out.enter(fonts, style, job.run, how)
+    let face = fonts.face(how.font.id)
+    let column = options.vertical && how.upright
+    let mode = (if column { LOOK_VERTICAL } else { 0 }) + (if style.features.proportional { LOOK_PROPORTIONAL } else { 0 })
+    let shown = if how.level % 2 == 1 { mirrored(cp) } else { cp }
+    let look = s.look(face, shown, mode)
+    let scale = how.size * (if column { 1.0 } else { style.width_scale })
+    s.join(face, style, how, look.gid, !column, mut out)
+    let advance = look.advance.to_f64() * scale + style.letter_spacing
+    let glyph = out.glyphs.len()
+    out.glyphs.push(.{
+        gid: look.gid, x: (look.x.to_f64() * how.size * style.width_scale).to_f32(), y: (look.y.to_f64() * how.size).to_f32(),
+        advance: advance.to_f32(),
+    })
+    let full = look.advance > 0.75
+    let kind: ClusterKind = if cp == 0x3000 { .WideSpace } else if is_hangul_class(info.line_class()) || !full && info.slot() != .EastAsian {
+        .Letter
+    } else { .Ideograph }
+    out.add(i, glyph, advance, kind, before)
+    let k = out.clusters.len() - 1
+    out.clusters[k].hangs = options.hanging_punctuation && info.hangs()
+    if options.compress_punctuation && full {
+        let half = (0.5 * scale).to_f32()
+        out.clusters[k].blank = match info.blank_side() { .Before => -half, .After => half, .None => 0.0 }
+    }
+    s.glue(options, info, how.size, full, mut out)
+    s.edge = Edge {
+        info, size: how.size, font: how.font.id, gid: look.gid, kerned: style.kern && how.level % 2 == 0 && !column,
+        full_width: full,
+    }
+}
+
+/// Where the word that starts with the cluster `i..end` ends: at a space, at a change of font, script or
+/// direction, or when it gets long.
+priv fn Shaper.word_end(
+    mut s: Shaper, fonts: office.font.Db, style: RunStyle, options: ShapeOptions, job: Job, how: Setting, slot: FontSlot,
+    asked: office.base.FontId, i: u64, end: u64, text: str,
+) -> u64 {
+    let bytes: [u8] = text
+    let stop = std.num.min(job.end, i + MAX_WORD)
+    let small = style.caps == .Small
+    let first_lower = small && char_info(std.text.decode_char(text, i).c).is_lower()
+    let primary = how.font.id == asked
+    let k = end
+    while k < stop {
+        let b = bytes[k]
+        // ASCII letters that no mark follows need no look at the tables.
+        if primary && slot != .EastAsian && slot != .Complex && b > 32 && b < 127 && !small
+            && (k + 1 >= bytes.len || bytes[k + 1] < 128) && (!job.bidi || s.bidi.levels[k] == how.level)
+            && (slot == .Latin || style.font_for(b.to_u32(), .Latin).id == asked) {
+            k += 1
+            continue
+        }
+        if b <= 32 { break }
+        let cp: u32 = std.text.decode_char(text, k).c
+        let info = char_info(cp)
+        let next = std.num.min(std.text.next_grapheme(text, k), job.end)
+        if next > stop || info.is_ignorable() && !info.is_mark() || cp >= 0x7F && cp <= 0xA0 || info.line_class() == LB_BA && cp >= 0x2000 && cp <= 0x200A
+            || cp == 0x202F || cp == 0x205F || cp == 0x2028 || cp == 0x2029 { break }
+        let this = if style.all_complex { FontSlot.Complex } else { info.slot() }
+        if this == .EastAsian || job.bidi && s.bidi.levels[k] != how.level { break }
+        if small && info.is_lower() != first_lower { break }
+        if options.vertical && info.orientation() != .Rotated { break }
+        let want = style.font_for(cp, this)
+        if want.id != asked { break }
+        if s.pick(fonts, style, want, plain_hyphen(fonts, want.id, cp)) is .Some(m) { if m.id != how.font.id { break } } else { break }
+        k = next
+    }
+    k
+}
+/// Longest word in bytes that is shaped in one go; longer ones are cut.
+priv const MAX_WORD: u64 = 255
+
+/// The bits of a word's key above those of `office.font.Features`.
+const WORD_UPPER: u64 = 1 << 8
+const WORD_REVERSED: u64 = 1 << 9
+const WORD_KERNED: u64 = 1 << 10
+const WORD_MISSING: u64 = 1 << 11
+const WORD_SCRIPT: u64 = 12
+
+/// Shapes the letters `i..end`, or as many as the font has, and returns where that ends.
+priv fn Shaper.word(
+    mut s: Shaper, fonts: office.font.Db, style: RunStyle, options: ShapeOptions, job: Job, asked: Setting, i: u64, end: u64,
+    missing: bool, mut out: Shaped, mut warnings: office.base.Warnings,
+) -> u64 {
+    let info = char_info(std.text.decode_char(out.text, i).c)
+    let lowered = style.caps == .Small && info.is_lower()
+    let how = Setting { size: if lowered { asked.size * 0.8 } else { asked.size }, ..asked }
+    out.enter(fonts, style, job.run, how)
+    let face = fonts.face(how.font.id)
+    let features = style.features
+    // Letters that are spaced out do not grow together.
+    if style.letter_spacing != 0.0 { features.ligatures = false }
+    if out.text.byte(i) >= 0xE2 && end - i > 4 && info.slot() == .Shared { features.ligatures = true }
+    let key = (face.id.index.to_u64() << 32) | features_key(features) | (script_key(std.text.decode_char(out.text, i).c) << WORD_SCRIPT)
+        | (if style.caps == .All || lowered { WORD_UPPER } else { 0 }) | (if how.level % 2 == 1 { WORD_REVERSED } else { 0 })
+        | (if style.kern { WORD_KERNED } else { 0 }) | (if missing { WORD_MISSING } else { 0 })
+    let w = s.find_word(key, bytes_in(out.text, i, end)) ?? s.form(face, features, key, out.text, i, end)
+    if w.unshaped { warnings.add(.ComplexScript, script_name(std.text.decode_char(out.text, i).c)) }
+    let column = options.vertical && how.upright
+    let scale = how.size * style.width_scale
+    let g = w.glyph.to_u64()
+    let stop = w.glyph_end.to_u64()
+    if g >= stop {
+        out.add(i, out.glyphs.len(), 0.0, .FixedSpace, s.breaks[i])
+        return i + std.num.max(w.taken.to_u64(), 1)
+    }
+    s.join(face, style, how, s.word_glyphs[g].gid, !column, mut out)
+    let first_cluster = out.clusters.len()
+    let last_at: u64 = 0
+    out.glyphs.reserve(stop - g)
+    while g < stop {
+        let at = s.word_glyphs[g].at
+        let glyph = out.glyphs.len()
+        let sum: f64 = 0.0
+        while g < stop && s.word_glyphs[g].at == at {
+            let q = s.word_glyphs[g]
+            let advance = q.advance.to_f64() * scale
+            out.glyphs.push(.{
+                gid: q.gid, x: (q.x.to_f64() * scale).to_f32(), y: (q.y.to_f64() * how.size).to_f32(), advance: advance.to_f32(),
+            })
+            sum += advance
+            g += 1
+        }
+        let last = out.glyphs.len() - 1
+        if column {
+            sum = stand_up(face, how.size, style.width_scale, mut out.glyphs, glyph)
+        }
+        out.glyphs[last].advance += style.letter_spacing.to_f32()
+        last_at = i + at.to_u64()
+        out.add(last_at, glyph, sum + style.letter_spacing, .Letter, s.breaks[last_at])
+    }
+    if out.clusters.len() == first_cluster + 1 {
+        // Symbols and quotes that take the East Asian font are as wide as an ideograph.
+        let wide = out.clusters[first_cluster].advance.to_f64() - style.letter_spacing > 0.75 * scale
+        if info.slot() == .EastAsian && !is_hangul_class(info.line_class()) || info.slot() == .Shared && wide {
+            out.clusters[first_cluster].kind = .Ideograph
+        }
+    }
+    let after = out.clusters.len()
+    if first_cluster > 0 { s.space_scripts(options, info, how.size, first_cluster, mut out) }
+    let final_info = if after == first_cluster + 1 { info } else { char_info(std.text.decode_char(out.text, last_at).c) }
+    s.edge = Edge {
+        info: final_info, size: how.size, font: how.font.id, gid: out.glyphs[out.glyphs.len() - 1].gid,
+        kerned: style.kern && how.level % 2 == 0 && !column,
+    }
+    i + std.num.max(w.taken.to_u64(), 1)
+}
+/// Adds the space between scripts before cluster `k`, which `info` starts.
+priv fn Shaper.space_scripts(s: Shaper, options: ShapeOptions, info: CharInfo, size: f64, k: u64, mut out: Shaped) {
+    let (left, right) = (s.edge.info.letter_group(), info.letter_group())
+    let other = if left == .EastAsian { right } else if right == .EastAsian { left } else { LetterGroup.None }
+    if other == .Latin && options.space_latin || other == .Digit && options.space_digits {
+        out.clusters[k - 1].glue = (options.script_gap * (if left == .EastAsian { s.edge.size } else { size })).to_f32()
+    }
+}
+
+/// Turns the glyphs of a cluster from `first` on, laid out side by side, into one cell of a column, and gives
+/// how far it moves the pen down.
+priv fn stand_up(face: office.font.Face, size: f64, stretch: f64, mut glyphs: Vec<ShapedGlyph>, first: u64) -> f64 {
+    let gid = glyphs[first].gid
+    let origin = face.vertical_origin(gid)
+    let down = face.vertical_advance(gid) * size
+    let pen = -origin.x * size * stretch
+    let n = glyphs.len()
+    for k in first..n {
+        let q = glyphs[k]
+        glyphs[k].x = (pen + q.x.to_f64()).to_f32()
+        glyphs[k].y = (origin.y * size + q.y.to_f64()).to_f32()
+        glyphs[k].advance = 0.0
+        pen += q.advance.to_f64()
+    }
+    glyphs[n - 1].advance = down.to_f32()
+    down
+}
+
+/// Shapes a run that is a row of boxes or one combined cell.
+priv fn Shaper.whole_run(
+    mut s: Shaper, fonts: office.font.Db, run: Run, options: ShapeOptions, job: Job, start: u64, mut out: Shaped,
+    mut warnings: office.base.Warnings,
+) {
+    let style = run.style
+    let how = Setting {
+        font: style.latin, size: style.size, level: if job.bidi { s.bidi.levels[start] } else { 0 }, upright: true,
+    }
+    s.edge = .{}
+    if run.object is .Some(width) {
+        let i = start
+        while i < job.end {
+            if job.bidi { how.level = s.bidi.levels[i] }
+            out.enter(fonts, style, job.run, how)
+            out.add(i, out.glyphs.len(), width, .Object, s.breaks[i])
+            i = std.num.min(std.text.next_grapheme(out.text, i), job.end)
+        }
+        return
+    }
+    let first: u32 = std.text.decode_char(out.text, start).c
+    let asked = style.font_for(first, char_info(first).slot())
+    how.font = s.pick(fonts, style, asked, first) ?? asked
+    let face = fonts.face(how.font.id)
+    let glyph = out.glyphs.len()
+    let (pen, i): (f64, u64) = (0.0, start)
+    let typo = face.metrics().typo
+    let base = (0.5 + std.num.clamp((typo.ascent - typo.descent) / 2.0, 0.25, 0.45)) * how.size
+    while i < job.end {
+        let d = std.text.decode_char(out.text, i)
+        let look = s.look(face, d.c, 0)
+        if look.gid == 0 && !char_info(d.c).is_ignorable() { warnings.add(.GlyphMissing, "U+${hex4(d.c)}") }
+        out.glyphs.push(.{ gid: look.gid, x: (pen * how.size).to_f32(), y: base.to_f32(), advance: 0.0 })
+        pen += look.advance.to_f64()
+        i += std.num.max(d.len, 1)
+    }
+    // Squeezed into the cell when it is wider.
+    let stretch = if pen > 1.0 { 1.0 / pen } else { 1.0 }
+    let shift = std.num.min(pen, 1.0) * how.size / 2.0
+    let last = out.glyphs.len() - 1
+    for k in glyph..last + 1 { out.glyphs[k].x = (out.glyphs[k].x.to_f64() * stretch - shift).to_f32() }
+    out.glyphs[last].advance = (how.size + style.letter_spacing).to_f32()
+    out.enter(fonts, style, job.run, how)
+    // The width scale of the run does not apply; one that differs always opens a piece of its own.
+    let piece = out.pieces.len() - 1
+    if out.pieces[piece].cluster_end > out.pieces[piece].cluster {
+        out.pieces.push(out.pieces[piece])
+        piece += 1
+        out.pieces[piece].cluster = out.clusters.len().to_u32()
+    }
+    out.pieces[piece].width_scale = stretch
+    out.add(start, glyph, how.size + style.letter_spacing, .Ideograph, s.breaks[start])
 }

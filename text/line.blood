@@ -2,9 +2,45 @@ namespace office.text
 
 /// How many clusters there are, without the `.End` one.
 pub fn Shaped.len(s: Shaped) -> u64 { if s.clusters.len() > 0 { s.clusters.len() - 1 } else { 0 } }
+/// The cluster that holds byte `at` of the text, or the `.End` one.
+pub fn Shaped.cluster_at(s: Shaped, at: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, s.len())
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if s.clusters[mid].text.to_u64() <= at { lo = mid } else { hi = mid - 1 }
+    }
+    lo
+}
+
+/// The part of a line up to a place where it could end.
+@derive(Copy)
+priv struct Reach {
+    /// The cluster after the last one that is seen.
+    end: u64
+    width: f64 = 0.0
+    /// How much of `width` may be squeezed out.
+    room: f64 = 0.0
+    /// Blank at its very end, which may stick out.
+    tail: f64 = 0.0
+    /// The width of a full stop that was let out past the end.
+    hanging: f64 = 0.0
+}
+/// Whether this much goes into `width`. Everything does when that is no number.
+@inline priv fn Reach.fits(r: Reach, width: f64) -> bool {
+    // Sums of rounded advances may pass the width by a hair.
+    !(r.width - r.hanging - r.room - r.tail > width + 0.001)
+}
+priv fn Reach.fit(r: Reach, end: u64, width: f64, reason: FitReason) -> Fit {
+    let over = r.width - r.hanging - r.tail - width
+    let squeeze = if over > 0.001 && r.room > 0.0 { std.num.min(over / r.room, 1.0) } else { 0.0 }
+    let total = r.width - squeeze * r.room
+    let out = if r.hanging > 0.0 { r.hanging } else { std.num.min(std.num.max(total - width, 0.0), r.tail) }
+    Fit { end, visible_end: r.end, width: total, hanging: out, squeeze, reason }
+}
 
 /// Finds the longest line that starts with cluster `from` and is at most `width` long. Spaces at its end do not
-/// count. The line ends early at a tab, at a separator and at the end of the paragraph.
+/// count, and a comma, a full stop or the blank half of a bracket may stick out when the paragraph was shaped
+/// to allow it. The line ends early at a tab, at a separator and at the end of the paragraph.
 ///
 /// When not even the first unbreakable part fits, `force` decides: true cuts it anywhere, keeping at least one
 /// cluster; false gives an empty line with `end == from`, for a caller that can move the part to another line,
@@ -12,51 +48,94 @@ pub fn Shaped.len(s: Shaped) -> u64 { if s.clusters.len() > 0 { s.clusters.len()
 pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
     let n = s.len()
     let i = from
-    let pen: f64 = 0.0
-    // The last place to break at, and the visible end and width up to it.
+    // Where the line could end, what is seen so far, and the glue owed to the next cluster.
     let best: Option<Fit> = .None
-    let (seen, seen_width) = (from, 0.0f64)
+    let seen = Reach { end: from }
+    let (gap, glue): (f64, f64) = (0.0, 0.0)
     while i < n {
         let c = s.clusters[i]
-        if i > from && c.before == .Allowed { best = .Some(.{ end: i, visible_end: seen, width: seen_width, reason: .Full }) }
+        if c.before == .Allowed && i > from { if s.stop_at(i, seen, width) is .Some(f) { best = .Some(f) } }
         match c.kind {
-            .Tab => return .{ end: i, visible_end: seen, width: seen_width, reason: .Tab },
-            .Newline => return .{ end: i + 1, visible_end: seen, width: seen_width, reason: .Newline },
-            .Space => { pen += c.advance.to_f64() },
+            .Tab => return s.stop_at(i, seen, width) ?? seen.fit(i, width, .Full).with_reason(.Tab),
+            .Newline => return seen.fit(i + 1, width, .Newline),
+            .Space | .WideSpace => { gap += glue + c.advance.to_f64() },
             _ => {
-                let next = pen + c.advance.to_f64()
-                // Sums of rounded advances may pass the width by a hair.
-                if next > width + 0.001 {
-                    if best is .Some(b) { return b }
-                    if !force { return .{ end: from, visible_end: from, width: 0.0, reason: .Full } }
-                    if i > from { return .{ end: i, visible_end: seen, width: seen_width, reason: .Full } }
+                let blank = c.blank.to_f64()
+                let next = Reach {
+                    end: i + 1,
+                    width: seen.width + gap + glue + c.advance.to_f64(),
+                    room: seen.room + seen.tail + std.num.max(-blank, 0.0),
+                    tail: std.num.max(blank, 0.0),
                 }
-                pen = next
-                seen = i + 1
-                seen_width = pen
+                if !next.fits(width) {
+                    // Something already hangs, or this may not.
+                    if !c.hangs || i == from || seen.hanging > 0.0 || !seen.fits(width) || gap > 0.0 {
+                        if best is .Some(b) { return b }
+                        if !force { return .{ end: from, visible_end: from, width: 0.0, reason: .Full } }
+                        if i > from { return seen.fit(i, width, .Full) }
+                    } else { next.hanging = c.advance.to_f64() + glue; next.tail = 0.0 }
+                }
+                seen = next
+                gap = 0.0
             },
         }
+        glue = c.glue.to_f64()
         i += 1
     }
-    .{ end: n, visible_end: seen, width: seen_width, reason: .End }
+    seen.fit(n, width, .End)
+}
+priv fn Fit.with_reason(f: Fit, reason: FitReason) -> Fit { Fit { reason, ..f } }
+/// The line that ends before cluster `i`, if it can: a soft hyphen there needs space.
+priv fn Shaped.stop_at(s: Shaped, i: u64, seen: Reach, width: f64) -> Option<Fit> {
+    let tab = s.clusters[i].kind == .Tab
+    let reason: FitReason = if tab { .Tab } else { .Full }
+    if tab || seen.end != i || i == 0 || s.clusters[i - 1].kind != .SoftHyphen { return .Some(seen.fit(i, width, reason)) }
+    let with = Reach { width: seen.width + s.hyphen_width(i - 1), ..seen }
+    if with.fits(width) { .Some(with.fit(i, width, reason)) } else { .None }
+}
+/// The width of the hyphen that soft hyphen `i` turns into.
+priv fn Shaped.hyphen_width(s: Shaped, i: u64) -> f64 {
+    let g = s.clusters[i].glyph.to_u64()
+    if g < s.glyphs.len() { s.glyphs[g].advance.to_f64() } else { 0.0 }
 }
 
-/// The length of the clusters `from..to`, with the gaps that `draw` leaves between them.
+/// The length of the clusters `from..to` as a line, with the gaps that `draw` leaves between them. The widths
+/// of a line's parts add up when each is measured with `Shaped.offset`.
 pub fn Shaped.width(s: Shaped, from: u64, to: u64, gaps: Gaps) -> f64 {
-    let sum: f64 = 0.0
     let end = std.num.min(to, s.len())
-    if from >= end { return 0.0 }
-    for i in from..end { sum += s.clusters[i].advance.to_f64() + s.gap_after(i, end, gaps) }
+    let sum: f64 = 0.0
+    for i in from..std.num.max(end, from) { sum += s.step(i, end, gaps) }
     sum
 }
-/// The extra width after cluster `i` in a line that ends at `end`.
+/// How far the pen has moved from the start of the line `from..to` when it comes to cluster `at`, in the order
+/// of the text.
+pub fn Shaped.offset(s: Shaped, from: u64, to: u64, at: u64, gaps: Gaps) -> f64 {
+    let end = std.num.min(to, s.len())
+    let sum: f64 = 0.0
+    for i in from..std.num.max(std.num.min(at, end), from) { sum += s.step(i, end, gaps) }
+    sum
+}
+/// How far cluster `i` moves the pen in a line that ends at `end`.
+@inline
+priv fn Shaped.step(s: Shaped, i: u64, end: u64, gaps: Gaps) -> f64 {
+    let c = s.clusters[i]
+    let own = c.advance.to_f64() - gaps.squeeze * c.blank.to_f64().abs()
+    if i + 1 < end { own + c.glue.to_f64() + s.gap_after(i, end, gaps) } else if c.kind == .SoftHyphen && s.ends_line(i) { s.hyphen_width(i) } else { own }
+}
+/// Whether a soft hyphen that ends a range is seen: not when the paragraph or a forced line ends there.
+priv fn Shaped.ends_line(s: Shaped, i: u64) -> bool {
+    match s.clusters[i + 1].kind { .End | .Newline | .Tab => false, _ => true }
+}
+/// The extra width of a justified line after cluster `i` when it ends at `end`.
 priv fn Shaped.gap_after(s: Shaped, i: u64, end: u64, gaps: Gaps) -> f64 {
     if i + 1 >= end { return 0.0 }
-    match s.clusters[i].kind {
+    let kind = s.clusters[i].kind
+    let wide = kind == .Ideograph || kind == .WideSpace
+    let next_wide = match s.clusters[i + 1].kind { .Ideograph | .WideSpace => true, _ => false }
+    gaps.letter + match kind {
         .Space => gaps.space,
-        .Ideograph => gaps.ideograph,
-        .Letter | .Object => if s.clusters[i + 1].kind == .Ideograph { gaps.ideograph } else { 0.0 },
-        _ => 0.0,
+        .Tab | .Newline => 0.0,
+        _ => if wide || next_wide { gaps.ideograph } else { 0.0 },
     }
 }
 /// How many places in `from..to` widen with `Gaps.space` and with `Gaps.ideograph`: divide what is missing from
@@ -71,6 +150,51 @@ pub fn Shaped.count_gaps(s: Shaped, from: u64, to: u64) -> (u64, u64) {
         i += 1
     }
     (spaces, ideographs)
+}
+/// The gaps that make the line `from..fit.visible_end` fill `width`. Every place that widens does so by the
+/// same amount. A line with no such place, or one that is too long already, keeps its length.
+pub fn Shaped.justify(s: Shaped, from: u64, fit: Fit, width: f64, how: Justify) -> Gaps {
+    let gaps = Gaps { squeeze: fit.squeeze }
+    let missing = width - (fit.width - fit.hanging)
+    if !(missing > 0.0) || fit.visible_end <= from + 1 { return gaps }
+    match how {
+        .Full => {
+            let (spaces, ideographs) = s.count_gaps(from, fit.visible_end)
+            if spaces + ideographs == 0 { return gaps }
+            let each = missing / (spaces + ideographs).to_f64()
+            Gaps { space: each, ideograph: each, ..gaps }
+        },
+        .Distributed => Gaps { letter: missing / (fit.visible_end - from - 1).to_f64(), ..gaps },
+    }
+}
+
+/// The width of the widest part that cannot be broken and the width of the longest line without any break, for
+/// sizing table columns. Tabs count as nothing.
+pub fn Shaped.content_widths(s: Shaped) -> (f64, f64) {
+    let (part, line, gap, glue): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    let (widest_part, widest_line): (f64, f64) = (0.0, 0.0)
+    for i in 0..s.len() {
+        let c = s.clusters[i]
+        if c.before != .No {
+            widest_part = std.num.max(widest_part, part)
+            part = 0.0
+        }
+        match c.kind {
+            .Newline => {
+                widest_line = std.num.max(widest_line, line)
+                line = 0.0
+                gap = 0.0
+            },
+            .Space | .WideSpace => { gap += glue + c.advance.to_f64() },
+            _ => {
+                part += c.advance.to_f64() + (if part > 0.0 { glue + gap } else { 0.0 })
+                line += gap + glue + c.advance.to_f64()
+                gap = 0.0
+            },
+        }
+        glue = if c.kind == .Newline { 0.0 } else { c.glue.to_f64() }
+    }
+    (std.num.max(widest_part, part), std.num.max(widest_line, line))
 }
 
 /// The tallest ascent, descent and gap of the pieces in `from..to`, or of the piece at `from` in an empty range.
@@ -89,9 +213,76 @@ pub fn Shaped.line_metrics(s: Shaped, from: u64, to: u64) -> office.font.LineMet
     m
 }
 
-/// Draws the clusters `from..to` with the baseline starting at `at`. In vertical text `at` is the top of the
-/// centre line of the column. `paints[i]` is for run `i`; runs past its end are not drawn. Right-to-left parts
-/// come out in visual order. Decorations are the caller's: `width` gives their places.
+/// A stretch of a line in one piece, with its place from the left end of the line, or from the top of a column.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub from: u64
+    pub to: u64
+    pub piece: u32
+    pub run: u32
+    pub at: f64
+    pub width: f64
+    pub right_to_left: bool
+}
+/// The spans of the line `from..to` from left to right, whatever the order of the text (UAX #9, L1 and L2). Use
+/// them to place highlights, underlines and links.
+pub fn Shaped.spans(s: Shaped, from: u64, to: u64, gaps: Gaps, mut out: Vec<Span>) {
+    out.clear()
+    let end = std.num.min(to, s.len())
+    // Spaces at the end of a line take the direction of the paragraph.
+    let trail = end
+    while s.mixed && trail > from {
+        match s.clusters[trail - 1].kind { .Space | .WideSpace | .Tab | .Newline => { trail -= 1 }, _ => break }
+    }
+    let levels: Vec<u8> = []
+    let i = from
+    while i < end {
+        let piece = s.clusters[i].piece
+        let p = s.pieces[piece.to_u64()]
+        let stop = std.num.min(end, p.cluster_end.to_u64())
+        if i < trail && stop > trail { stop = trail }
+        if stop <= i { break }
+        let level = if i >= trail { s.level } else { p.level }
+        out.push(.{ from: i, to: stop, piece, run: p.run, at: 0.0, width: 0.0, right_to_left: level % 2 == 1 })
+        if s.mixed { levels.push(level) }
+        i = stop
+    }
+    if s.mixed { reorder(mut out, mut levels) }
+    let pen: f64 = 0.0
+    for k in 0..out.len() {
+        let width: f64 = 0.0
+        for j in out[k].from..out[k].to { width += s.step(j, end, gaps) }
+        out[k].at = pen
+        out[k].width = width
+        pen += width
+    }
+}
+/// L2: turns around every stretch of spans at or above each level, from the highest to the lowest odd one.
+priv fn reorder(mut spans: Vec<Span>, mut levels: Vec<u8>) {
+    let highest: u8 = 0
+    for l in levels { highest = std.num.max(highest, l) }
+    while highest > 0 {
+        let i: u64 = 0
+        while i < levels.len() {
+            if levels[i] < highest { i += 1; continue }
+            let j = i
+            while j < levels.len() && levels[j] >= highest { j += 1 }
+            let (a, b) = (i, j - 1)
+            while a < b {
+                spans.swap(a, b)
+                levels.swap(a, b)
+                a += 1
+                b -= 1
+            }
+            i = j
+        }
+        highest -= 1
+    }
+}
+
+/// Draws the clusters `from..to` as a line with the baseline starting at `at`. In vertical text `at` is the top
+/// of the centre line of the column. `paints[i]` is for run `i`; runs past its end are not drawn. Decorations are
+/// the caller's: `spans` gives their places.
 pub fn Shaped.draw(
     s: Shaped,
     mut page: office.scene.PageBuilder,
@@ -102,41 +293,54 @@ pub fn Shaped.draw(
     paints: [RunPaint],
 ) {
     let end = std.num.min(to, s.len())
+    let spans: Vec<Span> = []
+    s.spans(from, end, gaps, mut spans)
     let glyphs: Vec<office.scene.Glyph> = []
-    let i = from
-    let pen: f64 = 0.0
-    while i < end {
-        let p = s.pieces[s.clusters[i].piece.to_u64()]
-        let stop = std.num.min(end, p.cluster_end.to_u64())
-        let first = s.clusters[i].text
-        let start = pen
-        glyphs.clear()
+    for span in spans {
+        if span.run.to_u64() >= paints.len() { continue }
+        let p = s.pieces[span.piece.to_u64()]
+        let first = s.clusters[span.from].text
         // Run space is stretched by the matrix, so positions in it are not.
         let stretch = if p.width_scale > 0.0 { p.width_scale } else { 1.0 }
-        for k in i..stop {
+        let upright = s.vertical && !p.sideways
+        glyphs.clear()
+        let pen: f64 = 0.0
+        for n in span.from..span.to {
+            let k = if span.right_to_left { span.to - 1 - (n - span.from) } else { n }
             let c = s.clusters[k]
-            let x = pen - start
-            for g in s.glyphs[c.glyph.to_u64()..s.clusters[k + 1].glyph.to_u64()] {
-                glyphs.push(.{ x: ((x + g.x.to_f64()) / stretch).to_f32(), y: g.y, cluster: c.text - first, id: g.gid })
-                x += g.advance.to_f64()
+            let step = s.step(k, end, gaps)
+            let own = c.advance.to_f64() - gaps.squeeze * c.blank.to_f64().abs()
+            // Blank before the ink goes by moving the glyph back; a gap after a cluster is on its left when
+            // the text runs to the left.
+            let x = pen + std.num.min(c.blank.to_f64(), 0.0) * gaps.squeeze + (if span.right_to_left { step - own } else { 0.0 })
+            if c.kind != .SoftHyphen || k + 1 == end && s.ends_line(k) {
+                for g in s.glyphs[c.glyph.to_u64()..s.clusters[k + 1].glyph.to_u64()] {
+                    let (gx, gy) = if upright { (g.x.to_f64(), x + g.y.to_f64()) } else { (x + g.x.to_f64(), g.y.to_f64()) }
+                    glyphs.push(.{ x: (gx / stretch).to_f32(), y: gy.to_f32(), cluster: c.text - first, id: g.gid })
+                    x += g.advance.to_f64()
+                }
             }
-            pen += c.advance.to_f64() + s.gap_after(k, end, gaps)
+            pen += step
         }
-        if p.run.to_u64() < paints.len() {
-            let paint = paints[p.run.to_u64()]
-            let place = office.base.Matrix { a: stretch, e: at.x + start, f: at.y - paint.raise }
-            page.glyphs(
-                .{
-                    matrix: place,
-                    synthetic_bold: p.synthetic_bold,
-                    synthetic_italic: p.synthetic_italic,
-                    outline: paint.outline,
-                    ..office.scene.GlyphRun.at(p.font, p.size, .{}, paint.paint)
-                },
-                glyphs,
-                s.text[first.to_u64()..s.clusters[stop].text.to_u64()],
-            )
+        if glyphs.is_empty() { continue }
+        let paint = paints[span.run.to_u64()]
+        let place = if !s.vertical {
+            office.base.Matrix { a: stretch, e: at.x + span.at, f: at.y - paint.raise }
+        } else if upright {
+            office.base.Matrix { a: stretch, e: at.x + paint.raise, f: at.y + span.at }
+        } else {
+            office.base.Matrix { a: 0.0, b: stretch, c: -1.0, d: 0.0, e: at.x - p.center + paint.raise, f: at.y + span.at }
         }
-        i = stop
+        page.glyphs(
+            .{
+                matrix: place,
+                synthetic_bold: p.synthetic_bold,
+                synthetic_italic: p.synthetic_italic,
+                outline: paint.outline,
+                ..office.scene.GlyphRun.at(p.font, p.size, .{}, paint.paint)
+            },
+            glyphs,
+            s.text[first.to_u64()..s.clusters[span.to].text.to_u64()],
+        )
     }
 }

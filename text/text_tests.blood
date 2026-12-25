@@ -68,3 +68,77 @@ test "breaks are reported per byte" {
     break_opportunities("a b\nc", .{}, mut out)
     assert out.len() == 5 && out[2] == .Allowed && out[4] == .Required && out[1] == .No
 }
+
+/// What a line breaker makes of a text, with `|` where a line may begin and `!` where one must.
+priv fn marked(text: str, kinsoku: Kinsoku) -> str {
+    let out: Vec<LineBreak> = []
+    break_opportunities(text, kinsoku, mut out)
+    let shown = ""
+    let at: u64 = 0
+    while at < text.len() {
+        match out[at] { .No => (), .Allowed => shown.push("|"), .Required => shown.push("!") }
+        let end = at + std.text.decode_char(text, at).len
+        shown.push(text[at..end])
+        at = end
+    }
+    shown
+}
+
+test "Latin text breaks where Word breaks it" {
+    assert marked("see a/b.c?d=1, (or) x", .{}) == "see |a/b.c?d=1, |(or) |x"
+    assert marked("well-known 2024-12 -5 --x", .{}) == "well-|known |2024-|12 |-5 |--x"
+    assert marked("a\u{2013}b\u{2014}c\u{00A0}d\u{AD}e", .{}) == "a\u{2013}|b\u{2014}|c\u{00A0}d\u{AD}|e"
+    assert marked("a \u{201C}b c\u{201D} don\u{2019}t", .{}) == "a |\u{201C}b |c\u{201D} |don\u{2019}t"
+    assert marked("a\r\nb\u{0B}c", .{}) == "a\r\n!b\u{0B}!c"
+}
+
+test "Japanese text breaks by kinsoku" {
+    assert marked("今日は、（晴れ）です。", .{}) == "今|日|は、|（晴|れ）|で|す。"
+    assert marked("ちょっとコーヒー", .{}) == "ち|ょ|っ|と|コ|ー|ヒ|ー"
+    assert marked("ちょっとコーヒー", .{ strict: true }) == "ちょっ|と|コー|ヒー"
+    assert marked("第12章PDFを", .{}) == "第|12|章|PDF|を"
+    assert marked("以上……約100％", .{}) == "以|上|……|約|100％"
+    assert marked("あ、い", .{ enabled: false }) == "あ|、|い"
+    assert marked("あいう", .{ not_at_start: "い", not_at_end: "あ" }) == "あい|う"
+    assert marked("ab、cd", .{ break_words: true }) == "a|b、|c|d"
+}
+
+test "Hangul breaks at spaces unless told otherwise" {
+    assert marked("한국어 문장", .{ language: .Korean }) == "한국어 |문장"
+    assert marked("한국어", .{ language: .Korean, break_hangul: true }) == "한|국|어"
+}
+
+test "brackets mirror and the first strong letter gives the direction" {
+    assert mirrored('(') == ')' && mirrored('a') == 'a' && mirrored(0x300C) == 0x300D
+    assert is_right_to_left("12 \u{5D0} a") && !is_right_to_left("a \u{5D0}") && !is_right_to_left("12")
+    assert compose('e', 0x301) == .Some(0xE9) && compose(0x304B, 0x3099) == .Some(0x304C) && compose('q', 0x301) is .None
+}
+
+test "right-to-left spans come out in visual order" {
+    let fonts = office.font.Db.empty()
+    let w = office.base.Warnings.new()
+    let s = Shaped.new()
+    // Latin, two Hebrew letters, a number inside the Hebrew, one more letter, Latin.
+    let text = "ab \u{5D0}\u{5D1} 12 \u{5D2} cd"
+    shape(fonts, text, [plain_run(fonts, text.len(), 10.0)], .{}, mut s, mut w)
+    fonts.close()
+    let spans: Vec<Span> = []
+    s.spans(0, s.len(), .{}, mut spans)
+    let order: Vec<u64> = []
+    for p in spans { order.push(p.from) }
+    assert order == [0, 8, 6, 3, 10]
+    assert spans[1].right_to_left && !spans[2].right_to_left && spans[0].width == 15.0
+    let last = spans[spans.len() - 1]
+    assert last.at + last.width == s.width(0, s.len(), .{})
+}
+
+test "distributed lines widen every gap" {
+    let s = shaped("abc")
+    let f = s.fit(0, 100.0, true)
+    let g = s.justify(0, f, 35.0, .Distributed)
+    assert g.letter == 10.0 && s.width(0, 3, g) == 35.0
+    assert s.justify(0, f, 35.0, .Full) == .{}
+    let t = shaped("ab cd ef")
+    assert t.justify(0, t.fit(0, 30.0, true), 31.0, .Full) == .{ space: 6.0, ideograph: 6.0 }
+    assert t.content_widths() == (10.0, 40.0)
+}

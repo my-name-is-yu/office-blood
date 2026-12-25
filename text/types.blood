@@ -1,8 +1,8 @@
 /// From styled text to measured glyphs, and from there to lines.
 ///
-/// A paragraph goes through three steps. `shape` picks the font of every character, forms glyphs and measures
-/// them, once per paragraph. `Shaped.fit` then says how much of it goes into a given width, line after line.
-/// `Shaped.draw` puts a range of it on a page. What a paragraph, a margin, a tab stop or a line height is, only
+/// A paragraph goes through three steps. `Shaper.shape` picks the font of every character, forms glyphs and
+/// measures them, once per paragraph. `Shaped.fit` then says how much of it goes into a given width, line after
+/// line. `Shaped.draw` puts a range of it on a page. What a paragraph, a margin, a tab stop or a line height is, only
 /// the format's layout knows: `fit` stops at a tab and reports it.
 ///
 /// Positions are clusters: the smallest pieces of text that glyphs, breaks and the caret cannot divide. Sizes are
@@ -17,6 +17,10 @@ pub struct RunStyle {
     pub latin: office.font.Match
     pub east_asian: office.font.Match
     pub complex: office.font.Match
+    /// In place of `latin` for characters from U+0080 on: Word's `hAnsi`.
+    pub high_ansi: Option<office.font.Match> = .None
+    /// Every character takes `complex`, as in runs marked `w:cs` or `w:rtl`.
+    pub all_complex: bool = false
     /// What the fonts were looked up with, for fallback fonts.
     pub style: office.font.Style = office.font.Style {}
     pub size: f64
@@ -41,20 +45,28 @@ pub struct Run {
     pub style: RunStyle
     /// Makes every character of the run an empty box of this width, for inline pictures. Use U+FFFC as the text.
     pub object: Option<f64> = .None
+    /// In vertical text, sets the run upright and side by side in one cell: Word's horizontal in vertical.
+    pub combined: bool = false
 }
 
 /// Choices that hold for a whole paragraph.
 pub struct ShapeOptions {
     /// Lines run from top to bottom; East Asian characters stand upright and others lie on their side.
     pub vertical: bool = false
+    /// With `vertical`, stands every character upright, as in stacked WordArt text.
+    pub stacked: bool = false
     pub right_to_left: bool = false
     pub kinsoku: Kinsoku = Kinsoku {}
-    /// Adds a quarter of the size between East Asian and Latin letters, and digits: Word's `autoSpaceDE` and
+    /// Adds `script_gap` between East Asian and Latin letters, and digits: Word's `autoSpaceDE` and
     /// `autoSpaceDN`.
     pub space_latin: bool = false
     pub space_digits: bool = false
-    /// Sets full-width punctuation closer where two meet.
+    /// As a part of the size of the East Asian side.
+    pub script_gap: f64 = 0.25
+    /// Sets full-width punctuation closer where two meet, and lets `fit` take blank out of the rest of it.
     pub compress_punctuation: bool = false
+    /// Lets a full stop or comma stick out of the end of a line: Word's `overflowPunct`.
+    pub hanging_punctuation: bool = false
 }
 
 /// Which characters may not begin or end a line of Japanese, Chinese or Korean text.
@@ -74,7 +86,7 @@ pub struct Kinsoku {
     pub break_hangul: bool = false
 }
 
-/// A measured paragraph. Keep one and shape into it again to reuse its memory.
+/// A measured paragraph, made by `Shaper.shape`. Keep one and shape into it again to reuse its memory.
 pub struct Shaped {
     pub text: str
     /// One more than there are: the last has kind `.End`, no width, and starts at the end of the text.
@@ -82,6 +94,10 @@ pub struct Shaped {
     pub glyphs: Vec<ShapedGlyph>
     pub pieces: Vec<Piece>
     pub vertical: bool
+    /// The bidirectional level of the paragraph: odd when it runs from right to left.
+    pub level: u8
+    /// Some piece runs against the paragraph's direction, or the paragraph runs from right to left.
+    pub mixed: bool
 }
 
 /// `text` and `glyph` are where it starts in `Shaped.text` and `Shaped.glyphs`; it ends where the next one starts.
@@ -90,11 +106,17 @@ pub struct Cluster {
     pub text: u32
     pub glyph: u32
     pub piece: u32
-    /// Letter spacing and kerning included. 0 for tabs, line ends and `.End`.
+    /// Letter spacing and kerning included. 0 for tabs, line ends, soft hyphens and `.End`.
     pub advance: f32
+    /// Added after it unless a line ends there: space between scripts, or less than none between punctuation.
+    pub glue: f32
+    /// Blank in the glyph that `fit` may take out: positive after the ink, negative before it.
+    pub blank: f32
     pub kind: ClusterKind
     /// Whether a line may begin with this cluster.
     pub before: LineBreak
+    /// May stick out of the end of a line.
+    pub hangs: bool
 }
 @derive(Copy, Eq, Show)
 pub enum ClusterKind {
@@ -103,8 +125,12 @@ pub enum ClusterKind {
     Ideograph
     /// A space that justification widens and that hangs unseen past the end of a line.
     Space
-    /// A space that does neither, such as U+00A0.
+    /// U+3000: hangs like a space and widens like an ideograph.
+    WideSpace
+    /// A space that does neither, such as U+00A0, or a character that shows nothing.
     FixedSpace
+    /// U+00AD: a hyphen that shows, and takes up width, only as the last cluster of a line.
+    SoftHyphen
     Tab
     /// A line or paragraph separator. The break is before the next cluster.
     Newline
@@ -132,7 +158,10 @@ pub struct Piece {
     pub synthetic_italic: bool
     /// Lies on its side in vertical text.
     pub sideways: bool
-    pub right_to_left: bool
+    /// The bidirectional level; odd runs from right to left. Glyphs are kept in the order of the text.
+    pub level: u8
+    /// For sideways pieces, how far the centre line of the column is above the baseline, in points.
+    pub center: f64
     /// In points, for the size of the piece: what the piece asks of the height of its line.
     pub line: office.font.LineMetrics
 }
@@ -144,8 +173,12 @@ pub struct Fit {
     pub end: u64
     /// The end of what is seen: `end` without trailing spaces and the line separator.
     pub visible_end: u64
-    /// Of the visible part.
+    /// Of the visible part, with `squeeze` applied.
     pub width: f64
+    /// How much of `width` is meant to stick out past the end of the line. Align `width - hanging`.
+    pub hanging: f64 = 0.0
+    /// For `Gaps.squeeze`.
+    pub squeeze: f64 = 0.0
     pub reason: FitReason
 }
 @derive(Copy, Eq, Show)
@@ -167,6 +200,18 @@ pub struct Gaps {
     pub space: f64 = 0.0
     /// After every `.Ideograph`, and between it and what follows, except at the end of the range.
     pub ideograph: f64 = 0.0
+    /// Between any two clusters, for distributed text.
+    pub letter: f64 = 0.0
+    /// The part of the blank of full-width punctuation to take out, 0 to 1.
+    pub squeeze: f64 = 0.0
+}
+/// How to fill a line: see `Shaped.justify`.
+@derive(Copy, Eq, Show)
+pub enum Justify {
+    /// Spaces and ideographs widen: `both` in Word, `just` in DrawingML.
+    Full
+    /// Every cluster widens: `distribute` and `dist`.
+    Distributed
 }
 
 /// How to paint the pieces of a run.
