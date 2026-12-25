@@ -26,6 +26,8 @@ pub struct Model {
 pub struct HyperLink { pub target: office.scene.LinkTarget, pub tooltip: str = "" }
 pub struct Note { pub blocks: Vec<Block> }
 pub struct NoteSeparators {
+    /// The paragraph of the usual line.
+    pub line: Vec<Block> = []
     pub footnote: Vec<Block> = []
     pub footnote_continued: Vec<Block> = []
     pub endnote: Vec<Block> = []

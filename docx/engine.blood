@@ -47,10 +47,12 @@ struct Engine {
     guessed: bool = false
     /// Text runs down the page in columns.
     vertical: bool = false
+    /// The height of the line above notes with the space around it, and where it stands in that.
+    note_rule: (f64, f64)
     /// Nesting of tables, boxes and notes.
     depth: u64 = 0
     in_table: bool = false
-    /// Cutting a floating table, whose cells keep widows and orphans together. Those of other tables do not.
+    /// Cutting a floating table, whose cells keep widows and orphans together. Those of other tables do so from Word 2013 on.
     cuts_float: bool = false
     /// The body is being drawn, so bookmarks and headings are noted.
     recording: bool = false
@@ -125,6 +127,7 @@ fn Engine.new(cx: Context, move media: Media) -> Engine {
         free: [],
         char_size: if d < count { cx.model.runs[d].size } else { 10.0 },
         page: PageNow {},
+        note_rule: (0.0, 0.0),
         heights: Map.new(),
         edge_outs: Map.new(),
         float_grids: Map.new(),

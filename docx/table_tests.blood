@@ -219,18 +219,21 @@ test "an object keeps no text away on a page that its own text did not stay on" 
     assert d.pages.len() == 2 && page_texts(d.pages[0]).len() == 3 && page_texts(d.pages[1]).len() == 1
 }
 /// How many texts stand on the first page when a row with `blocks` follows `before` lines on a page of eight.
-priv fn texts_with_row(before: u64, move blocks: Vec<Block>) -> u64 fails { office.base.Error, zip.Error } {
+priv fn texts_with_row(mode: u32, before: u64, move blocks: Vec<Block>) -> u64 fails { office.base.Error, zip.Error } {
     let body = lines(before, 0)
     body.push(.Table(Table { grid: [80.0], rows: [.{ cells: [Cell { width: .Points(80.0), blocks: move blocks }] }] }))
     let m = sample(move body)
     m.paras[0] = even_lines()
+    m.settings.mode = mode
     page_texts(lay(m)?.pages[0]).len()
 }
-test "paragraphs in cells break after any line, but a paragraph of one line does not begin a row alone" {
+test "up to Word 2010 paragraphs in cells break after any line, but a paragraph of one line does not begin a row alone" {
     provide { std.tasks.PoolTasks } {
         let long = words("one\u{2028}two\u{2028}three", 0)
-        assert texts_with_row(7, [.Paragraph(long.clone())])? == 8 && texts_with_row(6, [.Paragraph(move long)])? == 8
-        assert texts_with_row(7, lines(3, 0))? == 7 && texts_with_row(6, lines(3, 0))? == 8
+        assert texts_with_row(14, 7, [.Paragraph(long.clone())])? == 8 && texts_with_row(14, 6, [.Paragraph(long.clone())])? == 8
+        assert texts_with_row(14, 7, lines(3, 0))? == 7 && texts_with_row(14, 6, lines(3, 0))? == 8
+        // Later, widow control holds in cells as well.
+        assert texts_with_row(15, 7, [.Paragraph(long.clone())])? == 7 && texts_with_row(15, 6, [.Paragraph(move long)])? == 6
     }
 }
 test "columns without a width give way before the ones that have one" {

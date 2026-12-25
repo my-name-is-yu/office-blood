@@ -126,7 +126,9 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
   of each cell take room of their own, and all of it counts for how wide a column has to be (8 documents, to 0.1 pt).
 - **Chinese characters that a Japanese font lacks** come from Microsoft YaHei, whose line makes theirs higher. Missing Arial Unicode MS is drawn as Arial.
 - **Full stops and commas of Latin text** hang in the margin with `w:useFELayout` when the default language is East Asian.
-- **Widow control** does nothing in the cells of tables.
+- **Widow control** does nothing in the cells of tables up to Word 2010 (compatibility mode 14: rows of two documents end with one line), and holds
+  there too from Word 2013 on (rows of two others move for want of a second line).
+- **The line above notes** stands in the paragraph of `w:separator`, whose spacing counts, 0.59 down its line (7 documents).
 - **The last line of a page** needs no room for what the document grid puts below it.
 - **Theme fonts of Vietnamese** (`w:themeFontLang`) are those that the theme lists for `Viet`, also for Latin letters.
 

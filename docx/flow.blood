@@ -728,7 +728,7 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64, in_
                 let (a, z) = (from.to_u64(), to.to_u64())
                 let k = a
                 while k < z && it.y + b.span(a, k + 1) + (if k + 1 == z { below } else { 0.0 }) <= height + HAIR { k += 1 }
-                if pp.keep_lines && a == 0 { k = a } else if pp.widow_control && (!in_cell || e.cuts_float) {
+                if pp.keep_lines && a == 0 { k = a } else if pp.widow_control && (!in_cell || e.cuts_float || cx.model.settings.mode >= 15) {
                     if k + 1 == z && k > a { k -= 1 }
                     if a == 0 && k == 1 && z > 1 { k = 0 }
                 }

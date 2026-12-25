@@ -65,6 +65,7 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
     e.end_ordinals = note_ordinals(cx.model, cx.facts, true)
     e.note_pages = []
     for _ in 0..cx.model.footnotes.len() { e.note_pages.push(-1) }
+    if cx.model.footnotes.len() + cx.model.endnotes.len() > 0 { e.measure_note_rule(cx)? }
     if cx.model.footnotes.len() > 1 { for x in sections { if x.footnotes.restart == .Page { e.guessed = true } } }
     let s: u64 = 0
     let pos = Pos {}
@@ -439,7 +440,7 @@ priv fn Engine.place_late_notes(mut e: Engine, cx: Context, mut f: Flow) {
     if f.late_notes.is_empty() { return }
     let late = std.mem.take(mut f.late_notes)
     for n in move late {
-        let head = if f.notes.is_empty() { e.rule_height(cx) } else { 0.0 }
+        let head = if f.notes.is_empty() { e.note_rule.0 } else { 0.0 }
         let room = (f.foot - f.top) * 0.9 - f.notes_height - head
         if n.height > room {
             if room > 0.0 { if e.split_story(cx, mut n, room, false, true) is .Some(rest) { f.late_notes.push(rest.clone()) } } else { f.late_notes.push(move n); continue }
@@ -454,13 +455,13 @@ priv fn Engine.place_notes(mut e: Engine, cx: Context, mut f: Flow, bottom: f64)
     if f.notes.is_empty() { return }
     let y = (bottom - f.notes_height).max(f.y)
     let c = ColumnNotes { left: f.left, width: f.width, height: f.notes_height, stories: std.mem.take(mut f.notes) }
-    f.add_notes(move c, y, e.rule_height(cx))
+    f.add_notes(move c, y, e.note_rule)
     f.notes_height = 0.0
 }
-/// Puts notes and the line above them, which takes the height `head`, at `top`.
-priv fn Flow.add_notes(mut f: Flow, move c: ColumnNotes, top: f64, head: f64) {
-    f.items.push(.{ kind: .Rule { width: c.width.min(144.0) }, x: c.left, y: top + head * 0.55, height: 0.5 })
-    let y = top + head
+/// Puts notes and the line above them, with the measures of `Engine.note_rule`, at `top`.
+priv fn Flow.add_notes(mut f: Flow, move c: ColumnNotes, top: f64, rule: (f64, f64)) {
+    f.items.push(.{ kind: .Rule { width: c.width.min(144.0) }, x: c.left, y: top + rule.1, height: 0.5 })
+    let y = top + rule.0
     let left = c.left
     let ColumnNotes { stories, .. } = move c
     for n in move stories {
@@ -478,13 +479,12 @@ priv fn Engine.close_page(mut e: Engine, cx: Context, move p: OpenPage, mut out:
     let bottom = p.area.text.bottom()
     let text_end = p.f.items.len()
     e.place_notes(cx, mut p.f, bottom - p.reserved)
-    let head = if p.done.len() > 0 { e.rule_height(cx) } else { 0.0 }
     let foot = bottom - p.reserved
     let done = std.mem.take(mut p.done)
     for r in move done {
         foot += r.height
         let NoteRegion { columns, .. } = move r
-        for c in move columns { let y = foot - c.height; p.f.add_notes(move c, y, head) }
+        for c in move columns { let y = foot - c.height; p.f.add_notes(move c, y, e.note_rule) }
     }
     if s.align != .Top && text_end > 0 {
         let end: f64 = p.area.text.y
@@ -559,8 +559,8 @@ priv fn Engine.endnotes(mut e: Engine, cx: Context, move page: OpenPage, section
     let notes = cx.model.endnotes
     if notes.len() > 0 && e.endnotes_seen {
         if page.f.prev is .Some(q) { page.f.y += q.after + q.edge; page.f.prev = .None }
-        let head = e.rule_height(cx)
-        page.f.items.push(.{ kind: .Rule { width: page.f.width.min(144.0) }, x: page.f.left, y: page.f.y + head * 0.55, height: 0.5 })
+        let (head, at) = e.note_rule
+        page.f.items.push(.{ kind: .Rule { width: page.f.width.min(144.0) }, x: page.f.left, y: page.f.y + at, height: 0.5 })
         page.f.y += head
         for i in 0..notes.len() {
             e.note_mark = e.note_number(cx, i.to_u32(), true)

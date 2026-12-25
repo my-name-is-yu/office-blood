@@ -185,7 +185,7 @@ fn DocReader.read_notes(mut r: DocReader, part: str, ends: bool) fails { office.
         let blocks: Vec<Block> = []
         r.read_story(s, n, mut blocks)?
         match t.attr(n, "w:type") {
-            .Some("separator") => if !only_has(t, n, "w:separator") { if ends { r.model.note_separators.endnote = move blocks } else { r.model.note_separators.footnote = move blocks } },
+            .Some("separator") => if only_has(t, n, "w:separator") { r.model.note_separators.line = move blocks } else { if ends { r.model.note_separators.endnote = move blocks } else { r.model.note_separators.footnote = move blocks } },
             .Some("continuationSeparator") => if !only_has(t, n, "w:continuationSeparator") {
                 if ends { r.model.note_separators.endnote_continued = move blocks } else { r.model.note_separators.footnote_continued = move blocks }
             },

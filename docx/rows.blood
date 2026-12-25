@@ -359,7 +359,7 @@ fn Engine.place_table(
             for c in row.cells { e.notes_in(c.story.items, mut ids) }
             for i in ids {
                 let story = e.note_story(cx, i, false, f.width)?
-                let h = story.height + (if f.notes.is_empty() && notes.is_empty() { e.rule_height(cx) } else { 0.0 })
+                let h = story.height + (if f.notes.is_empty() && notes.is_empty() { e.note_rule.0 } else { 0.0 })
                 extra += h
                 notes.push(.{ line: 0, height: h, story: move story, rest: .None })
             }
@@ -573,7 +573,7 @@ priv fn Engine.can_begin(e: Engine, cx: Context, s: Story, i: u64, height: f64) 
             let b = e.boxes[para.to_u64()]
             let pp = cx.para(b.props)
             let (a, z) = (from.to_u64(), to.to_u64())
-            let least = if pp.keep_lines && a == 0 { z } else if pp.widow_control && e.cuts_float && a == 0 { if z - a <= 3 { if z - a == 3 { a + 3 } else { z } } else { a + 2 } } else { a + 1 }
+            let least = if pp.keep_lines && a == 0 { z } else if pp.widow_control && (e.cuts_float || cx.model.settings.mode >= 15) && a == 0 { if z - a <= 3 { if z - a == 3 { a + 3 } else { z } } else { a + 2 } } else { a + 1 }
             it.y + b.span(a, std.num.min(least, z)) <= height + HAIR
         },
         .Row(r) => if r.height_needed() <= height - it.y + HAIR { true } else if r.cant_split { false } else {

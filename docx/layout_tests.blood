@@ -629,3 +629,21 @@ test "a placed tab to somewhere before the pen goes to the next line" {
     let t = page_texts(lay(m)?.pages[0])
     assert t[t.len() - 1].0 == "7" && t[t.len() - 1].2 == t[0].2 + 20.0
 }
+test "the paragraph of the line above notes counts with its spacing" {
+    provide { std.tasks.PoolTasks } {
+        for (spaced, count) in [(false, 7u64), (true, 6u64)] {
+            // The page holds eight lines: one is the note, one the line above it, and its spacing takes another. The mark of the note is a text too.
+            let body = lines(8, 0)
+            let first = words("n*", 0)
+            first.runs = [.{ end: 1, props: 0 }, .{ end: 2, props: 0, kind: .Footnote { index: 0, custom: false } }]
+            body[0] = .Paragraph(move first)
+            let m = sample(move body)
+            m.paras = [even_lines(), ParaProps { space_after: 15.0, ..even_lines() }]
+            m.footnotes = [Note { blocks: [.Paragraph(words("foot", 0))] }]
+            m.note_separators.line = [.Paragraph(Paragraph { props: if spaced { 1 } else { 0 }, mark: 0 })]
+            let n: u64 = 0
+            for t in page_texts(lay(m)?.pages[0]) { if t.0 != "foot" { n += 1 } }
+            assert n == count
+        }
+    }
+}
