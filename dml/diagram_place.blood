@@ -323,7 +323,8 @@ priv fn Diagram.place_cycle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSourc
     d.evaluate(i, w, h)
     let (nw, nh): (f64, f64) = (0.0, 0.0)
     for c in items { nw = nw.max(d.value(c, "w") ?? 0.0); nh = nh.max(d.value(c, "h") ?? 0.0) }
-    // The ring is as wide as its neighbours ask: their size and the space between them, all in proportion to one scale.
+    // The ring is as wide as its neighbours ask: their size and the space between them, all in proportion to one scale. A diameter
+    // that the layout states is the least, as in the picture that PowerPoint saved in `smartart-multidirectional.pptx`.
     let gap = d.nodes[at].stated("sibSp") ?? 0.0
     let radius = (d.nodes[at].stated("diam") ?? 0.0).abs() / 2.0
     if count > 1 {
@@ -337,7 +338,7 @@ priv fn Diagram.place_cycle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSourc
             let reach = (if dx > 1e-6 { nw / dx } else { 1e9 }).min(if dy > 1e-6 { nh / dy } else { 1e9 })
             let round = along_ring || (nw - nh).abs() < 0.01 * nw
             let need = ((if round { nw } else { reach }) + gap) / chord
-            if d.nodes[at].stated("diam").is_none() { radius = radius.max(need) }
+            radius = radius.max(need)
         }
     }
     if middle is .Some(c) {
