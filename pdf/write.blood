@@ -1,0 +1,13 @@
+/// Scene documents to PDF 1.7.
+namespace office.pdf
+
+/// The whole file. Pages may be written on several threads; the bytes are the same for the same input whatever
+/// their number. `warnings` gets what the format or the fonts did not allow.
+pub fn write(
+    document: office.scene.Document,
+    fonts: office.font.Db,
+    options: office.base.Options,
+    mut warnings: office.base.Warnings,
+) -> Vec<u8> needs { std.tasks.Tasks } fails { office.base.Error } {
+    fail .Unsupported("PDF output is not written yet")
+}

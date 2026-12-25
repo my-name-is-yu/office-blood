@@ -1,0 +1,103 @@
+namespace office.font
+
+/// The faces a conversion can use. Fill it with `scan` before layout; everything else only reads it.
+///
+/// Face 0 is always there and has no glyphs, so an id from this database can be used without a check.
+/// The font files stay mapped into memory until `close`, which the owner must call.
+pub linear struct Db {
+    /// File `i` holds the faces with `FaceSlot.file == i`.
+    priv files: Vec<std.ReadMap>
+    priv faces: Vec<FaceSlot>
+    /// Faces from here on came from `add` and leave with `drop_embedded`.
+    priv scanned_files: u64
+    priv scanned_faces: u64
+}
+struct FaceSlot { info: FaceInfo, file: u32 }
+
+/// Weight and slant.
+@derive(Copy, Eq, Hash, Show)
+pub struct Style { pub weight: u16 = 400, pub italic: bool = false }
+pub fn Style.new(bold: bool, italic: bool) -> Style { Style { weight: if bold { 700 } else { 400 }, italic } }
+
+/// The face to use for a requested family, and how to use it.
+@derive(Copy, Eq, Show)
+pub struct Match {
+    pub id: office.base.FontId
+    /// The family is not there and another one stands in: warn with `FontSubstituted`.
+    pub substituted: bool
+    /// The face lacks the weight or slant asked for: draw it so, with the scene's run flags.
+    pub synthetic_bold: bool
+    pub synthetic_italic: bool
+    /// The line metrics of the family that was asked for. They differ from those of the face when a stand-in is
+    /// used for a known font, so that lines keep the height Office gives them. Use these for line heights.
+    pub line: LineMetrics
+}
+
+/// Which Han shapes to prefer when a character needs another font.
+@derive(Copy, Eq, Hash, Show)
+pub enum HanStyle { Japanese, Korean, Simplified, Traditional }
+/// From a language tag such as `ja-JP`, `zh-CN` or `zh-Hant`; anything else counts as Japanese.
+pub fn HanStyle.from_tag(tag: view str) -> HanStyle {
+    if tag.starts_with("ko") { return .Korean }
+    if !tag.starts_with("zh") { return .Japanese }
+    match tag { "zh-TW" | "zh-HK" | "zh-MO" | "zh-Hant" | "zh-Hant-TW" | "zh-Hant-HK" => .Traditional, _ => .Simplified }
+}
+
+/// A database with only face 0.
+pub fn Db.empty() -> Db {
+    let faces: Vec<FaceSlot> = [.{ info: FaceInfo.plain(""), file: 0 }]
+    let files = Vec.new_linear<std.ReadMap>()
+    files.push_linear(std.ReadMap.empty())
+    Db { files: move files, faces: move faces, scanned_files: 1, scanned_faces: 1 }
+}
+/// Reads the headers of every TTF, OTF, TTC and OTC file below `dirs`. Directories and files that cannot be
+/// read are left out. Where two faces have the same names, the one found first wins, so put the caller's own
+/// directories before those of the system.
+pub fn Db.scan(dirs: [str]) -> Db needs { std.sys.Fs } { Db.empty() }
+/// Unmaps every file.
+pub fn Db.close(move db: Db) {
+    let Db { files, .. } = move db
+    files.drain_with { move m => try { m.close()? } catch { std.os.Errno { .. } => () } }
+}
+/// Adds the faces of a font that came inside a document and gives their ids; none when it cannot be read.
+/// They take part in `find` like the others, before them.
+pub fn Db.add(mut db: Db, move data: Vec<u8>) -> Vec<office.base.FontId> { [] }
+/// Removes what `add` added, for the next document. Ids of those faces must not be used any more.
+pub fn Db.drop_embedded(mut db: Db) {}
+
+pub fn Db.face_count(db: Db) -> u64 { db.faces.len() }
+/// A face by its id. An id of another database gives face 0.
+pub fn Db.face(db: Db, id: office.base.FontId) -> Face {
+    let i = id.index.to_u64()
+    let k = if i < db.faces.len() { i } else { 0 }
+    let file = db.faces[k].file.to_u64()
+    db.faces[k].info.view_with(id, db.files.view_linear()[file].view_of())
+}
+
+/// The best face for a family name in any language, without regard to case, width and spaces. When the family
+/// is missing: a font made to the same widths, then one of the same kind, then any. Never fails; with an empty
+/// database it gives face 0. The answer costs a few hash lookups, but callers should keep it per style.
+pub fn Db.find(db: Db, family: view str, style: Style) -> Match { db.nothing() }
+/// A face that has the character, for text whose own face does not: near `like` in kind when possible.
+/// `.None` when no face has it: then warn with `GlyphMissing` and draw glyph 0.
+pub fn Db.fallback_for(db: Db, cp: u32, style: Style, like: office.base.FontId, han: HanStyle) -> Option<Match> { .None }
+
+priv fn Db.nothing(db: Db) -> Match {
+    Match {
+        id: .{ index: 0 }, substituted: true, synthetic_bold: false, synthetic_italic: false,
+        line: db.faces[0].info.metrics.office,
+    }
+}
+
+/// The directories searched when the caller names none, those that exist or not: the user's first.
+/// `home` may be empty.
+pub fn system_dirs(home: str) -> Vec<str> {
+    let dirs: Vec<str> = []
+    if !home.is_empty() {
+        for d in [".local/share/fonts", ".fonts", "Library/Fonts"] { dirs.push(std.path.join(home, d)) }
+    }
+    for d in ["/usr/local/share/fonts", "/usr/share/fonts", "/usr/share/texmf/fonts/opentype", "/Library/Fonts", "/System/Library/Fonts", "C:\\Windows\\Fonts"] {
+        dirs.push(d.clone())
+    }
+    dirs
+}

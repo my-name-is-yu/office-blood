@@ -1,0 +1,18 @@
+namespace office.font
+
+test "an empty database still answers" {
+    let db = Db.empty()
+    let m = db.find("Yu Gothic", Style.new(true, false))
+    assert m.substituted && m.id.index == 0
+    let f = db.face(.{ index: 99 })
+    assert f.glyph('A') == 0 && f.metrics().units_per_em == 1000.0
+    let out = office.base.Path.new()
+    assert !f.outline(0, .{}, mut out)
+    assert (try { let _ = f.subset([1u16])?; false } catch { _ => true })
+    db.close()
+}
+
+test "language tags choose the Han shapes" {
+    assert HanStyle.from_tag("zh-TW") == .Traditional && HanStyle.from_tag("zh-CN") == .Simplified
+    assert HanStyle.from_tag("ko-KR") == .Korean && HanStyle.from_tag("en-US") == .Japanese
+}

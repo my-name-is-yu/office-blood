@@ -1,0 +1,169 @@
+/// Fonts: finding them, reading them, and cutting them down for a PDF.
+///
+/// A `Db` is filled once, before layout, and only read after that, so every page can be laid out and drawn on
+/// its own thread. A `Face` is a small view into it: get one with `Db.face` whenever it is needed.
+/// Glyph ids are those of the face; 0 is the missing glyph. No function fails or traps on a damaged font: it
+/// answers as if the glyph or table were not there.
+namespace office.font
+
+/// One face of a font file, borrowed from its `Db`.
+pub struct Face {
+    pub id: office.base.FontId
+    /// The bytes of the whole file.
+    priv data: [u8]
+    priv info: view FaceInfo
+}
+
+/// What `Db` keeps of a face: everything that is read once per face and not per glyph.
+struct FaceInfo {
+    names: FaceNames
+    metrics: Metrics
+}
+
+/// How a face calls itself.
+pub struct FaceNames {
+    /// The family in English, such as `MS Gothic`.
+    pub family: str
+    /// Every family name in the file in any language, such as `ＭＳ ゴシック`, and the full names.
+    pub aliases: Vec<str>
+    pub postscript: str
+    /// 100 to 900; 400 is regular and 700 bold.
+    pub weight: u16
+    pub italic: bool
+}
+
+/// Distances from the baseline as parts of the font size, all counted positive.
+@derive(Copy, Eq, Show)
+pub struct LineMetrics { pub ascent: f64, pub descent: f64, pub line_gap: f64 }
+/// The height of a line of single spacing.
+pub fn LineMetrics.height(m: LineMetrics) -> f64 { m.ascent + m.descent + m.line_gap }
+
+/// Measures of a face, all but the first as parts of the font size, y up from the baseline.
+pub struct Metrics {
+    pub units_per_em: f64
+    /// The line Office for Windows builds: `OS/2` win or typo values with external leading by the GDI rules.
+    pub office: LineMetrics
+    pub hhea: LineMetrics
+    pub typo: LineMetrics
+    pub cap_height: f64
+    pub x_height: f64
+    /// The middle of the stroke, negative below the baseline.
+    pub underline_position: f64
+    pub underline_thickness: f64
+    pub strikeout_position: f64
+    pub strikeout_thickness: f64
+    pub subscript_size: f64
+    pub subscript_offset: f64
+    pub superscript_size: f64
+    pub superscript_offset: f64
+    /// Degrees, negative for a lean to the right, as in `post`.
+    pub italic_angle: f64
+    pub average_width: f64
+}
+
+/// For a face whose tables say nothing.
+priv const PLAIN_METRICS: Metrics = Metrics {
+    units_per_em: 1000.0,
+    office: LineMetrics { ascent: 0.9, descent: 0.3, line_gap: 0.0 },
+    hhea: LineMetrics { ascent: 0.9, descent: 0.3, line_gap: 0.0 },
+    typo: LineMetrics { ascent: 0.8, descent: 0.2, line_gap: 0.0 },
+    cap_height: 0.7,
+    x_height: 0.5,
+    underline_position: -0.1,
+    underline_thickness: 0.05,
+    strikeout_position: 0.25,
+    strikeout_thickness: 0.05,
+    subscript_size: 0.65,
+    subscript_offset: 0.15,
+    superscript_size: 0.65,
+    superscript_offset: 0.35,
+    italic_angle: 0.0,
+    average_width: 0.5,
+}
+fn FaceInfo.plain(family: str) -> FaceInfo {
+    FaceInfo {
+        names: .{ family: family.clone(), aliases: [], postscript: "", weight: 400, italic: false },
+        metrics: PLAIN_METRICS,
+    }
+}
+fn FaceInfo.view_with(info: FaceInfo, id: office.base.FontId, data: [u8]) -> Face { Face { id, data, info } }
+
+pub fn Face.metrics(f: Face) -> view Metrics { f.info.metrics }
+pub fn Face.names(f: Face) -> view FaceNames { f.info.names }
+pub fn Face.glyph_count(f: Face) -> u16 { 0 }
+
+/// The glyph of a character, or 0.
+pub fn Face.glyph(f: Face, cp: u32) -> u16 { 0 }
+/// The glyph of a character followed by a variation selector (`cmap` 14), or that of the character alone.
+pub fn Face.glyph_variant(f: Face, cp: u32, selector: u32) -> u16 { f.glyph(cp) }
+/// How far a glyph moves the pen, as a part of the font size.
+pub fn Face.advance(f: Face, gid: u16) -> f64 { 0.5 }
+/// The same down a column of vertical text.
+pub fn Face.vertical_advance(f: Face, gid: u16) -> f64 { 1.0 }
+/// The point of a glyph that sits on the centre line at the top of its cell in vertical text, from the glyph's
+/// own origin, as parts of the font size and y up.
+pub fn Face.vertical_origin(f: Face, gid: u16) -> office.base.Point { .{ x: f.advance(gid) / 2.0, y: 0.88 } }
+/// What to add to the advance of `left` before `right` (`GPOS` pairs, else `kern`), as a part of the font size.
+pub fn Face.kern(f: Face, left: u16, right: u16) -> f64 { 0.0 }
+
+/// Adds the outline of a glyph to `out`, mapped by `m` from a square of one em with y up. False when the glyph
+/// has no outline, as a space or a colour bitmap.
+pub fn Face.outline(f: Face, gid: u16, m: office.base.Matrix, mut out: office.base.Path) -> bool { false }
+
+/// A colour picture of a glyph (`CBDT`): `Face.data_at` gives its PNG file.
+@derive(Copy, Eq, Show)
+pub struct GlyphBitmap {
+    pub at: u64
+    pub end: u64
+    /// The box to draw it in, from the glyph origin, as parts of the font size and y up.
+    pub left: f64
+    pub top: f64
+    pub width: f64
+    pub height: f64
+}
+/// The picture best for `ppem` pixels per em.
+pub fn Face.bitmap(f: Face, gid: u16, ppem: f64) -> Option<GlyphBitmap> { .None }
+/// Bytes of the font file, from a range a `Face` function gave.
+pub fn Face.data_at(f: Face, at: u64, end: u64) -> [u8] { f.data[at..end] }
+
+/// The substitutions to make on a run of glyphs.
+@derive(Copy, Eq, Show)
+pub struct Features {
+    /// `liga`, `clig`.
+    pub ligatures: bool = false
+    /// `calt`.
+    pub contextual: bool = false
+    /// `vert`, `vrt2`.
+    pub vertical: bool = false
+    /// `palt`, `vpal`: proportional widths for full-width glyphs, through `Face.proportional`.
+    pub proportional: bool = false
+    pub small_caps: bool = false
+    pub old_style_figures: bool = false
+    pub tabular_figures: bool = false
+}
+/// A glyph and the byte offset in the text of the first character it stands for.
+@derive(Copy, Eq, Show)
+pub struct GlyphRef { pub gid: u16, pub cluster: u32 }
+/// Applies the `GSUB` features in place. A ligature takes the smallest cluster of its parts.
+/// `script` is an OpenType tag such as `latn` or `kana`.
+pub fn Face.substitute(f: Face, features: Features, script: str, mut glyphs: Vec<GlyphRef>) {}
+/// The change to the origin and to the advance of a glyph under `palt` or `vpal`, as parts of the font size.
+pub fn Face.proportional(f: Face, gid: u16, vertical: bool) -> (f64, f64) { (0.0, 0.0) }
+
+/// Whether the licence bits allow the face in a PDF. A writer may still draw its outlines as paths.
+pub fn Face.can_embed(f: Face) -> bool { true }
+
+@derive(Copy, Eq, Show)
+pub enum SubsetFormat {
+    /// A TrueType file, for `FontFile2` with an identity `CIDToGIDMap`.
+    TrueType
+    /// A bare CID-keyed CFF table, for `FontFile3` of subtype `CIDFontType0C`.
+    Cff
+}
+/// A font program that holds only some glyphs. They are renumbered: glyph and CID `i` is `glyphs[i]` of the face.
+pub struct Subset { pub format: SubsetFormat, pub data: Vec<u8>, pub glyphs: Vec<u16> }
+/// Cuts the face down to `gids` and the glyphs they are built from. `glyphs[0]` is always 0; `gids` keep their
+/// order after it, without repeats. Fails for a face without usable outlines.
+pub fn Face.subset(f: Face, gids: [u16]) -> Subset fails { office.base.Error } {
+    fail .Unsupported("font subsetting is not written yet")
+}

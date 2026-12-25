@@ -1,0 +1,87 @@
+namespace office.text
+
+pub fn Shaped.new() -> Shaped { Shaped { text: "", clusters: [], glyphs: [], pieces: [], vertical: false } }
+
+/// Shapes `text` into `out`, replacing what was there. `runs` cover the text in order; text after the last run
+/// takes its style, and without runs the result is empty. Missing glyphs and unsupported scripts add warnings.
+/// It only reads `fonts`, so paragraphs may be shaped on several threads.
+pub fn shape(
+    fonts: office.font.Db,
+    text: str,
+    runs: [Run],
+    options: ShapeOptions,
+    mut out: Shaped,
+    mut warnings: office.base.Warnings,
+) {
+    out.text.clear()
+    out.clusters.clear()
+    out.glyphs.clear()
+    out.pieces.clear()
+    out.vertical = options.vertical
+    if runs.len() > 0 { out.text.push(text) }
+    let run: u64 = 0
+    let line_start = false
+    let after_space = false
+    let i: u64 = 0
+    let all = out.text.len()
+    while i < all {
+        while run + 1 < runs.len() && i >= runs[run].end { run += 1 }
+        let d = std.text.decode_char(out.text, i)
+        let kind: ClusterKind = if runs[run].object.is_some() { .Object } else {
+            match d.c { 32 => .Space, 9 => .Tab, 10 | 11 | 13 | 0x2028 | 0x2029 => .Newline, _ => .Letter }
+        }
+        let style = runs[run].style
+        let n = out.pieces.len()
+        if n == 0 || out.pieces[n - 1].run.to_u64() != run { out.pieces.push(plain_piece(style, run, out.clusters.len())) }
+        let face = fonts.face(style.latin.id)
+        let glyph = out.glyphs.len().to_u32()
+        let advance: f64 = 0.0
+        if kind == .Object { advance = runs[run].object ?? 0.0 } else if kind == .Letter || kind == .Space {
+            let gid = face.glyph(d.c)
+            advance = face.advance(gid) * style.size * style.width_scale + style.letter_spacing
+            if gid == 0 { warnings.add(.GlyphMissing, "U+${std.text.show(d.c.to_u64())}") }
+            out.glyphs.push(.{ gid, x: 0.0, y: 0.0, advance: advance.to_f32() })
+        }
+        let before: LineBreak = if line_start { .Required } else if after_space && kind != .Space { .Allowed } else { .No }
+        out.clusters.push(.{
+            text: i.to_u32(), glyph, piece: (out.pieces.len() - 1).to_u32(), advance: advance.to_f32(), kind, before,
+        })
+        let last = out.pieces.len() - 1
+        out.pieces[last].cluster_end = out.clusters.len().to_u32()
+        line_start = kind == .Newline
+        after_space = kind == .Space
+        i += d.len
+    }
+    out.clusters.push(.{
+        text: all.to_u32(), glyph: out.glyphs.len().to_u32(), piece: out.pieces.len().to_u32(), advance: 0.0, kind: .End,
+        before: if line_start { .Required } else { .No },
+    })
+}
+priv fn plain_piece(style: RunStyle, run: u64, cluster: u64) -> Piece {
+    let m = style.latin
+    Piece {
+        cluster: cluster.to_u32(),
+        cluster_end: cluster.to_u32(),
+        run: run.to_u32(),
+        font: m.id,
+        size: style.size,
+        width_scale: style.width_scale,
+        synthetic_bold: m.synthetic_bold,
+        synthetic_italic: m.synthetic_italic,
+        sideways: false,
+        right_to_left: false,
+        line: .{ ascent: m.line.ascent * style.size, descent: m.line.descent * style.size, line_gap: m.line.line_gap * style.size },
+    }
+}
+
+/// Where a line may begin: `out[i]` tells about byte `i` of `text`, and is `.No` inside a character. The rules
+/// are those of UAX #14 with `kinsoku` for East Asian text.
+pub fn break_opportunities(text: str, kinsoku: Kinsoku, mut out: Vec<LineBreak>) {
+    out.clear()
+    let last: u8 = 0
+    let bytes: [u8] = text
+    for b in bytes {
+        out.push(if last == '\n' { .Required } else if last == ' ' && b != ' ' { .Allowed } else { .No })
+        last = b
+    }
+}

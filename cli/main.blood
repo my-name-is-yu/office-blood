@@ -1,0 +1,130 @@
+/// The `office-blood` program.
+namespace office.cli
+
+/// Exit status: 0 when everything was converted, 1 when a file failed, 2 for a wrong command line.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = Args.parse(std.os.args()) catch { e => {
+        std.sys.Stdio.eprintln("office-blood: ${e.message}\n$USAGE")
+        return 2
+    } }
+    if args.help { std.sys.Stdio.eprintln(USAGE); return 0 }
+    provide { std.tasks.PoolTasks } { run(args) }
+}
+
+priv fn run(args: Args) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    if args.batch is .Some(dir) {
+        try { std.sys.Fs.make_dir_all(dir)? } catch { e => {
+            std.sys.Stdio.eprintln("office-blood: $e")
+            return 1
+        } }
+    }
+    let fonts = if args.font_dirs.is_empty() {
+        office.font.Db.scan(office.font.system_dirs(std.sys.Env.var("HOME") ?? ""))
+    } else { office.font.Db.scan(args.font_dirs) }
+    let status: u8 = 0
+    let reports: Vec<str> = []
+    for job in args.jobs {
+        let warnings = office.base.Warnings.new()
+        let report = try {
+            run_job(job, args, mut fonts, mut warnings)?
+            warnings.to_json()
+        } catch { e => {
+            status = 1
+            std.sys.Stdio.eprintln("office-blood: ${job.input}: ${e.message()}")
+            let out = std.bytes.Bytes.new()
+            out.push_str("{\"error\":")
+            std.json.push_str(mut out, e.message())
+            out.push_str("}\n")
+            out.to_str() ?? "{}"
+        } }
+        fonts.drop_embedded()
+        if args.warnings.is_some() { reports.push(move report) }
+    }
+    if args.warnings is .Some(path) {
+        try { std.sys.write_text(path, join_reports(args, reports))? } catch { e => {
+            std.sys.Stdio.eprintln("office-blood: $e")
+            status = 1
+        } }
+    }
+    fonts.close()
+    status
+}
+/// The report of the one file, or for a batch an object from input paths to reports.
+priv fn join_reports(args: Args, reports: [str]) -> str {
+    if args.batch.is_none() { return reports[0].clone() }
+    let out = std.bytes.Bytes.new()
+    for i in 0..reports.len() {
+        out.push_str(if i == 0 { "{" } else { "," })
+        std.json.push_str(mut out, args.jobs[i].input)
+        out.push_str(":")
+        out.push_str(reports[i])
+    }
+    out.push_str("}\n")
+    out.to_str() ?? "{}"
+}
+
+priv fn run_job(
+    job: Job,
+    args: Args,
+    mut fonts: office.font.Db,
+    mut warnings: office.base.Warnings,
+) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { office.base.Error } {
+    let limits = office.base.Limits.starting_now(args.seconds)
+    let data = read_input(job.input, limits)?
+    let wall = std.sys.Clock.wall()
+    let offset = std.sys.Clock.zone_offset(wall) ?? 0
+    let name = file_name(job.input)
+    let options = office.base.Options {
+        limits,
+        only_page: if job.png { args.page } else { .None },
+        directory: job.input[..job.input.len() - name.len()].clone(),
+        file_name: move name,
+        now: wall.ns / 1_000_000_000 + offset,
+    }
+    let document = convert(data, mut fonts, options, mut warnings)?
+    limits.check_pages(document.pages.len())?
+    if !job.png {
+        return write_output(job.output, office.pdf.write(document, fonts, options, mut warnings)?)?
+    }
+    let count = document.pages.len()
+    let (first, end) = if args.page is .Some(p) { (p, p + 1) } else { (0u64, count) }
+    if first >= count { fail .Unsupported("page ${first + 1} of $count") }
+    for i in first..end {
+        limits.check_time()?
+        let picture = office.raster.render(document, i, fonts, args.dpi, options, mut warnings)?
+        let png = image.png_encode(picture) catch { e => fail .Io { path: job.output.clone(), reason: "PNG encoder: $e" } }
+        write_output(if count > 1 && args.page.is_none() { numbered(job.output, i + 1) } else { job.output.clone() }, png)?
+    }
+}
+priv fn read_input(path: str, limits: office.base.Limits) -> Vec<u8> needs { std.sys.Fs } fails { office.base.Error } {
+    try {
+        if std.sys.Fs.stat(path)?.len > limits.input_bytes { fail office.base.Error.LimitExceeded(.InputBytes) }
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail .Io { path: path.clone(), reason: office.base.variant_name("$kind") },
+        office.base.Error.LimitExceeded(limit) => fail .LimitExceeded(limit),
+        _ => ?,
+    }
+}
+priv fn write_output(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { office.base.Error } {
+    std.sys.Fs.write(path, bytes) catch {
+        std.sys.IoError { kind, .. } => fail .Io { path: path.clone(), reason: office.base.variant_name("$kind") },
+    }
+}
+
+/// Converts a file of any of the three formats, told apart by content and not by name. Embedded fonts stay in
+/// `fonts` until `drop_embedded`.
+pub fn convert(
+    data: [u8],
+    mut fonts: office.font.Db,
+    options: office.base.Options,
+    mut warnings: office.base.Warnings,
+) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
+    let package = office.opc.Package.open(data, options.limits)?
+    let (main, format) = package.main_part()?
+    match format {
+        .Pptx => office.pptx.convert(package, main, mut fonts, options, mut warnings)?,
+        .Xlsx => office.xlsx.convert(package, main, mut fonts, options, mut warnings)?,
+        .Docx => office.docx.convert(package, main, mut fonts, options, mut warnings)?,
+    }
+}

@@ -1,0 +1,173 @@
+/// From styled text to measured glyphs, and from there to lines.
+///
+/// A paragraph goes through three steps. `shape` picks the font of every character, forms glyphs and measures
+/// them, once per paragraph. `Shaped.fit` then says how much of it goes into a given width, line after line.
+/// `Shaped.draw` puts a range of it on a page. What a paragraph, a margin, a tab stop or a line height is, only
+/// the format's layout knows: `fit` stops at a tab and reports it.
+///
+/// Positions are clusters: the smallest pieces of text that glyphs, breaks and the caret cannot divide. Sizes are
+/// in points. In vertical text, "width" and "advance" run down the page.
+namespace office.text
+
+/// How a run looks, as far as it changes glyphs or their positions. Colour is given when drawing.
+pub struct RunStyle {
+    /// The font of each script, already looked up with `office.font.Db.find`. Which character takes which one
+    /// follows Word: `east_asian` for kana, Han, Hangul and full-width forms, `complex` for right-to-left and
+    /// Indic scripts, `latin` for the rest.
+    pub latin: office.font.Match
+    pub east_asian: office.font.Match
+    pub complex: office.font.Match
+    /// What the fonts were looked up with, for fallback fonts.
+    pub style: office.font.Style = office.font.Style {}
+    pub size: f64
+    /// Added after every cluster; may be negative.
+    pub letter_spacing: f64 = 0.0
+    /// Stretches the glyphs sideways: 1.0 is their own width.
+    pub width_scale: f64 = 1.0
+    pub kern: bool = false
+    pub features: office.font.Features = office.font.Features {}
+    pub caps: Caps = .AsWritten
+    pub han: office.font.HanStyle = .Japanese
+    /// Characters that Latin and East Asian fonts share, such as curly quotes and `…`, take `east_asian`.
+    pub east_asian_hint: bool = false
+}
+/// Small capitals are capitals at 80% of the size. The text that a PDF gives back stays as written.
+@derive(Copy, Eq, Show)
+pub enum Caps { AsWritten, All, Small }
+
+/// A stretch of text in one style, up to byte `end`; it starts where the one before ends.
+pub struct Run {
+    pub end: u64
+    pub style: RunStyle
+    /// Makes every character of the run an empty box of this width, for inline pictures. Use U+FFFC as the text.
+    pub object: Option<f64> = .None
+}
+
+/// Choices that hold for a whole paragraph.
+pub struct ShapeOptions {
+    /// Lines run from top to bottom; East Asian characters stand upright and others lie on their side.
+    pub vertical: bool = false
+    pub right_to_left: bool = false
+    pub kinsoku: Kinsoku = Kinsoku {}
+    /// Adds a quarter of the size between East Asian and Latin letters, and digits: Word's `autoSpaceDE` and
+    /// `autoSpaceDN`.
+    pub space_latin: bool = false
+    pub space_digits: bool = false
+    /// Sets full-width punctuation closer where two meet.
+    pub compress_punctuation: bool = false
+}
+
+/// Which characters may not begin or end a line of Japanese, Chinese or Korean text.
+pub struct Kinsoku {
+    /// False allows a break between any two East Asian characters.
+    pub enabled: bool = true
+    /// Characters that replace the usual sets when not empty.
+    pub not_at_start: str = ""
+    pub not_at_end: str = ""
+    /// Allows breaks inside Latin words, as Word does with `wordWrap` off.
+    pub break_words: bool = false
+}
+
+/// A measured paragraph. Keep one and shape into it again to reuse its memory.
+pub struct Shaped {
+    pub text: str
+    /// One more than there are: the last has kind `.End`, no width, and starts at the end of the text.
+    pub clusters: Vec<Cluster>
+    pub glyphs: Vec<ShapedGlyph>
+    pub pieces: Vec<Piece>
+    pub vertical: bool
+}
+
+/// `text` and `glyph` are where it starts in `Shaped.text` and `Shaped.glyphs`; it ends where the next one starts.
+@derive(Copy, Eq, Show)
+pub struct Cluster {
+    pub text: u32
+    pub glyph: u32
+    pub piece: u32
+    /// Letter spacing and kerning included. 0 for tabs, line ends and `.End`.
+    pub advance: f32
+    pub kind: ClusterKind
+    /// Whether a line may begin with this cluster.
+    pub before: LineBreak
+}
+@derive(Copy, Eq, Show)
+pub enum ClusterKind {
+    Letter
+    /// Han, kana and full-width forms: justification may widen the gap after it.
+    Ideograph
+    /// A space that justification widens and that hangs unseen past the end of a line.
+    Space
+    /// A space that does neither, such as U+00A0.
+    FixedSpace
+    Tab
+    /// A line or paragraph separator. The break is before the next cluster.
+    Newline
+    Object
+    End
+}
+@derive(Copy, Eq, Show)
+pub enum LineBreak { No, Allowed, Required }
+
+/// `x` and `y` move the glyph from the pen, in points, y down; `advance` moves the pen.
+@derive(Copy, Eq, Show)
+pub struct ShapedGlyph { pub gid: u16, pub x: f32, pub y: f32, pub advance: f32 }
+
+/// Clusters in a row that share a face, a run and a direction.
+@derive(Copy, Eq, Show)
+pub struct Piece {
+    pub cluster: u32
+    pub cluster_end: u32
+    /// Index of the run it came from.
+    pub run: u32
+    pub font: office.base.FontId
+    pub size: f64
+    pub width_scale: f64
+    pub synthetic_bold: bool
+    pub synthetic_italic: bool
+    /// Lies on its side in vertical text.
+    pub sideways: bool
+    pub right_to_left: bool
+    /// In points, for the size of the piece: what the piece asks of the height of its line.
+    pub line: office.font.LineMetrics
+}
+
+/// How much `Shaped.fit` put on a line.
+@derive(Copy, Eq, Show)
+pub struct Fit {
+    /// The cluster the next line starts with.
+    pub end: u64
+    /// The end of what is seen: `end` without trailing spaces and the line separator.
+    pub visible_end: u64
+    /// Of the visible part.
+    pub width: f64
+    pub reason: FitReason
+}
+@derive(Copy, Eq, Show)
+pub enum FitReason {
+    /// The width ran out.
+    Full
+    /// The cluster at `end` is a tab: move the pen to its stop and go on from `end + 1`.
+    Tab
+    /// The line ends with a separator.
+    Newline
+    /// The paragraph is over.
+    End
+}
+
+/// Extra width for justified lines.
+@derive(Copy, Eq, Show)
+pub struct Gaps {
+    /// After every `.Space`.
+    pub space: f64 = 0.0
+    /// After every `.Ideograph`, and between it and what follows, except at the end of the range.
+    pub ideograph: f64 = 0.0
+}
+
+/// How to paint the pieces of a run.
+@derive(Copy, Eq, Show)
+pub struct RunPaint {
+    pub paint: office.scene.Paint
+    pub outline: Option<office.scene.TextOutline> = .None
+    /// Moves the run up (or, in vertical text, right) from the baseline.
+    pub raise: f64 = 0.0
+}

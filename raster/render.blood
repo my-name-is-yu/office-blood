@@ -1,0 +1,15 @@
+/// Scene pages to pixels.
+namespace office.raster
+
+/// Page `page` of the document at `dpi` on white, opaque. The size is rounded to whole pixels, at least 1 by 1.
+/// Fails when the picture would be larger than `office.scene.MAX_IMAGE_PIXELS` or the deadline passes.
+pub fn render(
+    document: office.scene.Document,
+    page: u64,
+    fonts: office.font.Db,
+    dpi: f64,
+    options: office.base.Options,
+    mut warnings: office.base.Warnings,
+) -> image.Image needs { std.tasks.Tasks } fails { office.base.Error } {
+    fail .Unsupported("PNG output is not written yet")
+}

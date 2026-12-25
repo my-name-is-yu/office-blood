@@ -1,0 +1,70 @@
+namespace office.text
+
+priv fn plain_run(fonts: office.font.Db, end: u64, size: f64) -> Run {
+    let m = fonts.find("Any", .{})
+    .{ end, style: .{ latin: m, east_asian: m, complex: m, size } }
+}
+/// Every character is half the size wide in the empty database.
+priv fn shaped(text: str) -> Shaped {
+    let fonts = office.font.Db.empty()
+    let w = office.base.Warnings.new()
+    let s = Shaped.new()
+    shape(fonts, text, [plain_run(fonts, text.len(), 10.0)], .{}, mut s, mut w)
+    fonts.close()
+    s
+}
+
+test "lines break at spaces, which hang past the end" {
+    let s = shaped("ab cd  ef")
+    let a = s.fit(0, 25.0, true)
+    assert a == .{ end: 7, visible_end: 5, width: 25.0, reason: .Full }
+    let b = s.fit(a.end, 25.0, true)
+    assert b == .{ end: 9, visible_end: 9, width: 10.0, reason: .End }
+    assert s.fit(0, 24.0, true).end == 3
+}
+
+test "words too long for a line are cut only by force" {
+    let s = shaped("abcdef")
+    assert s.fit(0, 12.0, true).end == 2
+    assert s.fit(0, 12.0, false).end == 0
+    assert s.fit(0, 1.0, true).end == 1
+    assert s.fit(0, std.f64.NAN, true).end == 6
+    assert s.fit(6, 10.0, true) == .{ end: 6, visible_end: 6, width: 0.0, reason: .End }
+    assert Shaped.new().fit(0, 10.0, true).reason == .End
+}
+
+test "tabs and separators end a line early" {
+    let s = shaped("a\tb\nc")
+    assert s.fit(0, 100.0, true) == .{ end: 1, visible_end: 1, width: 5.0, reason: .Tab }
+    assert s.fit(2, 100.0, true) == .{ end: 4, visible_end: 3, width: 5.0, reason: .Newline }
+}
+
+test "gaps widen spaces but not the end of the line" {
+    let s = shaped("a b c")
+    assert s.count_gaps(0, 5) == (2, 0)
+    assert s.width(0, 5, .{ space: 3.0 }) == 31.0
+    assert s.width(0, 2, .{ space: 3.0 }) == 10.0
+}
+
+test "drawing gives one glyph run per piece with its own text" {
+    let fonts = office.font.Db.empty()
+    let w = office.base.Warnings.new()
+    let s = Shaped.new()
+    shape(fonts, "日本語 abc", [plain_run(fonts, 9, 10.0), plain_run(fonts, 13, 20.0)], .{}, mut s, mut w)
+    fonts.close()
+    assert w.has(.GlyphMissing) && s.len() == 7 && s.pieces.len() == 2
+    assert s.line_metrics(0, 3).ascent < s.line_metrics(0, 7).ascent
+    let page = office.scene.PageBuilder.new(100.0, 100.0)
+    let paint = RunPaint { paint: .Solid(office.base.BLACK) }
+    s.draw(mut page, 1, 7, .{ x: 5.0, y: 50.0 }, .{}, [paint, paint])
+    let done = page.finish()
+    assert done.runs.len() == 2 && done.text_of(done.runs[0]) == "本語" && done.text_of(done.runs[1]) == " abc"
+    assert done.glyphs_of(done.runs[0])[1].cluster == 3
+    assert done.runs[1].matrix.e == 15.0
+}
+
+test "breaks are reported per byte" {
+    let out: Vec<LineBreak> = []
+    break_opportunities("a b\nc", .{}, mut out)
+    assert out.len() == 5 && out[2] == .Allowed && out[4] == .Required && out[1] == .No
+}

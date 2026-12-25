@@ -1,0 +1,142 @@
+namespace office.text
+
+/// How many clusters there are, without the `.End` one.
+pub fn Shaped.len(s: Shaped) -> u64 { if s.clusters.len() > 0 { s.clusters.len() - 1 } else { 0 } }
+
+/// Finds the longest line that starts with cluster `from` and is at most `width` long. Spaces at its end do not
+/// count. The line ends early at a tab, at a separator and at the end of the paragraph.
+///
+/// When not even the first unbreakable part fits, `force` decides: true cuts it anywhere, keeping at least one
+/// cluster; false gives an empty line with `end == from`, for a caller that can move the part to another line,
+/// as after a tab or beside a floating shape.
+pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
+    let n = s.len()
+    let i = from
+    let pen: f64 = 0.0
+    // The last place to break at, and the visible end and width up to it.
+    let best: Option<Fit> = .None
+    let (seen, seen_width) = (from, 0.0f64)
+    while i < n {
+        let c = s.clusters[i]
+        if i > from && c.before == .Allowed { best = .Some(.{ end: i, visible_end: seen, width: seen_width, reason: .Full }) }
+        match c.kind {
+            .Tab => return .{ end: i, visible_end: seen, width: seen_width, reason: .Tab },
+            .Newline => return .{ end: i + 1, visible_end: seen, width: seen_width, reason: .Newline },
+            .Space => { pen += c.advance.to_f64() },
+            _ => {
+                let next = pen + c.advance.to_f64()
+                // Sums of rounded advances may pass the width by a hair.
+                if next > width + 0.001 {
+                    if best is .Some(b) { return b }
+                    if !force { return .{ end: from, visible_end: from, width: 0.0, reason: .Full } }
+                    if i > from { return .{ end: i, visible_end: seen, width: seen_width, reason: .Full } }
+                }
+                pen = next
+                seen = i + 1
+                seen_width = pen
+            },
+        }
+        i += 1
+    }
+    .{ end: n, visible_end: seen, width: seen_width, reason: .End }
+}
+
+/// The length of the clusters `from..to`, with the gaps that `draw` leaves between them.
+pub fn Shaped.width(s: Shaped, from: u64, to: u64, gaps: Gaps) -> f64 {
+    let sum: f64 = 0.0
+    let end = std.num.min(to, s.len())
+    if from >= end { return 0.0 }
+    for i in from..end { sum += s.clusters[i].advance.to_f64() + s.gap_after(i, end, gaps) }
+    sum
+}
+/// The extra width after cluster `i` in a line that ends at `end`.
+priv fn Shaped.gap_after(s: Shaped, i: u64, end: u64, gaps: Gaps) -> f64 {
+    if i + 1 >= end { return 0.0 }
+    match s.clusters[i].kind {
+        .Space => gaps.space,
+        .Ideograph => gaps.ideograph,
+        .Letter | .Object => if s.clusters[i + 1].kind == .Ideograph { gaps.ideograph } else { 0.0 },
+        _ => 0.0,
+    }
+}
+/// How many places in `from..to` widen with `Gaps.space` and with `Gaps.ideograph`: divide what is missing from
+/// a justified line by them.
+pub fn Shaped.count_gaps(s: Shaped, from: u64, to: u64) -> (u64, u64) {
+    let (spaces, ideographs): (u64, u64) = (0, 0)
+    let end = std.num.min(to, s.len())
+    let i = from
+    while i < end {
+        if s.gap_after(i, end, .{ space: 1.0 }) > 0.0 { spaces += 1 }
+        if s.gap_after(i, end, .{ ideograph: 1.0 }) > 0.0 { ideographs += 1 }
+        i += 1
+    }
+    (spaces, ideographs)
+}
+
+/// The tallest ascent, descent and gap of the pieces in `from..to`, or of the piece at `from` in an empty range.
+pub fn Shaped.line_metrics(s: Shaped, from: u64, to: u64) -> office.font.LineMetrics {
+    let m = office.font.LineMetrics { ascent: 0.0, descent: 0.0, line_gap: 0.0 }
+    if s.pieces.is_empty() { return m }
+    let first = std.num.min(s.clusters[std.num.min(from, s.len())].piece.to_u64(), s.pieces.len() - 1)
+    let end = std.num.max(to, from + 1)
+    for k in first..s.pieces.len() {
+        let p = s.pieces[k]
+        if k > first && p.cluster.to_u64() >= end { break }
+        m.ascent = m.ascent.max(p.line.ascent)
+        m.descent = m.descent.max(p.line.descent)
+        m.line_gap = m.line_gap.max(p.line.line_gap)
+    }
+    m
+}
+
+/// Draws the clusters `from..to` with the baseline starting at `at`. In vertical text `at` is the top of the
+/// centre line of the column. `paints[i]` is for run `i`; runs past its end are not drawn. Right-to-left parts
+/// come out in visual order. Decorations are the caller's: `width` gives their places.
+pub fn Shaped.draw(
+    s: Shaped,
+    mut page: office.scene.PageBuilder,
+    from: u64,
+    to: u64,
+    at: office.base.Point,
+    gaps: Gaps,
+    paints: [RunPaint],
+) {
+    let end = std.num.min(to, s.len())
+    let glyphs: Vec<office.scene.Glyph> = []
+    let i = from
+    let pen: f64 = 0.0
+    while i < end {
+        let p = s.pieces[s.clusters[i].piece.to_u64()]
+        let stop = std.num.min(end, p.cluster_end.to_u64())
+        let first = s.clusters[i].text
+        let start = pen
+        glyphs.clear()
+        // Run space is stretched by the matrix, so positions in it are not.
+        let stretch = if p.width_scale > 0.0 { p.width_scale } else { 1.0 }
+        for k in i..stop {
+            let c = s.clusters[k]
+            let x = pen - start
+            for g in s.glyphs[c.glyph.to_u64()..s.clusters[k + 1].glyph.to_u64()] {
+                glyphs.push(.{ x: ((x + g.x.to_f64()) / stretch).to_f32(), y: g.y, cluster: c.text - first, id: g.gid })
+                x += g.advance.to_f64()
+            }
+            pen += c.advance.to_f64() + s.gap_after(k, end, gaps)
+        }
+        if p.run.to_u64() < paints.len() {
+            let paint = paints[p.run.to_u64()]
+            let place = office.base.Matrix { a: stretch, e: at.x + start, f: at.y - paint.raise }
+            page.glyphs(
+                .{
+                    matrix: place,
+                    synthetic_bold: p.synthetic_bold,
+                    synthetic_italic: p.synthetic_italic,
+                    outline: paint.outline,
+                    ..office.scene.GlyphRun.at(p.font, p.size, .{}, paint.paint)
+                },
+                glyphs,
+                s.text[first.to_u64()..s.clusters[stop].text.to_u64()],
+            )
+        }
+        i = stop
+    }
+}

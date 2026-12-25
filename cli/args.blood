@@ -1,0 +1,113 @@
+namespace office.cli
+
+pub const USAGE: str = """
+    usage: office-blood [options] IN OUT.pdf|OUT.png
+           office-blood [options] --batch DIR IN...
+
+      --page N         only page N, counted from 1 (PNG)
+      --dpi N          resolution of PNG output, 96 by default
+      --font-dir DIR   take fonts from DIR instead of the system; may be given again
+      --warnings FILE  write what was not drawn, or not exactly, as JSON
+      --batch DIR      convert every IN to DIR/NAME.pdf
+      --png            with --batch: write PNG files
+      --time-limit S   give up on a file after S seconds, 60 by default
+
+    A PNG of a file with several pages becomes OUT-1.png, OUT-2.png and so on, unless --page picks one.
+    """
+
+/// A parsed command line.
+@derive(Eq, Show)
+pub struct Args {
+    pub jobs: Vec<Job> = []
+    /// Counted from 0.
+    pub page: Option<u64> = .None
+    pub dpi: f64 = 96.0
+    pub font_dirs: Vec<str> = []
+    pub warnings: Option<str> = .None
+    /// The output directory of a batch, which is made when it does not exist.
+    pub batch: Option<str> = .None
+    pub seconds: u64 = 60
+    pub help: bool = false
+}
+@derive(Eq, Show)
+pub struct Job { pub input: str, pub output: str, pub png: bool }
+
+/// The command line is wrong in the way `message` says.
+@derive(Eq, Show)
+pub struct UsageError { pub message: str }
+
+/// Reads the arguments after the program name. `--name=value` works as well as `--name value`, and `--` ends
+/// the options.
+pub fn Args.parse(argv: [str]) -> Args fails { UsageError } {
+    let a = Args {}
+    let png = false
+    let files: Vec<str> = []
+    let i: u64 = 0
+    while i < argv.len() {
+        let word = argv[i].clone()
+        i += 1
+        if !word.starts_with("-") || word == "-" { files.push(move word); continue }
+        if word == "--" { while i < argv.len() { files.push(argv[i].clone()); i += 1 }; break }
+        if word == "--help" || word == "-h" { a.help = true; return a }
+        if word == "--png" { png = true; continue }
+        let inline = (try word.find("=")).ok()
+        let name: str = if inline is .Some(at) { word[..at].clone() } else { word.clone() }
+        let known = match name { "--page" | "--dpi" | "--font-dir" | "--warnings" | "--batch" | "--time-limit" => true, _ => false }
+        if !known {
+            fail UsageError { message: "unknown option $name" }
+        }
+        let value: str = if inline is .Some(at) { word[at + 1..].clone() } else {
+            if i >= argv.len() { fail UsageError { message: "$name needs a value" } }
+            i += 1
+            argv[i - 1].clone()
+        }
+        match name {
+            "--page" => {
+                let n = std.num.parse_u64(value) ?? 0
+                if n == 0 { fail UsageError { message: "--page takes a number from 1" } }
+                a.page = .Some(n - 1)
+            },
+            "--dpi" => {
+                a.dpi = std.num.parse_f64(value) ?? 0.0
+                if !(a.dpi >= 1.0 && a.dpi <= 4800.0) { fail UsageError { message: "--dpi takes a number from 1 to 4800" } }
+            },
+            "--font-dir" => a.font_dirs.push(move value),
+            "--warnings" => { a.warnings = .Some(move value) },
+            "--batch" => { a.batch = .Some(move value) },
+            _ => {
+                a.seconds = std.num.parse_u64(value) ?? 0
+                if a.seconds == 0 { fail UsageError { message: "--time-limit takes a number of seconds from 1" } }
+            },
+        }
+    }
+    if a.batch is .Some(dir) {
+        if files.is_empty() { fail UsageError { message: "--batch needs input files" } }
+        for f in files {
+            let ext = if png { "png" } else { "pdf" }
+            a.jobs.push(.{ input: f.clone(), output: std.path.join(dir, "${file_stem(f)}.$ext"), png })
+        }
+        return a
+    }
+    if files.len() != 2 { fail UsageError { message: "expected an input and an output file" } }
+    let is_png = files[1].lower().ends_with(".png")
+    if !is_png && !files[1].lower().ends_with(".pdf") { fail UsageError { message: "the output must end in .pdf or .png" } }
+    a.jobs.push(.{ input: files[0].clone(), output: files[1].clone(), png: is_png })
+    a
+}
+
+/// The end of a path, after the last separator.
+pub fn file_name(path: str) -> str {
+    let cut = path.rfind("/") ?? { return path.clone() }
+    path[cut + 1..].clone()
+}
+/// The file name without its extension.
+pub fn file_stem(path: str) -> str {
+    let name = file_name(path)
+    let dot = name.rfind(".") ?? 0
+    if dot == 0 { name } else { name[..dot].clone() }
+}
+/// `a/out.png` as `a/out-3.png` for number 3.
+pub fn numbered(path: str, number: u64) -> str {
+    let dot = path.rfind(".") ?? path.len()
+    "${path[..dot]}-$number${path[dot..]}"
+}

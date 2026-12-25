@@ -1,0 +1,14 @@
+/// PPTX layout.
+namespace office.pptx
+
+/// Lays out an open PPTX package. `main` is its main part. Fonts inside the file are added to `fonts` and stay
+/// until the caller calls `drop_embedded`, which it may do once the document has been written.
+pub fn convert(
+    package: office.opc.Package,
+    main: str,
+    mut fonts: office.font.Db,
+    options: office.base.Options,
+    mut warnings: office.base.Warnings,
+) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
+    fail .Unsupported("PPTX layout is not written yet")
+}

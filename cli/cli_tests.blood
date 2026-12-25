@@ -1,0 +1,37 @@
+namespace office.cli
+
+priv fn complaint(argv: [str]) -> str {
+    try { let _ = Args.parse(argv)?; "" } catch { e => e.message }
+}
+
+test "one file is converted to the format its name asks for" {
+    let a = Args.parse(["in.docx", "out.PNG", "--page", "3", "--dpi=150", "--font-dir", "a", "--font-dir=b"])?
+    assert a.jobs == [.{ input: "in.docx", output: "out.PNG", png: true }]
+    assert a.page == .Some(2) && a.dpi == 150.0 && a.font_dirs == ["a", "b"]
+    assert !Args.parse(["-x.docx".replace("-", "./"), "out.pdf"])?.jobs[0].png
+    assert Args.parse(["--", "--odd", "out.pdf"])?.jobs[0].input == "--odd"
+    assert Args.parse(["--help"])?.help
+}
+
+test "a batch names its outputs after its inputs" {
+    let a = Args.parse(["--batch", "out", "--png", "x/a.b.pptx", "c"])?
+    assert a.jobs == [
+        .{ input: "x/a.b.pptx", output: "out/a.b.png", png: true },
+        .{ input: "c", output: "out/c.png", png: true },
+    ]
+}
+
+test "a wrong command line is explained" {
+    assert complaint(["a.docx"]) == "expected an input and an output file"
+    assert complaint(["a.docx", "b.txt"]) == "the output must end in .pdf or .png"
+    assert complaint(["--dpi"]) == "--dpi needs a value"
+    assert complaint(["--dpi", "0", "a", "b.png"]).starts_with("--dpi takes")
+    assert complaint(["--page", "0"]).starts_with("--page takes")
+    assert complaint(["--what"]) == "unknown option --what"
+    assert complaint(["--batch", "d"]) == "--batch needs input files"
+}
+
+test "file names come apart" {
+    assert file_name("a/b/c.docx") == "c.docx" && file_stem(".hidden") == ".hidden"
+    assert numbered("a.b/out.png", 12) == "a.b/out-12.png"
+}
