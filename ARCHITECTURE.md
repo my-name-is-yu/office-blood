@@ -77,6 +77,10 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
   `PictureFill.draw`, with ids looked up in the theme part when `from_theme`. Word and Excel tints are not the
   DrawingML ones: use `word_tint`, `word_shade` and `excel_tint`.
 - Line heights come from `font.Match.line`, the metrics of the font that was asked for, and not from the face used.
+- A run of Latin text asks `font.Db.find_latin`, East Asian text `find`: they differ only for a missing font. What
+  `Match` says about the family holds for the stand-in: `line`, `width_scale` for its advances, and
+  `Match.character` to turn the codes of a missing symbol font into characters of the stand-in. `Face.substitute_with`
+  takes a cache that belongs to one document and thread.
 - `base.Error` ends a conversion; anything less is `Warnings`. `Warnings.set_location(part)` first, then `add` or
   `add_in(kind, place, detail)`. `Info` entries do not count against a clean conversion: a substituted font is one.
 - Loops that the input controls call `options.limits.check_time()` about once per page, row or thousand steps, and

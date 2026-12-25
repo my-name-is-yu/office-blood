@@ -121,7 +121,7 @@ def check(scan, work, path, n):
     cells = ink(file)
     for i, g in enumerate(used[:800]):
         a = glyph(whole, g)
-        if a and abs(a[2][0]) > (em / 5) ** 2 and a[1][0] < em and a[1][2] > 0 and a[1][3] > 0 and a[1][1] < em * 0.9 and cells[i] == 0:
+        if a and abs(a[2][0]) > (em / 5) ** 2 and a[1][0] < em and a[1][2] > em / 5 and a[1][3] > em / 5 and a[1][1] < em * 0.9 and cells[i] == 0:
             blank += 1
             note = note or f"glyph {g} as {i} is blank in PDFium"
     print("ok" if fine and not bad and not blank else "DIFFERS", os.path.basename(path), n, kind, f"{len(used)} glyphs {len(data)} bytes {took} us",

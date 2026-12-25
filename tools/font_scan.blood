@@ -36,7 +36,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
             let data = std.sys.Fs.read(args[1]) catch { std.sys.IoError { .. } => { db.close(); return 1 } }
             let text = std.sys.Fs.read_text(args[2]) catch { std.sys.IoError { .. } | std.Malformed { .. } => { db.close(); return 1 } }
             let ids = db.add(move data)
-            if ids.len() > 0 { for line in text.lines() { shape(db.face(ids[0]), line, mut out) } }
+            if ids.len() > 0 { let cache = office.font.SubstitutionCache.new(); for line in text.lines() { shape(db.face(ids[0]), line, mut cache, mut out) } }
             db.close()
             std.sys.Fs.write(args[3], out.into_vec()) catch { std.sys.IoError { .. } => return 1 }
             return 0
@@ -102,7 +102,7 @@ fn find(family: str, dirs: [str], mut out: std.bytes.Bytes) needs { std.sys.Fs }
     db.close()
 }
 
-fn shape(f: office.font.Face, line: str, mut out: std.bytes.Bytes) {
+fn shape(f: office.font.Face, line: str, mut cache: office.font.SubstitutionCache, mut out: std.bytes.Bytes) {
     if line.len() < 7 { return }
     let vertical = line.byte(5) == 'v'
     let glyphs: Vec<office.font.GlyphRef> = []
@@ -113,7 +113,14 @@ fn shape(f: office.font.Face, line: str, mut out: std.bytes.Bytes) {
         at += c.len
     }
     let features = office.font.Features { ligatures: !vertical, contextual: !vertical, vertical }
-    f.substitute(features, line[0..4], mut glyphs)
+    f.substitute_with(mut cache, features, line[0..4], mut glyphs)
+    if vertical {
+        for i in 0..glyphs.len() {
+            let c = std.text.decode_char(line, 7 + glyphs[i].cluster.to_u64()).c
+            let own = f.vertical_form(c)
+            if own != 0 && glyphs[i].gid == f.glyph(c) { glyphs[i] = office.font.GlyphRef { gid: own, cluster: glyphs[i].cluster } }
+        }
+    }
     let em = f.metrics().units_per_em
     for i in 0..glyphs.len() {
         let k: f64 = if vertical || i + 1 == glyphs.len() { 0.0 } else { f.kern(glyphs[i].gid, glyphs[i + 1].gid) * em }

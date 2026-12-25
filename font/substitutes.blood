@@ -271,7 +271,10 @@ fn fallback_lists(cp: u32, kind: Kind, han: HanStyle) -> [str; 2] {
         return [EMOJI, SIGNS]
     }
     if cp >= 0xE000 && cp <= 0xF8FF { return ["opensymbol starsymbol", ""] }
-    // Signs that Japanese text sets a full em wide.
+    // Numbers in circles and brackets: Office takes them from the East Asian font.
+    if cp >= 0x2460 && cp <= 0x24FF {
+        return [match han { .Japanese => JAPANESE_SANS, .Korean => KOREAN_SANS, .Simplified => SIMPLIFIED_SANS, .Traditional => TRADITIONAL_SANS }, SIGNS]
+    }
     if cp >= 0x2000 && cp <= 0x2BFF {
         if kind == .Symbol { return [SIGNS, ""] }
         return [match kind { .Serif => LATIN_SERIF, .Mono => LATIN_MONO, _ => LATIN_SANS }, SIGNS]

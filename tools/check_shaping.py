@@ -58,6 +58,9 @@ RANGES = {
     "kana": [(0x3041, 0x3096), (0x30A1, 0x30FC), (0x3001, 0x3015), (0x4E00, 0x4E80), (0xFF01, 0xFF5E)],
 }
 
+# Marks that HarfBuzz decomposes or hides before it looks at the font.
+NOT_PLAIN = {0x340, 0x341, 0x343, 0x344, 0x34F}
+
 
 def lines(font):
     rnd = random.Random(1)
@@ -78,7 +81,7 @@ def lines(font):
         if script == "kana":
             for i in range(300):
                 out.append((script, "v", "".join(rnd.choice(rnd.choice(chars)) for _ in range(6))))
-    marks = [c for c in map(chr, range(0x300, 0x36F)) if has(c)]
+    marks = [c for c in map(chr, range(0x300, 0x36F)) if has(c) and ord(c) not in NOT_PLAIN]
     bases = [c for c in "xqwtXQWThnv" if has(c)]
     if marks and bases:
         out += [("latn", "m", rnd.choice(bases) + rnd.choice(marks)) for _ in range(500)]
@@ -89,6 +92,8 @@ def check(scan, work, path):
     blob = hb.hb_blob_create_from_file(path.encode())
     font = hb.hb_font_create(hb.hb_face_create(blob, 0))
     todo = lines(font)
+    # Without a `mark` feature HarfBuzz guesses places from the boxes of the glyphs.
+    has_marks = b"mark" in open(path, "rb").read()
     src, dst = os.path.join(work, "text.txt"), os.path.join(work, "shaped.txt")
     with open(src, "w", encoding="utf-8") as f:
         f.writelines(f"{s} {d.replace('m', 'h')} {t}\n" for s, d, t in todo)
@@ -125,7 +130,7 @@ def check(scan, work, path):
             if abs(x - moved[1][0]) > 1 or abs(float(mine[1][4]) - moved[1][1]) > 1:
                 bad_marks += 1
                 note = note or f"mark {text!r} {want} {moved} {line}"
-        elif d == "m" and len(mine) == 2 and moved[1][1] != 0:
+        elif d == "m" and len(mine) == 2 and moved[1][1] != 0 and has_marks:
             bad_marks += 1
             note = note or f"mark {text!r} {want} {moved} {line}"
     print("ok" if not note else "DIFFERS", os.path.basename(path), len(todo), "glyphs", bad_glyphs, "kern", bad_kern, "marks", bad_marks, note[:600], flush=True)

@@ -14,6 +14,45 @@ struct LayoutInfo {
     vpal: Vec<PositionTable> = []
 }
 
+/// A rough set of glyphs: `may_have` is never false for a member.
+@derive(Copy)
+struct GlyphDigest { low: u64 = 0, high: u64 = 0 }
+@inline
+fn GlyphDigest.may_have(g: GlyphDigest, gid: u16) -> bool {
+    let k = gid.to_u32()
+    ((g.low >> (k & 63)) & (g.high >> ((k >> 6) & 63)) & 1) != 0
+}
+priv fn GlyphDigest.add_range(mut g: GlyphDigest, from: u64, to: u64) {
+    if to < from { return }
+    if to - from >= 63 { g.low = std.u64.MAX } else { for k in from..to + 1 { g.low = g.low | (1u64 << (k & 63).to_u32()) } }
+    if (to >> 6) - (from >> 6) >= 63 { g.high = std.u64.MAX; return }
+    for k in (from >> 6)..(to >> 6) + 1 { g.high = g.high | (1u64 << (k & 63).to_u32()) }
+}
+/// Everything, for lookups that are not looked through.
+const DIGEST_ALL: GlyphDigest = GlyphDigest { low: std.u64.MAX, high: std.u64.MAX }
+
+/// The glyphs a `GSUB` lookup can start at.
+fn GlyphDigest.of(d: [u8], look: Lookup) -> GlyphDigest {
+    let g = GlyphDigest {}
+    for k in 0..look.count {
+        if g.low == std.u64.MAX && g.high == std.u64.MAX { break }
+        let s = look.subtable(d, k)
+        if s.at == 0 { continue }
+        // The coverage of the first glyph; format 3 of a context has it further on.
+        let c = s.at + u16_at(d, s.at + 2)
+        if s.kind == 5 && u16_at(d, s.at) == 3 { c = s.at + u16_at(d, s.at + 6) }
+        if s.kind == 6 && u16_at(d, s.at) == 3 { c = s.at + u16_at(d, s.at + 6 + 2 * u16_at(d, s.at + 2)) }
+        let n = u16_at(d, c + 2)
+        if n > 4096 { return DIGEST_ALL }
+        match u16_at(d, c) {
+            1 => for j in 0..n { let v = u16_at(d, c + 4 + 2 * j); g.add_range(v, v) },
+            2 => for j in 0..n { g.add_range(u16_at(d, c + 4 + 6 * j), u16_at(d, c + 6 + 6 * j)) },
+            _ => {}
+        }
+    }
+    g
+}
+
 const TAG_DFLT: u64 = 0x44464c54
 const TAG_LATN: u64 = 0x6c61746e
 priv const TAG_KERN_FEATURE: u64 = 0x6b65726e
