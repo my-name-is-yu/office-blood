@@ -94,7 +94,8 @@ priv const KNOWN: [Known; 96] = [
     .{ key: "courier", group: .LatinMono, like: "couriernew liberationmono cousine", ascent: 0.83252, descent: 0.30029, zero: 0.6001 },
     .{ key: "arialnarrow", group: .LatinSans, like: "liberationsansnarrow", ascent: 0.936, descent: 0.212, zero: 0.4561 },
     .{ key: "arialblack", group: .LatinSans, like: "archivoblack interblack", ascent: 1.101, descent: 0.310 },
-    .{ key: "arialunicodems", group: .LatinSans, like: "arial liberationsans", ascent: 1.069, descent: 0.271 },
+    // Today's Office does not bring it and draws Arial.
+    .{ key: "arialunicodems", group: .LatinSans, like: "arial liberationsans", ascent: 0.905, descent: 0.212, gap: 0.033 },
     .{ key: "verdana", group: .LatinSans, like: "dejavusans bitstreamverasans", ascent: 1.005, descent: 0.210 },
     .{ key: "tahoma", group: .LatinSans, like: "winetahoma notosans opensans liberationsans", ascent: 1.000, descent: 0.207 },
     .{ key: "segoeui", group: .LatinSans, like: "selawik opensans notosans liberationsans", ascent: 1.079, descent: 0.251 },
