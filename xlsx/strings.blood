@@ -35,7 +35,6 @@ fn Strings.with(move colors: Colors, move base: CellFont) -> Strings {
         colors: move colors, base: move base, text: std.bytes.Bytes.new(), ends: [], runs: [], rich: Map.new(), phonetics: [], guides: Map.new(), fonts: [],
     }
 }
-pub fn Strings.len(s: Strings) -> u64 { s.ends.len() }
 /// A text without its formatting. Empty for an id that does not exist.
 pub fn Strings.get(s: Strings, id: u32) -> [u8] {
     let i = id.to_u64()

@@ -86,7 +86,7 @@ test "text goes to the fourth section or the one with an at sign" {
     assert Format.parse("@\"様\"").text("山田").text == "山田様"
     assert Format.parse("0;@").text("x").text == "x"
     assert Format.parse("@").number(12.5, .{}).text == "12.5"
-    assert Format.parse("@").is_text && Format.parse("@").keeps_text() && !Format.parse("0").is_text
+    assert Format.parse("@").is_text && !Format.parse("0").is_text
 }
 test "spaces as wide as a character and fill characters are marked" {
     let s = Format.parse("_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"??_);_(@_)").number(1234.0, .{})
@@ -187,6 +187,6 @@ test "broken codes show something and do not trap" {
     for code in codes {
         let f = Format.parse(code)
         for v in [0.0f64, -1.0, 1.5, 1e300, -1e-300, 45000.123, 99999999999.0, 2958465.9, 1e18] { let _ = f.number(v, .{}); let _ = f.number(v, .{ date1904: true, japanese: true, width: 0 }) }
-        let _ = f.text("x")
+        assert f.text("x").text.len() <= 200
     }
 }

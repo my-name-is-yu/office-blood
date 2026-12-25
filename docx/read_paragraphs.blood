@@ -224,7 +224,7 @@ priv fn DocReader.read_run(mut r: DocReader, s: StoryPart, node: office.opc.Node
                 if custom { custom_note = .Some(move kind) } else { f.push_object(props, move kind) }
             },
             "w:footnoteRef" | "w:endnoteRef" => f.push_object(props, .NoteMark),
-            "w:pgNum" => f.push_run("1", props, .Field(.Page { format: .None })),
+            "w:pgNum" => f.push_run("1", props, .Field(.Page { format: .Usual })),
             "w:ruby" => r.read_ruby(s, c, place, props, mut f),
             "w:dayShort" | "w:dayLong" | "w:monthShort" | "w:monthLong" | "w:yearShort" | "w:yearLong" => {
                 let picture = match name { "w:dayShort" => "dd", "w:dayLong" => "dddd", "w:monthShort" => "MM", "w:monthLong" => "MMMM", "w:yearShort" => "yy", _ => "yyyy" }

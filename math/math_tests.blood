@@ -61,6 +61,6 @@ test "broken equations are set as far as they go" {
         }
         assert w.is_clean()
         let _ = set("<m:unheard/>", true, mut w)?
-        assert w.has(.Math)
+        assert w.items.any { x => x.kind == .Math }
     }
 }

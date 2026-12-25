@@ -158,10 +158,6 @@ fn Region.push(r: Region, mut page: office.scene.PageBuilder) -> u64 {
     }
     r.parts.len()
 }
-/// The region as one path when it has a single part.
-fn Region.single_path(r: Region) -> Option<office.base.Path> {
-    if r.parts.len() == 1 { .Some(r.parts[0].path.clone()) } else { .None }
-}
 
 /// The rectangle a path draws when it is one closed upright rectangle.
 fn plain_rect(path: office.base.Path) -> Option<office.base.Rect> {

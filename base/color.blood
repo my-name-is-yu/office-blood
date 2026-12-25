@@ -34,7 +34,6 @@ pub fn Color.with_opacity(c: Color, k: f64) -> Color {
     if k >= 1.0 { return c }
     Color { a: unit_to_byte(c.a.to_f64() / 255.0 * k), ..c }
 }
-pub fn Color.is_opaque(c: Color) -> bool { c.a == 255 }
 /// Straight interpolation of all four channels, `t` limited to 0 to 1.
 pub fn Color.lerp(a: Color, b: Color, t: f64) -> Color {
     let k = if t > 0.0 { t.min(1.0) } else { 0.0 }

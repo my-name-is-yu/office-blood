@@ -41,7 +41,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let out = ""
     let status: u8 = 0
     try { scan(data, fonts, mut out)? } catch { e => { std.sys.Stdio.eprintln(e.message()); status = 1 } }
-    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(out))
+    std.sys.Stdio.write_out(std.bytes.of_str(out)) catch { std.sys.IoError { .. } => status = 1 }
     fonts.close()
     status
 }

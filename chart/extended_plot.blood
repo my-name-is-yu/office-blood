@@ -152,7 +152,8 @@ fn twigs_of(s: Series) -> Vec<Twig> {
         out[0].size += v
         for d in 0..levels + 1 {
             // The outermost level comes last in the file.
-            let name = if d < levels { label_over(s.categories.outer[levels - 1 - d], i) } else if i < s.categories.texts.len() { s.categories.texts[i].clone() } else { "" }
+            let name = ""
+            if d < levels { name = label_over(s.categories.outer[levels - 1 - d], i) } else if i < s.categories.texts.len() { name.push(s.categories.texts[i]) }
             // Branches may end before the last level.
             if name.is_empty() && d > 0 { if d == levels { out[at].point = .Some(i) }; continue }
             key.push("\n")

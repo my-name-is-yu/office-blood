@@ -110,11 +110,6 @@ pub fn Format.text(f: Format, value: view str) -> Shown {
     }
     out
 }
-/// Whether `Format.text` gives the text back unchanged and without a colour.
-pub fn Format.keeps_text(f: Format) -> bool {
-    let .Some(s) = f.text_section else { return true }
-    s.color.is_none() && s.tokens.len() == 1 && (s.tokens[0] == .At || s.tokens[0] == .General)
-}
 
 /// Adds a token that does not depend on the value.
 fn Shown.push_fixed(mut s: Shown, section: Section, t: Token) {

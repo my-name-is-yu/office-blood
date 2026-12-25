@@ -131,7 +131,7 @@ pub fn convert(
     mut fonts: office.font.Db,
     options: office.base.Options,
     mut warnings: office.base.Warnings,
-) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
+) -> office.scene.Document fails { office.base.Error } {
     let package = office.opc.Package.open(data, options.limits)?
     if package.recovered { warnings.add(.MalformedPart, "damaged ZIP structure") }
     let (main, format) = package.main_part()?

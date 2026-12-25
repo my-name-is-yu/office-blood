@@ -18,8 +18,8 @@ priv fn workbook_with(sheet: str, names: str, styles: str, relationships: str, p
     for (name, text) in parts { a.put(name, text, .Stored)? }
     office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
 }
-priv fn pages_of(sheet: str, names: str) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } { styled_pages(sheet, names, "")? }
-priv fn styled_pages(sheet: str, names: str, styles: str) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } {
+priv fn pages_of(sheet: str, names: str) -> office.scene.Document fails { office.base.Error, zip.Error } { styled_pages(sheet, names, "")? }
+priv fn styled_pages(sheet: str, names: str, styles: str) -> office.scene.Document fails { office.base.Error, zip.Error } {
     let package = workbook_of(sheet, names, styles)?
     let fonts = office.font.Db.empty()
     let warnings = office.base.Warnings.new()
@@ -41,56 +41,48 @@ priv fn rows_of(count: u64) -> str {
 priv const A4: str = "<pageMargins left='1' right='1' top='1' bottom='1' header='0.5' footer='0.5'/><pageSetup paperSize='9'/>"
 
 test "rows go on to the next page where the height ends, and titles repeat there" {
-    provide { std.tasks.PoolTasks } {
-        // 697.9 points of height hold 34 rows of 20 points.
-        let sheet = "<sheetFormatPr defaultRowHeight='20'/>${rows_of(60)}$A4"
-        let d = pages_of(sheet, "")?
-        assert d.pages.len() == 2
-        assert text_on(d.pages[0]).ends_with("|r34") && text_on(d.pages[1]).starts_with("r35|")
-        let titled = pages_of(sheet, "<definedNames><definedName name='_xlnm.Print_Titles' localSheetId='0'>One!$$1:$$2</definedName></definedNames>")?
-        assert text_on(titled.pages[1]).starts_with("r1|r2|r35|") && titled.pages.len() == 2
-        assert titled.bookmarks[0].title == "One"
-    }
+    // 697.9 points of height hold 34 rows of 20 points.
+    let sheet = "<sheetFormatPr defaultRowHeight='20'/>${rows_of(60)}$A4"
+    let d = pages_of(sheet, "")?
+    assert d.pages.len() == 2
+    assert text_on(d.pages[0]).ends_with("|r34") && text_on(d.pages[1]).starts_with("r35|")
+    let titled = pages_of(sheet, "<definedNames><definedName name='_xlnm.Print_Titles' localSheetId='0'>One!$$1:$$2</definedName></definedNames>")?
+    assert text_on(titled.pages[1]).starts_with("r1|r2|r35|") && titled.pages.len() == 2
+    assert titled.bookmarks[0].title == "One"
 }
 
 test "manual breaks, print areas and the order of pages" {
-    provide { std.tasks.PoolTasks } {
-        let cells = "<sheetData><row r='1'><c r='A1' t='str'><v>a</v></c><c r='C1' t='str'><v>c</v></c></row><row r='3'><c r='A3' t='str'><v>b</v></c><c r='C3' t='str'><v>d</v></c></row></sheetData>"
-        let breaks = "<rowBreaks><brk id='2' man='1'/></rowBreaks><colBreaks><brk id='1' man='1'/></colBreaks>"
-        let down = pages_of("$cells$A4$breaks", "")?
-        let order = ""
-        for p in down.pages { order.push(text_on(p)) }
-        assert order == "abcd"
-        let across = pages_of("$cells<pageSetup paperSize='9' pageOrder='overThenDown'/>$breaks", "")?
-        order = ""
-        for p in across.pages { order.push(text_on(p)) }
-        assert order == "acbd"
-        let area = pages_of("$cells$A4", "<definedNames><definedName name='_xlnm.Print_Area' localSheetId='0'>One!$$C$$3,One!$$A$$1:$$B$$2</definedName></definedNames>")?
-        assert area.pages.len() == 2 && text_on(area.pages[0]) == "d" && text_on(area.pages[1]) == "a"
-    }
+    let cells = "<sheetData><row r='1'><c r='A1' t='str'><v>a</v></c><c r='C1' t='str'><v>c</v></c></row><row r='3'><c r='A3' t='str'><v>b</v></c><c r='C3' t='str'><v>d</v></c></row></sheetData>"
+    let breaks = "<rowBreaks><brk id='2' man='1'/></rowBreaks><colBreaks><brk id='1' man='1'/></colBreaks>"
+    let down = pages_of("$cells$A4$breaks", "")?
+    let order = ""
+    for p in down.pages { order.push(text_on(p)) }
+    assert order == "abcd"
+    let across = pages_of("$cells<pageSetup paperSize='9' pageOrder='overThenDown'/>$breaks", "")?
+    order = ""
+    for p in across.pages { order.push(text_on(p)) }
+    assert order == "acbd"
+    let area = pages_of("$cells$A4", "<definedNames><definedName name='_xlnm.Print_Area' localSheetId='0'>One!$$C$$3,One!$$A$$1:$$B$$2</definedName></definedNames>")?
+    assert area.pages.len() == 2 && text_on(area.pages[0]) == "d" && text_on(area.pages[1]) == "a"
 }
 
 test "fitting takes the largest whole percent" {
-    provide { std.tasks.PoolTasks } {
-        let sheet = "<sheetPr><pageSetUpPr fitToPage='1'/></sheetPr><sheetFormatPr defaultRowHeight='20'/>${rows_of(60)}<pageMargins left='1' right='1' top='1' bottom='1' header='0' footer='0'/><pageSetup paperSize='9' fitToHeight='1'/>"
-        let d = pages_of(sheet, "")?
-        assert d.pages.len() == 1
-        // 697.9 points hold 1200 at 58%.
-        assert (d.pages[0].runs[0].matrix.a - 0.58).abs() < 0.0001
-    }
+    let sheet = "<sheetPr><pageSetUpPr fitToPage='1'/></sheetPr><sheetFormatPr defaultRowHeight='20'/>${rows_of(60)}<pageMargins left='1' right='1' top='1' bottom='1' header='0' footer='0'/><pageSetup paperSize='9' fitToHeight='1'/>"
+    let d = pages_of(sheet, "")?
+    assert d.pages.len() == 1
+    // 697.9 points hold 1200 at 58%.
+    assert (d.pages[0].runs[0].matrix.a - 0.58).abs() < 0.0001
 }
 
 test "text spills over empty cells only, and numbers that do not fit show as hashes" {
-    provide { std.tasks.PoolTasks } {
-        let cols = "<cols><col min='1' max='4' width='3'/></cols>"
-        let d = pages_of("$cols<sheetData><row r='1'><c r='A1' t='str'><v>long text here</v></c></row><row r='2'><c r='A2'><v>1234567890123</v></c></row></sheetData>$A4", "")?
-        let p = d.pages[0]
-        assert text_on(p).starts_with("long text here|#")
-        let blocked = pages_of("$cols<sheetData><row r='1'><c r='A1' t='str'><v>long text here</v></c><c r='B1' t='str'><v>x</v></c></row></sheetData>$A4", "")?
-        let narrow = false
-        for op in blocked.pages[0].ops { if op is .PushClipRect { rect } { if rect.w < 25.0 { narrow = true } } }
-        assert narrow
-    }
+    let cols = "<cols><col min='1' max='4' width='3'/></cols>"
+    let d = pages_of("$cols<sheetData><row r='1'><c r='A1' t='str'><v>long text here</v></c></row><row r='2'><c r='A2'><v>1234567890123</v></c></row></sheetData>$A4", "")?
+    let p = d.pages[0]
+    assert text_on(p).starts_with("long text here|#")
+    let blocked = pages_of("$cols<sheetData><row r='1'><c r='A1' t='str'><v>long text here</v></c><c r='B1' t='str'><v>x</v></c></row></sheetData>$A4", "")?
+    let narrow = false
+    for op in blocked.pages[0].ops { if op is .PushClipRect { rect } { if rect.w < 25.0 { narrow = true } } }
+    assert narrow
 }
 
 test "blanks at the end of a cell count, and a tab does not start a line" {
@@ -129,25 +121,21 @@ test "subtotals leave out other subtotals and rows that a filter hides" {
 }
 
 test "of text that goes on over many pages every page holds its own part" {
-    provide { std.tasks.PoolTasks } {
-        let long = ""
-        for i in 0..4000u64 { long.push("${i % 10}") }
-        let d = pages_of("<cols><col min='1' max='99' width='10'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>$long</v></c></row></sheetData>$A4", "")?
-        assert d.pages.len() > 3
-        let seen: u64 = 0
-        for p in d.pages { let t = text_on(p); assert t.len() < 1500; seen += t.len() }
-        assert seen >= 4000 && seen < 6000
-    }
+    let long = ""
+    for i in 0..4000u64 { long.push("${i % 10}") }
+    let d = pages_of("<cols><col min='1' max='99' width='10'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>$long</v></c></row></sheetData>$A4", "")?
+    assert d.pages.len() > 3
+    let seen: u64 = 0
+    for p in d.pages { let t = text_on(p); assert t.len() < 1500; seen += t.len() }
+    assert seen >= 4000 && seen < 6000
 }
 
 test "headers show their fields and fonts" {
-    provide { std.tasks.PoolTasks } {
-        let head = "<headerFooter differentFirst='1'><oddHeader>&amp;L&amp;A&amp;R&amp;P+1 of &amp;N</oddHeader><firstHeader>&amp;C&amp;\"Arial,Bold\"&amp;18first &amp;&amp;</firstHeader></headerFooter>"
-        let d = pages_of("<sheetFormatPr defaultRowHeight='20'/>${rows_of(40)}$A4$head", "")?
-        assert text_on(d.pages[0]).ends_with("|first &") && text_on(d.pages[1]).ends_with("|One|3 of 2")
-        let title = d.pages[0].runs[d.pages[0].runs.len() - 1]
-        assert title.size == 18.0 && title.matrix.f > 36.0 && title.matrix.f < 72.0
-    }
+    let head = "<headerFooter differentFirst='1'><oddHeader>&amp;L&amp;A&amp;R&amp;P+1 of &amp;N</oddHeader><firstHeader>&amp;C&amp;\"Arial,Bold\"&amp;18first &amp;&amp;</firstHeader></headerFooter>"
+    let d = pages_of("<sheetFormatPr defaultRowHeight='20'/>${rows_of(40)}$A4$head", "")?
+    assert text_on(d.pages[0]).ends_with("|first &") && text_on(d.pages[1]).ends_with("|One|3 of 2")
+    let title = d.pages[0].runs[d.pages[0].runs.len() - 1]
+    assert title.size == 18.0 && title.matrix.f > 36.0 && title.matrix.f < 72.0
     let spare = office.base.Warnings.new()
     let theme_color = read_header("&K04-050x", .{}, Workbook.load(workbook_of("", "", "")?, "xl/workbook.xml", .{}, mut spare)?, mut spare)
     assert read_header("a & b", .{}, Workbook.load(workbook_of("", "", "")?, "xl/workbook.xml", .{}, mut spare)?, mut spare).center.len() == 2 && spare.is_clean()
@@ -155,23 +143,19 @@ test "headers show their fields and fonts" {
 }
 
 test "sheets from right to left stand at the right margin" {
-    provide { std.tasks.PoolTasks } {
-        let cells = "<sheetViews><sheetView rightToLeft='1'/></sheetViews><cols><col min='1' max='2' width='10'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c><c r='B1' t='str'><v>b</v></c></row></sheetData>$A4"
-        let d = pages_of(cells, "")?
-        let runs = d.pages[0].runs
-        assert runs[0].matrix.e > runs[1].matrix.e && runs[0].matrix.e > 450.0
-    }
+    let cells = "<sheetViews><sheetView rightToLeft='1'/></sheetViews><cols><col min='1' max='2' width='10'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c><c r='B1' t='str'><v>b</v></c></row></sheetData>$A4"
+    let d = pages_of(cells, "")?
+    let runs = d.pages[0].runs
+    assert runs[0].matrix.e > runs[1].matrix.e && runs[0].matrix.e > 450.0
 }
 
 test "rows of the standard font keep the usual height of the sheet" {
-    provide { std.tasks.PoolTasks } {
-        let d = pages_of("<sheetFormatPr defaultRowHeight='14.25'/><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c></row><row r='2'><c r='A2' t='str'><v>b</v></c></row></sheetData>$A4", "")?
-        let runs = d.pages[0].runs
-        assert (runs[1].matrix.f - runs[0].matrix.f - 14.25).abs() < 0.0001
-        // A height that is far too low is that of another font.
-        let low = pages_of("<sheetFormatPr defaultRowHeight='10'/><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c></row><row r='2'><c r='A2' t='str'><v>b</v></c></row></sheetData>$A4", "")?
-        assert low.pages[0].runs[1].matrix.f - low.pages[0].runs[0].matrix.f > 11.0
-    }
+    let d = pages_of("<sheetFormatPr defaultRowHeight='14.25'/><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c></row><row r='2'><c r='A2' t='str'><v>b</v></c></row></sheetData>$A4", "")?
+    let runs = d.pages[0].runs
+    assert (runs[1].matrix.f - runs[0].matrix.f - 14.25).abs() < 0.0001
+    // A height that is far too low is that of another font.
+    let low = pages_of("<sheetFormatPr defaultRowHeight='10'/><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c></row><row r='2'><c r='A2' t='str'><v>b</v></c></row></sheetData>$A4", "")?
+    assert low.pages[0].runs[1].matrix.f - low.pages[0].runs[0].matrix.f > 11.0
 }
 
 test "paper sizes and lengths" {
@@ -241,20 +225,16 @@ test "text of legacy shapes is read through its markup" {
 }
 
 test "pages that nothing reaches are left out" {
-    provide { std.tasks.PoolTasks } {
-        // Text of A1 that ends before the second page, and a cell on the third.
-        let cells = "<cols><col min='1' max='30' width='40'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii</v></c><c r='F1' t='str'><v>f</v></c></row></sheetData>$A4"
-        let d = pages_of(cells, "")?
-        assert d.pages.len() == 2 && text_on(d.pages[1]) == "f"
-    }
+    // Text of A1 that ends before the second page, and a cell on the third.
+    let cells = "<cols><col min='1' max='30' width='40'/></cols><sheetData><row r='1'><c r='A1' t='str'><v>iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii</v></c><c r='F1' t='str'><v>f</v></c></row></sheetData>$A4"
+    let d = pages_of(cells, "")?
+    assert d.pages.len() == 2 && text_on(d.pages[1]) == "f"
 }
 
 test "a row is as high as the font of its empty cells asks" {
-    provide { std.tasks.PoolTasks } {
-        let styles = "<cellXfs><xf fontId='0'/><xf fontId='1'/></cellXfs>"
-        let sheet = "<sheetData><row r='1'><c r='A1' t='str'><v>a</v></c>CELL</row><row r='2'><c r='A2' t='str'><v>b</v></c></row></sheetData>$A4"
-        let plain = styled_pages(sheet.replace("CELL", ""), "", styles)?
-        let tall = styled_pages(sheet.replace("CELL", "<c r='B1' s='1'/>"), "", styles)?
-        assert tall.pages[0].runs[1].matrix.f > plain.pages[0].runs[1].matrix.f + 8.0
-    }
+    let styles = "<cellXfs><xf fontId='0'/><xf fontId='1'/></cellXfs>"
+    let sheet = "<sheetData><row r='1'><c r='A1' t='str'><v>a</v></c>CELL</row><row r='2'><c r='A2' t='str'><v>b</v></c></row></sheetData>$A4"
+    let plain = styled_pages(sheet.replace("CELL", ""), "", styles)?
+    let tall = styled_pages(sheet.replace("CELL", "<c r='B1' s='1'/>"), "", styles)?
+    assert tall.pages[0].runs[1].matrix.f > plain.pages[0].runs[1].matrix.f + 8.0
 }

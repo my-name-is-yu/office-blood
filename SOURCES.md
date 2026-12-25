@@ -10,9 +10,11 @@ LibreOffice files consulted, by module.
 - `oox/source/drawingml/customshapegeometry.cxx`: guide names and formula parsing
 - `oox/source/drawingml/lineproperties.cxx`: sizes and shapes of line ends, preset dashes
 - `svx/source/customshapes/EnhancedCustomShapeFontWork.cxx`: how text is fitted to warp lines
+
 ## opc
 
 - `oox/source/vml/vmlinputstream.cxx`: what Office's VML needs before an XML parser takes it
+
 ## text
 
 - `sw/source/filter/ww8/wrtww8.cxx`: Word's kinsoku sets for Japanese, Chinese and Korean
@@ -38,6 +40,7 @@ LibreOffice files consulted, by module.
 
 - `drawinglayer/source/primitive2d/{GlowSoftEgdeShadowTools,glowprimitive2d,softedgeprimitive2d}.cxx`: how fine the masks
   of shadows, glows and soft edges have to be
+
 ## emf
 
 - `emfio/source/reader/emfreader.cxx`, `mtftools.cxx`, `wmfreader.cxx`: mapping modes, when EMF+ replaces EMF records,
@@ -57,14 +60,16 @@ LibreOffice files consulted, by module.
 - `oox/source/vml/vmlformatting.cxx`: units, gradients and washed out pictures
 - `sw/qa/extras/{ooxmlexport,ooxmlimport,layout}`, `sw/qa/core/layout` and `sw/qa/writerfilter`: what Word does with their test documents
 - `sw/source/writerfilter/dmapper/ConversionHelper.cxx`: names of number formats
+
 ## dml tables
 
 - `oox/source/drawingml/table/predefined-table-styles.cxx`: ids of the built-in table styles. Their looks follow the definitions
   that PowerPoint writes into its files
 - `oox/source/drawingml/table/{tablecell,tableproperties}.cxx`: order of the parts of a style, merged cells
+
 ## numfmt
 
-- `svl/inc/svl/zformat.hxx`, `svl/source/numbers/zformat.cxx`: which section takes a number and when its sign is dropped
+- `include/svl/zformat.hxx`, `svl/source/numbers/zformat.cxx`: which section takes a number and when its sign is dropped
 - `sc/source/filter/oox/numberformatsbuffer.cxx`: built-in formats of East Asian Excel
 - `i18npool/source/localedata/data/*.xml`: names of months and weekdays, compiled into `numfmt/names_data.blood` by
   `tools/gen_numfmt_names.py`
@@ -89,6 +94,7 @@ Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. N
 - `oox/source/ppt/{pptshape,pptshapecontext}.cxx`: which placeholder a shape follows, and even line heights
 - `editeng/source/editeng/{impedit2,impedit3}.cxx`: height and baseline of lines with proportional and exact spacing, steps of shrinking text
 - `svx/source/svdraw/svdotext.cxx`: when saved scales of shrunk text hold
+
 ## dml diagrams
 
 - `oox/source/drawingml/diagram/{datamodel_oox,layoutatomvisitors,layoutnodecontext}.cxx`: what the parts of a data model and

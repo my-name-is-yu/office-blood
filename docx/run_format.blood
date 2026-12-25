@@ -28,7 +28,6 @@ const IMPRINT: u32 = 512
 const OUTLINE: u32 = 1024
 const SHADOW: u32 = 2048
 const VANISH: u32 = 4096
-const SPEC_VANISH: u32 = 8192
 
 /// Run properties while document defaults, styles and direct formats are laid over each other, the weakest first.
 /// `begin_level` and `end_level` go around each level of styles.

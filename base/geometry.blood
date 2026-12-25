@@ -162,19 +162,7 @@ pub const RADIANS: f64 = 0.017453292519943295
 pub const EMU_PER_PT: f64 = 12700.0
 /// DrawingML units (914400 per inch) to points.
 pub fn emu(n: i64) -> f64 { n.to_f64() / EMU_PER_PT }
-/// Twentieths of a point to points.
-pub fn twips(n: i64) -> f64 { n.to_f64() / 20.0 }
-/// Half-points (Word font sizes) to points.
-pub fn half_points(n: i64) -> f64 { n.to_f64() / 2.0 }
-/// Eighths of a point (Word border widths) to points.
-pub fn eighth_points(n: i64) -> f64 { n.to_f64() / 8.0 }
-/// Hundredths of a point (DrawingML font sizes and spacing) to points.
-pub fn centipoints(n: i64) -> f64 { n.to_f64() / 100.0 }
 /// Pixels at 96 per inch to points.
 pub fn px(n: f64) -> f64 { n * 0.75 }
 pub fn inches(n: f64) -> f64 { n * 72.0 }
 pub fn mm(n: f64) -> f64 { n * 72.0 / 25.4 }
-/// DrawingML angles (60000 per degree) to degrees.
-pub fn angle60k(n: i64) -> f64 { n.to_f64() / 60000.0 }
-/// DrawingML percentages (100000 is 100%) to a fraction.
-pub fn percent1000(n: i64) -> f64 { n.to_f64() / 100000.0 }

@@ -3,7 +3,7 @@ namespace office.docx
 priv const W: str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\""
 /// A tree of WordprocessingML for tests, with `body` inside an element called `name`.
 fn test_tree(name: str, body: str) -> office.opc.Tree {
-    office.opc.Tree.parse("<w:$name $W xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">$body</w:$name>", "t.xml", .{}) catch { _ => office.opc.Tree.empty() }
+    office.opc.Tree.parse("<w:$name $W xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\">$body</w:$name>", "t.xml", .{}) catch { e => { assert e.message() == ""; office.opc.Tree.empty() } }
 }
 priv fn level(i: u64, format: str, text: str, more: str) -> str {
     "<w:lvl w:ilvl='$i'><w:start w:val='1'/><w:numFmt w:val='$format'/>$more<w:lvlText w:val='$text'/></w:lvl>"

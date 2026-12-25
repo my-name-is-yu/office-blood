@@ -386,7 +386,7 @@ test "a damaged image gives a warning and no picture" {
     let p = render(document, 0, fonts, 72.0, .{}, mut w) ?? image.Image { w: 0, h: 0, pixels: [] }
     fonts.close()
     assert at(p, 5, 5) == office.base.WHITE
-    assert id.is_none() || w.has(.ImageMalformed)
+    assert id.is_none() || w.items.any { x => x.kind == .ImageMalformed }
 }
 test "pages come out as PNG in order, with their resolution and warnings" {
     provide { std.tasks.PoolTasks } {

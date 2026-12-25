@@ -19,8 +19,8 @@ test "letter case and number formats of fields" {
     assert FieldCode.parse("X \\* Upper").change_case("é") == "É"
 }
 test "numbers follow a picture" {
-    assert format_picture(5, "000") == "005" && format_picture(1234567, "#,##0") == "1,234,567"
-    assert format_picture(7, "'p. '0") == "p. 7" && format_picture(-3, "0.00") == "-3.00" && format_picture(4, "") == "4"
+    assert picture_text(5, "000") == "005" && picture_text(1234567, "#,##0") == "1,234,567"
+    assert picture_text(7, "'p. '0") == "p. 7" && picture_text(-3, "0.00") == "-3.00" && picture_text(4, "") == "4"
 }
 test "moments come from seconds and from text" {
     assert Moment.from_seconds(0) == Moment { year: 1970, month: 1, day: 1 }

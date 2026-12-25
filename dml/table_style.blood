@@ -33,8 +33,6 @@ pub fn TableStyles.empty() -> TableStyles { TableStyles { tree: office.opc.Tree.
 pub fn TableStyles.load(package: office.opc.Package, part: view str, mut warnings: office.base.Warnings) -> TableStyles {
     TableStyles { tree: package.tree_or_empty(part, mut warnings) }
 }
-/// From an `a:tblStyleLst` tree.
-pub fn TableStyles.read(move tree: office.opc.Tree) -> TableStyles { TableStyles { tree } }
 
 /// The style with the given id, from the presentation or built in. An unknown id gives a warning and a style that says
 /// nothing. A table without an id has a plain grid.

@@ -138,8 +138,6 @@ pub struct Pattern {
     /// The page position of a pattern corner.
     pub origin: office.base.Point = office.base.Point {}
 }
-/// Whether the cell in column `x` and row `y` is `foreground`. The pattern repeats every 8 cells.
-pub fn Pattern.is_set(p: Pattern, x: u64, y: u64) -> bool { p.bits >> (63 - (y % 8 * 8 + x % 8)) & 1 == 1 }
 
 @derive(Copy, Eq, Show)
 pub enum LineCap { Butt, Round, Square }

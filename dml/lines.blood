@@ -291,23 +291,6 @@ pub fn preset_dash(name: view str, width: f64, cap: office.scene.LineCap) -> Vec
 }
 /// The dash lengths of `a:custDash`: `d` and `sp` of every `a:ds` as fractions of the line width, in turn.
 pub fn custom_dash(stops: [f64], width: f64, cap: office.scene.LineCap) -> Vec<f64> { scale_dash(stops, width, cap) }
-/// The dashes of an `a:ln` node, from `a:prstDash` or `a:custDash`.
-pub fn read_dash(tree: office.opc.Tree, line: office.opc.Node, width: f64, cap: office.scene.LineCap) -> Vec<f64> {
-    if tree.child_val(line, "a:prstDash") is .Some(name) { return preset_dash(name, width, cap) }
-    let stops: Vec<f64> = []
-    for ds in tree.each(tree.child(line, "a:custDash"), "a:ds") {
-        if stops.len() >= 64 { break }
-        stops.push(dash_percent(tree.attr(ds, "d") ?? "0"))
-        stops.push(dash_percent(tree.attr(ds, "sp") ?? "0"))
-    }
-    custom_dash(stops, width, cap)
-}
-/// `200%` or `200000` as 2.0.
-priv fn dash_percent(s: view str) -> f64 {
-    let n = s.len()
-    if n > 1 && s.byte(n - 1) == '%' { return (geometry_number(s[0..n - 1]) ?? 0.0) / 100.0 }
-    (geometry_number(s) ?? 0.0) / 100000.0
-}
 priv fn scale_dash(units: [f64], width: f64, cap: office.scene.LineCap) -> Vec<f64> {
     let k = width.max(0.75)
     let out: Vec<f64> = []
@@ -432,16 +415,4 @@ priv fn offset_polyline(line: Polyline, d: f64, mut out: office.base.Path) {
 priv fn line_normal(a: office.base.Point, b: office.base.Point) -> office.base.Point {
     let n = a.distance(b)
     if n > 0.0 { .{ x: -(b.y - a.y) / n, y: (b.x - a.x) / n } } else { .{} }
-}
-
-/// The join of an `a:ln` node: `a:round`, `a:bevel` or `a:miter`; round when none is given.
-pub fn read_join(tree: office.opc.Tree, line: office.opc.Node) -> (office.scene.LineJoin, f64) {
-    if tree.has(line, "a:bevel") { return (.Bevel, 10.0) }
-    let miter = tree.child(line, "a:miter")
-    if !miter.exists() { return (.Round, 10.0) }
-    (.Miter, dash_percent(tree.attr(miter, "lim") ?? "800000").max(1.0))
-}
-/// The `cap` attribute of an `a:ln` node; flat when missing, as Office draws it.
-pub fn read_cap(tree: office.opc.Tree, line: office.opc.Node) -> office.scene.LineCap {
-    match tree.attr(line, "cap") ?? "" { "rnd" => .Round, "sq" => .Square, _ => .Butt }
 }

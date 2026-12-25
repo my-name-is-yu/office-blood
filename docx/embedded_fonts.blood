@@ -13,7 +13,7 @@ fn add_embedded_fonts(package: office.opc.Package, table: view str, mut fonts: o
             let name = (t.attr(font, "w:name") ?? "").to_owned()
             let rel = rels.by_id(t.attr(node, "r:id") ?? "") ?? continue
             if rel.external || !done.insert(rel.target.clone()) { continue }
-            let data = package.read(rel.target) catch { _ => { warnings.add(.EmbeddedFontUnusable, name); continue } }
+            let data = package.read(rel.target) catch { e => { warnings.add(.EmbeddedFontUnusable, "$name: ${e.message()}"); continue } }
             unscramble_font(mut data, t.attr(node, "w:fontKey") ?? "")
             if is_font_restricted(data) || fonts.add(move data).is_empty() { warnings.add(.EmbeddedFontUnusable, name) }
         }

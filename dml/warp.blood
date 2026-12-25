@@ -48,8 +48,6 @@ priv fn ellipse_angle(adjust: [Adjust], i: u64, w: f64, h: f64) -> Adjust {
     let turned = (h * a.sin()).atan2(w * a.cos()) / office.base.RADIANS
     Adjust { name: own.name.clone(), value: (if turned < 0.0 { turned + 360.0 } else { turned }) * 60_000.0 }
 }
-/// The names `text_warp` knows, sorted.
-pub fn warp_names() -> Vec<str> { [r.name.clone() for r in PRESET_WARPS] }
 
 priv fn WarpLine.new(points: Vec<office.base.Point>) -> WarpLine {
     let lengths: Vec<f64> = Vec.with_capacity(points.len())

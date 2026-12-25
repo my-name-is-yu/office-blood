@@ -81,7 +81,6 @@ priv fn Tree.name_at(t: Tree, i: u32) -> view str {
 pub fn Tree.is<N: Name>(t: Tree, n: Node, name: N) -> bool { t.element(n).key == name.key() }
 pub fn Tree.parent(t: Tree, n: Node) -> Node { Node { index: t.element(n).parent } }
 pub fn Tree.first_child(t: Tree, n: Node) -> Node { Node { index: t.element(n).first } }
-pub fn Tree.next_sibling(t: Tree, n: Node) -> Node { Node { index: t.element(n).next } }
 
 /// The first child of that name.
 pub fn Tree.child<N: Name>(t: Tree, n: Node, name: N) -> Node {

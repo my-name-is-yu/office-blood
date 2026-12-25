@@ -112,7 +112,6 @@ test "patterns and gradients fall back to plain colours" {
     assert b.add_gradient(.{ shape: .Linear { from: .{}, to: .{} }, stops: move one }) == .Solid(office.base.WHITE)
     assert b.add_gradient(.{ shape: .Linear { from: .{}, to: .{} }, stops: [] }) == .None
     let p = Pattern { bits: 1 << 63, foreground: office.base.BLACK, background: office.base.WHITE }
-    assert p.is_set(8, 0) && !p.is_set(1, 0) && !p.is_set(0, 1)
     assert b.add_pattern(p) == .Pattern(0)
     assert b.add_pattern(.{ bits: 0, ..p }) == .Solid(office.base.WHITE)
 }

@@ -81,7 +81,8 @@ pub fn lay_out_diagram(
         let n = d.nodes[i]
         // Arrows bent along a ring are drawn where their boxes are, not where they lead.
         let bent = n.algorithm == "conn" && match layout.attr(n.shape, "type") ?? "" { "circularArrow" | "leftCircularArrow" | "blockArc" => true, _ => false }
-        if n.rough || bent { kit.warnings.add(.SmartArtNotStored, n.algorithm.clone()) } }
+        if n.rough || bent { kit.warnings.add(.SmartArtNotStored, n.algorithm) }
+    }
     d.drawing_xml(mut kit, source)
 }
 /// The part with the shapes that PowerPoint saved for a diagram; empty when there is none. The data model names its

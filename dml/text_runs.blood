@@ -30,17 +30,17 @@ fn read_paragraphs(
     let own = style.clone()
     own.push_list(.{ part, node: t.child(body, "a:lstStyle") })
     // Most bodies use one or two of the levels.
-    let levels: Vec<Option<ParagraphLook>> = []
-    for _i in 0..9u64 { levels.push(.None) }
-    let out: Vec<ParagraphText> = []
+    let levels: Vec<(u64, ParagraphLook)> = Vec.with_capacity(1)
+    let out: Vec<ParagraphText> = Vec.with_capacity(1)
     for p in t.each(body, "a:p") {
         if out.len() % 64 == 0 { part.options.limits.check_time()? }
         let properties = t.child(p, "a:pPr")
         let level = t.attr_i64(properties, "lvl") ?? 0
         // Values out of range count as the first level.
         let level: u64 = if level >= 0 && level <= 8 { level.to_u64() } else { 0 }
-        if levels[level].is_none() { levels[level] = .Some(own.resolve(level, part.palette, mut kit.warnings)) }
-        let look = if levels[level] is .Some(l) { l.clone() } else { ParagraphLook {} }
+        let known = levels.find_index { l => l.0 == level } ?? levels.len()
+        if known == levels.len() { levels.push((level, own.resolve(level, part.palette, mut kit.warnings))) }
+        let look = levels[known].1.clone()
         look.apply(part, properties, part.palette, mut kit.warnings)
         let read = ParagraphText { look: move look, level, text: "", runs: [], end_size: .None, label: "" }
         read.read_content(mut kit, part, p, mut links)

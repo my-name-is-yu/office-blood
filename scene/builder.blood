@@ -59,8 +59,6 @@ pub fn PageBuilder.finish(move b: PageBuilder) -> Page {
 }
 pub fn PageBuilder.width(b: PageBuilder) -> f64 { b.page.width }
 pub fn PageBuilder.height(b: PageBuilder) -> f64 { b.page.height }
-/// How many operations there are so far.
-pub fn PageBuilder.op_count(b: PageBuilder) -> u64 { b.page.ops.len() }
 /// About how many bytes the page takes so far, without the pictures: for callers that draw what a file repeats.
 pub fn PageBuilder.byte_size(b: PageBuilder) -> u64 {
     let p = b.page

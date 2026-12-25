@@ -89,14 +89,17 @@ pub enum RunKind {
 }
 @derive(Copy, Eq, Show)
 pub enum ClearSide { Left, Right, All }
-/// A field whose value depends on the pages. `format` is `.None` when the field has no switch for it: `PAGE` then uses that of the section.
+/// How a field writes its number: as its `\*` switch or its `\#` picture says. Without either, `PAGE` uses the format of the section
+/// and other fields are decimal.
+pub enum FieldFormat { Usual, Named { format: NumberFormat }, Picture { picture: str } }
+/// A field whose value depends on the pages.
 pub enum PageField {
-    Page { format: Option<NumberFormat> }
-    PageCount { format: Option<NumberFormat> }
-    SectionPages { format: Option<NumberFormat> }
-    Section { format: Option<NumberFormat> }
+    Page { format: FieldFormat }
+    PageCount { format: FieldFormat }
+    SectionPages { format: FieldFormat }
+    Section { format: FieldFormat }
     /// The page of a bookmark.
-    PageRef { bookmark: str, format: Option<NumberFormat> }
+    PageRef { bookmark: str }
     /// The text of the nearest paragraph of a style on the page: `STYLEREF`. `last` looks from the bottom up.
     StyleRef { style: u32, last: bool }
 }

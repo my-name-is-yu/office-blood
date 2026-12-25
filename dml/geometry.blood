@@ -56,8 +56,6 @@ pub fn preset_geometry(name: view str, w: f64, h: f64, adjust: [Adjust]) -> Opti
     program.set_adjust(adjust)
     .Some(program.run(w, h))
 }
-/// The names `preset_geometry` knows, sorted.
-pub fn preset_names() -> Vec<str> { [r.name.clone() for r in PRESET_SHAPES] }
 
 /// A plain rectangle of `w` by `h` points.
 pub fn rect_geometry(w: f64, h: f64) -> Geometry {

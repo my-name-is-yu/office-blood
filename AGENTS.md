@@ -20,7 +20,7 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
   `provide { std.tasks.PoolTasks } { .. }`.
 
 - `blood-lint.json` allows the lints that are a matter of taste, or that only the Blood packages this one uses would have
-  to fix. It also allows `unwired_export` and `unused_needs`, which wait for the layouts: take both out when those are done.
+  to fix. Keep `blood lint` without findings; `blood lint --dead` lists code of this package that nothing uses (lines with `office.`).
 
 ## Looking at output
 
@@ -34,6 +34,11 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
 - `python3 -I tools/check_scene.py out/scene_draw WORK_DIR` draws random scenes with `office.tools.scene_draw.main` and
   compares the PNG and the PDF with cairo and with the definitions in `scene/page.blood`. Run it after a change to
   `pdf` or `raster`, with a few hundred scenes and another `--seed`.
+
+## Speed and memory
+
+- `tools/score/score.py speed` compares with LibreOffice on ordinary files. `tools/make_large.py` makes large ones, where work that grows with the square of
+  the content shows, and times them. Run it after a change to a loop over paragraphs, rows, cells or shapes.
 
 ## Hostile input
 

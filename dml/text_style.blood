@@ -14,8 +14,6 @@ pub enum TextSource {
     /// Children `a:lvl1pPr` to `a:lvl9pPr` for the nine levels, as in `a:lstStyle`, `p:titleStyle` and
     /// `p:defaultTextStyle`.
     List { list: Element }
-    /// One set of paragraph properties for all levels: an `a:pPr` with its `a:defRPr`.
-    Paragraph { properties: Element }
     /// Known values, such as those of a table style or a shape's `a:fontRef`, by their place in `TextStyle.given`.
     Given { index: u32 }
 }
@@ -35,9 +33,6 @@ pub fn TextStyle.empty() -> TextStyle { TextStyle { sources: [] } }
 pub fn TextStyle.given(look: GivenLook) -> TextStyle { TextStyle { sources: [.Given(0)], given: [look.clone()] } }
 /// Adds a list style on top. A missing node adds nothing.
 pub fn TextStyle.push_list(mut s: TextStyle, move list: Element) { if list.node.exists() { s.sources.push(.List(list)) } }
-pub fn TextStyle.push_paragraph(mut s: TextStyle, move properties: Element) {
-    if properties.node.exists() { s.sources.push(.Paragraph(properties)) }
-}
 pub fn TextStyle.push_given(mut s: TextStyle, move look: GivenLook) {
     s.sources.push(.Given(s.given.len().to_u32()))
     s.given.push(move look)
@@ -135,7 +130,6 @@ pub fn TextStyle.resolve(s: TextStyle, level: u64, palette: Palette, mut warning
     for source in s.sources {
         match source {
             .List(list) => out.apply(list.part, list_level(list, level), palette, mut warnings),
-            .Paragraph(p) => out.apply(p.part, p.node, palette, mut warnings),
             .Given(index) => out.apply_given(s.given[index.to_u64()]),
         }
     }

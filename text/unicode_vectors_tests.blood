@@ -331,9 +331,10 @@ priv const BIDI_VECTORS: [str; 480] = [
 test "line breaks agree with ICU" {
     let out: Vec<LineBreak> = []
     let wrong = ""
+    let rules = BreakRules { unicode: true, ..BreakRules.new(.{}) }
     for i in 0..LINE_VECTORS.len() / 2 {
         let text = LINE_VECTORS[i * 2].clone()
-        unicode_break_opportunities(text, mut out)
+        let _ = rules.scan(text, mut out)
         let got = ""
         let at: u64 = 0
         while at < text.len() {

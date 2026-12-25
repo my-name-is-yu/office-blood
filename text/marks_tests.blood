@@ -23,13 +23,13 @@ test "marks run under their text and join where they are alike" {
         let page = office.scene.PageBuilder.new(100.0, 100.0)
         let at = office.base.Point { x: 10.0, y: 50.0 }
         shaped.draw_highlights(mut page, 0, 6, at, .{}, [line, line, .{}], 9.0, 2.0)
-        assert page.op_count() == 1
+        assert page.page.ops.len() == 1
         shaped.draw_lines(mut page, fonts, 0, 6, at, .{}, [line, line, .{}])
-        assert page.op_count() == 2
+        assert page.page.ops.len() == 2
         // Only below the words, and struck out twice.
         let words = RunMarks { underline: .Some(.{ words: true }), underline_paint: black, strike: .Double, strike_paint: black }
         shaped.draw_lines(mut page, fonts, 0, 6, at, .{}, [words, words, words])
-        assert page.op_count() == 6
+        assert page.page.ops.len() == 6
         let done = page.finish()
         if done.ops[0] is .FillRect { rect, .. } {
             assert rect.x == 10.0 && rect.y == 41.0 && rect.h == 11.0
@@ -52,7 +52,7 @@ test "codes of a missing symbol font become characters" {
             shaper.shape(fonts, "\u{F0A7}\u{A7} \u{F0A7}", [.{ end: 9, style: style.clone() }], .{ vertical }, mut shaped, mut warnings)
             assert shaped.len() == 4
             if known {
-                assert !warnings.has(.GlyphMissing)
+                assert !warnings.items.any { x => x.kind == .GlyphMissing }
                 assert shaped.glyphs[0].gid != 0 && shaped.glyphs[0].gid == shaped.glyphs[1].gid && shaped.glyphs[0].gid == shaped.glyphs[3].gid
             }
         }

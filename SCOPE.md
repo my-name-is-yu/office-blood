@@ -95,8 +95,7 @@ Percentages are frequencies in LibreOffice's test files. Those files lean toward
 | Part | Approach |
 |---|---|
 | ZIP, XML, PNG/JPEG | Blood's `zip`, `xml` and `image` packages |
-| Fills, strokes, linear gradients | The drawing functions in Blood's `svg` package, with dashes, radial gradients and arbitrary clips added |
-| PDF output, fonts (glyf, CFF, TTC, subsetting), text shaping, OOXML, EMF/WMF | Written here |
+| PDF output, rasteriser, fonts (glyf, CFF, TTC, subsetting), text shaping, OOXML, EMF/WMF | Written here |
 
 Blood is pinned to 0.0.22. It is pre-alpha and has no backward compatibility before 1.0.
 

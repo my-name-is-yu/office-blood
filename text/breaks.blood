@@ -1,18 +1,5 @@
 namespace office.text
 
-/// Where a line may begin: `out[i]` tells about byte `i` of `text`, and is `.No` inside a character. East Asian
-/// text breaks as `kinsoku` says, other text as Word does it: after spaces, hyphens, dashes and soft hyphens
-/// only, and not after other punctuation, as in a file name or an address.
-pub fn break_opportunities(text: str, kinsoku: Kinsoku, mut out: Vec<LineBreak>) {
-    let rules = BreakRules.new(kinsoku)
-    let _ = rules.scan(text, mut out)
-}
-/// The same by the default rules of UAX #14 alone.
-pub fn unicode_break_opportunities(text: str, mut out: Vec<LineBreak>) {
-    let rules = BreakRules { unicode: true, ..BreakRules.new(.{}) }
-    let _ = rules.scan(text, mut out)
-}
-
 /// `Kinsoku` made ready for lookups.
 struct BreakRules {
     /// The bits in `CharInfo` of the sets in use.

@@ -207,10 +207,6 @@ pub fn Warnings.is_clean(w: Warnings) -> bool {
     for x in w.items { if x.level != .Info { return false } }
     true
 }
-pub fn Warnings.has(w: Warnings, kind: WarningKind) -> bool {
-    for x in w.items { if x.kind == kind { return true } }
-    false
-}
 /// Adds the findings of `other`, such as those of a page drawn by another task.
 pub fn Warnings.merge(mut w: Warnings, other: Warnings) {
     let saved = std.mem.take(mut w.at)

@@ -54,7 +54,6 @@ test "dashes follow the line width and the cap" {
     assert preset_dash("dashDot", 2.0, .Butt) == [8.0, 6.0, 2.0, 6.0]
     assert preset_dash("sysDot", 2.0, .Round) == [0.0, 4.0]
     assert custom_dash([1.0, 0.0], 2.0, .Butt).len() == 0
-    assert dash_percent("200%") == 2.0 && dash_percent("300000") == 3.0 && dash_percent("x") == 0.0
 }
 
 test "compound lines share out the width" {
@@ -71,7 +70,8 @@ test "compound lines share out the width" {
 
 test "warps map the corners of the text to their lines" {
     let count: u64 = 0
-    for name in warp_names() {
+    for warp in PRESET_WARPS {
+        let name = warp.name
         count += 1
         let .Some(w) = text_warp(name, 200.0, 100.0, []) else { assert false; continue }
         let text = office.base.Path.new()

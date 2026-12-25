@@ -8,7 +8,7 @@ namespace office.docx
 /// Lays the document out. `package` is the one that `model` was read from, for charts and pictures. Images go from `media` to the result.
 pub fn lay_out(
     package: office.opc.Package, model: Model, move media: Media, fonts: office.font.Db, options: office.base.Options, mut warnings: office.base.Warnings,
-) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
+) -> office.scene.Document fails { office.base.Error } {
     if model.sections.is_empty() || model.paras.is_empty() || model.runs.is_empty() { fail office.base.Error.malformed("word/document.xml", "no sections") }
     let facts = PageFacts { bookmarks: Map.new() }
     let drafts: Vec<PageDraft> = []

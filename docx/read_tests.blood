@@ -70,9 +70,9 @@ test "fields keep their results unless pages, dates or forms decide" {
     assert text_of(p(field("IF ${field("PAGE", "1")} = 1 a b", "a")))? == "a|"
     let (m, _) = read(p(field("NUMPAGES \\* ROMAN", "3")), [])?
     let .Paragraph(q) = m.body[0] else { assert false; return }
-    assert q.text == "3" && q.runs[0].kind is .Field(f) && f is .PageCount(n) && n == .Some(.UpperRoman)
+    assert q.text == "3" && q.runs[0].kind is .Field(f) && f is .PageCount(n) && n is .Named(how) && how == .UpperRoman
     let empty = "<w:r><w:fldChar w:fldCharType='begin'/></w:r><w:r><w:instrText>FILENAME</w:instrText></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r>"
-    assert text_of(p("<w:fldSimple w:instr='SEQ a'/><w:fldSimple w:instr='SEQ a \\* roman'/>$empty"))? == "1iia.docx|"
+    assert text_of(p("<w:fldSimple w:instr='SEQ a'/><w:fldSimple w:instr='SEQ a \\* roman'/><w:fldSimple w:instr='SEQ a \\# 000'/>$empty"))? == "1ii003a.docx|"
     let box = "<w:r><w:fldChar w:fldCharType='begin'><w:ffData><w:checkBox><w:default w:val='1'/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText>FORMCHECKBOX</w:instrText></w:r><w:r><w:fldChar w:fldCharType='end'/></w:r>"
     assert text_of(p(box))? == "\u{2612}|"
     // A field that never ends, one that never begins, and a result over two paragraphs.

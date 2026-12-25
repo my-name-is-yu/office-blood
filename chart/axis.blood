@@ -249,12 +249,6 @@ fn AxisView.place(v: AxisView, axis: Axis, field: Field) -> Vec<PlacedLabel> {
     }
     out
 }
-/// How far the labels reach from their edge.
-priv fn AxisView.reach(v: AxisView) -> f64 {
-    let out = 0.0
-    for l in v.labels { out = out.max(l.block.turned_size(v.turn).1) }
-    out
-}
 /// The box of everything the axis draws beside its line, `field.box` included.
 fn AxisView.bounds(v: AxisView, axis: Axis, field: Field) -> office.base.Rect {
     let out = field.box

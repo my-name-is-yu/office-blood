@@ -70,13 +70,13 @@ priv fn field_link(mut r: DocReader, s: StoryPart, code: FieldCode) -> Option<u3
 
 /// What to do with a field. `saved` tells whether a result follows.
 priv fn DocReader.field_mode(mut r: DocReader, s: StoryPart, code: FieldCode, form: office.opc.Node, props: u32, saved: bool) -> FieldMode {
-    let format = code.number_format()
+    let format = code.format()
     match code.name {
-        "PAGE" => return .Page(.Page { format }),
-        "NUMPAGES" => return .Page(.PageCount { format }),
-        "SECTIONPAGES" => return .Page(.SectionPages { format }),
-        "SECTION" => return .Page(.Section { format }),
-        "PAGEREF" if !saved => return .Page(.PageRef { bookmark: code.arg(0).to_owned(), format }),
+        "PAGE" => return .Page(.Page { format: move format }),
+        "NUMPAGES" => return .Page(.PageCount { format: move format }),
+        "SECTIONPAGES" => return .Page(.SectionPages { format: move format }),
+        "SECTION" => return .Page(.Section { format: move format }),
+        "PAGEREF" if !saved => return .Page(.PageRef { bookmark: code.arg(0).to_owned() }),
         "DATE" | "TIME" => return .Text(r.date_text(code, Moment.from_seconds(r.options.now), code.name == "TIME", props)),
         "STYLEREF" => {
             // Paragraph numbers and positions are not the text of a paragraph: `\n`, `\p`, `\r`, `\s`, `\t` and `\w`.
@@ -106,7 +106,7 @@ priv fn DocReader.field_mode(mut r: DocReader, s: StoryPart, code: FieldCode, fo
         "ADVANCE" => { r.warnings.add(.Field, "ADVANCE"); return .Hide },
         "AUTONUM" | "AUTONUMLGL" | "AUTONUMOUT" => {
             let n = r.next_number("\u{1}AUTONUM", .None, false)
-            return .Text(if code.has("e") { "$n" } else { "${number_or_decimal(format ?? .Decimal, n, "", mut r.warnings)}${code.value("s") ?? "."}" })
+            return .Text(if code.has("e") { "$n" } else { "${format.write_in(n, .Decimal, "", mut r.warnings)}${code.value("s") ?? "."}" })
         },
         "LISTNUM" => { r.warnings.add(.Field, "LISTNUM"); return .Show },
         "EQ" => return r.equation_field(code, saved),
@@ -133,7 +133,7 @@ priv fn DocReader.field_mode(mut r: DocReader, s: StoryPart, code: FieldCode, fo
             if code.has("h") { return .Hide }
             let reset: Option<i64> = if code.value("r") is .Some(v) { office.opc.parse_whole(v) } else { .None }
             let n = r.next_number(code.arg(0), reset, code.has("c"))
-            number_or_decimal(format ?? .Decimal, n, language, mut r.warnings)
+            format.write_in(n, .Decimal, language, mut r.warnings)
         },
         "REF" => bookmark_text(s.tree, code.arg(0)),
         "IF" => return .Text(if_result(code)),

@@ -8,6 +8,13 @@ priv fn read_one(body: str, mut w: office.base.Warnings) -> Fill fails { office.
     read_fill(t, t.root(), test_palette(), mut w) ?? Fill.Group
 }
 
+/// The element that follows a child of the root.
+fn child_after(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {
+    let found = false
+    for c in t.children(t.root()) { if found { return c }; found = c == node }
+    office.opc.NIL
+}
+
 test "a theme gives colours, fonts and styles" {
     let theme = style_theme()?
     let w = office.base.Warnings.new()
@@ -56,9 +63,9 @@ test "backgrounds come from properties or the theme" {
     let p = theme.palette(ColorMap.standard())
     let first = t.first_child(t.root())
     assert read_background(t, first, theme, p, mut w) is .Some(.Picture(_))
-    let second = t.next_sibling(first)
+    let second = child_after(t, first)
     assert read_background(t, second, theme, p, mut w) == .Some(.Solid(office.base.Color.from_rgb24(0x010203)))
-    assert read_background(t, t.next_sibling(second), theme, p, mut w).is_none()
+    assert read_background(t, child_after(t, second), theme, p, mut w).is_none()
 }
 
 priv const STOPS: str = "<gsLst><gs pos='0'><srgbClr val='000000'/></gs><gs pos='100000'><srgbClr val='FFFFFF'/></gs></gsLst>"
@@ -123,7 +130,7 @@ test "patterns have the ink their names promise" {
     assert count == 8 && pattern_bits("nothing").is_none()
     let w = office.base.Warnings.new()
     let f = read_one("<pattFill prst='nothing'><fgClr><srgbClr val='FF0000'/></fgClr></pattFill>", mut w)?
-    assert w.has(.PatternFill) && f.color() == .Some(office.base.Color.rgb(255, 0, 0))
+    assert w.items.any { x => x.kind == .PatternFill } && f.color() == .Some(office.base.Color.rgb(255, 0, 0))
 }
 
 test "picture fills are stretched, tiled and recoloured" {
@@ -163,8 +170,8 @@ test "shadows move, scale and lean about their anchor" {
     assert style_near(at.x, 50.0) && style_near(at.y, 40.0) && s.blur == 2.0 && layer.soft_edge == 2.0 && layer.glow == .Some(.{ radius: 4.0, color: office.base.Color.rgb(255, 0, 0) })
     let .Some(r) = e.reflection else { assert false; return }
     assert r.start_alpha == 0.5 && r.end == 0.35 && w.items.is_empty()
-    let inner = effects_of(t, t.next_sibling(first), test_palette(), mut w)
-    assert w.has(.ShapeEffect) && inner.layer(box, 0.0, 1.0).is_none()
+    let inner = effects_of(t, child_after(t, first), test_palette(), mut w)
+    assert w.items.any { x => x.kind == .ShapeEffect } && inner.layer(box, 0.0, 1.0).is_none()
     assert read_effects(t, t.root(), test_palette(), mut w).is_some() && read_effects(t, first, test_palette(), mut w).is_none()
 }
 
@@ -176,7 +183,7 @@ test "lines read every attribute and tolerate nonsense" {
     assert a.width == .Some(3.0) && a.compound == .Some(.Double) && a.inset == .Some(true) && a.stroke().miter_limit == 4.0 && a.stroke().cap == .Square
     let .Some(tail) = a.tail else { assert false; return }
     assert tail.kind == .Triangle && tail.width == .Large && a.head.is_none() && a.stroke().dash.len() == 2
-    let b = LineStyle.read(t, t.next_sibling(first), test_palette(), mut w)
+    let b = LineStyle.read(t, child_after(t, first), test_palette(), mut w)
     assert b.width == .Some(0.0) && !b.is_visible() && b.stroke().dash.is_empty() && b.over(a).width == .Some(0.0) && b.over(a).cap == .Some(.Square)
 }
 
@@ -187,5 +194,5 @@ test "depth that changes the look gives a warning" {
     assert w.items.is_empty()
     let t = test_tree("<sp3d contourW='12700'><bevelT w='1'/></sp3d><scene3d><camera prst='isometricTopUp'/></scene3d>")?
     warn_depth(t, t.root(), mut w)
-    assert w.items.len() == 3 && w.has(.Shape3d)
+    assert w.items.len() == 3 && w.items.any { x => x.kind == .Shape3d }
 }

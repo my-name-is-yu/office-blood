@@ -52,7 +52,7 @@ test "drawing gives one glyph run per piece with its own text" {
     let s = Shaped.new()
     shape(fonts, "日本語 abc", [plain_run(fonts, 9, 10.0), plain_run(fonts, 13, 20.0)], .{}, mut s, mut w)
     fonts.close()
-    assert w.has(.GlyphMissing) && s.len() == 7 && s.pieces.len() == 2
+    assert w.items.any { x => x.kind == .GlyphMissing } && s.len() == 7 && s.pieces.len() == 2
     assert s.line_metrics(0, 3).ascent < s.line_metrics(0, 7).ascent
     let page = office.scene.PageBuilder.new(100.0, 100.0)
     let paint = RunPaint { paint: .Solid(office.base.BLACK) }
@@ -65,14 +65,14 @@ test "drawing gives one glyph run per piece with its own text" {
 
 test "breaks are reported per byte" {
     let out: Vec<LineBreak> = []
-    break_opportunities("a b\nc", .{}, mut out)
+    let _ = BreakRules.new(.{}).scan("a b\nc", mut out)
     assert out.len() == 5 && out[2] == .Allowed && out[4] == .Required && out[1] == .No
 }
 
 /// What a line breaker makes of a text, with `|` where a line may begin and `!` where one must.
 priv fn marked(text: str, kinsoku: Kinsoku) -> str {
     let out: Vec<LineBreak> = []
-    break_opportunities(text, kinsoku, mut out)
+    let _ = BreakRules.new(kinsoku).scan(text, mut out)
     let shown = ""
     let at: u64 = 0
     while at < text.len() {

@@ -35,7 +35,7 @@ test "words and ordinals follow the language" {
     assert shown(11, "ordinal") == "11th" && shown(22, "ordinal") == "22nd"
     assert number_text_in(.Ordinal, 1, "fr-FR") == .Some("1er") && number_text_in(.Ordinal, 3, "de-DE") == .Some("3.")
     let w = office.base.Warnings.new()
-    assert number_or_decimal(.CardinalText, 3, "de-DE", mut w) == "3" && w.has(.NumberingFormat)
+    assert number_or_decimal(.CardinalText, 3, "de-DE", mut w) == "3" && w.items.any { x => x.kind == .NumberingFormat }
     assert NumberFormat.from_name("nonsense").is_none()
 }
 test "right-to-left numerals" {

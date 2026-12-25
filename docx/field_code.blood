@@ -122,7 +122,20 @@ priv fn field_take(text: view str, at: u64, mut word: str) -> u64 {
     end
 }
 
-/// The number format of a `\*` switch . `.None` when the field names no format.
+/// What the switches say about the number that the field gives.
+fn FieldCode.format(f: FieldCode) -> FieldFormat {
+    if f.number_picture is .Some(p) { return .Picture(p.clone()) }
+    if f.number_format() is .Some(n) { .Named(n) } else { .Usual }
+}
+/// The number, `usual` being the format where the field names none.
+fn FieldFormat.write(f: FieldFormat, n: i64, usual: NumberFormat) -> str {
+    match f { .Usual => number_text(usual, n), .Named(format) => number_text(format, n), .Picture(p) => picture_text(n, p) }
+}
+/// The same in the language of the text, with a warning where that is not supported.
+fn FieldFormat.write_in(f: FieldFormat, n: i64, usual: NumberFormat, language: view str, mut warnings: office.base.Warnings) -> str {
+    match f { .Usual => number_or_decimal(usual, n, language, mut warnings), .Named(format) => number_or_decimal(format, n, language, mut warnings), .Picture(p) => picture_text(n, p) }
+}
+/// The number format of a `\*` switch. `.None` when the field names no format.
 pub fn FieldCode.number_format(f: FieldCode) -> Option<NumberFormat> {
     for name in f.formats {
         return .Some(match name {
@@ -190,7 +203,7 @@ pub fn FieldCode.change_case(f: FieldCode, text: str) -> str {
 }
 
 /// A whole number by a `\#` picture such as `000`, `#,##0` or `'p. '0`. Only the first section is used.
-pub fn format_picture(n: i64, picture: view str) -> str {
+fn picture_text(n: i64, picture: view str) -> str {
     let plain = ""
     let digits: u64 = 0
     let grouped = false

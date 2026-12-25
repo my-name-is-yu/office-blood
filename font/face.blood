@@ -106,8 +106,6 @@ pub fn Face.metrics(f: Face) -> view Metrics { f.info.metrics }
 pub fn Face.names(f: Face) -> view FaceNames { f.info.names }
 pub fn Face.glyph_count(f: Face) -> u16 { f.info.tables.glyphs.to_u16() }
 pub fn Face.kind(f: Face) -> Kind { f.info.kind }
-/// Whether the characters of the face are at U+F000 to U+F0FF, as in Wingdings. `Face.glyph` takes the bytes too.
-pub fn Face.is_symbol(f: Face) -> bool { f.info.tables.charmap.symbol }
 
 /// The glyph of a character, or 0.
 pub fn Face.glyph(f: Face, cp: u32) -> u16 {

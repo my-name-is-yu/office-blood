@@ -37,7 +37,7 @@ test "every built-in style can be read" {
     }
     assert w.items.is_empty()
     let _ = table_look("{00000000-0000-0000-0000-000000000000}", mut w)
-    assert w.has(.TableStyle)
+    assert w.items.any { x => x.kind == .TableStyle }
 }
 
 test "headings and bands take their part of a style" {

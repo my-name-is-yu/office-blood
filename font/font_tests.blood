@@ -203,7 +203,7 @@ test "missing families get a stand-in with close widths and keep their own line 
 test "symbol fonts answer to bytes and to the private area" {
     let db = Db.empty()
     let f = db.face(db.add(test_font(.{ family: "Wingdings", symbol: true }))[0])
-    assert f.is_symbol() && f.glyph('A') == 1 && f.glyph(0xF042) == 2 && f.glyph(0x3042) == 0
+    assert f.info.tables.charmap.symbol && f.glyph('A') == 1 && f.glyph(0xF042) == 2 && f.glyph(0x3042) == 0
     assert SymbolSet.Symbol.character(0xF061) == 0x3B1 && SymbolSet.Wingdings.character(0xFC) == 0x2714
     assert SymbolSet.Sorts.character(0x6E) == 0x25A0 && SymbolSet.Sorts.character(0xC0) == 0x2780
     db.close()

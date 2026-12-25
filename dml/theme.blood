@@ -94,12 +94,6 @@ priv fn read_theme_fonts(t: office.opc.Tree, node: office.opc.Node) -> ThemeFont
 
 /// The colours of the theme seen through a colour map.
 pub fn Theme.palette(theme: Theme, map: ColorMap) -> Palette { Palette.new(theme.colors, map) }
-/// `a:objectDefaults`: the look new shapes got when they were made. `kind` is `a:spDef`, `a:lnDef` or `a:txDef`; the
-/// node belongs to `theme.source()` and does not exist in most themes.
-pub fn Theme.object_defaults(theme: Theme, kind: str) -> office.opc.Node {
-    theme.tree.child(theme.tree.child(theme.tree.root(), "a:objectDefaults"), kind)
-}
-pub fn Theme.source(theme: Theme) -> view office.opc.Tree { theme.tree }
 
 /// The font a DrawingML `typeface` means: `+mj-` and `+mn-` with `lt`, `ea` or `cs` stand for theme fonts, and any
 /// other name is itself. `language` is that of the text, such as `ja-JP`; it decides where the theme lists fonts by

@@ -56,7 +56,7 @@ test "text takes properties from the nearest source" {
         package, tree: src.tree, name: "test", rels: src.rels, theme: src.theme, palette: src.theme.palette(.standard()), fonts, options: src.options,
     }
     let first = src.tree.first_child(src.tree.root())
-    let style = TextStyle { sources: [.List(.{ part, node: first }), .List(.{ part, node: src.tree.next_sibling(first) })] }
+    let style = TextStyle { sources: [.List(.{ part, node: first }), .List(.{ part, node: child_after(src.tree, first) })] }
     let w = office.base.Warnings.new()
     let look = style.resolve(0, part.palette, mut w)
     assert look.align == .Right && look.left == 10.0 && look.bullet == .None

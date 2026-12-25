@@ -168,18 +168,17 @@ priv fn Engine.compose_runs(
 /// Writes the value of a field, or its saved text where the layout has nothing better.
 priv fn Engine.push_field(mut e: Engine, cx: Context, f: PageField, saved: str, mut text: str) {
     match f {
-        .Page { format } => text.push(e.page_number(format ?? e.page.format, format.is_none())),
+        .Page { format } => text.push(format.write(e.page.number, e.page.format)),
         .PageCount { format } => match cx.facts.pages {
-            .Some(n) => text.push(number_text(format ?? .Decimal, n.to_i64())),
+            .Some(n) => text.push(format.write(n.to_i64(), .Decimal)),
             .None => { e.guessed = true; text.push(saved) },
         },
         .SectionPages { format } => {
-            let how = format ?? .Decimal
-            if e.page.section < cx.facts.section_pages.len() { text.push(number_text(how, cx.facts.section_pages[e.page.section].to_i64())) }
+            if e.page.section < cx.facts.section_pages.len() { text.push(format.write(cx.facts.section_pages[e.page.section].to_i64(), .Decimal)) }
             else { e.guessed = true; text.push(saved) }
         },
-        .Section { format } => text.push(number_text(format ?? .Decimal, e.page.section.to_i64() + 1)),
-        .PageRef { bookmark, .. } => {
+        .Section { format } => text.push(format.write(e.page.section.to_i64() + 1, .Decimal)),
+        .PageRef { bookmark } => {
             // The saved number is the one Word printed; tables of contents rarely change.
             if !saved.is_empty() { text.push(saved) }
             else if cx.facts.bookmarks.get_view(bookmark) is .Some(n) { text.push(n) }
@@ -197,7 +196,6 @@ priv fn Engine.push_field(mut e: Engine, cx: Context, f: PageField, saved: str, 
         },
     }
 }
-fn Engine.page_number(e: Engine, format: NumberFormat, own: bool) -> str { number_text(format, e.page.number) }
 
 /// The number of the next note and its text.
 fn Engine.note_number(mut e: Engine, cx: Context, index: u32, end: bool) -> str {

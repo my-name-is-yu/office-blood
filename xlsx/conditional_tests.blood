@@ -115,7 +115,7 @@ test "sparklines take their values from other cells" {
     assert lines.len() == 2 && lines[0].row == 0 && lines[0].column == 3 && lines[0].values.len() == 7 && lines[0].values[6].is_none() && lines[1].values[3] == .Some(9.0)
     let page = office.scene.PageBuilder.new(100.0, 100.0)
     b.formats.draw_sparkline(lines[0], .{ x: 0.0, y: 0.0, w: 60.0, h: 15.0 }, mut page)
-    assert page.op_count() > 5
+    assert page.finish().ops.len() > 5
 }
 test "every icon and bar draws inside its area" {
     let page = office.scene.PageBuilder.new(100.0, 100.0)

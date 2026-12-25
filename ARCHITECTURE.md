@@ -5,7 +5,8 @@
                                  font + text (shared) ------------/
 
 One Blood package, `office`. One directory per module; the namespace is `office.<dir>`.
-A module may use only modules listed before it (plus the Blood packages `zip xml svg image color`).
+A module may use only modules listed before it (plus the Blood packages `zip xml image color`), with two exceptions: `pdf` takes the
+masks of effects from `raster`, and `emf` the pattern and line helpers of `dml`.
 
 | Module | Owns |
 |---|---|
@@ -95,6 +96,7 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
   `Shaped.draw` and `Shaped.draw_lines` after it.
 - `base.Error` ends a conversion; anything less is `Warnings`. `Warnings.set_location(part)` first, then `add` or
   `add_in(kind, place, detail)`. `Info` entries do not count against a clean conversion: a substituted font is one.
+- `convert` of each format works on one thread; `pdf.write` and `raster.render_pngs` spread their pages over the pool of `std.tasks.Tasks`.
 - Loops that the input controls call `options.limits.check_time()` about once per page, row or thousand steps, and
   recursion passes a depth to `check_depth`.
   `check_time` also fails when the conversion has taken more than 1 GB of memory; after a step that alone can take hundreds

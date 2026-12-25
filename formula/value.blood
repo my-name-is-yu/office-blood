@@ -45,7 +45,6 @@ pub const COLUMNS: u32 = 16_384
 pub fn Area.cell(sheet: u32, row: u32, column: u32) -> Area { Area { sheet, top: row, left: column, bottom: row, right: column } }
 pub fn Area.rows(a: Area) -> u32 { a.bottom - a.top + 1 }
 pub fn Area.columns(a: Area) -> u32 { a.right - a.left + 1 }
-pub fn Area.contains(a: Area, row: u32, column: u32) -> bool { row >= a.top && row <= a.bottom && column >= a.left && column <= a.right }
 fn Area.is_cell(a: Area) -> bool { a.top == a.bottom && a.left == a.right }
 fn Area.intersect(a: Area, b: Area) -> Option<Area> {
     if a.sheet != b.sheet { return .None }
@@ -57,7 +56,6 @@ fn Area.intersect(a: Area, b: Area) -> Option<Area> {
 }
 
 fn number(v: f64) -> Value { if v.is_finite() { .Number(v) } else { .Error(BAD_NUMBER) } }
-fn text(v: view str) -> Value { .Text(v.to_owned()) }
 fn error(f: Fault) -> Value { .Error(f) }
 fn reference(a: Area) -> Value { .Ref([a]) }
 

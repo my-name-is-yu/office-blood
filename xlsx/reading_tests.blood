@@ -91,7 +91,7 @@ test "files that ask for it are computed again, with their array formulas, and d
 }
 test "shared strings keep their runs and guides" {
     let s = test_strings("<si><t>plain</t></si><si><r><t xml:space='preserve'>a </t></r><r><rPr><b/><sz val='14'/><color rgb='FFFF0000'/><rFont val='Arial'/></rPr><t>bé</t></r></si><si/><si><t>東京都</t><rPh sb='0' eb='2'><t>トウキョウ</t></rPh><rPh sb='2' eb='9'><t>ト</t></rPh><phoneticPr fontId='1'/></si>")?
-    assert s.len() == 4 && text(s, 0) == "plain" && s.runs(0).is_empty() && text(s, 1) == "a bé" && text(s, 2) == "" && text(s, 9) == ""
+    assert s.ends.len() == 4 && text(s, 0) == "plain" && s.runs(0).is_empty() && text(s, 1) == "a bé" && text(s, 2) == "" && text(s, 9) == ""
     assert s.runs(1) == [TextRun { start: 0, end: 2, font: .None }, TextRun { start: 2, end: 5, font: .Some(0) }]
     let f = s.font(0)
     assert f.bold && f.size == 14.0 && f.name == "Arial" && f.color == .Some(office.base.Color.rgb(255, 0, 0)) && !f.italic

@@ -262,7 +262,7 @@ test "damaged files end early and never trap" {
     let warnings = office.base.Warnings.new()
     let images = office.scene.ImageStore.new()
     let _ = drawn([1, 2, 3], 10.0, 10.0, mut warnings, mut images)
-    assert warnings.has(.MetafileMalformed) && !is_metafile([1, 2, 3])
+    assert warnings.items.any { x => x.kind == .MetafileMalformed } && !is_metafile([1, 2, 3])
 }
 
 test "text between BeginPath and EndPath becomes outlines" {
@@ -299,7 +299,7 @@ test "saved states and objects take no more than their share of memory" {
     let warnings = office.base.Warnings.new()
     let images = office.scene.ImageStore.new()
     let page = drawn(w.end(), 100.0, 50.0, mut warnings, mut images)
-    assert warnings.has(.LimitReached) && page.ops.len() > 1
+    assert warnings.items.any { x => x.kind == .LimitReached } && page.ops.len() > 1
 }
 
 test "a region combined with itself over and over stays small" {
@@ -322,5 +322,5 @@ test "a clip that is drawn again and again ends the picture at a limit" {
     let warnings = office.base.Warnings.new()
     let images = office.scene.ImageStore.new()
     let page = drawn(w.end(), 100.0, 50.0, mut warnings, mut images)
-    assert warnings.has(.LimitReached) && page.geometry.points.len() * 9 < MAX_PAGE_BYTES * 3 / 2
+    assert warnings.items.any { x => x.kind == .LimitReached } && page.geometry.points.len() * 9 < MAX_PAGE_BYTES * 3 / 2
 }

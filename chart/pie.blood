@@ -226,7 +226,7 @@ priv fn PieLabel.draw(l: PieLabel, mut pen: Pen, source: Source, rings: [Ring]) 
         // A label that still touches its pie needs no line to it.
         let x = l.center.x + (l.spec.layout.x ?? 0.0) * source.width - r.disk.center.x
         let y = (l.center.y + (l.spec.layout.y ?? 0.0) * source.height - r.disk.center.y) / r.disk.squash
-        r.book.draw(mut pen, source, l.spec, l.block, l.center, l.anchor, l.key.clone(), x.hypot(y) > r.disk.radius)
+        r.book.draw(mut pen, source, l.spec, l.block, l.center, l.anchor, l.key, x.hypot(y) > r.disk.radius)
         // Labels that made way for others keep a line to their slice.
         if !l.moved && l.outside && r.book.leader is .Some(line) {
             let to = office.base.Point { x: l.anchor.x.max(l.box.x).min(l.box.right()), y: l.anchor.y.max(l.box.y).min(l.box.bottom()) }

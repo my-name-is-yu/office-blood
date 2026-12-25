@@ -115,11 +115,11 @@ test "the reader streams and hands out subtrees" {
             if rows == 2 { assert r.attr("s") == .Some("x&y") }
         } else if r.starts("a:skip") {
             r.skip()?
-            assert r.ends("a:skip")
+            assert r.event == .End
         } else if r.starts("a:keep") {
             let t = r.subtree()?
             kept += (t.attr_i64(t.child(t.root(), "a:k"), "z") ?? 0).to_u64()
-            assert r.ends("a:keep")
+            assert r.event == .End
         }
         r.text_into(mut text)
     }
@@ -158,9 +158,9 @@ test "a package finds its parts, types and relationships" {
     assert p.rels("word/media/i.png")?.items.is_empty()
     let w = office.base.Warnings.new()
     let t = p.tree_or_empty("word/styles.xml", mut w)
-    assert !t.root().exists() && w.has(.MissingPart)
+    assert !t.root().exists() && w.items.any { x => x.kind == .MissingPart }
     let _ = p.tree_or_empty("word/media/i.png", mut w)
-    assert w.has(.MalformedPart) && w.items.len() == 2
+    assert w.items.any { x => x.kind == .MalformedPart } && w.items.len() == 2
     assert p.rels_or_empty("word/broken.xml", mut w).items.is_empty() && w.items.len() == 3
 }
 

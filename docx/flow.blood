@@ -89,6 +89,7 @@ fn Engine.lay_story(mut e: Engine, cx: Context, blocks: [Block], within: Within)
     e.in_table = within.in_table
     let pos = Pos {}
     let end = blocks.len()
+    f.items = Vec.with_capacity(std.num.min(end, 64))
     // Word shows no line for the paragraph that has to follow a table at the end of a cell.
     if within.in_table && end > 1 && blocks[end - 1] is .Paragraph(p) && p.text.is_empty() && blocks[end - 2] is .Table(t) && t.float.is_none() { end -= 1 }
     loop {
@@ -117,7 +118,7 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
     while pos.block < end {
         steps += 1
         if steps % 8 == 0 { cx.options.limits.check_time()? }
-        if pos.para.is_none() && f.table.is_none() {
+        if f.body && pos.para.is_none() && f.table.is_none() {
             f.marks.push(.{
                 block: pos.block, items: f.items.len(), floats: f.floats.len(), outs: f.outs.len(), notes: f.notes.len(), notes_height: f.notes_height,
                 y: f.y, prev: f.prev, at_top: f.at_top,

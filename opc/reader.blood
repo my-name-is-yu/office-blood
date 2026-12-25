@@ -195,9 +195,6 @@ fn Reader.lookup(r: Reader, prefix: u64) -> u64 {
 /// Whether the reader is at the start tag of `name`.
 @inline
 pub fn Reader.starts<N: Name>(r: Reader, name: N) -> bool { r.event == .Start && r.key == name.key() }
-/// Whether the reader is at the end tag of `name`.
-@inline
-pub fn Reader.ends<N: Name>(r: Reader, name: N) -> bool { r.event == .End && r.key == name.key() }
 
 /// An attribute of the current start tag, with entities resolved.
 pub fn Reader.attr<N: Name>(r: Reader, name: N) -> Option<str> {

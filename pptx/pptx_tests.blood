@@ -55,7 +55,7 @@ test "slides follow their layout and master" {
     fonts.close()
     let d = made?
     // The hidden slide is left out, and the one that is not there gives a warning.
-    assert d.pages.len() == 2 && w.has(.MissingPart)
+    assert d.pages.len() == 2 && w.items.any { x => x.kind == .MissingPart }
     assert d.pages[0].width == 400.0 && d.pages[0].height == 200.0
     assert d.bookmarks[1].title == "Title s3" && d.bookmarks[1].dest.page == 1
     // White paper, the background of the master, and the box of its title with its fill; no prompts.

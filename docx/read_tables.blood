@@ -204,6 +204,7 @@ priv fn DocReader.read_row(mut r: DocReader, s: StoryPart, node: office.opc.Node
     apply_row_properties(t, pr, mut row)
     let cells: Vec<office.opc.Node> = []
     collect_cells(t, node, mut cells, 0)
+    row.cells = Vec.with_capacity(cells.len())
     for i in 0..cells.len() {
         let cell = r.read_cell(s, cells[i], index, i, cells.len(), row.header, c, depth, mut f)?
         // The old way to merge cells side by side: the width of the later ones goes to the first.
@@ -293,7 +294,8 @@ priv fn DocReader.read_cell(
         }
     }
     let look = r.table_look(move looks)
-    let blocks: Vec<Block> = []
+    // Most cells hold one paragraph, and a large table has many cells.
+    let blocks: Vec<Block> = Vec.with_capacity(1)
     // A content control can hold the whole cell.
     let around = t.parent(node)
     if t.is(around, "w:sdtContent") { r.begin_control(s, t.child(t.parent(around), "w:sdtPr"), node, mut f) }

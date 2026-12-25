@@ -83,8 +83,7 @@ fn DiagramModel.take_shown(mut m: DiagramModel, name: view str, point: u32) -> u
     let had = m.shown.lookup_str(key) ?? { return 0 }
     if had.is_empty() { return 0 }
     let first = had[0]
-    let _ = try had.remove(0)
-    m.shown.insert(key, move had)
+    m.shown.insert(key, had[1..].to_vec())
     first
 }
 fn PointKind.fits(k: PointKind, wanted: view str) -> bool {

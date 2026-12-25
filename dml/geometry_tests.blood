@@ -3,7 +3,8 @@ namespace office.dml
 test "every preset gives finite paths near its box at every size" {
     let sizes: Vec<(f64, f64)> = [(100.0, 80.0), (300.0, 20.0), (20.0, 300.0), (1.0, 1.0), (0.0, 50.0), (50.0, 0.0), (0.0, 0.0)]
     let count: u64 = 0
-    for name in preset_names() {
+    for shape in PRESET_SHAPES {
+        let name = shape.name
         count += 1
         for size in sizes {
             let (w, h) = size
@@ -27,7 +28,8 @@ test "every preset gives finite paths near its box at every size" {
 }
 
 test "presets survive hostile adjust values" {
-    for name in preset_names() {
+    for shape in PRESET_SHAPES {
+        let name = shape.name
         for v in [-2147483648.0f64, -1.0, 0.0, 1.0, 100000.0, 2147483647.0, 1e300, std.f64.INFINITY, std.f64.NAN] {
             let all: Vec<Adjust> = []
             for n in ["adj", "adj1", "adj2", "adj3", "adj4", "adj5", "adj6", "adj7", "adj8", "hf", "vf"] {
@@ -113,7 +115,7 @@ test "custom geometry scales its path to the shape" {
     assert near(g.paths[0].path.points[1].x.to_f64(), 50.0) && near(g.paths[0].path.points[1].y.to_f64(), 10.0)
     assert near(g.text.x, 12.5) && near(g.sites[0].angle, 90.0) && near(g.sites[0].at.x, 25.0)
     // The curve without enough points is left out and reported.
-    assert warnings.has(.CustomGeometry)
+    assert warnings.items.any { x => x.kind == .CustomGeometry }
 }
 
 test "a preset node reads its adjust list" {
@@ -122,7 +124,7 @@ test "a preset node reads its adjust list" {
     assert g.bounds() == .Some(.{ x: 0.0, y: 0.0, w: 50.0, h: 20.0 })
     assert warnings.is_clean()
     let _ = custom("<a:prstGeom prst=\"nonsense\"/>", 50.0, 20.0, mut warnings)?
-    assert warnings.has(.PresetGeometry)
+    assert warnings.items.any { x => x.kind == .PresetGeometry }
     assert custom("<a:noFill/>", 50.0, 20.0, mut warnings)?.text.w == 0.0
 }
 test "arches count their angle on a circle" {
