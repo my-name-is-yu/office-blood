@@ -45,7 +45,8 @@ fn draw_radar(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: of
     }
     if !set.y_axis.deleted {
         let spokes = office.base.Path.new()
-        for i in 0..n { spokes.move_to(c); spokes.line_to(spoke(c, radius, i, n)) }
+        let step = std.num.max(n / MOST_SPOKES, 1)
+        for k in 0..n / step { spokes.move_to(c); spokes.line_to(spoke(c, radius, k * step, n)) }
         pen.stroke(spokes, y_view.line)
     }
     for index in set.groups {
@@ -62,7 +63,12 @@ fn draw_radar(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: of
                 let v = s.values.at(i)
                 if v.is_nan() { if chart.blanks == .Zero || filled { v = 0.0 } else { open = chart.blanks == .Gap; if open && i > 0 { continue } } }
                 if v.is_nan() { continue }
-                spots.push((i, spoke(c, radius * scale.at_inside(v), i, n)))
+                let at = spoke(c, radius * scale.at_inside(v), i, n)
+                let last = spots.len()
+                if n > CROWDED && last > 0 && !view.has_own(i) && !view.has_own(spots[last - 1].0) {
+                    if spots[last - 1].1.distance(at) < SAME_PLACE { spots[last - 1].0 = i; continue }
+                }
+                spots.push((i, at))
             }
             for i in 0..spots.len() {
                 let gap = i > 0 && spots[i].0 != spots[i - 1].0 + 1 && chart.blanks == .Gap
@@ -70,7 +76,10 @@ fn draw_radar(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: of
             }
             if !open { path.close() }
             if filled { pen.shape(source, path, view.look, path.bounds() ?? room) } else { pen.stroke(path, view.look.line) }
-            for p in spots { view.draw_marker(mut pen, source, p.0, p.1) }
+            for i in 0..spots.len() {
+                if i % 64 == 0 { pen.limits.check_time()? }
+                view.draw_marker(mut pen, source, spots[i].0, spots[i].1)
+            }
         }
     }
     // Values beside the first spoke, categories beyond the ends.
@@ -110,7 +119,10 @@ priv fn spoke(c: office.base.Point, r: f64, i: u64, n: u64) -> office.base.Point
     let a = spoke_angle(i, n)
     .{ x: c.x + a.cos() * r, y: c.y + a.sin() * r }
 }
+/// So many spokes are a disk already, and a ring with so many corners is a circle.
+priv const MOST_SPOKES: u64 = 5000
 priv fn add_ring(mut path: office.base.Path, c: office.base.Point, r: f64, n: u64) {
+    let n = std.num.min(n, MOST_SPOKES)
     for i in 0..n { if i == 0 { path.move_to(spoke(c, r, i, n)) } else { path.line_to(spoke(c, r, i, n)) } }
     path.close()
 }

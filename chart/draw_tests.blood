@@ -102,6 +102,8 @@ test "a cache that claims more points than a sheet has rows is cut, and points o
     let xml = columns_xml(cache).replace("barChart>", "lineChart>").replace("<c:barDir val='col'/>", "<c:marker val='1'/>${series_xml("More", cache)}${series_xml("Yet more", cache)}")
     let (page, warnings) = chart_page(xml, [])?
     assert warnings > 0 && page.ops.len() > 100 && page.ops.len() < 300_000
+    let (radar, _) = chart_page(columns_xml(cache).replace("barChart>", "radarChart>").replace("<c:barDir val='col'/>", "<c:radarStyle val='marker'/><c:marker val='1'/>"), [])?
+    assert radar.ops.len() > 10 && radar.ops.len() < 20_000
     // Many series beside a long one are laid out as long as that one.
     let many = ""
     for _ in 0..200u64 { many.push(series_xml("Short", CACHE)) }

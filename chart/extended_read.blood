@@ -177,7 +177,7 @@ priv fn ex_data(source: Source, mut data: DataReader, id: view str, mut warnings
             if t.is(c, "cx:numDim") {
                 if !out.values.items.is_empty() { continue }
                 if levels.is_empty() { out.values = data.cell_values(formula, mut warnings); continue }
-                let n = data.take(ex_count(t, levels[0]), mut warnings)
+                let n = data.take(ex_count(t, levels[0], mut warnings), mut warnings)
                 data.limits.check_memory()?
                 for i in 0..n { out.values.items.push(std.f64.NAN) }
                 let code = t.attr(levels[0], "formatCode") ?? "General"
@@ -190,7 +190,7 @@ priv fn ex_data(source: Source, mut data: DataReader, id: view str, mut warnings
             } else if t.is(c, "cx:strDim") {
                 if out.categories.count > 0 { continue }
                 if levels.is_empty() { out.categories = data.cell_categories(formula, mut warnings); continue }
-                let n = data.take(ex_count(t, levels[0]), mut warnings)
+                let n = data.take(ex_count(t, levels[0], mut warnings), mut warnings)
                 out.categories.count = n
                 for p in t.each(levels[0], "cx:pt") {
                     let i = std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64()
@@ -212,11 +212,10 @@ priv fn ex_data(source: Source, mut data: DataReader, id: view str, mut warnings
     }
     out
 }
-priv fn ex_count(t: office.opc.Tree, level: office.opc.Node) -> u64 {
-    if t.attr_i64(level, "ptCount") is .Some(n) { return std.num.max(n, 0).to_u64() }
+priv fn ex_count(t: office.opc.Tree, level: office.opc.Node, mut warnings: office.base.Warnings) -> u64 {
     let n: u64 = 0
     for p in t.each(level, "cx:pt") { n = std.num.max(n, std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64() + 1) }
-    n
+    if t.attr_i64(level, "ptCount") is .Some(said) { claimed_count(said, n, mut warnings) } else { n }
 }
 
 /// Turns the values of a histogram into counts for each bin.

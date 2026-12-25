@@ -44,7 +44,7 @@ def main():
     os.makedirs(a.work, exist_ok=True)
     load("package")
     cases = []
-    for name in ["docx", "xlsx"]:
+    for name in ["docx", "xlsx", "pptx", "charts"]:
         for case, (kind, make) in load(name).cases().items():
             if not a.names or any(n in case for n in a.names):
                 cases.append((case, kind, make))

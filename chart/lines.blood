@@ -1,8 +1,8 @@
 namespace office.chart
 
 /// Lines of more points than this leave out points that stand on the one before, less than `SAME_PLACE` points away.
-priv const CROWDED: u64 = 10_000
-priv const SAME_PLACE: f64 = 0.01
+const CROWDED: u64 = 10_000
+const SAME_PLACE: f64 = 0.01
 
 /// The points of a line or an area on the page, in pieces where values are missing.
 priv struct Track {
