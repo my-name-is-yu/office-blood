@@ -1,0 +1,83 @@
+# Scorer
+
+Measures a converter against reference PDFs by the acceptance criteria in `SCOPE.md`. It runs the program as a black
+box and shares no code with it. It needs Python 3.11 or later on Linux with `pypdfium2`, `numpy`, `lxml` and `Pillow`.
+
+    blood build --release -o out/office-blood
+    S="python3 -I tools/score/score.py"
+    $S run                                   # every development file, 4 processes
+    $S run --sample 100 --ext docx --name try
+    $S run --id tdf106867                    # by id or part of the name
+    $S report NAME --fails lines --ext pptx  # the files that fail an item
+    $S show NAME ID                          # everything known about a file
+    $S montage NAME ID                       # PNG: candidate, reference, difference
+    $S compare OLD NEW                       # regressions and improvements
+    $S speed                                 # items 8 and 9; run it on an idle machine
+    python3 -I tools/score/test_score.py
+
+Runs go to `out/score/NAME`: `run.json` (summary), `records.json`, `files/ID.json`, `pdf/`, `montage/`.
+
+## What to score
+
+| Option | Meaning |
+|---|---|
+| `--set dev` / `--set holdout` | LibreOffice's test files, split by a hash of the path. The data directory is `--data`, `$OFFICE_SCORE_DATA`, `out/score-data`, or a parent of the worktree that holds `ref/dev.json` |
+| `--src-dir DIR --ref-dir DIR` | Any Office files with PDFs of the same name (`a.pdf`, `a.docx.pdf` or `a-docx.pdf`), such as those that Office exports |
+| `--candidate soffice` | Scores LibreOffice itself |
+| `--pdf-dir DIR` | Scores PDFs made elsewhere, `ID.pdf`, with an optional report `ID.json` |
+| `--baseline RUN` | A run of LibreOffice against the same references. Item 6 has no verdict without it |
+| `--speed RUN` | Takes items 8 and 9 from a run of the `speed` command |
+
+**The LibreOffice references are not the correct result.** They are what is at hand until Office PDFs exist. Where
+LibreOffice differs from Office, a correct converter loses points. LibreOffice also draws tracked changes, while
+`SCOPE.md` wants them accepted: such files are marked `(tracked changes)`.
+
+**The holdout set is private.** Only aggregate numbers are printed or stored; there are no ids, names, PDFs or montages.
+The same goes for any selection that contains a holdout file, for `--private`, and for a `--src-dir` with a
+file called `PRIVATE` in it. At least 20 files per format are needed. This keeps honest users from looking by
+accident; it is no protection against someone who opens the files directly.
+
+## How each item is measured
+
+The denominator is every file of the format. A file without output fails every item. Two exceptions are counted
+in the table: files that are not Office Open XML at all (ODF, RTF or encrypted files with an Office extension) only have
+to be refused without a crash, and items 3 to 6 leave out files that have no reference PDF.
+
+| # | Measure |
+|---|---|
+| 1 | A crash is a signal, a trap (status 101), no output with status 0, or status 1 without an error in the report. More than 60 s or 1 GB of resident memory also fails |
+| 2 | The report is clean, and is believed: a feature outside v1 that `source.py` finds in the package needs one of its warning kinds in `features.json`, less than 10% of the text may be lost, and no page may be blank that has content in the reference |
+| 3 | Number of pages |
+| 4 | Characters are grouped into lines by geometry, both texts are aligned, and F1 is taken over the line ends. A gap of 1.5 em ends a line, as between cells; gaps near that width count neither way |
+| 5 | Elements are words (or every tenth character in text without spaces), images, and visible paths of at least 6 pt. A word agrees when its origin is on the same page within 2 pt in x and y. A shape agrees when an object with the same four edges exists, or when its outline and most of its area look the same, since programs cut drawings into objects differently |
+| 6 | See below |
+| 7 | The visible text is read from the XML. At least 98% of it must be in the PDF, at most 1% of the characters may lack a Unicode value, and at most 20% of the letters may be ones that occur nowhere in the source or the reference. Text that the reference does not show either is not required, and in XLSX the first four characters of a string are enough, because cells cut text off |
+| 8, 9 | Wall time, alone on the machine, best of `--repeat`. Without a measured baseline, the times in `SCOPE.md` are used |
+| 10 | Peak resident memory of the process. Memory-mapped fonts count |
+
+### Page image difference
+
+Both pages are drawn at 96 dpi and smoothed with a 3 x 3 box. A pixel differs by its distance from the range of values
+around the same place in the other page, so shifts of about one pixel cost next to nothing. The page is cut into 16-pixel tiles.
+*Fine* is the share of differing content per tile, averaged over the tiles with content; *coarse* compares mean
+colours. The difference is 0.6 fine + 0.4 coarse, and a page that one side lacks counts 1. A file's value is the mean over
+its pages; beyond 24 pages, 24 evenly spread ones are taken.
+
+For orientation, on 40 reference pages moved against themselves: 0.5 pt gives a median of 0.012, 1.5 pt 0.20, 5 pt 0.41.
+
+*Blank page*: the reference has content, the output has none. *Missing region*: at least 6 connected tiles with content in
+the reference and nothing near them in the output. A box of another colour can be reported as one. "Clearly worse" in item 6 means 0.05 or
+more above the baseline.
+
+## Features and warnings
+
+`features.json` says which features outside v1 each program draws. Set a value to `true` only in the change that draws the
+feature. The other measures still see what the page looks like, so a false claim shows up in items 5 to 7.
+
+## Known limits
+
+- Speed in a `run` is taken with several processes at once and gives no verdict.
+- Text drawn as outlines counts as missing. Warped text is exempt.
+- Text that is present but covered or clipped in the output counts as shown.
+- Vertical text is recognised by the position of the characters, from three characters up.
+- Right-to-left text is compared by its characters only, not their order.

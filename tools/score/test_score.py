@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""Tests of the scorer. Run: python3 -I tools/score/test_score.py
+
+Every kind of damage must be caught, and a harmless difference must not be. The first class draws its own PDFs. The
+second damages real reference PDFs of the development set and is skipped where that is absent.
+"""
+import ctypes
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import numpy as np
+import pypdfium2 as pdfium
+import pypdfium2.raw as raw
+
+import engines
+import judge
+import metrics
+import pdfread
+import sets
+import source
+
+
+def write_pdf(path, pages, size=(595, 842)):
+    """A PDF whose pages are lists of ("text", x, y, size, string), ("box", x, y, w, h, rgb), ("line", x0, y0, x1, y1, width)
+    or ("image", x, y, w, h), with y down."""
+    objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+               b"<</Type/XObject/Subtype/Image/Width 2/Height 2/ColorSpace/DeviceRGB/BitsPerComponent 8/Length 12>>stream\n"
+               + bytes([200, 30, 30, 30, 200, 30, 30, 30, 200, 90, 90, 90]) + b"\nendstream"]
+    kids = []
+    for ops in pages:
+        c = []
+        for op in ops:
+            if op[0] == "text":
+                _, x, y, s, t = op
+                t = t.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+                c.append("0 g BT /F %g Tf %g %g Td (%s) Tj ET" % (s, x, size[1] - y, t))
+            elif op[0] == "box":
+                _, x, y, w, h, rgb = op
+                c.append("%g %g %g rg %g %g %g %g re f" % (*rgb, x, size[1] - y - h, w, h))
+            elif op[0] == "line":
+                _, x0, y0, x1, y1, w = op
+                c.append("0 G %g w %g %g m %g %g l S" % (w, x0, size[1] - y0, x1, size[1] - y1))
+            else:
+                _, x, y, w, h = op
+                c.append("q %g 0 0 %g %g %g cm /I Do Q" % (w, h, x, size[1] - y - h))
+        data = "\n".join(c).encode("cp1252")
+        objects.append(b"<</Length %d>>stream\n" % len(data) + data + b"\nendstream")
+        objects.append(b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %g %g]/Contents %d 0 R/Resources<</Font<</F 3 0 R>>/XObject<</I 4 0 R>>>>>>"
+                       % (*size, len(objects)))
+        kids.append(b"%d 0 R" % len(objects))
+    objects[1] = b"<</Type/Pages/Count %d/Kids[%s]>>" % (len(kids), b" ".join(kids))
+    out, at = io.BytesIO(), []
+    out.write(b"%PDF-1.7\n")
+    for i, o in enumerate(objects):
+        at.append(out.tell())
+        out.write(b"%d 0 obj" % (i + 1) + o + b"endobj\n")
+    xref = out.tell()
+    out.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1) + b"".join(b"%010d 00000 n \n" % a for a in at))
+    out.write(b"trailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (len(objects) + 1, xref))
+    with open(path, "wb") as f:
+        f.write(out.getvalue())
+    return path
+
+
+WORDS = ("the quarterly report covers revenue costs margin outlook and risks for each region with notes on staffing "
+         "delivery schedule quality supplier changes pricing contracts renewals support training travel budget").split()
+
+
+def prose(per_line, x=72, y=80, size=11, dx=0.0, dy=0.0, lines=None):
+    out = []
+    for k in range(0, len(WORDS), per_line):
+        out.append(("text", x + dx, y + dy + 14 * (k // per_line), size, " ".join(WORDS[k:k + per_line])))
+    return out[:lines]
+
+
+CHART = [("box", 72, 400, 200, 120, (0.2, 0.4, 0.8)), ("image", 300, 400, 150, 120), ("line", 72, 600, 500, 600, 1)]
+
+
+class Drawn(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="score-test-")
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def compare(self, cand, ref):
+        a = pdfread.Document(write_pdf(os.path.join(self.d, "a.pdf"), cand))
+        b = pdfread.Document(write_pdf(os.path.join(self.d, "b.pdf"), ref))
+        try:
+            return metrics.compare(a, b)[0]
+        finally:
+            a.close()
+            b.close()
+
+    def assertPerfect(self, r):
+        self.assertEqual((r["pages"], r["lines"]["f1"], r["within"], r["blank_pages"], r["missing_regions"]), (r["ref_pages"], 1.0, 1.0, 0, 0))
+
+    def test_same(self):
+        r = self.compare([prose(6) + CHART], [prose(6) + CHART])
+        self.assertPerfect(r)
+        self.assertEqual(r["difference"], 0.0)
+
+    def test_order_of_objects_does_not_matter(self):
+        p = prose(6)
+        r = self.compare([CHART + p[::-1]], [p + CHART])
+        self.assertPerfect(r)
+        self.assertLess(r["difference"], 0.01)
+
+    def test_text_cut_into_pieces_does_not_matter(self):
+        whole = [("text", 72, 80, 10, "AB CD EF")]
+        # Helvetica advances at 10 pt: A 6.67, B 6.67, C 7.22, D 7.22, space 2.78.
+        parts = [("text", 72 + 6.67 * 2 + 2.78, 80, 10, "CD"), ("text", 72, 80, 10, "AB"), ("text", 72 + 6.67 * 2 + 2.78 * 2 + 14.44, 80, 10, "EF")]
+        self.assertPerfect(self.compare([parts], [whole]))
+
+    def test_half_a_pixel_is_tolerated(self):
+        moved = [(o[0], o[1] + 0.35, o[2] + 0.35) + o[3:] for o in CHART if o[0] != "line"] + [("line", 72.35, 600.35, 500.35, 600.35, 1)]
+        r = self.compare([prose(6, dx=0.35, dy=0.35) + moved], [prose(6) + CHART])
+        self.assertPerfect(r)
+        self.assertLess(r["difference"], 0.03)
+
+    def test_blank_page(self):
+        r = self.compare([prose(6), []], [prose(6), prose(5) + CHART])
+        self.assertEqual(r["blank_pages"], 1)
+        self.assertGreater(r["difference"], 0.4)
+        self.assertLess(r["lines"]["f1"], 0.8)
+        self.assertGreater(r["images"][1]["difference"], 0.75)
+
+    def test_missing_page(self):
+        r = self.compare([prose(6)], [prose(6), prose(5)])
+        self.assertNotEqual(r["pages"], r["ref_pages"])
+        self.assertEqual(r["blank_pages"], 1)
+        self.assertAlmostEqual(r["difference"], 0.5, places=2)
+
+    def test_added_page(self):
+        r = self.compare([prose(6), prose(5)], [prose(6)])
+        self.assertNotEqual(r["pages"], r["ref_pages"])
+        self.assertGreater(r["difference"], 0.4)
+
+    def test_shifted_text(self):
+        r = self.compare([prose(6, dx=3)], [prose(6)])
+        self.assertEqual(r["lines"]["f1"], 1.0)
+        self.assertEqual(r["text_within"], 0)
+        self.assertGreater(r["difference"], 0.1)
+        self.assertPerfect(self.compare([prose(6, dx=1.5)], [prose(6)]))
+
+    def test_other_line_breaks(self):
+        r = self.compare([prose(5)], [prose(6)])
+        self.assertLess(r["lines"]["f1"], 0.6)
+        self.assertGreater(r["aligned"], 0.99)
+
+    def test_one_word_wrapped_early(self):
+        lines = prose(6)
+        words = [o[4].split() for o in lines]
+        words[1].insert(0, words[0].pop())
+        moved = [o[:4] + (" ".join(w),) for o, w in zip(lines, words)]
+        r = self.compare([moved], [lines])
+        self.assertEqual((r["lines"]["missing"], r["lines"]["extra"]), (1, 1))
+
+    def test_missing_image_and_box(self):
+        for gone in ("image", "box"):
+            r = self.compare([prose(6) + [o for o in CHART if o[0] != gone]], [prose(6) + CHART])
+            self.assertEqual(r["missing_regions"], 1, gone)
+            self.assertLess(r["shapes_within"], r["shapes"], gone)
+            self.assertEqual(r["lines"]["f1"], 1.0)
+
+    def test_missing_line(self):
+        r = self.compare([prose(6) + CHART[:2]], [prose(6) + CHART])
+        self.assertGreater(r["difference"], 0.05)
+
+    def test_wrong_colour(self):
+        other = [("box", 72, 400, 200, 120, (0.8, 0.4, 0.2))] + CHART[1:]
+        self.assertGreater(self.compare([prose(6) + other], [prose(6) + CHART])["difference"], 0.3)
+        faint = self.compare([[("box", 72, 400, 200, 120, (0.93, 0.93, 0.93))]], [[("box", 72, 400, 200, 120, (1, 1, 1))]])
+        self.assertGreater(faint["difference"], 0.05)
+
+    def test_text_on_a_dark_slide(self):
+        dark = [("box", 0, 0, 595, 842, (0.1, 0.1, 0.3))]
+        light = [("box", 200, 300, 60, 60, (1, 1, 1))]
+        r = self.compare([dark], [dark + light])
+        self.assertGreater(r["difference"], 0.5)
+        self.assertEqual(r["missing_regions"], 1)
+
+    def test_shape_moved_and_resized(self):
+        for box, good in (((73, 401, 200, 120), 1), ((76, 400, 200, 120), 0), ((72, 400, 205, 120), 0)):
+            r = self.compare([[("box", *box, (0.2, 0.4, 0.8))]], [[CHART[0]]])
+            self.assertEqual((r["shapes"], r["shapes_within"]), (1, good), box)
+
+    def test_shape_cut_into_strips_is_the_same_shape(self):
+        strips = [("box", 72, 400 + 10 * k, 200, 10.05, (0.2, 0.4, 0.8)) for k in range(12)]
+        r = self.compare([strips], [[CHART[0]]])
+        self.assertEqual((r["shapes"], r["shapes_within"]), (1, 1))
+
+    def test_cells_of_a_row_are_lines_of_their_own(self):
+        write_pdf(os.path.join(self.d, "t.pdf"), [[("text", 72, 80, 10, "Item"), ("text", 200, 80, 10, "Price"), ("text", 72, 95, 10, "Pen")]])
+        d = pdfread.Document(os.path.join(self.d, "t.pdf"))
+        t = d.text()
+        self.assertEqual(["".join(t.s[a:b]) for a, b in t.lines], ["item", "price", "pen"])
+        d.close()
+
+
+W = 'xmlns:w="%s" xmlns:mc="%s" xmlns:m="%s"' % (source.NS["w"], source.NS["mc"], source.NS["m"])
+RELS = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">%s</Relationships>'
+OFFICE = '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="%s"/>'
+
+
+class Sources(unittest.TestCase):
+    def package(self, parts):
+        f = tempfile.NamedTemporaryFile(suffix=".zip", delete=False)
+        self.addCleanup(os.remove, f.name)
+        with zipfile.ZipFile(f, "w") as z:
+            for k, v in parts.items():
+                z.writestr(k, v)
+        f.close()
+        return f.name
+
+    def docx(self, body):
+        return source.read(self.package({"_rels/.rels": RELS % OFFICE % "word/document.xml",
+                                         "word/document.xml": "<w:document %s><w:body>%s</w:body></w:document>" % (W, body)}))
+
+    def test_docx_text(self):
+        r = lambda t: "<w:r>%s</w:r>" % t
+        s = self.docx("<w:p>" + r("<w:t>Total</w:t><w:tab/><w:t>12</w:t>") + "<w:del>" + r("<w:delText>old</w:delText>") + "</w:del><w:ins>"
+                      + r("<w:t>new</w:t>") + "</w:ins>" + r("<w:rPr><w:vanish/></w:rPr><w:t>secret</w:t>") + "</w:p>")
+        self.assertEqual(s.required, ["Total", "12new"])
+        self.assertIn("secret", s.optional)
+        self.assertTrue(s.tracked)
+
+    def test_docx_fields_and_alternates(self):
+        f = lambda k: '<w:r><w:fldChar w:fldCharType="%s"/></w:r>' % k
+        s = self.docx("<w:p><w:r><w:t>Page </w:t></w:r>" + f("begin") + "<w:r><w:instrText> PAGE </w:instrText></w:r>" + f("separate")
+                      + "<w:r><w:t>7</w:t></w:r>" + f("end") + "</w:p><mc:AlternateContent><mc:Choice><w:p><w:r><w:t>one</w:t></w:r></w:p></mc:Choice>"
+                      "<mc:Fallback><w:p><w:r><w:t>two</w:t></w:r></w:p></mc:Fallback></mc:AlternateContent>")
+        self.assertEqual(s.required, ["Page ", "one"])
+        self.assertIn("7", s.optional)
+
+    def test_features(self):
+        s = self.docx('<w:p><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p><w:sectPr><w:textDirection w:val="tbRl"/></w:sectPr>')
+        self.assertEqual(set(s.features), {"math", "vertical-body"})
+
+    def test_xlsx_shown_cells(self):
+        x = 'xmlns="%s" xmlns:r="%s"' % (source.NS["x"], source.NS["r"])
+        kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+        cell = lambda ref, n: '<c r="%s" t="s"><v>%d</v></c>' % (ref, n)
+        s = source.read(self.package({
+            "_rels/.rels": RELS % OFFICE % "xl/workbook.xml",
+            "xl/workbook.xml": '<workbook %s><sheets><sheet name="A" r:id="a"/><sheet name="B" state="hidden" r:id="b"/></sheets><definedNames>'
+                               '<definedName name="_xlnm.Print_Area" localSheetId="0">A!$A$1:$B$2</definedName></definedNames></workbook>' % x,
+            "xl/_rels/workbook.xml.rels": RELS % ('<Relationship Id="a" Type="%sworksheet" Target="s1.xml"/><Relationship Id="b" Type="%sworksheet" '
+                                                  'Target="s1.xml"/><Relationship Id="c" Type="%ssharedStrings" Target="ss.xml"/>' % (kind, kind, kind)),
+            "xl/ss.xml": "<sst %s><si><t>in</t></si><si><t>out</t></si><si><r><t>ru</t></r><r><t>by</t></r><rPh><t>no</t></rPh></si></sst>" % x,
+            "xl/s1.xml": '<worksheet %s><sheetData><row r="1">%s%s</row><row r="2" hidden="1">%s</row><row r="3">%s</row></sheetData></worksheet>'
+                         % (x, cell("A1", 0), cell("B1", 2), cell("A2", 1), cell("A3", 1))}))
+        self.assertEqual(s.required, ["in", "ruby"])
+
+    def test_other_formats_are_foreign(self):
+        self.assertTrue(source.is_foreign(self.package({"mimetype": "application/vnd.oasis.opendocument.text", "content.xml": "<a/>"})))
+        self.assertFalse(source.is_foreign(self.package({"[Content_Types].xml": "<a/>"})))
+        self.assertTrue(source.is_foreign(__file__))
+
+
+class Edges(unittest.TestCase):
+    def test_page_edges_are_ignored(self):
+        a = np.full((400, 300, 3), 90, dtype=np.uint8)
+        b = a.copy()
+        b[0], b[:, 0] = 255, 200
+        self.assertEqual(metrics.PageImages(a, b, 1.0).difference, 0.0)
+
+
+class Verdicts(unittest.TestCase):
+    good = {"id": "x", "ext": "docx", "name": "x.docx", "has_ref": True, "outcome": "ok", "wall": 0.01, "cpu": 0.01, "rss": 50.0, "features": {},
+            "report": {"clean": True, "kinds": []}, "text": {"recall": 1.0, "extra": 0.0, "bad_share": 0.0},
+            "compare": {"pages": 1, "ref_pages": 1, "lines": {"f1": 1.0}, "within": 1.0, "difference": 0.0, "blank_pages": 0, "missing_regions": 0}}
+
+    def test_good(self):
+        self.assertNotIn(False, judge.items(self.good, "office-blood").values())
+
+    def test_no_output_fails_every_item(self):
+        r = {**self.good, "outcome": "crash", "report": None, "compare": None, "text": None}
+        v = judge.items(r, "office-blood", self.good)
+        self.assertEqual(set(v.values()), {False})
+        self.assertEqual(judge.difference(r), 1.0)
+
+    def test_silent_feature_fails(self):
+        r = {**self.good, "features": {"math": "word/document.xml"}}
+        self.assertFalse(judge.items(r, "office-blood")["clean"])
+        r["report"] = {"clean": False, "kinds": ["Math"]}
+        self.assertEqual(judge.honesty(r, "office-blood"), [])
+        self.assertFalse(judge.items(r, "office-blood")["clean"])
+
+    def test_clean_report_with_a_blank_page_is_not_believed(self):
+        r = {**self.good, "compare": {**self.good["compare"], "blank_pages": 1}}
+        self.assertFalse(judge.items(r, "office-blood")["clean"])
+
+    def test_foreign_files_only_have_to_be_refused(self):
+        r = {**self.good, "foreign": True, "outcome": "error", "compare": None, "text": None}
+        self.assertEqual({k for k, v in judge.items(r, "office-blood").items() if v is not None}, {"stable"})
+
+    def test_denominator_holds_every_file(self):
+        bad = {**self.good, "id": "y", "outcome": "timeout", "report": None, "compare": None, "text": None}
+        d = judge.aggregate([self.good, bad], "office-blood")["formats"]["docx"]
+        self.assertEqual([d[k] for k in ("clean", "pages", "lines", "places", "text", "unstable")], [0.5] * 5 + [1])
+
+    def test_engine_outcomes(self):
+        j = lambda status, report, made: engines.Blood.judge({"status": status, "report": report}, made)
+        self.assertEqual(j(0, {"clean": True}, True), "ok")
+        self.assertEqual(j(0, {"clean": True}, False), "crash")
+        self.assertEqual(j(1, {"error": "bad zip"}, False), "error")
+        self.assertEqual(j(1, None, False), "crash")
+        self.assertEqual(j(101, None, True), "crash")
+        self.assertEqual(j(-9, None, False), "crash")
+        self.assertEqual(j("timeout", None, True), "timeout")
+
+
+class Processes(unittest.TestCase):
+    def test_launcher(self):
+        l = engines.Launcher()
+        self.addCleanup(l.close)
+        self.assertEqual(l.run(["/bin/sh", "-c", "echo no >&2; exit 3"], 5)["status"], 3)
+        self.assertEqual(l.run(["/bin/sh", "-c", "kill -9 $$"], 5)["status"], -9)
+        r = l.run(["sleep", "5"], 0.2)
+        self.assertEqual(r["status"], "timeout")
+        self.assertLess(r["wall"], 2)
+        self.assertLess(l.run(["true"], 5)["rss"], 25)
+        big = l.run([sys.executable, "-S", "-c", "x = b'1' * (200 << 20)"], 10)
+        self.assertGreater(big["rss"], 195)
+
+
+def damage(path, out, kind):
+    pdf = pdfium.PdfDocument(path)
+    if kind == "blank":
+        w, h = pdf.get_page_size(0)
+        pdf.new_page(w, h, 0).close()
+        del pdf[1]
+    elif kind == "page":
+        del pdf[len(pdf) - 1]
+    else:
+        for page in pdf:
+            if kind == "shift":
+                m = raw.FS_MATRIX(1, 0, 0, 1, 5, 0)
+                raw.FPDFPage_TransFormWithClip(page.raw, ctypes.byref(m), None)
+            else:
+                for i in range(raw.FPDFPage_CountObjects(page.raw) - 1, -1, -1):
+                    o = raw.FPDFPage_GetObject(page.raw, i)
+                    if raw.FPDFPageObj_GetType(o) == raw.FPDF_PAGEOBJ_IMAGE:
+                        raw.FPDFPage_RemoveObject(page.raw, o)
+                raw.FPDFPage_GenerateContent(page.raw)
+            page.close()
+    pdf.save(out)
+    pdf.close()
+
+
+class Damaged(unittest.TestCase):
+    """The whole program on real references."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.items, _ = sets.load("dev", None)
+        except sets.SetError as e:
+            raise unittest.SkipTest(str(e))
+        cls.d = tempfile.mkdtemp(prefix="score-test-")
+        text = [i for i in sets.sample([i for i in cls.items if i["ref"]], 120) if cls.has_text(i["ref"])][:12]
+        images = [i for i in sets.sample([i for i in cls.items if i["ref"]], 600) if cls.big_image(i["ref"])][:8]
+        long = [i for i in sets.sample([i for i in cls.items if i["ref"]], 200) if 2 <= len(pdfium.PdfDocument(i["ref"])) < 20 and cls.has_text(i["ref"])][:8]
+        cls.groups = {"shift": text, "blank": text, "image": images, "page": long}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.d, ignore_errors=True)
+
+    @staticmethod
+    def has_text(path):
+        d = pdfread.Document(path)
+        t = d.text(range(min(d.n, 3)))
+        d.close()
+        return t.page.count(0) > 80
+
+    @staticmethod
+    def big_image(path):
+        """Whether the first page has one large picture with nothing on top of it that would hide its loss."""
+        d = pdfread.Document(path)
+        boxes = [b for b in d.boxes(0) if b[0] == "image" and b[3] - b[1] > 120 and b[4] - b[2] > 120]
+        ok = len(boxes) == 1 and len(d.boxes(0)) == 1
+        if ok:
+            _, x0, y0, x1, y1 = boxes[0]
+            ok = d.raster(0, 1.0)[int(y0) + 5:int(y1) - 5, int(x0) + 5:int(x1) - 5].std() > 15
+        d.close()
+        return ok
+
+    def run_on(self, kind, items):
+        folder = os.path.join(self.d, kind)
+        os.makedirs(folder)
+        for i in items:
+            if kind == "same":
+                shutil.copyfile(i["ref"], os.path.join(folder, i["id"] + ".pdf"))
+            else:
+                damage(i["ref"], os.path.join(folder, i["id"] + ".pdf"), kind)
+        run = os.path.join(self.d, "run-" + kind)
+        args = [sys.executable, "-I", os.path.join(HERE, "score.py"), "run", "--pdf-dir", folder, "--as-soffice", "--quiet", "--name", run]
+        for i in items:
+            args += ["--id", i["id"]]
+        r = subprocess.run(args, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(os.path.join(run, "records.json"), encoding="utf-8") as f:
+            return run, json.load(f)
+
+    def test_reference_against_itself(self):
+        _, records = self.run_on("same", self.groups["shift"] + self.groups["page"])
+        for r in records:
+            c = r["compare"]
+            self.assertEqual((c["lines"]["f1"], c["within"], c["difference"], c["blank_pages"], c["missing_regions"]), (1.0, 1.0, 0.0, 0, 0), r["name"])
+            self.assertEqual((r["items"]["pages"], r["items"]["text"]), (True, True), r["name"])
+
+    def test_blank_page(self):
+        run, records = self.run_on("blank", self.groups["blank"])
+        self.assertGreater(len(records), 5)
+        for r in records:
+            self.assertGreaterEqual(r["compare"]["blank_pages"], 1, r["name"])
+            self.assertFalse(r["items"]["lines"] or r["items"]["clean"], r["name"])
+        out = subprocess.run([sys.executable, "-I", os.path.join(HERE, "score.py"), "montage", run, records[0]["id"]], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(os.path.isfile(out.stdout.split("\n")[0]))
+
+    def test_shifted_text(self):
+        _, records = self.run_on("shift", self.groups["shift"])
+        for r in records:
+            self.assertFalse(r["items"]["places"], r["name"])
+            self.assertTrue(r["items"]["pages"], r["name"])
+            self.assertGreater(r["compare"]["difference"], 0.05, r["name"])
+
+    def test_missing_page(self):
+        _, records = self.run_on("page", self.groups["page"])
+        self.assertGreater(len(records), 3)
+        for r in records:
+            self.assertFalse(r["items"]["pages"], r["name"])
+
+    def test_missing_images(self):
+        _, records = self.run_on("image", self.groups["image"])
+        self.assertGreater(len(records), 3)
+        for r in records:
+            self.assertGreaterEqual(r["compare"]["missing_regions"] + r["compare"]["blank_pages"], 1, r["name"])
+        # A picture whose box is mostly cut away can go unnoticed among the places, but not in most files.
+        self.assertGreater(sum(not r["items"]["places"] for r in records), len(records) / 2)
+
+    def test_holdout_stays_private(self):
+        call = lambda *a: subprocess.run([sys.executable, "-I", os.path.join(HERE, "score.py"), *a], capture_output=True, text=True)
+        base = sets.data_dir()
+        with open(os.path.join(base, "ref", "holdout.json"), encoding="utf-8") as f:
+            held = json.load(f)
+        folder = os.path.join(base, "ref", "holdout")
+        run = os.path.join(self.d, "private")
+        r = call("run", "--set", "holdout", "--pdf-dir", folder, "--ext", "pptx", "--sample", "40", "--quiet", "--name", run)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        said = r.stdout + r.stderr
+        for root, _, files in os.walk(run):
+            for f in files:
+                with open(os.path.join(root, f), encoding="utf-8") as g:
+                    said += f + g.read()
+        for e in held:
+            self.assertNotIn(e["id"], said)
+        self.assertIn("aggregate numbers only", said)
+        self.assertNotEqual(call("montage", run, held[0]["id"][:1]).returncode, 0)
+        self.assertNotEqual(call("show", run, held[0]["id"]).returncode, 0)
+        self.assertNotEqual(call("run", "--set", "holdout", "--pdf-dir", folder, "--id", held[0]["id"]).returncode, 0)
+        self.assertNotEqual(call("run", "--set", "holdout", "--pdf-dir", folder, "--sample", "1").returncode, 0)
+        copied = os.path.join(self.d, "copied.json")
+        with open(copied, "w", encoding="utf-8") as f:
+            json.dump(held[:1], f)
+        self.assertNotEqual(call("run", "--set", copied, "--pdf-dir", folder).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

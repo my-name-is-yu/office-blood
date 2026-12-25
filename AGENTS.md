@@ -5,6 +5,7 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
 
 - `blood guide`, `blood guide std`, `blood guide language`, `blood guide traps` for the language.
 - Before committing: `blood check`, `blood test`, `blood lint`.
+- After changing output: `python3 -I tools/score/score.py run`, and `compare` against the run before. See `tools/score/README.md`.
 - Everything in this repository is in English: documents, code, identifiers, comments, test names, messages and commits. Text in other languages appears only as data, such as font names, Unicode tables and sample text in tests.
 
 ## Blood, as met here
