@@ -6,6 +6,15 @@ pub fn Cells.read(mut c: Cells, mut r: office.opc.Reader, limits: office.base.Li
     let s = SheetScan {
         names: SheetNames.new(), scratch: StringScratch.new(), formula: std.bytes.Bytes.new(), row: 0, column: 0, in_order: true,
     }
+    let out = try c.read_rows(mut r, mut s, limits)
+    if !s.in_order { c.put_in_order() }
+    for i in 0..c.rows.len() {
+        let r = c.rows[i]
+        if r.count > 0 { c.last_column = std.num.max(c.last_column, c.cells[(r.first + r.count - 1).to_u64()].column.to_u32()) }
+    }
+    out?
+}
+priv fn Cells.read_rows(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan, limits: office.base.Limits) fails { office.base.Error } {
     let depth = r.depth
     let next_row: u32 = 0
     loop {
@@ -22,16 +31,12 @@ pub fn Cells.read(mut c: Cells, mut r: office.opc.Reader, limits: office.base.Li
         if c.rows.len() > 0 && c.rows[c.rows.len() - 1].index >= s.row { s.in_order = false }
         let row = read_row_start(r, s.names, s.row, c.cells.len().to_u32())
         s.column = 0
-        c.read_cells(mut r, mut s)?
+        let out = try c.read_cells(mut r, mut s)
         row.count = c.cells.len().to_u32() - row.first
         c.rows.push(row)
+        out?
         if c.rows.len() % 256 == 0 { limits.check_time()? }
         if c.cells.len() > MAX_CELLS { fail .LimitExceeded(.Items) }
-    }
-    if !s.in_order { c.put_in_order() }
-    for i in 0..c.rows.len() {
-        let r = c.rows[i]
-        if r.count > 0 { c.last_column = std.num.max(c.last_column, c.cells[(r.first + r.count - 1).to_u64()].column.to_u32()) }
     }
 }
 /// More cells than fit in memory beside the text layout.

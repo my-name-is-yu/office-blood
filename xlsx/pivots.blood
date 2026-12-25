@@ -123,9 +123,9 @@ priv fn Styles.pivot_style(s: Styles, name: str, mut warnings: office.base.Warni
         out.items.push((.TotalRow, 1, Dxf { font: bold_black.clone(), fill: .Some(.Solid(light)), top: .Some(line) }))
         out.items.push((.FirstRowStripe, 1, Dxf { top: .Some(line), bottom: .Some(line) }))
         out.items.push((.FirstColumnStripe, 1, Dxf { left: .Some(line), right: .Some(line) }))
-        out.items.push((.FirstSubtotalRow, 1, Dxf { font: bold.clone() }))
-        out.items.push((.FirstRowSubheading, 1, Dxf { font: bold.clone() }))
-        out.items.push((.FirstSubtotalColumn, 1, Dxf { font: bold.clone() }))
+        for part in [TablePart.FirstSubtotalRow, .SecondSubtotalRow, .FirstRowSubheading, .SecondRowSubheading, .FirstSubtotalColumn] {
+            out.items.push((part, 1, Dxf { font: bold.clone() }))
+        }
         return .Some(move out)
     }
     warnings.add(.PivotTable, "style $name")

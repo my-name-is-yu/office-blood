@@ -37,7 +37,7 @@ fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         for _ in 0..3u64 { let _ = roll(mut x, 2) }
         let path = files[if plain { i } else { roll(mut x, files.len()) }]
         let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
-        if !plain { data = if args[0] == "metafile" { make_metafile(mut x) } else if args[0] == "xml" { damage_xml(data, mut x) } else if args[0] == "document" { damage_package(data, mut x) } else { damage(data, args[0], mut x) } }
+        if !plain && args[0] != "formula" { data = if args[0] == "metafile" { make_metafile(mut x) } else if args[0] == "xml" { damage_xml(data, mut x) } else if args[0] == "document" { damage_package(data, mut x) } else { damage(data, args[0], mut x) } }
         if save {
             if (try office.cli.write_file(args[4], data)).is_err() { std.sys.Stdio.eprintln("cannot write ${args[4]}") }
             std.sys.Stdio.eprintln(path)

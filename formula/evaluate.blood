@@ -330,7 +330,7 @@ fn Evaluator.call<S: Source>(mut e: Evaluator<S>, f: Formula, name: str, kind: F
             if kind == .ListOfArrays { e.arrays = true }
             let values: Vec<Value> = []
             for a in args { values.push(e.node(f, a, depth)?) }
-            let v = e.list_function(name, values)?
+            let v = if values.is_empty() && name != "SHEET" && name != "SHEETS" { error(BAD_VALUE) } else { e.list_function(name, values)? }
             e.arrays = mode
             v
         },

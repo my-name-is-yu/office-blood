@@ -69,7 +69,9 @@ fn show_date(s: Section, value: f64, context: Context) -> Shown {
     let seconds = ticks / unit
     let days = seconds / 86400 + (if context.date1904 { 1462 } else { 0 })
     let clock = seconds % 86400
-    let date = date_of(days) ?? { if !elapsed { return Shown { overflow: true, ..out } }; .{ year: 1900, month: 1, day: 0, weekday: 0 } }
+    // A duration may be longer than the calendar.
+    if date_of(days).is_none() { if !elapsed { return Shown { overflow: true, ..out } }; days = 0 }
+    let date = date_of(days) ?? DateParts { year: 1900, month: 1, day: 0, weekday: 6 }
     if s.locale.system != 0 { return show_system(s, value, context) }
     let half = false
     for t in s.tokens { if t is .HalfDay(_) { half = true } }

@@ -183,10 +183,10 @@ test "built-in codes" {
     for id in 0u64..60 { if builtin_code(id, true) is .Some(code) { let _ = Format.parse(code).number(-1.5, .{}) } }
 }
 test "broken codes show something and do not trap" {
-    let codes = ["[", "\"abc", "\\", "_", "*", "[$", "[$-", "[>", "[>x]0", "/", "0/", "E+", "0E+", "0/0/0", "?/?/?", "ss.000000", "[hhhhhhhhhhhhhhhh]", ";;;;;;;", "0.0.0.0", ",,,", "0,,,,,,,,,,,,,,,,", "%%%%%%%%0", "aa", "日本語", "yyyyyyyyyyyyyyyyyyyyyyy", "@@@@", "0@0", "[DBNum1]0.00", "# ?/0", "# ?/00000000000000000009"]
+    let codes = ["[", "[$$-411][h]e[DBNum1]", "\"abc", "\\", "_", "*", "[$", "[$-", "[>", "[>x]0", "/", "0/", "E+", "0E+", "0/0/0", "?/?/?", "ss.000000", "[hhhhhhhhhhhhhhhh]", ";;;;;;;", "0.0.0.0", ",,,", "0,,,,,,,,,,,,,,,,", "%%%%%%%%0", "aa", "日本語", "yyyyyyyyyyyyyyyyyyyyyyy", "@@@@", "0@0", "[DBNum1]0.00", "# ?/0", "# ?/00000000000000000009"]
     for code in codes {
         let f = Format.parse(code)
-        for v in [0.0f64, -1.0, 1.5, 1e300, -1e-300, 45000.123, 99999999999.0, 1e18] { let _ = f.number(v, .{}); let _ = f.number(v, .{ date1904: true, japanese: true, width: 0 }) }
+        for v in [0.0f64, -1.0, 1.5, 1e300, -1e-300, 45000.123, 99999999999.0, 2958465.9, 1e18] { let _ = f.number(v, .{}); let _ = f.number(v, .{ date1904: true, japanese: true, width: 0 }) }
         let _ = f.text("x")
     }
 }
