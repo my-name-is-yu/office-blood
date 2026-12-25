@@ -361,7 +361,7 @@ priv fn Engine.size_line(
             }
         }
     }
-    // The mark alone decides in the last line.
+    // The mark decides in a last line of spaces.
     if !any && ends != .Last && blank_ascent + blank_descent > 0.0 {
         text_ascent = blank_ascent
         text_descent = blank_descent
@@ -379,7 +379,8 @@ priv fn Engine.size_line(
     }
     // Line spacing multiplies the text beside a picture, but not the mark behind it.
     let spaced = if ascent > text_ascent { text_ascent + text_descent } else { -1.0 }
-    if ends == .Last || !any {
+    // Word looks at the format of the mark only where it stands alone or behind a picture.
+    if !any {
         text_ascent = text_ascent.max(b.mark_line.ascent + b.mark_line.line_gap)
         text_descent = text_descent.max(b.mark_line.descent)
     }

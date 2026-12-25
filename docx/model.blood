@@ -126,6 +126,8 @@ pub struct Label {
     /// The tab stop of the level in old documents (`w:lvl/w:pPr/w:tabs`) is among those of the paragraph. `w:legacy` numbers have a
     /// width and a distance of their own.
     pub legacy: Option<LegacyLabel> = .None
+    /// The list it belongs to (`w:numId`).
+    pub list: u32 = 0
 }
 @derive(Copy, Eq, Show)
 pub struct LegacyLabel { pub space: f64, pub indent: f64 }

@@ -52,7 +52,7 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
     e.measure_indents(cx, pp, mut b)
     let mark = e.style(cx, p.mark)
     b.mark_line = mark_metrics(cx, mark, e.grid.kind == .None || !pp.snap_to_grid)
-    if p.label is .Some(l) { e.compose_label(cx, l, mut b) }
+    if p.label is .Some(l) { e.compose_label(cx, l, mut b); b.list = .Some(l.list) }
     b
 }
 /// The height that a paragraph mark asks for.

@@ -13,6 +13,8 @@ struct ParaBox {
     segs: Vec<Seg> = []
     label: Option<LabelBox> = .None
     label_x: f64 = 0.0
+    /// The list that the label belongs to.
+    list: Option<u32> = .None
     objects: Vec<ObjectBox> = []
     /// Boxes with a text of their own in the line: ruby and two lines in one.
     minis: Vec<MiniBox> = []

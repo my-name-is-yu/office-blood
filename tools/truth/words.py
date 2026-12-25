@@ -1,6 +1,8 @@
 """What Word saved about its pages: where they start, how many there are, and the page numbers in fields."""
 import bisect
+import os
 import re
+import subprocess
 
 import metrics
 import office
@@ -10,6 +12,8 @@ import source
 q = source.q
 SKIP = {q(n) for n in ("w:del", "w:moveFrom", "w:rPrChange", "w:pPrChange", "w:sectPrChange", "w:instrText", "w:delText", "w:rt",
                        "w:sdtPr", "w:object", "w:pict", "w:drawing", "w:pPr", "w:rPr", "mc:Fallback")}
+SCAN = os.path.join(office.REPO, "out", "emf_scan")
+PREVIEW_SLACK = 1.0     # points; the previews have letters on whole pixels of 0.75 pt
 LEAST_ALIGNED = 0.6     # share of the body text that must be found in a PDF before its page starts say anything
 
 
@@ -117,6 +121,72 @@ class Pages:
         return len(lines) if s > i else -len(lines)
 
 
+def preview(file):
+    """The text of the first page in the metafile that Word saved of it, and what its places are to be multiplied with to have
+    points for a page `width` points wide: (text, width of the picture). None without a preview."""
+    data = file.package.data("docProps/thumbnail.emf")
+    if not data:
+        return None
+    stem = file.pdf[:-4] + "-preview"
+    try:
+        with open(stem + ".emf", "wb") as f:
+            f.write(data)
+        run = subprocess.run([SCAN, stem + ".pdf", stem + ".emf"], capture_output=True, text=True, timeout=60)
+        pdf = office.read_pdf(stem + ".pdf") if run.returncode == 0 else None
+        if pdf is None:
+            return None
+        text = pdf.text([0])
+        pdf.close()
+        return text, float(run.stderr.splitlines()[0].split("|")[1])
+    except (OSError, IndexError, ValueError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        for p in (stem + ".emf", stem + ".pdf"):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def _offsets(text, page, scale):
+    """First character of each line of `text` -> (points right, points down) at which `page` has it. The same words may
+    stand in several lines: the nearest ones are taken."""
+    string, whole, out = text.string(), page.string(), {}
+    at = metrics.align(text, page)
+    for a, b in text.lines:
+        x, y = text.x[a] * scale, text.y[a] * scale
+        wanted = string[a:min(b, a + 12)]
+        found = [m.start() for m in re.finditer("(?=%s)" % re.escape(wanted), whole)] if len(string) == len(text.s) and len(whole) == len(page.s) else []
+        found = found or [at[a]] * (at[a] >= 0)
+        if found:
+            j = min(found, key=lambda j: abs(page.x[j] - x) + abs(page.y[j] - y))
+            out[a] = page.x[j] - x, page.y[j] - y
+    return out
+
+
+def preview_lines(file):
+    """Where the lines of the first page start, against the preview that Word saved."""
+    found = preview(file)
+    if found is None or not found[0].s:
+        return []
+    text, width = found
+    places = []
+    for path in (file.pdf, file.reference):
+        pdf = office.read_pdf(path)
+        if pdf is None:
+            places.append({})
+            continue
+        places.append(_offsets(text, pdf.text([0]), pdf.size(0)[0] / width))
+        pdf.close()
+    out = []
+    for a, b in text.lines:
+        # What is no text here, such as WordArt that Word saved as text, says nothing about places.
+        if a not in places[0] and a not in places[1]:
+            continue
+        for k, way in enumerate(("across", "down")):
+            ours, theirs = (round(p[a][k], 2) if a in p else None for p in places)
+            out.append(office.Observation("line of page 1, " + way, "".join(text.s[a:b])[:30], 0, ours, theirs, PREVIEW_SLACK))
+    return out
+
+
 def observe(file):
     """The observations of a file, and the texts at which its pages start."""
     main = next((t for k, t, ext in file.package.rels("").values() if k == "officeDocument" and not ext), "word/document.xml")
@@ -136,9 +206,10 @@ def observe(file):
     see = lambda f: [f(p) if p else None for p in sides]
     pages = int(file.app.get("Pages") or 0)
     string = body.text.string()
+    out += preview_lines(file)
     # More marks than pages: the marks stand at columns too, or the count is older than the marks.
     if 0 < pages <= len(body.starts):
-        return []
+        return out
     if pages:
         out.append(office.Observation("pages" if pages > 1 else "one page", "", pages, *see(lambda p: p.count)))
     starts = [i for i in body.starts if 0 < i < len(string) and i not in body.forced]

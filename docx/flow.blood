@@ -47,7 +47,7 @@ struct Flow {
     first_item: u64 = 0
 }
 @derive(Copy)
-struct Previous { props: Option<u32>, after: f64, listed: bool = false, auto: bool = false, edge: f64 = 0.0 }
+struct Previous { props: Option<u32>, after: f64, list: Option<u32> = .None, auto: bool = false, edge: f64 = 0.0 }
 @derive(Copy)
 struct Above { style: u32, after: f64 }
 /// How things were before a block was placed.
@@ -168,7 +168,7 @@ fn Engine.above(e: Engine, cx: Context, blocks: [Block], at: u64) -> Option<Abov
 }
 
 /// The space between a block and the one before it, which already ended at `Flow.y`.
-fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, listed: bool) -> f64 {
+fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, list: Option<u32>) -> f64 {
     let .Some(p) = f.prev else {
         if f.body && !f.hard_top { return 0.0 }
         // HTML paragraphs leave no space at the top.
@@ -179,8 +179,8 @@ fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, listed: bool) -
         return if f.body && !cx.model.settings.compat.do_not_use_html_paragraph_auto_spacing { (before - a.after).max(0.0) } else { before }
     }
     let same = if p.props is .Some(q) { cx.para(q).style == pp.style } else { false }
-    // HTML list items stand close together.
-    let items = p.listed && listed
+    // Items of one HTML list stand close together.
+    let items = list.is_some() && p.list == list
     let own = if pp.contextual_spacing && same || items && pp.before_auto { 0.0 } else { before }
     let above = if same && p.props is .Some(q) && cx.para(q).contextual_spacing || items && p.auto { 0.0 } else { p.after }
     // Neighbours with the same borders share one box.
@@ -212,7 +212,7 @@ priv fn Engine.place_box(
     mut e: Engine, cx: Context, mut f: Flow, mut b: ParaBox, pp: ParaProps, id: u32, blocks: [Block], mut pos: Pos,
 ) -> Option<Stop> fails { office.base.Error } {
     let start = pos.line
-    let gap = if start == 0 { gap_between(cx, f, pp, b.before, b.label.is_some()) } else { 0.0 }
+    let gap = if start == 0 { gap_between(cx, f, pp, b.before, b.list) } else { 0.0 }
     let edge = if start == 0 { border_gap(cx, f, pp) } else { 0.0 }
     let top = f.y + gap + edge
     let floats = f.floats.len()
@@ -310,7 +310,7 @@ priv fn Engine.place_box(
         f.prev = .None
         return .Some(match ends { .PageBreak => .PageBreak, .ColumnBreak => .ColumnBreak, _ => .Full })
     }
-    f.prev = .Some(.{ props: .Some(b.props), after: b.after, edge: border_gap_after(pp), listed: b.label.is_some(), auto: pp.after_auto })
+    f.prev = .Some(.{ props: .Some(b.props), after: b.after, edge: border_gap_after(pp), list: b.list, auto: pp.after_auto })
     pos = .{ block: pos.block + 1 }
     match ends { .PageBreak if f.body => .Some(.PageBreak), .ColumnBreak if f.body => .Some(.ColumnBreak), _ => .None }
 }

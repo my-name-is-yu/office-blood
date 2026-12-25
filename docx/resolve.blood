@@ -260,7 +260,7 @@ fn DocReader.make_label(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.No
     // An empty label still has its tab, unless the level has no text by intent.
     if text.is_empty() && picture.is_none() && (suffix == .Nothing || !node.exists()) { return .None }
     .Some(.{
-        text, props, suffix, picture,
+        text, props, suffix, picture, list: std.num.min(num, 0xFFFFFFFF).to_u32(),
         align: match nt.child_val(node, "w:lvlJc") ?? "left" { "center" => .Center, "right" | "end" => .End, _ => .Start },
         legacy: if nt.attr_bool(legacy, "w:legacy") ?? false {
             .Some(.{ space: measure(nt, legacy, "w:legacySpace", 0.05) ?? 0.0, indent: measure(nt, legacy, "w:legacyIndent", 0.05) ?? 0.0 })

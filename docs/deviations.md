@@ -43,7 +43,7 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Charts, crowded category labels: level and thinned when turning them would not show more, else at 45 degrees, else upright; LibreOffice stays at 45 degrees and thins.
 - Charts, titles: every run keeps its own size and colour; LibreOffice 24.2 uses those of the first run.
 - Charts, axes with a fixed start count their steps from it.
-- DOCX paragraph marks: the format of the mark counts for the height of the last line, also when a line holds only a picture; LibreOffice ignores it.
+- DOCX pictures: a line that holds only a picture is at least as high as the paragraph mark asks; LibreOffice ignores the mark.
 - DOCX document grid: the first line starts at the top margin and at the left one; LibreOffice before 25.8 centres the grid on the page.
 - DOCX endnotes: they follow the text on the last page; LibreOffice before 25.2 gives them a page of their own.
 - DOCX superscripts and subscripts: two thirds of the type size, down to a half point; LibreOffice takes 58%.
