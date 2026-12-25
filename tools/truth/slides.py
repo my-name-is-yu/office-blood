@@ -43,7 +43,7 @@ def slides(file):
 def picture_difference(pdf, picture):
     """How far the first page is from a picture of it: 0 alike, 1 unrelated."""
     scale = picture.shape[1] / pdf.size(0)[0]
-    drawn = Image.fromarray(pdf.raster(0, scale * 4)).resize((picture.shape[1], picture.shape[0]), Image.LANCZOS)
+    drawn = Image.fromarray(pdf.raster(0, scale * 4).array()).resize((picture.shape[1], picture.shape[0]), Image.LANCZOS)
     return round(metrics.PageImages(np.asarray(drawn), picture, scale).difference, 3)
 
 
@@ -154,7 +154,7 @@ def montage(files, path, columns=2):
         views = [thumbnail(f)]
         for p in (f.pdf, f.reference):
             pdf = office.read_pdf(p)
-            views.append(pdf.raster(0, 2 * w / pdf.size(0)[0]) if pdf else None)
+            views.append(pdf.raster(0, 2 * w / pdf.size(0)[0]).array() if pdf else None)
             if pdf:
                 pdf.close()
         for n, v in enumerate(views):
