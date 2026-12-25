@@ -1,0 +1,127 @@
+namespace office.dml
+
+test "every preset gives finite paths near its box at every size" {
+    let sizes: Vec<(f64, f64)> = [(100.0, 80.0), (300.0, 20.0), (20.0, 300.0), (1.0, 1.0), (0.0, 50.0), (50.0, 0.0), (0.0, 0.0)]
+    let count: u64 = 0
+    for name in preset_names() {
+        count += 1
+        for size in sizes {
+            let (w, h) = size
+            let .Some(g) = preset_geometry(name, w, h, []) else { assert false; continue }
+            assert g.paths.len() > 0
+            for p in g.paths {
+                for q in p.path.points {
+                    assert q.x.is_finite() && q.y.is_finite()
+                }
+            }
+            // Callouts and arcs with fixed angles leave the box, but not by much unless it is flat.
+            if w == 0.0 || h == 0.0 { continue }
+            if g.bounds() is .Some(b) {
+                let reach = w.max(h) * 0.75 + 1.0
+                assert b.x > -reach && b.y > -reach && b.right() < w + reach && b.bottom() < h + reach
+            } else { assert false }
+            assert g.text.w >= 0.0 && g.text.h >= 0.0
+        }
+    }
+    assert count == 187
+}
+
+test "presets survive hostile adjust values" {
+    for name in preset_names() {
+        for v in [-2147483648.0f64, -1.0, 0.0, 1.0, 100000.0, 2147483647.0, 1e300, std.f64.INFINITY, std.f64.NAN] {
+            let all: Vec<Adjust> = []
+            for n in ["adj", "adj1", "adj2", "adj3", "adj4", "adj5", "adj6", "adj7", "adj8", "hf", "vf"] {
+                all.push(.{ name: n.clone(), value: v })
+            }
+            let g = preset_geometry(name, 100.0, 50.0, all)
+            assert g.is_some()
+            if g is .Some(g) {
+                for p in g.paths { for q in p.path.points { assert q.x.abs() <= 1000001.0 && q.y.abs() <= 1000001.0 } }
+            }
+        }
+    }
+}
+
+test "an unknown preset is none" {
+    assert preset_geometry("noSuchShape", 10.0, 10.0, []).is_none()
+    assert preset_geometry("", 10.0, 10.0, []).is_none()
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.01 }
+
+test "a round rectangle follows its adjust value" {
+    let .Some(g) = preset_geometry("roundRect", 100.0, 40.0, [.{ name: "adj", value: 25000.0 }]) else { assert false; return }
+    // The corner radius is a quarter of the short side.
+    assert near(g.paths[0].path.points[0].y.to_f64(), 10.0)
+    assert near(g.text.x, 10.0 * 0.29289)
+    assert g.sites.len() == 4
+    let .Some(one) = preset_geometry("roundRect", 100.0, 40.0, [.{ name: "adj1", value: 25000.0 }]) else { assert false; return }
+    assert one.paths[0].path == g.paths[0].path
+}
+
+test "arc angles are those seen from the centre" {
+    // An arc from 0 to 45 degrees in a 200 by 100 box ends on the ellipse point where x equals y.
+    let .Some(g) = preset_geometry("arc", 200.0, 100.0, [.{ name: "adj1", value: 0.0 }, .{ name: "adj2", value: 2700000.0 }]) else { assert false; return }
+    assert g.paths.len() == 2
+    assert g.paths[1].fill == .None && !g.paths[0].stroke
+    let end = g.paths[1].path.current() ?? office.base.Point {}
+    assert near(end.x - 100.0, end.y - 50.0)
+    assert near((end.x - 100.0) / 100.0 * ((end.x - 100.0) / 100.0) + (end.y - 50.0) / 50.0 * ((end.y - 50.0) / 50.0), 1.0)
+}
+
+test "ellipse touches its box" {
+    let .Some(g) = preset_geometry("ellipse", 200.0, 100.0, []) else { assert false; return }
+    let b = g.bounds() ?? office.base.Rect {}
+    assert near(b.x, 0.0) && near(b.y, 0.0) && near(b.w, 200.0) && near(b.h, 100.0)
+}
+
+test "guide operators" {
+    assert guide_step('*', 7.0, 3.0, 2.0) == 10.5
+    assert guide_step('*', 7.0, 3.0, 0.0) == 0.0
+    assert guide_step('+', 7.0, 3.0, 2.0) == 8.0
+    assert guide_step('/', 7.0, 3.0, 2.0) == 5.0
+    assert guide_step('?', 0.0, 3.0, 2.0) == 2.0
+    assert guide_step('?', 1.0, 3.0, 2.0) == 3.0
+    assert guide_step('p', 0.0, -3.0, 2.0) == 0.0
+    assert guide_step('p', 0.0, 3.0, 2.0) == 2.0
+    assert guide_step('h', 2.0, 3.0, 6.0) == 7.0
+    assert guide_step('q', -4.0, 0.0, 0.0) == 0.0
+    assert near(guide_step('t', 1.0, 1.0, 0.0), 2700000.0)
+    assert near(guide_step('c', 10.0, 3.0, 4.0), 6.0)
+    assert near(guide_step('s', 10.0, 3.0, 4.0), 8.0)
+    assert near(guide_step('S', 10.0, 5400000.0, 0.0), 10.0)
+    assert near(guide_step('C', 10.0, 10800000.0, 0.0), -10.0)
+    assert near(guide_step('T', 10.0, 2700000.0, 0.0), 10.0)
+}
+
+priv fn custom(xml: str, w: f64, h: f64, mut warnings: office.base.Warnings) -> Geometry fails { office.base.Error } {
+    let text = "<p:spPr xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">$xml</p:spPr>"
+    let tree = office.opc.Tree.parse(text, "test", office.base.Limits {})?
+    shape_geometry(tree, tree.root(), w, h, mut warnings) ?? rect_geometry(-1.0, -1.0)
+}
+
+test "custom geometry scales its path to the shape" {
+    let warnings = office.base.Warnings.new()
+    let g = custom(r#"<a:custGeom><a:avLst><a:gd name="k" fmla="val 25000"/></a:avLst><a:gdLst><a:gd name="x" fmla="*/ w k 100000"/></a:gdLst>
+        <a:rect l="x" t="t" r="r" b="b"/><a:cxnLst><a:cxn ang="cd4"><a:pos x="hc" y="b"/></a:cxn></a:cxnLst>
+        <a:pathLst><a:path w="200" h="100" fill="darkenLess" stroke="0"><a:moveTo><a:pt x="0" y="0"/></a:moveTo>
+        <a:lnTo><a:pt x="200" y="50"/></a:lnTo><a:cubicBezTo><a:pt x="0" y="0"/></a:cubicBezTo><a:close/></a:path></a:pathLst></a:custGeom>"#,
+        50.0, 20.0, mut warnings)?
+    assert g.paths.len() == 1
+    assert g.paths[0].fill == .DarkenLess && !g.paths[0].stroke
+    assert g.paths[0].path.points.len() == 2
+    assert near(g.paths[0].path.points[1].x.to_f64(), 50.0) && near(g.paths[0].path.points[1].y.to_f64(), 10.0)
+    assert near(g.text.x, 12.5) && near(g.sites[0].angle, 90.0) && near(g.sites[0].at.x, 25.0)
+    // The curve without enough points is left out and reported.
+    assert warnings.has(.CustomGeometry)
+}
+
+test "a preset node reads its adjust list" {
+    let warnings = office.base.Warnings.new()
+    let g = custom(r#"<a:prstGeom prst="rightArrow"><a:avLst><a:gd name="adj1" fmla="val 100000"/><a:gd name="adj2" fmla="val 0"/></a:avLst></a:prstGeom>"#, 50.0, 20.0, mut warnings)?
+    assert g.bounds() == .Some(.{ x: 0.0, y: 0.0, w: 50.0, h: 20.0 })
+    assert warnings.is_clean()
+    let _ = custom("<a:prstGeom prst=\"nonsense\"/>", 50.0, 20.0, mut warnings)?
+    assert warnings.has(.PresetGeometry)
+    assert custom("<a:noFill/>", 50.0, 20.0, mut warnings)?.text.w == 0.0
+}

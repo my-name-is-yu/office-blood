@@ -1,0 +1,504 @@
+/// DrawingML shared by all formats.
+///
+/// Shape geometry: `preset_geometry` for `a:prstGeom` and `custom_geometry` for `a:custGeom` evaluate the guide
+/// formulas for a size and give paths in points with the shape's top left corner at the origin.
+namespace office.dml
+
+/// How a path of a shape changes the shape's fill.
+@derive(Copy, Eq, Show)
+pub enum PathFill { Normal, None, Lighten, LightenLess, Darken, DarkenLess }
+/// The colour of this part of a shape filled with `c`: blended 40% (20% for `Less`) with white or black.
+/// Apply it to every stop of a gradient too. `.None` paths are not filled; their colour is returned unchanged.
+pub fn PathFill.shade(f: PathFill, c: office.base.Color) -> office.base.Color {
+    match f {
+        .Normal | .None => c,
+        .Lighten => .{ a: c.a, ..c.lerp(office.base.WHITE, 0.4) },
+        .LightenLess => .{ a: c.a, ..c.lerp(office.base.WHITE, 0.2) },
+        .Darken => .{ a: c.a, ..c.lerp(office.base.BLACK, 0.4) },
+        .DarkenLess => .{ a: c.a, ..c.lerp(office.base.BLACK, 0.2) },
+    }
+}
+
+/// One path of a shape. Fill it with the even-odd rule unless `fill` is `.None`, and stroke it when `stroke`.
+pub struct ShapePath { pub path: office.base.Path, pub fill: PathFill, pub stroke: bool }
+
+/// A connection site: where connectors attach and the direction they leave in, in degrees clockwise from right.
+@derive(Copy, Eq, Show)
+pub struct ConnectionSite { pub at: office.base.Point, pub angle: f64 }
+
+/// A shape at one size, in points.
+pub struct Geometry {
+    /// In drawing order.
+    pub paths: Vec<ShapePath>
+    /// Where the text goes, before insets.
+    pub text: office.base.Rect
+    pub sites: Vec<ConnectionSite>
+}
+/// The box around the drawn curves of all paths, or `.None` when there are none.
+pub fn Geometry.bounds(g: Geometry) -> Option<office.base.Rect> {
+    let all: Option<office.base.Rect> = .None
+    for p in g.paths {
+        if p.path.tight_bounds() is .Some(box) { all = .Some(if all is .Some(have) { have.union(box) } else { box }) }
+    }
+    all
+}
+
+/// An adjust value from `a:avLst`, such as `adj1` and 50000.
+@derive(Eq)
+pub struct Adjust { pub name: str, pub value: f64 }
+
+/// The preset shape `name` (`ST_ShapeType`, such as `roundRect`) in a box of `w` by `h` points. Adjust values
+/// the shape does not have are ignored, and missing ones take their defaults. `.None` for an unknown name: warn
+/// with `PresetGeometry` and draw `rect_geometry`.
+pub fn preset_geometry(name: view str, w: f64, h: f64, adjust: [Adjust]) -> Option<Geometry> {
+    let code = find_geometry(PRESET_SHAPES, name)?
+    let program = GuideProgram.decode(code)
+    program.set_adjust(adjust)
+    .Some(program.run(w, h))
+}
+/// The names `preset_geometry` knows, sorted.
+pub fn preset_names() -> Vec<str> { [r.name.clone() for r in PRESET_SHAPES] }
+
+/// A plain rectangle of `w` by `h` points.
+pub fn rect_geometry(w: f64, h: f64) -> Geometry {
+    let box = office.base.Rect { w: w.max(0.0), h: h.max(0.0) }
+    let path = office.base.Path.new()
+    path.rect(box)
+    Geometry { paths: [.{ path: move path, fill: .Normal, stroke: true }], text: box, sites: rect_sites(box) }
+}
+/// Top, left, bottom and right, as most presets number them.
+priv fn rect_sites(r: office.base.Rect) -> Vec<ConnectionSite> {
+    let c = r.center()
+    [
+        .{ at: .{ x: c.x, y: r.y }, angle: 270.0 },
+        .{ at: .{ x: r.x, y: c.y }, angle: 180.0 },
+        .{ at: .{ x: c.x, y: r.bottom() }, angle: 90.0 },
+        .{ at: .{ x: r.right(), y: c.y }, angle: 0.0 },
+    ]
+}
+
+/// Evaluates an `a:custGeom` node for a box of `w` by `h` points. Formulas and references that cannot be read
+/// count as 0; `warnings` gets one `CustomGeometry` entry for them.
+pub fn custom_geometry(tree: office.opc.Tree, node: office.opc.Node, w: f64, h: f64, mut warnings: office.base.Warnings) -> Geometry {
+    let reader = GuideReader.new()
+    let program = reader.read(tree, node)
+    if reader.bad > 0 { warnings.add(.CustomGeometry, "unreadable guide") }
+    program.run(w, h)
+}
+/// The adjust values below an `a:prstGeom` or `a:prstTxWarp` node.
+pub fn read_adjust(tree: office.opc.Tree, node: office.opc.Node) -> Vec<Adjust> {
+    let out: Vec<Adjust> = []
+    for g in tree.each(tree.child(node, "a:avLst"), "a:gd") {
+        let words = geometry_words(tree.attr(g, "fmla") ?? "")
+        if words.len() != 2 || words[0] != "val" { continue }
+        let .Some(value) = geometry_number(words[1]) else { continue }
+        out.push(.{ name: (tree.attr(g, "name") ?? "").to_owned(), value })
+    }
+    out
+}
+/// The geometry of a node that holds `a:prstGeom` or `a:custGeom` (`p:spPr`, `xdr:spPr`, `wps:spPr`), or `.None`
+/// when it has neither. An unknown preset adds a warning and gives a rectangle.
+pub fn shape_geometry(tree: office.opc.Tree, properties: office.opc.Node, w: f64, h: f64, mut warnings: office.base.Warnings) -> Option<Geometry> {
+    let preset = tree.child(properties, "a:prstGeom")
+    if preset.exists() {
+        let name = (tree.attr(preset, "prst") ?? "rect").to_owned()
+        if preset_geometry(name, w, h, read_adjust(tree, preset)) is .Some(g) { return .Some(move g) }
+        warnings.add(.PresetGeometry, name)
+        return .Some(rect_geometry(w, h))
+    }
+    let custom = tree.child(properties, "a:custGeom")
+    if custom.exists() { return .Some(custom_geometry(tree, custom, w, h, mut warnings)) }
+    .None
+}
+
+/// Finds the code of `name` in a table sorted by name.
+fn find_geometry(rows: [GeometryRow], name: view str) -> Option<view str> {
+    let (lo, hi) = (0u64, rows.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let have: view str = rows[mid].name
+        if have == name { return .Some(rows[mid].code) }
+        if have < name { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// A number, or the value of an earlier guide.
+@derive(Copy)
+priv enum Operand { Number { value: f64 }, Guide { index: u32 } }
+@derive(Copy)
+priv struct GuideStep { op: u8, a: Operand, b: Operand, c: Operand }
+/// A drawing command: `M L A Q C Z` and how many operands it takes from `PathProgram.operands`.
+priv struct PathProgram {
+    w: f64
+    h: f64
+    fill: PathFill
+    stroke: bool
+    commands: Vec<u8>
+    operands: Vec<Operand>
+}
+@derive(Copy)
+priv struct SiteProgram { angle: Operand, x: Operand, y: Operand }
+
+/// A geometry before it has a size. `tools/make_presets.py` describes the stored form.
+struct GuideProgram {
+    adjust: Vec<Adjust>
+    /// An adjust value that is itself a guide, such as `cd2`; by position in `adjust`.
+    priv defaults: Vec<Operand>
+    priv steps: Vec<GuideStep>
+    priv text: [Operand; 4]
+    priv sites: Vec<SiteProgram>
+    priv paths: Vec<PathProgram>
+}
+
+/// Reads the tokens of a generated table row.
+priv struct GeometryTokens { bytes: [u8], at: u64 }
+priv fn GeometryTokens.word(mut t: GeometryTokens) -> [u8] {
+    while t.at < t.bytes.len() && t.bytes[t.at] == ' ' { t.at += 1 }
+    let from = t.at
+    while t.at < t.bytes.len() && t.bytes[t.at] != ' ' { t.at += 1 }
+    t.bytes[from..t.at]
+}
+priv fn GeometryTokens.number(mut t: GeometryTokens) -> i64 { geometry_int(t.word()) }
+priv fn GeometryTokens.count(mut t: GeometryTokens) -> u64 { std.num.max(t.number(), 0).to_u64() }
+priv fn GeometryTokens.operand(mut t: GeometryTokens) -> Operand {
+    let w = t.word()
+    if w.len() > 1 && w[0] == 'g' { .Guide(geometry_int(w[1..]).to_u32()) } else { .Number(geometry_int(w).to_f64()) }
+}
+/// The value of an optional sign and digits; the tables hold nothing else.
+priv fn geometry_int(w: [u8]) -> i64 {
+    let v: i64 = 0
+    let minus = w.len() > 0 && w[0] == '-'
+    for i in (if minus { 1u64 } else { 0u64 })..w.len() { v = v * 10 + (w[i] - '0').to_i64() }
+    if minus { -v } else { v }
+}
+
+fn GuideProgram.decode(code: view str) -> GuideProgram {
+    let bytes: [u8] = code
+    let t = GeometryTokens { bytes, at: 0 }
+    let adjust: Vec<Adjust> = []
+    let defaults: Vec<Operand> = []
+    for _ in 0..t.count() {
+        let name = std.text.from_utf8_slice(t.word()) ?? ""
+        adjust.push(.{ name: move name, value: std.f64.NAN })
+        defaults.push(t.operand())
+    }
+    let n = t.count()
+    let steps: Vec<GuideStep> = Vec.with_capacity(n)
+    let zero = Operand.Number(0.0)
+    for _ in 0..n {
+        let op = t.word()[0]
+        let a = t.operand()
+        let arity = guide_arity(op)
+        steps.push(.{ op, a, b: if arity > 1 { t.operand() } else { zero }, c: if arity > 2 { t.operand() } else { zero } })
+    }
+    let text = [t.operand(), t.operand(), t.operand(), t.operand()]
+    let sites: Vec<SiteProgram> = []
+    for _ in 0..t.count() { sites.push(.{ angle: t.operand(), x: t.operand(), y: t.operand() }) }
+    let paths: Vec<PathProgram> = []
+    for _ in 0..t.count() {
+        let (w, h) = (t.number().to_f64(), t.number().to_f64())
+        let fill: PathFill = match t.word()[0] {
+            '0' => .None, 'l' => .Lighten, 'k' => .LightenLess, 'd' => .Darken, 'e' => .DarkenLess, _ => .Normal,
+        }
+        let stroke = t.number() == 1
+        let commands: Vec<u8> = []
+        let operands: Vec<Operand> = []
+        for _ in 0..t.count() {
+            let c = t.word()[0]
+            commands.push(c)
+            for _ in 0..path_command_arity(c) { operands.push(t.operand()) }
+        }
+        paths.push(.{ w, h, fill, stroke, commands: move commands, operands: move operands })
+    }
+    GuideProgram { adjust: move adjust, defaults: move defaults, steps: move steps, text, sites: move sites, paths: move paths }
+}
+priv fn guide_arity(op: u8) -> u64 {
+    match op { 'v' | 'a' | 'q' => 1, 't' | 'C' | 'M' | 'm' | 'S' | 'T' => 2, _ => 3 }
+}
+priv fn path_command_arity(c: u8) -> u64 { match c { 'M' | 'L' => 2, 'A' | 'Q' => 4, 'C' => 6, _ => 0 } }
+
+/// Replaces the defaults of the adjust values that have the same name.
+fn GuideProgram.set_adjust(mut p: GuideProgram, adjust: [Adjust]) {
+    for a in adjust {
+        if !a.value.is_finite() { continue }
+        for have in mut p.adjust {
+            // Files written for a shape with one value call it `adj` or `adj1`.
+            if have.name == a.name || (p.defaults.len() == 1 && a.name.starts_with("adj") && have.name.starts_with("adj")) {
+                have.value = a.value
+            }
+        }
+    }
+}
+
+/// The built-in guides for a box in EMU, in the order that `tools/make_presets.py` numbers them.
+priv const BUILTIN_GUIDES: u64 = 42
+priv fn push_builtin_guides(w: f64, h: f64, mut out: Vec<f64>) {
+    let (long, short) = (w.max(h), w.min(h))
+    for v in [0.0f64, 0.0, w, h, w, h, w / 2.0, h / 2.0, long, short] { out.push(v) }
+    for d in [2.0f64, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 32.0] { out.push(w / d) }
+    for d in [2.0f64, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0] { out.push(h / d) }
+    for d in [2.0f64, 4.0, 6.0, 8.0, 16.0, 32.0] { out.push(short / d) }
+    for eighths in [4.0f64, 2.0, 1.0, 6.0, 3.0, 5.0, 7.0] { out.push(eighths * 2700000.0) }
+    out.push(7200000.0)
+}
+priv const BUILTIN_NAMES: [str; 42] = [
+    "l", "t", "r", "b", "w", "h", "hc", "vc", "ls", "ss", "wd2", "wd3", "wd4", "wd5", "wd6", "wd8", "wd10", "wd12",
+    "wd16", "wd32", "hd2", "hd3", "hd4", "hd5", "hd6", "hd8", "hd10", "hd12", "ssd2", "ssd4", "ssd6", "ssd8", "ssd16",
+    "ssd32", "cd2", "cd4", "cd8", "3cd4", "3cd8", "5cd8", "7cd8", "cd3",
+]
+
+priv fn guide_value(values: Vec<f64>, o: Operand) -> f64 {
+    match o {
+        .Number(value) => value,
+        .Guide(index) => { let i = index.to_u64(); if i < values.len() { values[i] } else { 0.0 } },
+    }
+}
+/// One formula. Division by zero and everything else that is not a number give 0.
+priv fn guide_step(op: u8, x: f64, y: f64, z: f64) -> f64 {
+    let v = match op {
+        'v' => x,
+        '*' => x * y / z,
+        '+' => x + y - z,
+        '/' => (x + y) / z,
+        '?' => if x > 0.0 { y } else { z },
+        'a' => x.abs(),
+        't' => y.atan2(x) / GUIDE_RADIANS,
+        'c' => if y == 0.0 && z == 0.0 { x } else { x * (y / y.hypot(z)) },
+        's' => if y == 0.0 && z == 0.0 { 0.0 } else { x * (z / y.hypot(z)) },
+        'C' => x * (y * GUIDE_RADIANS).cos(),
+        'S' => x * (y * GUIDE_RADIANS).sin(),
+        'T' => x * (y * GUIDE_RADIANS).tan(),
+        'M' => x.max(y),
+        'm' => x.min(y),
+        'h' => (x * x + y * y + z * z).sqrt(),
+        'p' => if y < x { x } else if y > z { z } else { y },
+        'q' => x.max(0.0).sqrt(),
+        _ => 0.0,
+    }
+    if v.is_finite() { v } else { 0.0 }
+}
+/// Radians in a sixty-thousandth of a degree.
+priv const GUIDE_RADIANS: f64 = 0.017453292519943295 / 60000.0
+/// The largest coordinate, in points, that a shape is drawn with.
+priv const GEOMETRY_LIMIT: f64 = 1000000.0
+
+/// Evaluates everything for a box of `w` by `h` points.
+fn GuideProgram.run(p: GuideProgram, w: f64, h: f64) -> Geometry {
+    let k = office.base.EMU_PER_PT
+    let (w, h) = (geometry_size(w) * k, geometry_size(h) * k)
+    let values: Vec<f64> = Vec.with_capacity(BUILTIN_GUIDES + p.adjust.len() + p.steps.len())
+    push_builtin_guides(w, h, mut values)
+    for i in 0..p.adjust.len() {
+        let v = p.adjust[i].value
+        values.push(if v.is_finite() { v } else { guide_value(values, p.defaults[i]) })
+    }
+    for s in p.steps {
+        values.push(guide_step(s.op, guide_value(values, s.a), guide_value(values, s.b), guide_value(values, s.c)))
+    }
+    let paths: Vec<ShapePath> = Vec.with_capacity(p.paths.len())
+    for q in p.paths {
+        let sx = if q.w > 0.0 { w / q.w } else { 1.0 }
+        let sy = if q.h > 0.0 { h / q.h } else { 1.0 }
+        paths.push(.{ path: q.build(values, sx / k, sy / k), fill: q.fill, stroke: q.stroke })
+    }
+    let edge = Vec.from_fn(4) { i => geometry_limit(guide_value(values, p.text[i]) / k) }
+    Geometry {
+        paths: move paths,
+        text: office.base.Rect.from_edges(edge[0], edge[1], edge[2], edge[3]),
+        sites: [ConnectionSite {
+            at: .{ x: geometry_limit(guide_value(values, s.x) / k), y: geometry_limit(guide_value(values, s.y) / k) },
+            angle: guide_value(values, s.angle) / 60000.0,
+        } for s in p.sites],
+    }
+}
+priv fn geometry_size(v: f64) -> f64 { if v.is_finite() { v.max(0.0).min(GEOMETRY_LIMIT) } else { 0.0 } }
+priv fn geometry_limit(v: f64) -> f64 { v.max(-GEOMETRY_LIMIT).min(GEOMETRY_LIMIT) }
+
+priv fn PathProgram.build(p: PathProgram, values: Vec<f64>, sx: f64, sy: f64) -> office.base.Path {
+    let out = office.base.Path.with_capacity(p.commands.len(), p.operands.len())
+    let m = office.base.Matrix.scaling(sx, sy)
+    let k: u64 = 0
+    // The pen in path units, so that long chains of arcs do not drift.
+    let pen = office.base.Point {}
+    let start = pen
+    let v: Vec<f64> = []
+    for c in p.commands {
+        let n = path_command_arity(c)
+        v.clear()
+        for i in 0..n { v.push(guide_value(values, p.operands[k + i])) }
+        k += n
+        match c {
+            'M' => { out.move_to(geometry_place(m, v[0], v[1])); start = .{ x: v[0], y: v[1] } },
+            'L' => out.line_to(geometry_place(m, v[0], v[1])),
+            'Q' => out.quad_to(geometry_place(m, v[0], v[1]), geometry_place(m, v[2], v[3])),
+            'C' => out.cubic_to(geometry_place(m, v[0], v[1]), geometry_place(m, v[2], v[3]), geometry_place(m, v[4], v[5])),
+            'A' => { pen = geometry_arc(mut out, pen, v[0], v[1], v[2] / 60000.0, v[3] / 60000.0, sx, sy); continue },
+            _ => { out.close(); pen = start; continue },
+        }
+        pen = .{ x: v[n - 2], y: v[n - 1] }
+    }
+    out
+}
+priv fn geometry_place(m: office.base.Matrix, x: f64, y: f64) -> office.base.Point {
+    let p = m.apply(.{ x, y })
+    .{ x: geometry_limit(p.x), y: geometry_limit(p.y) }
+}
+
+/// The DrawingML `arcTo`: an ellipse with radii `rx` and `ry` that passes through `pen` at the angle `start`, drawn
+/// over `sweep` degrees. The angles are those seen from the centre, not the ellipse parameter. Gives the end.
+priv fn geometry_arc(
+    mut out: office.base.Path, pen: office.base.Point, rx: f64, ry: f64, start: f64, sweep: f64, sx: f64, sy: f64,
+) -> office.base.Point {
+    let sweep = sweep.max(-360.0).min(360.0)
+    if sweep == 0.0 || (rx == 0.0 && ry == 0.0) { return pen }
+    let from = ellipse_parameter(rx, ry, start)
+    let to = ellipse_parameter(rx, ry, start + sweep)
+    let (s, c) = (from * office.base.RADIANS).sin_cos()
+    let center = office.base.Point { x: pen.x - rx * c, y: pen.y - ry * s }
+    let steps = ((to - from).abs() / 90.0 - 1e-9).ceil().max(1.0)
+    let step = (to - from) / steps * office.base.RADIANS
+    let bend = 4.0 / 3.0 * (step / 4.0).tan()
+    let a = from * office.base.RADIANS
+    let m = office.base.Matrix { a: rx * sx, d: ry * sy, e: center.x * sx, f: center.y * sy }
+    let end = pen
+    for i in 0..steps.to_u64() {
+        let (s0, c0) = (a + step * i.to_f64()).sin_cos()
+        let (s1, c1) = (a + step * (i + 1).to_f64()).sin_cos()
+        out.cubic_to(
+            geometry_place(m, c0 - bend * s0, s0 + bend * c0),
+            geometry_place(m, c1 + bend * s1, s1 - bend * c1),
+            geometry_place(m, c1, s1),
+        )
+        end = .{ x: center.x + rx * c1, y: center.y + ry * s1 }
+    }
+    end
+}
+/// The parameter, in degrees, of the ellipse point seen from the centre at `angle`. It keeps whole turns.
+priv fn ellipse_parameter(rx: f64, ry: f64, angle: f64) -> f64 {
+    if rx == ry { return angle }
+    let (s, c) = (angle * office.base.RADIANS).sin_cos()
+    let t = (rx * s).atan2(ry * c) / office.base.RADIANS
+    t + ((angle - t) / 360.0).round() * 360.0
+}
+
+/// Turns `a:custGeom` into a program.
+priv struct GuideReader {
+    /// The value index of each guide name; later guides hide earlier ones.
+    names: Map<str, u32>
+    /// Guides so far, built-in ones included.
+    count: u32
+    bad: u64
+}
+priv fn GuideReader.new() -> GuideReader {
+    let names: Map<str, u32> = Map.new()
+    for i in 0..BUILTIN_NAMES.len() { names.insert(BUILTIN_NAMES[i].clone(), i.to_u32()) }
+    GuideReader { names: move names, count: BUILTIN_GUIDES.to_u32(), bad: 0 }
+}
+priv fn GuideReader.operand(mut r: GuideReader, text: view str) -> Operand {
+    if r.names.lookup_str(text) is .Some(i) { return .Guide(i) }
+    if geometry_number(text) is .Some(v) { return .Number(v) }
+    r.bad += 1
+    .Number(0.0)
+}
+priv fn GuideReader.attr(mut r: GuideReader, tree: office.opc.Tree, n: office.opc.Node, name: str) -> Operand {
+    let .Some(text) = tree.attr(n, name) else { return .Number(0.0) }
+    r.operand(text)
+}
+/// The most guides and path commands that are read from one shape.
+priv const MAX_GEOMETRY_ITEMS: u64 = 1_000_000
+
+priv fn GuideReader.read(mut r: GuideReader, tree: office.opc.Tree, node: office.opc.Node) -> GuideProgram {
+    let steps: Vec<GuideStep> = []
+    for list in ["a:avLst", "a:gdLst"] {
+        for g in tree.each(tree.child(node, list), "a:gd") {
+            if steps.len() >= MAX_GEOMETRY_ITEMS { break }
+            steps.push(r.step(tree.attr(g, "fmla") ?? ""))
+            r.names.insert((tree.attr(g, "name") ?? "").to_owned(), r.count)
+            r.count += 1
+        }
+    }
+    let rect = tree.child(node, "a:rect")
+    let text: [Operand; 4] = if rect.exists() {
+        [r.attr(tree, rect, "l"), r.attr(tree, rect, "t"), r.attr(tree, rect, "r"), r.attr(tree, rect, "b")]
+    } else { [.Guide(0), .Guide(1), .Guide(2), .Guide(3)] }
+    let sites: Vec<SiteProgram> = []
+    for c in tree.each(tree.child(node, "a:cxnLst"), "a:cxn") {
+        let pos = tree.child(c, "a:pos")
+        sites.push(.{ angle: r.attr(tree, c, "ang"), x: r.attr(tree, pos, "x"), y: r.attr(tree, pos, "y") })
+    }
+    let paths: Vec<PathProgram> = []
+    for p in tree.each(tree.child(node, "a:pathLst"), "a:path") {
+        let commands: Vec<u8> = []
+        let operands: Vec<Operand> = []
+        for c in tree.children(p) {
+            let code: u8 = if tree.is(c, "a:moveTo") { 'M' } else if tree.is(c, "a:lnTo") { 'L' }
+                else if tree.is(c, "a:arcTo") { 'A' } else if tree.is(c, "a:quadBezTo") { 'Q' }
+                else if tree.is(c, "a:cubicBezTo") { 'C' } else if tree.is(c, "a:close") { 'Z' } else { continue }
+            commands.push(code)
+            if code == 'A' {
+                for name in ["wR", "hR", "stAng", "swAng"] { operands.push(r.attr(tree, c, name)) }
+                continue
+            }
+            let want = path_command_arity(code) / 2
+            let have: u64 = 0
+            for pt in tree.each(c, "a:pt") {
+                if have == want { break }
+                operands.push(r.attr(tree, pt, "x"))
+                operands.push(r.attr(tree, pt, "y"))
+                have += 1
+            }
+            if have < want {
+                r.bad += 1
+                for _ in 0..have * 2 { let _ = operands.try_pop() }
+                let _ = commands.try_pop()
+            }
+        }
+        paths.push(.{
+            w: tree.attr_f64(p, "w") ?? 0.0,
+            h: tree.attr_f64(p, "h") ?? 0.0,
+            fill: match tree.attr(p, "fill") ?? "norm" {
+                "none" => .None, "lighten" => .Lighten, "lightenLess" => .LightenLess, "darken" => .Darken,
+                "darkenLess" => .DarkenLess, _ => .Normal,
+            },
+            stroke: tree.attr_bool(p, "stroke") ?? true,
+            commands: move commands,
+            operands: move operands,
+        })
+    }
+    GuideProgram { adjust: [], defaults: [], steps: move steps, text, sites: move sites, paths: move paths }
+}
+priv fn GuideReader.step(mut r: GuideReader, formula: view str) -> GuideStep {
+    let words = geometry_words(formula)
+    let zero = Operand.Number(0.0)
+    let none = GuideStep { op: 'v', a: zero, b: zero, c: zero }
+    if words.len() == 0 { r.bad += 1; return none }
+    let op: u8 = match words[0] {
+        "val" => 'v', "*/" => '*', "+-" => '+', "+/" => '/', "?:" => '?', "abs" => 'a', "at2" => 't', "cat2" => 'c',
+        "sat2" => 's', "cos" => 'C', "sin" => 'S', "tan" => 'T', "max" => 'M', "min" => 'm', "mod" => 'h',
+        "pin" => 'p', "sqrt" => 'q',
+        _ => { r.bad += 1; return none },
+    }
+    if words.len() <= guide_arity(op) { r.bad += 1; return none }
+    let a = r.operand(words[1])
+    let b = if words.len() > 2 { r.operand(words[2]) } else { zero }
+    let c = if words.len() > 3 { r.operand(words[3]) } else { zero }
+    .{ op, a, b, c }
+}
+
+/// The parts of `s` between white space.
+priv fn geometry_words(s: view str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..=s.len() {
+        if i == s.len() || s.byte(i) <= 32 {
+            if i > from { out.push(s[from..i].clone()) }
+            from = i + 1
+        }
+    }
+    out
+}
+priv fn geometry_number(s: view str) -> Option<f64> {
+    let v = std.num.parse_f64(s) ?? { return .None }
+    if v.is_finite() { .Some(v) } else { .None }
+}
