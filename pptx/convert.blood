@@ -25,10 +25,11 @@ pub fn convert(
     document
 }
 
-/// What PowerPoint takes for a font that nobody knows: SimSun where the presentation is Chinese, Arial up to Office 2013, and Calibri since
+/// What PowerPoint takes for a font that nobody knows: SimSun where the presentation is Chinese and MS PGothic where it is Japanese, Arial up to Office 2013, and Calibri since
 /// then, as PDFs show that it exported (`docs/truth.md`).
 fn unknown_font(language: view str, version: view str) -> str {
     if language.starts_with("zh-CN") { return "SimSun" }
+    if language.starts_with("ja") { return "MS PGothic" }
     for old in ["12.", "14.", "15."] { if version.starts_with(old) { return "Arial" } }
     "Calibri"
 }

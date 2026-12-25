@@ -71,3 +71,19 @@ test "lines inside a table differ from its rim" {
     // Of two neighbours that disagree, the line that shows wins.
     assert line_text(g.border(t, style, .Some((2, 0)), .Some((2, 1)), true, p, mut w)) == "2.0 FF0000"
 }
+test "a border behind the fill of its cell is not read" {
+    let w = office.base.Warnings.new()
+    let p = test_palette()
+    let style = table_look("{5940675A-B579-460E-94D1-54222C63F5DA}", mut w)
+    let red = "<lnB w='25400'><solidFill><srgbClr val='FF0000'/></solidFill></lnB>"
+    let fill = "<solidFill><srgbClr val='FFFFFF'/></solidFill>"
+    let (t, g) = table_grid("", 3, "$TWO_ROWS<tr><tc><tcPr>$red$fill</tcPr></tc><tc><tcPr>$fill$red</tcPr></tc><tc/></tr>", mut w)?
+    assert line_text(g.border(t, style, .Some((2, 0)), .None, false, p, mut w)) == "2.0 FF0000"
+    assert line_text(g.border(t, style, .Some((2, 1)), .None, false, p, mut w)) == "1.0 000000"
+}
+test "built-in styles without an accent take the dark colour of the theme itself" {
+    let medium = builtin_table_style("{073A0DAA-6AF3-43AB-8588-CEC1D06C72B9}") ?? ""
+    let light = builtin_table_style("{9D7B26C5-4107-4FEC-AEDC-1716B250A1EF}") ?? ""
+    assert medium.contains("val='dk1'") && !medium.contains("tx1") && !medium.contains("accent9")
+    assert light.contains("val='tx1'") && !light.contains("dk1")
+}

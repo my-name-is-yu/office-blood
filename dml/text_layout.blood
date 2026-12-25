@@ -121,9 +121,10 @@ priv struct TextSetter { width: f64, limit: f64, column: u32, y: f64, scale: Tex
 priv const EVEN_HEIGHT: f64 = 1.2
 /// The depth of the baseline in a line of PowerPoint that is spaced `part` times as high as `natural`: what is added stands the
 /// baseline at three quarters of the line, and what is taken away comes off above the text until it is there.
+/// The descent of the font always has room in the line.
 priv fn even_ascent(ascent: f64, natural: f64, part: f64) -> f64 {
     let usual = natural * part * EVEN_BASELINE
-    if part > 1.0 { usual } else { usual.max(ascent - natural * (1.0 - part)) }
+    if part > 1.0 { usual.min(natural * part - (natural - ascent)) } else { usual.max(ascent - natural * (1.0 - part)) }
 }
 priv const EVEN_BASELINE: f64 = 0.75
 /// Whether an equation among the clusters `from..to` makes their line as high as it is.
@@ -204,7 +205,8 @@ priv fn TextLayout.set(
     l.from_edge = std.f64.INFINITY
     l.to_edge = -std.f64.INFINITY
     for line in l.lines {
-        l.depth = l.depth.max(line.top + line.height)
+        // Below the last line PowerPoint keeps only the descent of its fonts, whatever the spacing.
+        l.depth = l.depth.max(line.top + if s.rule == .Font { line.height } else { line.height.min(line.y - line.top + line.descent) })
         let shift = line.column.to_f64() * (width + l.frame.column_gap)
         l.from_edge = l.from_edge.min(line.x + shift)
         l.to_edge = l.to_edge.max(line.x + line.width + shift)

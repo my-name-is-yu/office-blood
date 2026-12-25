@@ -52,6 +52,8 @@ pub fn stroke_geometry(mut kit: DrawingKit, mut page: office.scene.PageBuilder, 
     let style = line.stroke()
     let width = style.width
     let (head, tail) = (line.head ?? LineEnd {}, line.tail ?? LineEnd {})
+    // PowerPoint draws lines with arrow heads at least a point wide.
+    if (head.kind != .None || tail.kind != .None) && width < 1.0 { width = 1.0; style.width = 1.0 }
     for g in geometry.paths {
         if !g.stroke { continue }
         let headed = add_line_ends(g.path, width, head, tail)

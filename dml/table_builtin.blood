@@ -113,6 +113,8 @@ priv fn builtin_table_parts(family: BuiltinTable, plain: bool) -> str {
     }
 }
 
+/// Stands for `dk1` among the numbers of accents.
+priv const DARK_ACCENT: u64 = 9
 /// The definition of the built-in table style `id`, such as `{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}`, as the
 /// `a:tblStyle` that PowerPoint would write. `.None` for ids that are not built in.
 fn builtin_table_style(id: view str) -> Option<str> {
@@ -121,7 +123,9 @@ fn builtin_table_style(id: view str) -> Option<str> {
         if !key.contains(known) { continue }
         let out = std.bytes.Bytes.new()
         out.push_str("<a:tblStyle xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'>")
-        for part in builtin_table_parts(family, accent == 0).split(";") { push_table_part(part, accent, mut out) }
+        // Without an accent these families take the dark colour of the theme, whatever the slide makes of it.
+        let accent = if accent == 0 && match family { .Medium1 | .Medium2 | .Medium3 | .Medium4 | .Dark1 | .Dark2 => true, _ => false } { DARK_ACCENT } else { accent }
+        for part in builtin_table_parts(family, accent == 0 || accent == DARK_ACCENT).split(";") { push_table_part(part, accent, mut out) }
         out.push_str("</a:tblStyle>")
         return .Some(out.into_str_lossy())
     }
@@ -178,6 +182,7 @@ priv fn theme_ref_xml(name: str, spec: str, accent: u64) -> str {
 priv fn theme_color_xml(spec: view str, accent: u64) -> str {
     let bits = spec.to_owned().split("~")
     let name = match bits[0] {
+        "A" | "N" if accent == DARK_ACCENT => "dk1",
         "A" => if accent == 0 { "tx1" } else { "accent$accent" },
         "N" => if accent == 0 { "dk1" } else { "accent${accent + 1}" },
         other => other.clone(),

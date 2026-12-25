@@ -126,7 +126,8 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     let exact = TestPart.new("<p:txBody><a:p><a:pPr><a:lnSpc><a:spcPts val='2835'/></a:lnSpc></a:pPr><a:r><a:t>one</a:t></a:r></a:p></p:txBody>")
     let part = DrawingPart { tree: exact.tree, ..part }
     let set = layout_text(mut kit, part, exact.tree.first_child(exact.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?
-    assert set.height == 28.0 && (set.lines[0].y - 21.0).abs() < 1e-6
+    let line = set.lines[0]
+    assert line.height == 28.0 && (line.y - 21.0).abs() < 1e-6 && (set.height - 21.0 - line.descent).abs() < 1e-6
     // A bullet without a character is none.
     let bare = TestPart.new("<p:txBody><a:p><a:pPr><a:buChar char=''/></a:pPr><a:r><a:t>one</a:t></a:r></a:p></p:txBody>")
     let part = DrawingPart { tree: bare.tree, ..part }
@@ -138,6 +139,8 @@ test "a baseline stands at three quarters of a line that is spaced out" {
     for (part, depth) in [(1.0f64, 0.936f64), (1.07, 0.963), (0.9, 0.816), (0.8, 0.72)] {
         assert (even_ascent(0.936, 1.2, part) - depth).abs() < 1e-9
     }
+    // Meiryo reaches so far down that this lifts its baseline, at 105 per cent.
+    assert (even_ascent(0.848, 1.2, 1.05) - 0.908).abs() < 1e-9
 }
 test "a line of several fonts takes the highest and the lowest of them" {
     // First baselines in PDFs of PowerPoint, in sizes: SimSun alone, with a mark in Calibri, and with letters of Times New Roman.

@@ -173,13 +173,23 @@ fn TableGrid.border(
     let .Some(l) = chosen else { return .None }
     if l.is_visible() && (l.width ?? DEFAULT_LINE_WIDTH) > 0.0 { .Some(l) } else { .None }
 }
+/// The line `name` in the properties of a cell. PowerPoint does not read one that stands behind the fill, where some programs put it.
+fn cell_line(t: office.opc.Tree, cell: office.opc.Node, name: str) -> office.opc.Node {
+    for c in t.children(t.child(cell, "a:tcPr")) {
+        match t.name(c) {
+            "a:noFill" | "a:solidFill" | "a:gradFill" | "a:blipFill" | "a:pattFill" | "a:grpFill" => return office.opc.NIL,
+            own => if own == name { return c },
+        }
+    }
+    office.opc.NIL
+}
 /// A border of a cell's own. That of a merged cell is written in its first slot, and by some writers only in the slots at
 /// its rim.
 priv fn TableGrid.own_line(
     g: TableGrid, t: office.opc.Tree, row: u64, column: u64, name: str, palette: Palette, mut warnings: office.base.Warnings,
 ) -> Option<LineStyle> {
     let at = row * g.columns.len() + column
-    let line = t.child(t.child(g.cells[g.owners[at].to_u64()].node, "a:tcPr"), name)
-    if !line.exists() { line = t.child(t.child(g.slots[at], "a:tcPr"), name) }
+    let line = cell_line(t, g.cells[g.owners[at].to_u64()].node, name)
+    if !line.exists() { line = cell_line(t, g.slots[at], name) }
     if line.exists() { .Some(LineStyle.read(t, line, palette, mut warnings)) } else { .None }
 }

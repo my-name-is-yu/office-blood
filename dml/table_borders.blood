@@ -73,14 +73,13 @@ priv fn TableGrid.draw_diagonals(
     g: TableGrid, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, style: TableStyle, cell: TableCell,
     box: office.base.Rect,
 ) {
-    let properties = part.tree.child(cell.node, "a:tcPr")
     for down in [true, false] {
         let line = LineStyle.empty()
         for i in 0..13 {
             if g.stretch(TABLE_PARTS[i], cell.row, cell.column).is_none() { continue }
             if style.parts[i].edge(if down { .Down } else { .Up }) is .Some(l) { line = l.over(line) }
         }
-        let own = part.tree.child(properties, if down { "a:lnTlToBr" } else { "a:lnBlToTr" })
+        let own = cell_line(part.tree, cell.node, if down { "a:lnTlToBr" } else { "a:lnBlToTr" })
         if own.exists() { line = LineStyle.read(part.tree, own, part.palette, mut kit.warnings).over(line) }
         if !line.is_visible() { continue }
         let (from, to) = if down { (box.y, box.bottom()) } else { (box.bottom(), box.y) }
