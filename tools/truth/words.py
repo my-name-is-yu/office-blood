@@ -122,8 +122,8 @@ class Pages:
 
 
 def preview(file):
-    """The text of the first page in the metafile that Word saved of it, and what its places are to be multiplied with to have
-    points for a page `width` points wide: (text, width of the picture). None without a preview."""
+    """The text of the first page in the metafile that Word saved of it, and the width and height of the picture that
+    its places are for. None without a preview."""
     data = file.package.data("docProps/thumbnail.emf")
     if not data:
         return None
@@ -137,7 +137,7 @@ def preview(file):
             return None
         text = pdf.text([0])
         pdf.close()
-        return text, float(run.stderr.splitlines()[0].split("|")[1])
+        return text, *map(float, run.stderr.splitlines()[0].split("|")[1:3])
     except (OSError, IndexError, ValueError, subprocess.TimeoutExpired):
         return None
     finally:
@@ -146,13 +146,13 @@ def preview(file):
                 os.remove(p)
 
 
-def _offsets(text, page, scale):
+def _offsets(text, page, right, down):
     """First character of each line of `text` -> (points right, points down) at which `page` has it. The same words may
     stand in several lines: the nearest ones are taken."""
     string, whole, out = text.string(), page.string(), {}
     at = metrics.align(text, page)
     for a, b in text.lines:
-        x, y = text.x[a] * scale, text.y[a] * scale
+        x, y = text.x[a] * right, text.y[a] * down
         wanted = string[a:min(b, a + 12)]
         found = [m.start() for m in re.finditer("(?=%s)" % re.escape(wanted), whole)] if len(string) == len(text.s) and len(whole) == len(page.s) else []
         found = found or [at[a]] * (at[a] >= 0)
@@ -167,14 +167,14 @@ def preview_lines(file):
     found = preview(file)
     if found is None or not found[0].s:
         return []
-    text, width = found
+    text, width, height = found
     places = []
     for path in (file.pdf, file.reference):
         pdf = office.read_pdf(path)
         if pdf is None:
             places.append({})
             continue
-        places.append(_offsets(text, pdf.text([0]), pdf.size(0)[0] / width))
+        places.append(_offsets(text, pdf.text([0]), pdf.size(0)[0] / width, pdf.size(0)[1] / height))
         pdf.close()
     out = []
     for a, b in text.lines:
