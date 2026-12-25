@@ -68,19 +68,31 @@ fn ParaBox.may_divide(b: ParaBox, how: Hyphenation, from: u64, fit: office.text.
     while before < how.limit && line > before.to_u64() && b.is_divided(line - 1 - before.to_u64()) { before += 1 }
     before < how.limit
 }
-/// The line from `from` on with as much of the word behind `fit` as `room` holds, a hyphen included.
-fn ParaBox.divide(b: ParaBox, from: u64, fit: office.text.Fit, room: f64) -> Option<office.text.Fit> {
+/// The line from `from` on with as much of the word behind `fit` as `room` holds, a hyphen included. With `shrinks`, spaces may become
+/// narrower for that, as they do for whole words.
+fn ParaBox.divide(b: ParaBox, from: u64, fit: office.text.Fit, room: f64, shrinks: bool) -> Option<office.text.Fit> {
     let s = b.shaped
     let start = fit.end
     if start > from && s.clusters[start].before == .No { while start > from && s.clusters[start].before == .No { start -= 1 } }
     let end = start + 1
     while end < s.len() && s.clusters[end].before == .No && s.clusters[end].kind != .Space { end += 1 }
+    // How wide a space is, and what it becomes when the word stays whole.
+    let (space, loose): (f64, f64) = (0.0, 0.0)
+    if shrinks && start > from {
+        let last = start - 1
+        if s.clusters[last].kind == .Space { space = s.clusters[last].advance.to_f64() }
+        let (spaces, wide) = s.count_gaps(from, fit.visible_end)
+        if wide > 0 || spaces == 0 { space = 0.0 } else if space > 0.0 { loose = 1.0 + (room - fit.width) / (spaces.to_f64() * space) }
+    }
     let best: Option<office.text.Fit> = .None
     let k = b.first_division(start + 1)
     while k < b.divisions.len() && b.divisions[k].to_u64() < end {
         let at = b.divisions[k].to_u64()
         let width = s.width(from, at, .{})
-        if width > room + 0.001 { break }
+        if width > room + 0.001 {
+            let (spaces, _) = s.count_gaps(from, at)
+            if !(space > 0.0) || spaces == 0 || !takes_more(loose, 1.0 - (width - room) / (spaces.to_f64() * space)) { break }
+        }
         best = .Some(.{ end: at, visible_end: at, width, reason: .Full })
         k += 1
     }

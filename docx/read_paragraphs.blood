@@ -242,10 +242,19 @@ priv fn DocReader.read_run(mut r: DocReader, s: StoryPart, node: office.opc.Node
     if move custom_note is .Some(kind) { f.push_run(if note_text.is_empty() { "\u{200B}" } else { note_text }, props, move kind) }
 }
 priv fn look_of(p: TextPlace) -> u32 { p.look }
+/// Whether `xml:space` keeps the blanks at the ends of an element: its own, or that of the nearest element around it that has one.
+priv fn keeps_blanks(t: office.opc.Tree, node: office.opc.Node) -> bool {
+    let n = node
+    while n.exists() {
+        if t.attr(n, "xml:space") is .Some(v) { return v == "preserve" }
+        n = t.parent(n)
+    }
+    false
+}
 /// The text of a `w:t`. Without `xml:space`, blanks at its ends do not count.
 priv fn run_text(t: office.opc.Tree, node: office.opc.Node) -> str {
     let raw = t.text(node)
-    let own = if t.attr(node, "xml:space") == .Some("preserve") || raw.is_empty() || raw.byte(0) > ' ' && raw.byte(raw.len() - 1) > ' ' { raw.to_owned() } else { blank_trimmed(raw) }
+    let own = if raw.is_empty() || raw.byte(0) > ' ' && raw.byte(raw.len() - 1) > ' ' || keeps_blanks(t, node) { raw.to_owned() } else { blank_trimmed(raw) }
     let odd = false
     for i in 0..own.len() { if own.byte(i) < ' ' && own.byte(i) != '\t' || own.byte(i) == 0xEF { odd = true } }
     if odd { own.replace("\n", " ").replace("\r", "").replace("\u{FFFC}", "") } else { own }

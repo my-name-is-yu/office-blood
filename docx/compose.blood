@@ -73,7 +73,7 @@ priv fn let_latin_hang(mut s: office.text.Shaped) {
     }
 }
 /// The height that a paragraph mark asks for.
-priv fn mark_metrics(s: office.text.RunStyle) -> office.font.LineMetrics {
+fn mark_metrics(s: office.text.RunStyle) -> office.font.LineMetrics {
     let m = if s.east_asian_hint { s.east_asian } else if s.all_complex { s.complex } else { s.latin }
     let l = m.line
     .{ ascent: l.ascent * s.size, descent: l.descent * s.size, line_gap: l.line_gap * s.size, leading: l.leading }

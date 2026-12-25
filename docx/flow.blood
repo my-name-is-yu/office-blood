@@ -140,6 +140,7 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
             .Table(t) => {
                 if t.float.is_some() {
                     if !f.at_top && f.is_lost(FRAME_SOURCE | pos.block.to_u32()) { return .Full }
+                    if f.body && !f.at_top && e.anchor_moves_on(cx, f, blocks, pos.block, end) { return .Full }
                     let cut = e.place_float_table(cx, mut f, t, pos.block)?
                     pos = .{ block: pos.block + 1, broken: pos.broken }
                     if f.refill { return .Refill }
@@ -172,6 +173,20 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
     .End
 }
 
+/// Whether the paragraph that the floating table `blocks[at]` belongs to, the next one, has no room for a line on this page, or asks for
+/// another one. The table goes there with it.
+priv fn Engine.anchor_moves_on(mut e: Engine, cx: Context, f: Flow, blocks: [Block], at: u64, end: u64) -> bool {
+    let i = at + 1
+    while i < end && blocks[i] is .Table(t) && t.float.is_some() { i += 1 }
+    if i >= end { return false }
+    let .Paragraph(p) = blocks[i] else { return false }
+    let pp = cx.para(p.props)
+    if pp.frame.is_some() || p.only_section_break { return false }
+    if pp.page_break_before { return true }
+    let line = mark_metrics(e.style(cx, if p.runs.is_empty() { p.mark } else { p.runs[0].props })).height()
+    let above = if f.prev is .Some(q) { q.after + q.edge } else { 0.0 }
+    f.y + above + line > f.bottom - f.notes_height + HAIR
+}
 /// Whether the empty paragraph that holds a section break takes no room: not when the section has nothing else, or after a frame.
 priv fn Engine.can_leave_out(e: Engine, cx: Context, blocks: [Block], at: u64) -> bool {
     let s = e.page.section
@@ -238,6 +253,10 @@ priv fn Engine.place_box(
     let gap = if start == 0 { gap_between(cx, f, pp, b.before, b.list) } else { 0.0 }
     let edge = if start == 0 { border_gap(cx, f, pp) } else { 0.0 }
     let top = f.y + gap + edge
+    if start == 0 && f.body && b.before > 0.0 && !f.at_top {
+        // A paragraph that an object leaves no room beside begins below it, with its space above it whole.
+        if blocked_until(f.outs, top, b.mark_line.height()) is .Some(y) { top = y + b.before + edge }
+    }
     let floats = f.floats.len()
     let outs = f.outs.len()
     if b.anchors.len() > 0 {
@@ -370,6 +389,12 @@ priv fn ParaBox.cluster_below(b: ParaBox, start: u64, height: f64) -> u64 {
         if b.span(start, k + 1) > height + 0.1 || b.lines[k - 1].ends is .PageBreak | .ColumnBreak { return b.lines[k].from.to_u64() }
     }
     std.u64.MAX
+}
+/// Where the objects end that leave no room beside them and take some of the `height` points below `y`.
+priv fn blocked_until(outs: [Exclusion], y: f64, height: f64) -> Option<f64> {
+    let end: Option<f64> = .None
+    for x in outs { if x.full && x.rect.y < y + height - 0.01 && x.rect.bottom() > (end ?? y) + 0.01 { end = .Some(x.rect.bottom()) } }
+    end
 }
 priv fn touches(outs: [Exclusion], y: f64) -> bool {
     for x in outs { if x.rect.bottom() > y { return true } }

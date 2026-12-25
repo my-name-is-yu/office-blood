@@ -20,6 +20,7 @@ test "words are divided by the patterns of their language" {
     assert divided("zusammengesetzte", .German) == "zu-sam-men-ge-setz-te"
     assert divided("développement", .French) == "dé-ve-lop-pe-ment"
     assert divided("universidad", .Spanish) == "uni-ver-si-dad"
+    assert divided("резольвенты", .Russian) == "ре-золь-вен-ты"
 }
 test "short and very long words stay whole" {
     assert divided("and", .AmericanEnglish) == "and"

@@ -82,7 +82,10 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
         }
         // The end of a section needs no page after a page break, nor does an empty paragraph that only ends it.
         if stop == .PageBreak && pos.para.is_none() && s + 1 < sections.len() && sections[s + 1].start != .Continuous
-            && (pos.block == end || pos.block + 1 == end && cx.model.body[pos.block] is .Paragraph(p) && p.only_section_break) { stop = .End }
+            && (pos.block == end || pos.block + 1 == end && cx.model.body[pos.block] is .Paragraph(p) && p.only_section_break) {
+            stop = .End
+            pos = Pos { block: end }
+        }
         if stop != .End {
             let number = page.number + 1
             let more = e.close_page(cx, move page, mut out)?

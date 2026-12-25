@@ -33,7 +33,7 @@ fn Engine.break_lines(mut e: Engine, cx: Context, mut b: ParaBox, keep: u64, roo
     let grid = e.line_grid(cx, pp, e.in_table)
     loop {
         if b.lines.len() % 64 == 63 { cx.options.limits.check_time()? }
-        let guess = if b.lines.len() > 0 { b.lines[b.lines.len() - 1].height } else { b.mark_line.height() }
+        let guess = if b.lines.len() > 0 { b.lines[b.lines.len() - 1].solid() } else { b.mark_line.height() }
         let line = e.make_line(cx, mut b, pp, from, top, base, guess, room, grid)
         b.only_breaks = b.only_breaks && holds_only_breaks([line])
         b.lines.push(line)
@@ -82,8 +82,8 @@ priv fn Engine.make_line(
             if narrow { at = std.num.max(next - base, at + 0.5); continue }
         }
         let line = e.size_line(cx, b, pp, from, to, segs, ends, at, grid)
-        if !room.outs.is_empty() && line.height > height + 0.01 && attempt < 60 && (narrow || is_blocked(room, base + at, line.height, left, right)) {
-            height = line.height
+        if !room.outs.is_empty() && line.solid() > height + 0.01 && attempt < 60 && (narrow || is_blocked(room, base + at, line.solid(), left, right)) {
+            height = line.solid()
             continue
         }
         return line
@@ -94,6 +94,8 @@ priv fn Engine.make_line(
     e.size_line(cx, b, pp, from, end, segs, if end >= b.shaped.len() { .Last } else { .Wrap }, at, grid)
 }
 
+/// The height that has to be free of objects: what line spacing adds below the text may reach over one.
+fn Line.solid(l: Line) -> f64 { l.height - l.spare }
 /// Whether the lines hold nothing but page and column breaks.
 priv fn holds_only_breaks(lines: [Line]) -> bool {
     for l in lines { match l.ends { .PageBreak | .ColumnBreak => if l.to > l.from + 1 { return false }, _ => return false } }
@@ -119,12 +121,11 @@ priv fn Engine.fill_line(
         let stretch: Option<office.text.Fit> = .None
         let text_from = at
         let text_x = pen
-        let tabs = false
         loop {
             let room = right - pen
             let force = !narrow && at == from && pen <= start + 0.01 || !narrow && at == from && b.lines.is_empty() && b.label.is_some()
-            let fit = if !tabs && pp.align == .Both && cx.model.settings.mode >= 15 { fit_shrunk(b.shaped, at, room, force) } else { b.shaped.fit(at, room, force) }
-            if b.may_divide(cx.model.settings.hyphenation, at, fit, room) { if b.divide(at, fit, room) is .Some(part) { fit = part } }
+            let fit = if pp.align == .Both && cx.model.settings.mode >= 15 { fit_shrunk(b.shaped, at, room, force) } else { b.shaped.fit(at, room, force) }
+            if b.may_divide(cx.model.settings.hyphenation, at, fit, room) { if b.divide(at, fit, room, pp.align == .Both && cx.model.settings.mode >= 15) is .Some(part) { fit = part } }
             text_from = at
             text_x = pen
             stretch = .Some(fit)
@@ -155,7 +156,6 @@ priv fn Engine.fill_line(
             b.segs.push(.{ from: at.to_u32(), to: (at + 1).to_u32(), x: pen, width: stop - pen, gaps: .{}, tab: true, leader })
             pen = stop
             at += 1
-            tabs = true
             if at >= n { stretch = .None; break }
         }
         let reason: office.text.FitReason = if stretch is .Some(f) { f.reason } else if at >= n { .End } else { .Full }
@@ -246,12 +246,13 @@ priv fn fit_shrunk(s: office.text.Shaped, from: u64, room: f64, force: bool) -> 
     if more.visible_end <= plain.visible_end || more.squeeze > 0.0 { return plain }
     let (many, _) = s.count_gaps(from, more.visible_end)
     if many == 0 { return plain }
-    let narrow = space - (more.width - more.hanging - room) / many.to_f64()
-    if narrow < LEAST_SPACE * space { return plain }
-    let loose = space + (room - plain.width) / spaces.to_f64()
-    if loose - space >= 2.0 * (space - narrow) { more } else { plain }
+    let narrow = 1.0 - (more.width - more.hanging - room) / (many.to_f64() * space)
+    if takes_more(1.0 + (room - plain.width) / (spaces.to_f64() * space), narrow) { more } else { plain }
 }
 
+/// Whether Word makes the spaces of a line narrower for one more word or part of it: `loose` and `narrow` are what a space becomes
+/// without and with it, as parts of its own width.
+fn takes_more(loose: f64, narrow: f64) -> bool { narrow >= LEAST_SPACE && loose - 1.0 >= 2.0 * (1.0 - narrow) }
 /// The least that is left of a space in a line that took one more word in.
 priv const LEAST_SPACE: f64 = 0.749
 
@@ -415,19 +416,22 @@ priv fn Engine.size_line(
         text_descent = blank_descent
         any = true
     }
+    // How much higher a number makes its line than the text is. Spacing does not multiply that.
+    let raised: f64 = 0.0
     if b.lines.is_empty() {
         if b.label is .Some(l) {
             let m = l.shaped.line_metrics(0, l.shaped.len())
             if l.picture.is_none() {
                 // Only what a number has above the line counts, as with the letters of Courier New that serve as bullets.
                 let (up, _) = m.in_word()
+                if any { raised = (up - text_ascent).max(0.0) }
                 text_ascent = text_ascent.max(up)
                 any = any || l.shaped.len() > 0 && from < to
             }
         }
     }
     // Line spacing multiplies the text beside a picture. Alone, a picture has below it what spacing adds to text in its format.
-    let beside = text_ascent + text_descent
+    let beside = text_ascent + text_descent - raised
     let pictures = ascent > text_ascent
     // Word looks at the format of the mark only where it stands alone.
     if !any {
@@ -465,7 +469,7 @@ priv fn Engine.size_line(
                 height = natural * of
                 baseline = if descent > text_descent || ascent > text_ascent { ascent - (natural - height) } else { height * 0.8 }
             } else if of > 1.0 {
-                let own = text_ascent + text_descent
+                let own = text_ascent + text_descent - raised
                 spare = (of - 1.0) * if !pictures { own } else if beside > 0.0 { beside } else { object_line }
                 height = natural + spare
             }

@@ -3,7 +3,7 @@ namespace office.text
 
 /// A language whose words can be divided.
 @derive(Copy, Eq, Show)
-pub enum Hyphens { AmericanEnglish, BritishEnglish, German, French, Spanish, Portuguese, Italian, Dutch, Polish, Danish, Slovak, Slovenian }
+pub enum Hyphens { AmericanEnglish, BritishEnglish, German, French, Spanish, Portuguese, Italian, Dutch, Polish, Danish, Slovak, Slovenian, Russian }
 
 /// The rules for a language tag such as `de-AT`; none when there are no patterns for it.
 pub fn Hyphens.from_tag(tag: str) -> Option<Hyphens> {
@@ -13,7 +13,7 @@ pub fn Hyphens.from_tag(tag: str) -> Option<Hyphens> {
         // Only the United States and what follows them divide by sound.
         "en" => match t { "en" | "en-us" | "en-ph" | "en-ca" => .AmericanEnglish, _ => .BritishEnglish },
         "de" => .German, "fr" => .French, "es" => .Spanish, "pt" => .Portuguese, "it" => .Italian, "nl" => .Dutch, "pl" => .Polish,
-        "da" => .Danish, "sk" => .Slovak, "sl" => .Slovenian,
+        "da" => .Danish, "sk" => .Slovak, "sl" => .Slovenian, "ru" => .Russian,
         _ => return .None,
     })
 }

@@ -1,0 +1,72 @@
+/// Heights of lines, objects that keep text away, and the ends of pages.
+namespace office.docx
+
+test "spacing in percent does not multiply what a number adds to its line" {
+    let p = words("text", 0)
+    p.label = .Some(.{ text: "o", props: 1 })
+    let m = sample([.Paragraph(move p), .Paragraph(words("next", 0))])
+    m.runs.push(.{ fonts: .{ latin: "Liberation Serif" }, size: 20.0 })
+    let single = page_texts(lay(m)?.pages[0])
+    m.paras[0].line = .Multiple(2.0)
+    let double = page_texts(lay(m)?.pages[0])
+    // The first line stands where it did, and only its text counts twice.
+    assert double[0].2 == single[0].2
+    let more = double[double.len() - 1].2 - single[single.len() - 1].2
+    let m2 = sample([.Paragraph(words("text", 0)), .Paragraph(words("next", 0))])
+    let plain = page_texts(lay(m2)?.pages[0])
+    assert (more - (plain[1].2 - plain[0].2)).abs() < 0.01
+}
+test "an empty paragraph that ends a section behind a page break leaves nothing on the next page" {
+    let p = words("end\u{2028}", 0)
+    p.runs = [.{ end: 3, props: 0 }, .{ end: 6, props: 0, kind: .PageBreak }]
+    let last = Paragraph { props: 0, mark: 0, only_section_break: true }
+    let m = sample([.Paragraph(move p), .Paragraph(move last), .Paragraph(words("next", 0))])
+    m.paras[0] = even_lines()
+    m.sections[0].end = 2
+    let next = Section { end: 3, ..m.sections[0].clone() }
+    m.sections.push(move next)
+    let d = lay(m)?
+    assert d.pages.len() == 2 && page_texts(d.pages[1])[0].2 == 36.0
+}
+test "a floating table goes to the next page with the paragraph behind it" {
+    let body = lines(8, 0)
+    let place = Place { from: .Paragraph, at: .Offset(30.0) }
+    body.push(.Table(.{ fixed: true, float: .Some(.{ vertical: place }), grid: [150.0], rows: [Row { height: .Some(20.0), cells: [Cell { blocks: [.Paragraph(words("in", 0))] }] }] }))
+    body.push(.Paragraph(words("after", 0)))
+    let m = sample(move body)
+    m.paras[0] = even_lines()
+    let d = lay(m)?
+    let second = page_texts(d.pages[1])
+    assert page_texts(d.pages[0]).len() == 8 && second.len() == 2
+    let (table, text) = (0.0f64, 0.0f64)
+    for t in second { if t.0 == "in" { table = t.2 } else { text = t.2 } }
+    assert text == 36.0 && table >= 60.0
+}
+/// A paragraph with an object of 30 points that text stays above and below, `at` points below its top, and one more after it.
+priv fn below_object(at: f64, before: f64) -> Model {
+    let first = Paragraph { props: 0, mark: 0, text: "*a", runs: [.{ end: 1, props: 0, kind: .Drawing(0) }, .{ end: 2, props: 0 }] }
+    let m = sample([.Paragraph(move first), .Paragraph(words("next", 1))])
+    m.paras = [ParaProps {}, ParaProps { space_before: before }]
+    let anchor = Anchor { horizontal: .{ from: .Column, at: .Offset(0.0) }, vertical: .{ from: .Paragraph, at: .Offset(at) }, wrap: .TopAndBottom }
+    m.drawings = [Drawing { width: 40.0, height: 30.0, anchor: .Some(move anchor) }]
+    m
+}
+test "a paragraph below an object has its space above it there" {
+    let near = page_texts(lay(below_object(14.0, 0.0))?.pages[0])
+    let far = page_texts(lay(below_object(14.0, 9.0))?.pages[0])
+    assert (far[1].2 - near[1].2 - 9.0).abs() < 0.01
+}
+test "what line spacing adds below a line may stand over an object" {
+    let m = below_object(14.0, 0.0)
+    m.paras[0].line = .Multiple(1.5)
+    // The line is about 17 points high and its text 11.5.
+    assert page_texts(lay(m)?.pages[0])[0].2 < 32.0
+}
+test "a word comes into a justified line behind a tab as well" {
+    // 31 letters of 5 points behind a tab of 10, in 160 points.
+    let m = sample([.Paragraph(words("\taaaa aaaa aaaa aaaa aaaa bbbbbb cc", 0))])
+    m.settings.default_tab = 10.0
+    m.paras[0].align = .Both
+    let text = page_texts(lay(m)?.pages[0])
+    assert text[0].0.contains("bbbbbb") && text[text.len() - 1].0 == "cc"
+}

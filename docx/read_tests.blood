@@ -63,6 +63,7 @@ test "changes are accepted and lost paragraph marks join paragraphs" {
 }
 test "special characters and blanks" {
     assert text_of(p("<w:r><w:t> a </w:t><w:tab/><w:noBreakHyphen/><w:softHyphen/><w:br/><w:cr/><w:t xml:space='preserve'> b\nc</w:t></w:r>"))? == "a\t\u{2011}\u{AD}\u{2028}\u{2028} b c|"
+    assert text_of("<w:p xml:space='preserve'><w:r><w:t>a </w:t><w:t xml:space='default'> b</w:t></w:r></w:p>")? == "a b|"
     let (m, _) = read(p("<w:r><w:sym w:font='Wingdings' w:char='F0FC'/></w:r>"), [])?
     let .Paragraph(q) = m.body[0] else { assert false; return }
     assert q.text == "\u{F0FC}" && m.runs[q.runs[0].props.to_u64()].fonts.latin == "Wingdings"
