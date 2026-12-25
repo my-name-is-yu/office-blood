@@ -38,9 +38,10 @@ fn stored_row_heights(
     let out = Vec.with_capacity<f64>(cells.rows.len())
     // By look: the height of one line, measured once.
     let single: Map<u32, f64> = Map.new()
-    // A machine with other pixels gives rows of the standard font another height than the rule here does: then the usual
-    // height of the sheet stands for them.
+    // A machine with smaller pixels gives rows of the standard font a slightly lower height, such as 14.4 for 15: then the
+    // usual height of the sheet stands for them.
     let normal = normal_row_height(v.workbook, fonts)
+    if usual < normal * 0.93 { normal = usual }
     for row in cells.rows {
         if row.hidden { out.push(0.0); continue }
         if row.height >= 0.0 { out.push(stored_height(row.height.to_f64(), whole)); continue }
