@@ -11,6 +11,8 @@ pub struct CellLook {
     pub number_format: u32 = 0
     /// A format from a conditional format or table style, which goes before that one.
     pub own_format: Option<office.numfmt.Format> = .None
+    /// How much further from the left edge the text starts, in points, besides an indent.
+    pub shift: f64 = 0.0
 }
 
 @derive(Eq, Show)

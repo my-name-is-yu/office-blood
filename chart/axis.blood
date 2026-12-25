@@ -46,9 +46,9 @@ fn AxisView.new(looks: Looks, axis: Axis, run: Run, format: str, mut warnings: o
 /// Makes the labels of the axis for the scale of `field` and picks how they stand: broken into lines, turned, or some
 /// left out. `fixed` plots cannot make way for them, and `room` is how far they may reach away from the axis; turned labels are cut where they are longer.
 fn AxisView.arrange(
-    mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, field: Field, categories: Categories, date_1904: bool, room: f64, fixed: bool,
+    mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, field: Field, categories: Categories, habits: office.numfmt.Context, room: f64, fixed: bool,
 ) {
-    v.settle(mut pen, source, axis, field, categories, date_1904, room)
+    v.settle(mut pen, source, axis, field, categories, habits, room)
     if v.turn == 0.0 || !field.is_flat(v.run) || field.scale(v.run).kind != .Category { return }
     let sine = (v.turn * office.base.RADIANS).sin().abs()
     if sine < 0.3 { return }
@@ -65,7 +65,7 @@ fn AxisView.arrange(
         l.block = TextBlock.lay(mut pen, source, plain_text(cut, l.style, 0.5), 0.0)
     }
 }
-priv fn AxisView.settle(mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, field: Field, categories: Categories, date_1904: bool, room: f64) {
+priv fn AxisView.settle(mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, field: Field, categories: Categories, habits: office.numfmt.Context, room: f64) {
     if axis.deleted || axis.label_place == .None { v.labels.clear(); v.outer.clear(); return }
     let scale = field.scale(v.run)
     let length = field.length(v.run)
@@ -77,7 +77,7 @@ priv fn AxisView.settle(mut v: AxisView, mut pen: Pen, source: Source, axis: Axi
     let coarse = if text { (steps / fit).floor().max(1.0) } else { 1.0 }
     let skip = if text { if axis.label_skip is .Some(n) { n.to_f64() } else { coarse } } else { 1.0 }
     if text && steps / skip > 2000.0 { skip = (steps / 2000.0).ceil() }
-    v.make_labels(mut pen, source, axis, scale, categories, date_1904, skip)
+    v.make_labels(mut pen, source, axis, scale, categories, habits, skip)
     if v.labels.is_empty() { return }
     let step = v.label_step(scale, length)
     for l in mut v.labels { l.block.wrap(0.0) }
@@ -176,7 +176,7 @@ priv fn AxisView.thin(mut v: AxisView, n: f64) {
     v.made = .None
 }
 priv fn AxisView.make_labels(
-    mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, scale: Scale, categories: Categories, date_1904: bool, skip: f64,
+    mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, scale: Scale, categories: Categories, habits: office.numfmt.Context, skip: f64,
 ) {
     let key = LabelKey { min: scale.min, max: scale.max, step: if scale.kind == .Category { skip } else { scale.major } }
     if v.made == .Some(key) { return }
@@ -187,7 +187,7 @@ priv fn AxisView.make_labels(
         let i = 0.0
         while scale.min + i <= scale.max {
             let at = scale.min + i
-            let text = categories.label(at.to_u64() - 1, v.format, axis.format.is_some(), date_1904)
+            let text = categories.label(at.to_u64() - 1, v.format, axis.format.is_some(), habits)
             v.labels.push(.{ at, block: TextBlock.lay_along(mut pen, source, plain_text(text, v.style, 0.5), 0.0, v.runway), text, style: v.style.clone() })
             i += skip
         }
@@ -197,7 +197,7 @@ priv fn AxisView.make_labels(
     let ticks = if scale.kind == .Date { scale.date_ticks(false) } else { scale.ticks(false) }
     for at in ticks {
         let value = if scale.kind == .Date { scale.unit.to_days(at) } else { at / axis.unit }
-        let shown = v.format.show(value, date_1904)
+        let shown = v.format.show(value, habits)
         let style = v.style.clone()
         if v.format.color(value) is .Some(c) { style.color = c }
         v.labels.push(.{ at, block: TextBlock.lay_along(mut pen, source, plain_text(shown, style, 0.5), 0.0, v.runway), text: shown, style })
@@ -216,9 +216,9 @@ priv fn AxisView.make_groups(mut v: AxisView, mut pen: Pen, source: Source, cate
     }
 }
 /// The label of category `i`, counted from 0.
-fn Categories.label(c: Categories, i: u64, format: NumberLook, own_format: bool, date_1904: bool) -> str {
+fn Categories.label(c: Categories, i: u64, format: NumberLook, own_format: bool, habits: office.numfmt.Context) -> str {
     if c.count == 0 { return "${i + 1}" }
-    if own_format && i < c.numbers.len() && !c.numbers[i].is_nan() { return format.show(c.numbers[i], date_1904) }
+    if own_format && i < c.numbers.len() && !c.numbers[i].is_nan() { return format.show(c.numbers[i], habits) }
     if i < c.texts.len() { c.texts[i].clone() } else { "" }
 }
 

@@ -3,14 +3,14 @@ namespace office.chart
 test "histograms put values on closed edges and name their bins" {
     let e = BinEdges.pick([1.0, 2.0, 2.0, 3.0, 5.0], .Some(1.0), .None, .None, .None)
     assert e.number == 4 && e.first == 1.0
-    let (counts, names) = e.count([1.0, 2.0, 2.0, 3.0, 5.0], false, NumberLook.parse("General"))
+    let (counts, names) = e.count([1.0, 2.0, 2.0, 3.0, 5.0], false, NumberLook.parse("General"), .{})
     assert counts == [3.0, 1.0, 0.0, 1.0]
     assert names[0] == "[1, 2]" && names[1] == "(2, 3]"
-    let (left, _) = e.count([1.0, 2.0, 2.0, 3.0, 5.0], true, NumberLook.parse("General"))
+    let (left, _) = e.count([1.0, 2.0, 2.0, 3.0, 5.0], true, NumberLook.parse("General"), .{})
     assert left == [1.0, 2.0, 1.0, 1.0]
     // Open bins at both ends.
     let open = BinEdges.pick([1.0, 5.0, 9.0], .Some(2.0), .None, .Some(4.0), .Some(6.0))
-    let (all, labels) = open.count([1.0, 5.0, 9.0], false, NumberLook.parse("General"))
+    let (all, labels) = open.count([1.0, 5.0, 9.0], false, NumberLook.parse("General"), .{})
     assert all == [1.0, 1.0, 1.0] && labels[2] == "> 6"
 }
 test "box plots take quartiles both ways and set outliers apart" {

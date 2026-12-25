@@ -28,13 +28,15 @@ struct RegionDrawer {
     spills: Vec<(u64, u64, u64)>
     /// Texts of the sheet that go on over many pages.
     long: LongTexts
+    /// There are cells with slanted sides.
+    has_leaning: bool
 }
 /// What a place of the block shows. `cell` is its index in `Cells.cells` plus one, or 0; `merge` that in `merged`.
 @derive(Copy)
 struct RegionSlot { paint: CellPaint, cell: u32, merge: u32 }
 
 fn RegionDrawer.new() -> RegionDrawer {
-    RegionDrawer { writer: .new(), net: .new(), columns: [], rows: [], xs: [], ys: [], slots: [], merged: [], spills: [], long: .new() }
+    RegionDrawer { writer: .new(), net: .new(), columns: [], rows: [], xs: [], ys: [], slots: [], merged: [], spills: [], long: .new(), has_leaning: false }
 }
 /// Forgets what belongs to the sheet before; `dot` is for `FontShelf.begin_sheet`.
 fn RegionDrawer.begin_sheet(mut d: RegionDrawer, dot: f64) { d.writer.shelf.begin_sheet(dot); d.long = .new() }
@@ -51,8 +53,9 @@ fn RegionDrawer.draw(
     page.translate(-origin.x, -origin.y)
     let block = v.grid.area(range)
     d.writer.window = .Some((block.x, block.right()))
-    let lean = if v.ink.is_none() { d.draw_leaning_fills(formats, mut page) } else { 0.0 }
+    let lean = d.find_leaning(formats)
     page.push_clip_rect(v.grid.area(range).outset(1.2))
+    if v.ink.is_none() { d.draw_leaning_fills(formats, mut page) }
     if v.ink.is_none() { d.draw_fills(v, mut formats, mut page) }
     page.pop_clip()
     // Slanted text goes on over the edge that its cell leans over.
@@ -69,7 +72,9 @@ fn RegionDrawer.draw(
     if v.setup.gridlines { d.draw_gridlines(v, formats, mut page) }
     d.collect_borders(v, formats)
     d.net.draw(mut page, d.xs, d.ys, v.ink)
+    page.push_clip_rect(v.grid.area(range).outset(1.2))
     d.draw_leaning_borders(formats, mut page, v.ink)
+    page.pop_clip()
     d.writer.window = .None
     page.restore()
 }
@@ -163,7 +168,7 @@ priv fn RegionDrawer.draw_fills(d: RegionDrawer, v: SheetView, mut formats: Shee
         runs.clear()
         for c in 0..width {
             let s = d.slots[r * width + c]
-            if s.merge != 0 || formats.look(s.paint.look).leans() { continue }
+            if s.merge != 0 || d.is_slanted(formats, r, c) { continue }
             let color: Option<office.base.Color> = if s.paint.scale.is_some() { s.paint.scale } else {
                 match formats.look(s.paint.look).fill {
                     .Solid(color) => .Some(color),
@@ -280,8 +285,8 @@ priv fn RegionDrawer.collect_borders(mut d: RegionDrawer, v: SheetView, formats:
                 )
             }
             let b = look.borders
-            // The sides and the top of a leaning cell are drawn apart.
-            if s.merge == 0 && look.leans() { b = .{ bottom: b.bottom } }
+            // Slanted sides and the tops between them are drawn apart.
+            if s.merge == 0 { b = d.level_borders(formats, r, c, b) }
             if v.grid.mirrored { b = .{ left: b.right, right: b.left, ..b } }
             d.net.add(c, r, b, open)
         }
@@ -301,6 +306,7 @@ priv fn RegionDrawer.draw_row_text(
         if s.merge != 0 {
             // Drawn where the merged cells first show in the block.
             let m = d.merged[s.merge.to_u64() - 1]
+            d.writer.leaning = false
             if (c == 0 || d.slots[r * width + c - 1].merge != s.merge) && (r == 0 || d.slots[(r - 1) * width + c].merge != s.merge) {
                 let (paint, cell) = merged_paint(v, mut formats, m)
                 d.draw_text(v, formats, mut kit, mut page, fonts, paint, cell, m, true, .None)
@@ -313,8 +319,10 @@ priv fn RegionDrawer.draw_row_text(
             continue
         }
         let cell: Option<Cell> = if s.cell != 0 { .Some(cells.cells[s.cell.to_u64() - 1]) } else { .None }
+        d.writer.leaning = d.has_leaning && d.is_leaning(formats, r, c)
         d.draw_text(v, formats, mut kit, mut page, fonts, s.paint, cell, CellRange.cell(row, d.columns[c]), false, .None)
     }
+    d.writer.leaning = false
     // Text from both sides of the block that reaches into it.
     let all = cells.row(row)
     if all.is_empty() { return }
@@ -378,8 +386,7 @@ priv fn RegionDrawer.draw_text(
     }
     let .Some(c) = cell else { return }
     if paint.hide_value || c.kind == .Empty { return }
-    let digits = ((area.w - 1.0) / v.grid.digit).max(0.0).to_u64()
-    if !d.writer.load(mut kit, fonts, v.workbook, v.all[v.index], c, paint.look, look, digits, v.setup.errors, v.ink) { return }
+    if !d.writer.load(mut kit, fonts, v.workbook, v.all[v.index], c, paint.look, look, .Some(area.w), v.setup.errors, v.ink) { return }
     let reach = Reach { left: 0.0, right: 0.0 }
     if !merged && !d.writer.is_number && !look.align.wraps() && !look.align.shrink && look.align.horizontal != .Fill {
         if look.align.horizontal == .CenterContinuous { area = v.grid.area(.{ right: v.centered_end(range) - 1, ..range }) }

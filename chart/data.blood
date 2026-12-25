@@ -12,11 +12,11 @@ struct DataReader {
     left: u64
     /// Some series has its values with it; one that has not is hidden.
     some_saved: bool = false
-    date_1904: bool
+    habits: office.numfmt.Context
     limits: office.base.Limits
 }
-fn DataReader.new(source: Source, cells: [CellRange], date_1904: bool, limits: office.base.Limits) -> DataReader {
-    DataReader { source, cells, left: MAX_POINTS, date_1904, limits }
+fn DataReader.new(source: Source, cells: [CellRange], habits: office.numfmt.Context, limits: office.base.Limits) -> DataReader {
+    DataReader { source, cells, left: MAX_POINTS, habits, limits }
 }
 /// How many of `wanted` points may be read.
 priv fn take_points(mut left: u64, wanted: u64, mut warnings: office.base.Warnings) -> u64 {
@@ -98,7 +98,7 @@ fn DataReader.cell_values(r: DataReader, formula: str, mut warnings: office.base
 }
 fn DataReader.cell_categories(r: DataReader, formula: str, mut warnings: office.base.Warnings) -> Categories {
     let out = Categories {}
-    if r.range(formula) is .Some(cells) { cells.fill(mut out, r.date_1904) } else if !formula.is_empty() { warnings.add(.ChartDataMissing, formula) }
+    if r.range(formula) is .Some(cells) { cells.fill(mut out, r.habits) } else if !formula.is_empty() { warnings.add(.ChartDataMissing, formula) }
     out
 }
 
@@ -149,7 +149,7 @@ fn DataReader.categories(mut r: DataReader, holder: office.opc.Node, mut warning
             let v = parse_number(text)
             out.numbers[i] = v
             if !v.is_nan() {
-                text = if t.attr(p, "formatCode") is .Some(f) { NumberLook.parse(f).show(v, r.date_1904) } else { shown.show(v, r.date_1904) }
+                text = if t.attr(p, "formatCode") is .Some(f) { NumberLook.parse(f).show(v, r.habits) } else { shown.show(v, r.habits) }
             }
         }
         out.texts[i] = move text
@@ -189,7 +189,7 @@ fn DataReader.text(r: DataReader, holder: office.opc.Node) -> Option<str> {
     .Some(out)
 }
 /// Several columns are levels, the innermost last; several rows and one column are plain labels.
-priv fn CellRange.fill(c: CellRange, mut out: Categories, date_1904: bool) {
+priv fn CellRange.fill(c: CellRange, mut out: Categories, habits: office.numfmt.Context) {
     let columns = std.num.max(c.columns, 1)
     let rows = c.values.len() / columns
     // One row of cells lists the categories side by side.
@@ -203,7 +203,7 @@ priv fn CellRange.fill(c: CellRange, mut out: Categories, date_1904: bool) {
         let n = parse_number(v)
         if n.is_nan() { numeric = numeric && v.is_empty() }
         numbers.push(n)
-        out.texts.push(if n.is_nan() || !numeric { v } else { shown.show(n, date_1904) })
+        out.texts.push(if n.is_nan() || !numeric { v } else { shown.show(n, habits) })
     }
     if numeric { out.numbers = move numbers; out.format = c.format.clone() }
     let level = columns - 1

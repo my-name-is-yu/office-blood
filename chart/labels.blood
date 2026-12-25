@@ -185,10 +185,10 @@ fn LabelBook.of(b: LabelBook, i: u64) -> Option<LabelSpec> {
 }
 
 /// The text of a label.
-fn LabelBook.block(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, facts: LabelFacts, date_1904: bool, wrap: f64) -> TextBlock {
-    let value = NumberLook.parse(if s.format is .Some(f) { if s.percent { facts.format } else { f } } else { facts.format }).show(facts.value, date_1904)
+fn LabelBook.block(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, facts: LabelFacts, habits: office.numfmt.Context, wrap: f64) -> TextBlock {
+    let value = NumberLook.parse(if s.format is .Some(f) { if s.percent { facts.format } else { f } } else { facts.format }).show(facts.value, habits)
     let share = if facts.sum != 0.0 { (facts.value / facts.sum).abs() } else { 0.0 }
-    let percent = NumberLook.parse(s.format ?? "0%").show(share, date_1904)
+    let percent = NumberLook.parse(s.format ?? "0%").show(share, habits)
     let cell = if b.cells.get_view(facts.index) is .Some(c) { c.to_owned() } else { "" }
     let paragraphs = if s.rich.exists() {
         rich_text(source, s.rich, s.style, { (kind: view str, id: view str) -> Option<str> => match kind {
@@ -207,7 +207,7 @@ fn LabelBook.block(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, fac
         if s.category { parts.push(facts.category.clone()) }
         if s.value { parts.push(value) }
         if s.percent { parts.push(percent) }
-        if s.size && !facts.size.is_nan() { parts.push(NumberLook.parse(s.format ?? "General").show(facts.size, date_1904)) }
+        if s.size && !facts.size.is_nan() { parts.push(NumberLook.parse(s.format ?? "General").show(facts.size, habits)) }
         let between = s.separator ?? (if s.percent && !s.value { "\n" } else { "; " })
         let text = ""
         for p in parts {

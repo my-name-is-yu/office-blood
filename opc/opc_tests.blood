@@ -269,8 +269,10 @@ test "document properties are read from both parts" {
     a.put("[Content_Types].xml", "<x/>", .Stored)?
     a.put("_rels/.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='a' Type='http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties' Target='docProps/core.xml'/><Relationship Id='b' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties' Target='docProps/app.xml'/></Relationships>", .Stored)?
     a.put("docProps/core.xml", "<cp:coreProperties xmlns:cp='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:t='http://purl.org/dc/terms/'><dc:title> 報告 </dc:title><dc:creator>A &amp; B</dc:creator><t:created>2024-05-01T09:30:00Z</t:created></cp:coreProperties>", .Stored)?
-    a.put("docProps/app.xml", "<Properties xmlns='http://schemas.openxmlformats.org/officeDocument/2006/extended-properties'><Application>Writer</Application></Properties>", .Stored)?
-    let m = Package.open(zip.Archive.to_bytes(a), .{})?.properties().metadata()
+    a.put("docProps/app.xml", "<Properties xmlns='http://schemas.openxmlformats.org/officeDocument/2006/extended-properties'><Application>Writer</Application><HeadingPairs><v:vector xmlns:v='http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes'><v:variant><v:lpstr>Listy</v:lpstr></v:variant><v:variant><v:i4>2</v:i4></v:variant></v:vector></HeadingPairs></Properties>", .Stored)?
+    let read = Package.open(zip.Archive.to_bytes(a), .{})?.properties()
+    assert read.heading == "Listy"
+    let m = read.metadata()
     assert m.title == "報告" && m.author == "A & B" && m.created == "2024-05-01T09:30:00Z" && m.creator == "Writer"
 }
 

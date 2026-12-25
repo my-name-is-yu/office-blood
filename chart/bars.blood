@@ -107,7 +107,7 @@ fn draw_bar_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, gro
                 .InsideBase => (middle.sub(half), 1.0),
                 _ => (middle, 0.0),
             }
-            let block = book.block(mut pen, source, spec, facts_of(s, categories, i, chart.date_1904), chart.date_1904, 0.0)
+            let block = book.block(mut pen, source, spec, facts_of(s, categories, i, chart.habits), chart.habits, 0.0)
             let center = beside(block, spec.turn, anchor, way.scale(out), 2.83)
             let key: Option<LegendKey> = if spec.key { .Some(.Box(view.of_point(own, group, s, i, mut pen.warnings))) } else { .None }
             book.draw(mut pen, source, spec, block, center, anchor, key, true)
@@ -115,9 +115,9 @@ fn draw_bar_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, gro
     }
 }
 /// What a label can say about point `i` of a series.
-fn facts_of(s: Series, categories: Categories, i: u64, date_1904: bool) -> LabelFacts {
+fn facts_of(s: Series, categories: Categories, i: u64, habits: office.numfmt.Context) -> LabelFacts {
     LabelFacts {
-        index: i, series: s.name.clone(), category: categories.label(i, NumberLook.parse("General"), false, date_1904), value: s.values.at(i),
+        index: i, series: s.name.clone(), category: categories.label(i, NumberLook.parse("General"), false, habits), value: s.values.at(i),
         format: s.values.format_at(i).to_owned(),
     }
 }

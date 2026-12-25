@@ -4,9 +4,11 @@ namespace office.xlsx
 /// Calibri 11 and Arial 10 as the standard font.
 const PAD_LEFT: f64 = 2.4
 const PAD_RIGHT: f64 = 1.5
-/// How much further the lines of wrapped text may go. In the PDFs that Excel exported lines end between 2.8 and 3.4 pt
-/// before the width of their column is used up, not counting a hyphen.
-priv const WRAP_ROOM: f64 = 0.8
+/// What lines of wrapped text leave free besides these blanks, and besides an indent. In workbooks that Excel exported a word stays
+/// on its line when 4.4 pt of the column remain, and with an indent when 9.7 pt do; it moves on at 4.2 pt, and at 6.4 pt. This holds at
+/// scales from 56 to 100% alike for widths at natural size, before the printer rounds those of letters.
+priv const WRAP_REST: f64 = 0.4
+priv const WRAP_REST_INDENT: f64 = 2.4
 priv const PAD_TOP: f64 = 1.1
 priv const PAD_BOTTOM: f64 = 0.2
 
@@ -35,6 +37,10 @@ struct CellWriter {
     /// The external leading below the last line.
     gap: f64
     stacked: bool
+    /// The letters still have their natural widths, which decide where lines end, and not yet those of the printer.
+    loose: bool
+    /// The cell has slanted sides; whoever places the text says so.
+    leaning: bool
     /// Where the first line started when it was drawn upright.
     start: Option<office.base.Point>
     /// The part of the sheet from left to right that is being drawn: of long lines nothing else is put out.
@@ -53,7 +59,7 @@ struct Reach { left: f64, right: f64 }
 fn CellWriter.new() -> CellWriter {
     CellWriter {
         shelf: .new(), shaped: .new(), text: "", runs: [], paints: [], marks: [], lines: [], font: 0, color: office.base.BLACK,
-        usual: .Left, is_number: false, fill: .None, width: 0.0, height: 0.0, stacked: false, start: .None, window: .None, long: .None, gap: 0.0,
+        usual: .Left, is_number: false, fill: .None, width: 0.0, height: 0.0, stacked: false, loose: false, leaning: false, start: .None, window: .None, long: .None, gap: 0.0,
     }
 }
 
@@ -68,10 +74,10 @@ priv fn first_characters(text: str, count: u64) -> str {
     }
     text.clone()
 }
-/// Shapes the text of a cell. False when it shows nothing. `ink` replaces every colour.
+/// Shapes the text of a cell. False when it shows nothing. `room` is the width that numbers without a format are cut to; `ink` replaces every colour.
 fn CellWriter.load(
     mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, workbook: Workbook, cells: Cells, cell: Cell, look_id: u32,
-    look: CellLook, digits: u64, errors: ErrorMode, ink: Option<office.base.Color>,
+    look: CellLook, room: Option<f64>, errors: ErrorMode, ink: Option<office.base.Color>,
 ) -> bool {
     if cell.kind == .Empty { return false }
     w.font = w.shelf.of_look(fonts, look_id, look.font, mut kit.warnings)
@@ -79,6 +85,7 @@ fn CellWriter.load(
     w.paints.clear()
     w.marks.clear()
     w.stacked = look.align.stacked
+    w.loose = false
     w.is_number = cell.kind == .Number
     w.usual = match cell.kind {
         // Numbers in the format `@` stand where text does.
@@ -89,7 +96,7 @@ fn CellWriter.load(
     // Turned text starts or ends where it touches the edge of the cell.
     let turn = look.align.rotation
     if turn != 0 && !look.align.stacked { w.usual = if turn > 0 && turn < 90 || turn == -90 { .Left } else { .Right } }
-    let shown = show_cell(workbook, cells, cell, look, digits)
+    let shown = show_cell(workbook, cells, cell, look, if room is .Some(width) { w.digits_in(fonts, width, cell.value) } else { 11 })
     w.color = ink ?? (shown.color ?? (w.shelf.fonts[w.font].color ?? office.base.BLACK))
     if cell.kind == .Error && errors != .Displayed {
         shown.text = match errors { .Dash => "--", .NotAvailable => "#N/A", _ => "" }
@@ -120,7 +127,7 @@ fn CellWriter.load(
         w.shaped.snap(w.shelf.step)
     } else if wraps || !shown.text.contains("\n") {
         kit.shaper.shape(fonts, shown.text, f.runs, options, mut w.shaped, mut kit.warnings)
-        w.shaped.snap(w.shelf.step)
+        if wraps { w.loose = true } else { w.shaped.snap(w.shelf.step) }
     } else {
         // Without wrapping, line ends show nothing.
         kit.shaper.shape(fonts, shown.text.replace("\r", "").replace("\n", ""), f.runs, options, mut w.shaped, mut kit.warnings)
@@ -160,7 +167,7 @@ fn CellWriter.load_runs(
         w.runs.push(.{ end: w.text.len(), style: f.runs[0].style.clone() })
     }
     kit.shaper.shape(fonts, w.text, w.runs, .{}, mut w.shaped, mut kit.warnings)
-    w.shaped.snap(w.shelf.step)
+    if wraps { w.loose = true } else { w.shaped.snap(w.shelf.step) }
     if w.shaped.level % 2 == 1 && w.usual == .Left { w.usual = .Right }
 }
 /// Gives the space at a mark the width of the character that the number format names.
@@ -178,6 +185,20 @@ priv fn CellWriter.char_width(w: CellWriter, fonts: office.font.Db, ch: u32) -> 
     let m = if ch < 0x2E80 { s.latin } else { s.east_asian }
     m.advance(fonts.face(m.id), ch) * s.size
 }
+/// How many digits, with the point counted as one and a sign as another, Excel gives a number without a format in a cell so wide. In three
+/// workbooks that Excel exported a digit more is shown when it leaves 6.4 pt of the cell, and is not when it leaves 5.4 pt. The digits before the
+/// point are not cut that early: they show as long as those of other formats do.
+priv fn CellWriter.digits_in(w: CellWriter, fonts: office.font.Db, width: f64, value: f64) -> u64 {
+    let (digit, stretch) = (w.char_width(fonts, '0'), w.shelf.fonts[w.font].stretch)
+    if digit <= 0.0 { return 11 }
+    let sign = if value < 0.0 { w.char_width(fonts, '-') } else { 0.0 }
+    let cut = ((width - GENERAL_REST) * stretch - sign - w.char_width(fonts, '.')) / digit + 1.0
+    let whole = (((width - NUMBER_REST) * stretch - sign) / digit).min("${value.abs().min(1e15).round().to_u64()}".len().to_f64())
+    (cut.max(whole) + 0.01).max(0.0).min(255.0).to_u64() + (if value < 0.0 { 1 } else { 0 })
+}
+priv const GENERAL_REST: f64 = 5.9
+/// A number that leaves less of the cell than this is shown as `#` signs.
+priv const NUMBER_REST: f64 = 1.0
 /// Replaces a number that does not fit by `#` signs, as many as fit into `room`.
 fn CellWriter.load_hashes(mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, room: f64) {
     let each = w.char_width(fonts, '#').max(0.1)
@@ -190,32 +211,60 @@ fn CellWriter.load_hashes(mut w: CellWriter, mut kit: office.dml.DrawingKit, fon
 /// Cuts the text into lines of at most `room` points, or only at its line ends when there is none, and measures it.
 fn CellWriter.break_lines(mut w: CellWriter, room: Option<f64>) {
     w.lines.clear()
-    w.width = 0.0
-    w.height = 0.0
+    let stretch = if w.loose { w.shelf.fonts[w.font].stretch } else { 1.0 }
+    let widest = ((room ?? 1e9) * stretch).max(1.0)
     let from: u64 = 0
     let n = w.shaped.len()
     loop {
-        let fit = w.shaped.fit(from, (room ?? 1e9).max(1.0), true)
+        let fit = w.shaped.fit(from, widest, true)
         let end = fit.end
         let last = end >= n || fit.reason == .Newline
         let line = TextLine { from, to: fit.visible_end, end, width: fit.width - fit.hanging, ascent: 0.0, height: 0.0, last }
         if last && !w.stacked {
             // Blanks at the end count, and those that number formats leave, unless the cell is too narrow for them.
             let to = if fit.reason == .Newline { end - 1 } else { end }
-            let width = if to > fit.visible_end { w.shaped.width(from, to, .{}) } else { 0.0 }
-            if width > line.width && width <= (room ?? 1e9) { line.to = to; line.width = width }
+            if to > fit.visible_end {
+                let width = w.shaped.width(from, to, .{})
+                if width <= widest { line.to = to; line.width = width }
+            }
         }
-        let m = w.shaped.line_metrics(from, line.to)
-        line.ascent = m.ascent
-        line.height = m.height()
-        w.gap = m.line_gap
-        if w.stacked { line.ascent = line.height / 2.0 }
         w.lines.push(line)
-        w.width = w.width.max(line.width)
-        w.height += line.height
-        if end >= n || end <= from { return }
+        if end >= n || end <= from { break }
         from = end
     }
+    if w.loose {
+        w.shaped.snap(w.shelf.step)
+        w.loose = false
+        for l in mut w.lines { l.width = w.shaped.width(l.from, l.to, .{}) }
+    }
+    w.measure_lines()
+}
+/// Fills the heights of the lines and the sums of all.
+priv fn CellWriter.measure_lines(mut w: CellWriter) {
+    w.width = 0.0
+    w.height = 0.0
+    for i in 0..w.lines.len() {
+        let m = w.shaped.line_metrics(w.lines[i].from, w.lines[i].to)
+        w.lines[i].height = m.height()
+        w.lines[i].ascent = if w.stacked { m.height() / 2.0 } else { m.ascent }
+        w.gap = m.line_gap
+        if !w.stacked { w.raise_line(i) }
+        w.width = w.width.max(w.lines[i].width)
+        w.height += w.lines[i].height
+    }
+}
+/// Makes room above a line for letters that stand higher than the others.
+priv fn CellWriter.raise_line(mut w: CellWriter, i: u64) {
+    let l = w.lines[i]
+    let top = l.ascent
+    for p in w.shaped.pieces {
+        if p.cluster.to_u64() >= l.to { break }
+        if p.cluster.to_u64() < l.from || p.run.to_u64() >= w.paints.len() { continue }
+        let raise = w.paints[p.run.to_u64()].raise
+        if raise > 0.0 { top = top.max(p.line.ascent + raise) }
+    }
+    w.lines[i].ascent = top
+    w.lines[i].height = l.height + top - l.ascent
 }
 
 priv fn CellWriter.let_hyphens_hang(mut w: CellWriter) {
@@ -243,6 +292,7 @@ fn CellWriter.place(
     let upright = turn == 90 || turn == -90
     let how = if a.horizontal == .General { w.usual } else { a.horizontal }
     let indent = if how == .Left || how == .Right || how == .Distributed { a.indent.to_f64() * grid.indent } else { 0.0 }
+    if how == .Left { indent += look.shift }
     let (across, down) = ((area.w - PAD_LEFT - PAD_RIGHT - indent).max(0.0), (area.h - if upright { 2.0 * PAD_LEFT } else { PAD_TOP + PAD_BOTTOM }).max(0.0))
     // The room along the lines.
     if how == .Distributed { across = (across - indent).max(0.0) }
@@ -250,15 +300,16 @@ fn CellWriter.place(
     let wraps = a.wraps() && (turn == 0 || upright)
     w.long = .None
     if wraps && !a.stacked { w.let_hyphens_hang() }
-    w.break_lines(if wraps { .Some(if upright { along } else { along + WRAP_ROOM }) } else { .None })
+    let rest = WRAP_REST + (if indent > 0.0 { WRAP_REST_INDENT } else { 0.0 })
+    w.break_lines(if wraps { .Some(if upright { along } else { along - rest }) } else { .None })
     if !a.stacked { w.space_lines() }
-    if w.is_number && turn == 0 && !a.stacked && !a.shrink && w.fill.is_none() && w.lines[0].width > area.w - 1.0 {
+    if w.is_number && turn == 0 && !a.stacked && !a.shrink && w.fill.is_none() && w.lines[0].width > area.w - NUMBER_REST {
         w.load_hashes(mut kit, fonts, across + PAD_RIGHT)
         w.break_lines(.None)
     }
     let scale: f64 = 1.0
     if a.shrink && !wraps && w.width > along && along > 0.0 { scale = along / w.width }
-    if turn != 0 { return w.place_turned(mut page, fonts, a, how, turn, area, indent, reach, scale) }
+    if turn != 0 { return w.place_turned(mut page, fonts, look, how, turn, area, indent, reach, scale) }
 
     let (width, height) = if a.stacked { (w.height * scale, w.width * scale) } else { (w.width * scale, w.height * scale) }
     if how == .Fill && w.width > 0.0 && w.fill.is_none() { return w.place_fill(mut page, fonts, a, area) }
@@ -456,29 +507,28 @@ priv fn CellWriter.place_stacked(w: CellWriter, mut page: office.scene.PageBuild
 }
 /// Draws lines turned by `turn` degrees, counterclockwise.
 priv fn CellWriter.place_turned(
-    mut w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, a: Alignment, how: HorizontalAlign, turn: i32,
+    mut w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, look: CellLook, how: HorizontalAlign, turn: i32,
     area: office.base.Rect, indent: f64, reach: Reach, scale: f64,
 ) {
+    let a = look.align
     let angle = turn.to_f64() * office.base.RADIANS
     let (sin, cos) = (angle.sin().abs(), angle.cos().abs())
     let upright = turn == 90 || turn == -90
     let (width, height) = (w.width * scale, w.height * scale)
     // The box around the turned block.
     let (box_w, box_h) = if upright { (height, width) } else { (width * cos + height * sin, width * sin + height * cos) }
-    let center = match how {
-        .Right => area.right() - PAD_RIGHT - indent - box_w / 2.0,
-        .Left | .Fill => area.x + PAD_LEFT + indent + box_w / 2.0,
-        // A slanted text stands in the middle with the end that touches the edge of the cell.
-        _ => {
-            let middle = area.x + area.w / 2.0
-            let slant = width * cos / 2.0
-            if upright || a.vertical == .Center || a.vertical == .Distributed { middle }
-            else if (a.vertical == .Bottom) == (turn > 0) { middle + slant } else { middle - slant }
-        },
+    let center = if !upright { slanted_middle(look, w.leaning, how, area, indent, width, height, w.lines[0].ascent * scale - height / 2.0) } else {
+        match how {
+            .Right => area.right() - PAD_RIGHT - indent - box_w / 2.0,
+            .Left | .Fill => area.x + PAD_LEFT + indent + box_w / 2.0,
+            _ => area.x + area.w / 2.0,
+        }
     }
     // The ends of upright lines stand as far from the edges as those of level ones.
     let inner = if upright { area.inset(0.0, PAD_LEFT - PAD_TOP, 0.0, PAD_LEFT - PAD_BOTTOM) } else { area }
-    let at = office.base.Point { x: center, y: top_of(a.vertical, inner, box_h) + box_h / 2.0 }
+    // Of text that is too long for the row its start shows, unless it stands in the middle.
+    let over = box_h > inner.h - PAD_TOP - PAD_BOTTOM && (a.vertical == .Top || a.vertical == .Bottom)
+    let at = office.base.Point { x: center, y: top_of(if !over { a.vertical } else if turn > 0 { .Bottom } else { .Top }, inner, box_h) + box_h / 2.0 }
     let clipped = box_h > area.h || upright && box_w > area.w
     if clipped {
         page.push_clip_rect(if upright { area } else { office.base.Rect.from_edges(area.x - 10000.0, area.y, area.right() + 10000.0, area.bottom()) })

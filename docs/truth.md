@@ -253,6 +253,15 @@ make of the rest. LibreOffice has no column of its own here.
   whether the screen made them 15, 14.4 or 14.5 pt. No exported PDF with MS Gothic, Yu Gothic or another font of much lower or higher lines was at hand: 0.96 is a guess for them. The scale of the sheet multiplies the dots of a row afterwards, rounded again: 121 dots at 55% are 67. PDFs made through a printer driver of 300 or 1200 dots differ by up to a percent.
 - Text is set in sizes of whole dots at the scale of the sheet: 11 pt is 11.04, and 9.96 at 90%.
 - Baselines: 11.57 pt below the top of the cell for Calibri 11 at the top, 3.3 pt above the bottom at the bottom.
+- **Wrapped lines** (8 workbooks): a word stays on its line when 4.4 pt of the column remain, and moves on at 4.2 pt. This holds at 56, 75 and 100% alike when
+  letters are measured at their natural widths; by the widths in print, which are rounded to dots, the two sides overlap. With an indent of 1 the limit lies between 6.4 and 9.7 pt (one workbook, 13 cells).
+- **Numbers without a format** are cut to the width of the cell in its own font: one more digit is shown when it leaves 6.4 pt, and is not when it leaves 5.4 pt (59 numbers in 4 workbooks). The point counts with its own width.
+- **The country of the author** shows in separators and dates of 13 exported workbooks: 15,00,000 and 17-09-2025 (India), 21,11111 and 16.03.2012 (Germany). Of the files, the heading of the sheets in
+  `docProps/app.xml`, the name of the normal style, and the formats 5 to 8 and 41 to 44, which Excel saves with the currency of its country, tell it. Four workbooks of an Indian author with nothing but the format 14 do not.
+- **Superscripts** stand 0.48 to 0.53 sizes above the line and push down the text of cells aligned at the top.
+- **Cells with slanted sides** (`7062312c0f`, a workbook that tries 80 of them): of two neighbours the edge follows the right one if that leans, and is drawn once; tops go from edge to edge; the last one
+  takes the next column into the range that is printed. The baseline of text in the middle begins `((ascent - descent) / 2 + descent cos a) / sin a` beside the middle of the cell. Merged cells do not lean.
+- **Pivot tables** with several fields in the rows (4 tables of `374d5d572a`) begin the labels of the outer field 10 pt further right than others, and those of the next one another 11.5 pt with an indent of 1.
 - **Sheets fitted to pages** are drawn at whole percents (30 sheets of 13 workbooks). Excel for Windows draws the scale that it saves, to the percent, in 8 of 14 such
   sheets; the others were changed after the last look at their pages. Excel for Mac saves 100 and works the scale out when it exports. Excel 2013 and PDFMaker now and then
   enlarge the page instead (`d2499bf2e1`: A4 / 0.86 and text at full size).

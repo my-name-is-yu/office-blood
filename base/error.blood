@@ -95,4 +95,7 @@ pub struct Options {
     pub directory: str = ""
     /// The moment DATE, TIME and NOW fields show, in seconds since 1970 in local time.
     pub now: i64 = 0
+    /// The language and country whose separators and dates numbers in workbooks have, such as `de-DE`; those of the author, as far as the
+    /// file tells, when it is empty.
+    pub locale: str = ""
 }

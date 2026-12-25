@@ -2,51 +2,138 @@ namespace office.xlsx
 
 /// Whether the cell leans with its text: Excel slants the sides of cells with borders whose text is turned, but not upright.
 fn CellLook.leans(l: CellLook) -> bool {
-    let (turn, b) = (l.align.rotation, l.borders)
-    turn != 0 && turn > -90 && turn < 90 && !l.align.stacked
-        && (b.left.kind != .None || b.right.kind != .None || b.top.kind != .None || b.bottom.kind != .None)
+    let b = l.borders
+    l.is_slanted_text() && (b.left.kind != .None || b.right.kind != .None || b.top.kind != .None || b.bottom.kind != .None)
 }
+priv fn CellLook.is_slanted_text(l: CellLook) -> bool { l.align.rotation != 0 && l.align.rotation > -90 && l.align.rotation < 90 && !l.align.stacked }
 /// How far the top edge of a leaning cell is moved to the right.
 priv fn lean_of(look: CellLook, height: f64) -> f64 {
     let angle = look.align.rotation.to_f64() * office.base.RADIANS
-    std.num.clamp(height * angle.cos() / angle.sin(), -height * 6.0, height * 6.0)
+    height * angle.cos() / angle.sin()
 }
-/// Fills the leaning cells of the block and gives the furthest that one of them leans.
-fn RegionDrawer.draw_leaning_fills(d: RegionDrawer, formats: SheetFormats, mut page: office.scene.PageBuilder) -> f64 {
+/// How far the upper end of the edge left of column `c` in row `r` of the block is moved to the right, when a cell beside it leans: the edge follows
+/// the cell at its right, or else that at its left. All that this file says of edges between cells is as in a PDF that Excel exported.
+priv fn RegionDrawer.edge_lean(d: RegionDrawer, formats: SheetFormats, r: u64, c: u64) -> Option<f64> {
+    let width = d.columns.len()
+    let height = d.ys[r + 1] - d.ys[r]
+    if c < width { if d.leaning_look(formats, r, c) is .Some(look) { return .Some(lean_of(look, height)) } }
+    if c > 0 { if d.leaning_look(formats, r, c - 1) is .Some(look) { return .Some(lean_of(look, height)) } }
+    .None
+}
+priv fn RegionDrawer.leaning_look(d: RegionDrawer, formats: SheetFormats, r: u64, c: u64) -> Option<view CellLook> {
+    let s = d.slots[r * d.columns.len() + c]
+    if s.merge != 0 { return .None }
+    let look = formats.look(s.paint.look)
+    if !look.is_slanted_text() { return .None }
+    // The borders of the cells around it are its own as well.
+    if look.leans() || c > 0 && d.own_borders(formats, r, c - 1).right.kind != .None || c + 1 < d.columns.len() && d.own_borders(formats, r, c + 1).left.kind != .None
+        || r > 0 && d.own_borders(formats, r - 1, c).bottom.kind != .None || r + 1 < d.rows.len() && d.own_borders(formats, r + 1, c).top.kind != .None { .Some(look) } else { .None }
+}
+/// Whether a cell leans, by its own borders or those of its neighbours.
+fn RegionDrawer.is_leaning(d: RegionDrawer, formats: SheetFormats, r: u64, c: u64) -> bool { d.leaning_look(formats, r, c).is_some() }
+/// Whether one of the sides of a cell leans, so that its shape is no rectangle.
+fn RegionDrawer.is_slanted(d: RegionDrawer, formats: SheetFormats, r: u64, c: u64) -> bool {
+    d.has_leaning && d.slots[r * d.columns.len() + c].merge == 0 && (d.edge_lean(formats, r, c).is_some() || d.edge_lean(formats, r, c + 1).is_some())
+}
+/// Looks for leaning cells in the block, and gives the furthest that one of them leans.
+fn RegionDrawer.find_leaning(mut d: RegionDrawer, formats: SheetFormats) -> f64 {
     let width = d.columns.len()
     let most: f64 = 0.0
+    d.has_leaning = false
+    for i in 0..d.slots.len() {
+        if d.leaning_look(formats, i / width, i % width) is .Some(look) {
+            d.has_leaning = true
+            let lean = lean_of(look, d.ys[i / width + 1] - d.ys[i / width])
+            if lean.abs() > most.abs() { most = lean }
+        }
+    }
+    most
+}
+/// Fills the cells of the block with slanted sides.
+fn RegionDrawer.draw_leaning_fills(d: RegionDrawer, formats: SheetFormats, mut page: office.scene.PageBuilder) {
+    if !d.has_leaning { return }
+    let width = d.columns.len()
     let path = office.base.Path.new()
     for i in 0..d.slots.len() {
-        let s = d.slots[i]
-        let look = formats.look(s.paint.look)
-        if s.merge != 0 || !look.leans() { continue }
         let (r, c) = (i / width, i % width)
+        if !d.is_slanted(formats, r, c) { continue }
+        let s = d.slots[i]
         let area = office.base.Rect.from_edges(d.xs[c], d.ys[r], d.xs[c + 1], d.ys[r + 1])
-        let lean = lean_of(look, area.h)
-        if lean.abs() > most.abs() { most = lean }
-        let paint = if s.paint.scale is .Some(color) { office.scene.Paint.solid(color) } else { look.fill.paint(area, mut page) }
+        let paint = if s.paint.scale is .Some(color) { office.scene.Paint.solid(color) } else { formats.look(s.paint.look).fill.paint(area, mut page) }
         path.clear()
-        path.move_to(.{ x: area.x + lean, y: area.y })
-        path.line_to(.{ x: area.right() + lean, y: area.y })
+        path.move_to(.{ x: area.x + (d.edge_lean(formats, r, c) ?? 0.0), y: area.y })
+        path.line_to(.{ x: area.right() + (d.edge_lean(formats, r, c + 1) ?? 0.0), y: area.y })
         path.line_to(.{ x: area.right(), y: area.bottom() })
         path.line_to(.{ x: area.x, y: area.bottom() })
         path.close()
         page.fill(path, .NonZero, paint)
     }
-    most
 }
-/// Draws the sides and the top of the leaning cells.
+/// Draws the slanted edges and the tops of the cells between them.
 fn RegionDrawer.draw_leaning_borders(d: RegionDrawer, formats: SheetFormats, mut page: office.scene.PageBuilder, ink: Option<office.base.Color>) {
+    if !d.has_leaning { return }
     let width = d.columns.len()
-    for i in 0..d.slots.len() {
-        let s = d.slots[i]
-        let look = formats.look(s.paint.look)
-        if s.merge != 0 || !look.leans() { continue }
-        let (r, c) = (i / width, i % width)
-        let area = office.base.Rect.from_edges(d.xs[c], d.ys[r], d.xs[c + 1], d.ys[r + 1])
-        let lean = lean_of(look, area.h)
-        draw_border(mut page, look.borders.top, .{ x: area.x + lean, y: area.y }, .{ x: area.right() + lean, y: area.y }, ink)
-        draw_slant(mut page, look.borders.left, .{ x: area.x, y: area.bottom() }, .{ x: area.x + lean, y: area.y }, ink)
-        draw_slant(mut page, look.borders.right, .{ x: area.right(), y: area.bottom() }, .{ x: area.right() + lean, y: area.y }, ink)
+    for r in 0..d.rows.len() {
+        for c in 0..width + 1 {
+            if d.edge_lean(formats, r, c) is .Some(lean) {
+                let line = BorderLine {}
+                if c > 0 { line = d.own_borders(formats, r, c - 1).right }
+                if c < width { let other = d.own_borders(formats, r, c).left; line = heavier(line, other) }
+                draw_slant(mut page, line, .{ x: d.xs[c], y: d.ys[r + 1] }, .{ x: d.xs[c] + lean, y: d.ys[r] }, ink)
+            }
+            if c < width && d.is_slanted(formats, r, c) {
+                let (from, to) = (d.xs[c] + (d.edge_lean(formats, r, c) ?? 0.0), d.xs[c + 1] + (d.edge_lean(formats, r, c + 1) ?? 0.0))
+                let top = d.own_borders(formats, r, c).top
+                if r > 0 { top = heavier(top, d.own_borders(formats, r - 1, c).bottom) }
+                draw_border(mut page, top, .{ x: from, y: d.ys[r] }, .{ x: to, y: d.ys[r] }, ink)
+            }
+        }
     }
+}
+/// The one of two lines that shows, if there is any.
+priv fn heavier(a: BorderLine, b: BorderLine) -> BorderLine { if a.kind == .None { b } else if b.kind == .None { a } else { a.over(b) } }
+/// The borders of a place that is not merged with others.
+priv fn RegionDrawer.own_borders(d: RegionDrawer, formats: SheetFormats, r: u64, c: u64) -> Borders {
+    let s = d.slots[r * d.columns.len() + c]
+    if s.merge != 0 { Borders {} } else { formats.look(s.paint.look).borders }
+}
+/// What of the borders of a place is drawn along the edges of the cells.
+fn RegionDrawer.level_borders(d: RegionDrawer, formats: SheetFormats, r: u64, c: u64, b: Borders) -> Borders {
+    let out = b
+    if d.has_leaning && r + 1 < d.rows.len() && d.is_slanted(formats, r + 1, c) { out.bottom = .{} }
+    if !d.is_slanted(formats, r, c) { return out }
+    out.top = .{}
+    if d.edge_lean(formats, r, c).is_some() { out.left = .{} }
+    if d.edge_lean(formats, r, c + 1).is_some() { out.right = .{} }
+    out
+}
+
+/// Where the middle of slanted text stands from left to right; `width` and `height` are along and across its lines, `q` is how far the first
+/// baseline is below the middle of the block. Measured in one PDF that Excel
+/// exported, at 1 to 89 degrees either way.
+fn slanted_middle(look: CellLook, leans: bool, how: HorizontalAlign, area: office.base.Rect, indent: f64, width: f64, height: f64, q: f64) -> f64 {
+    let turn = look.align.rotation
+    let angle = turn.abs().to_f64() * office.base.RADIANS
+    let (sin, cos) = (angle.sin(), angle.cos())
+    // Text that rises starts at the bottom of the cell, and text that falls ends there.
+    let side: f64 = if (look.align.vertical == .Bottom) == (turn > 0) { 1.0 } else { -1.0 }
+    let middle = area.x + (area.w + PAD_LEFT - PAD_RIGHT) / 2.0
+    if leans && how != .Left && how != .Right {
+        // The end of the baseline at the bottom stands a little beside the line through the middle of the cell.
+        let end = (q + (height / 2.0 - q) * cos) / sin
+        return middle + side * (end + width / 2.0 * cos - q * sin)
+    }
+    let whole = width * cos + height * sin
+    match how {
+        .Left | .Fill => area.x + PAD_LEFT + 1.0 + indent + whole / 2.0,
+        .Right => area.right() - PAD_RIGHT + 1.0 - indent - whole / 2.0,
+        _ => middle + 1.0,
+    }
+}
+/// Where the box around the loaded text ends at the right when it is slanted.
+fn CellWriter.slanted_end(w: CellWriter, look: CellLook, area: office.base.Rect, step: f64) -> f64 {
+    if w.lines.is_empty() { return area.x }
+    let angle = look.align.rotation.abs().to_f64() * office.base.RADIANS
+    let how = if look.align.horizontal == .General { w.usual } else { look.align.horizontal }
+    slanted_middle(look, look.leans(), how, area, look.align.indent.to_f64() * step, w.width, w.height, w.lines[0].ascent - w.height / 2.0) + (w.width * angle.cos() + w.height * angle.sin()) / 2.0
 }

@@ -32,7 +32,7 @@ fn DataTable.lay(mut pen: Pen, source: Source, looks: Looks, chart: Chart, step:
     }
     let general = NumberLook.parse("General")
     for i in 0..sets[0].count {
-        let b = TextBlock.lay(mut pen, source, plain_text(categories.label(i, general, false, chart.date_1904), style, 0.5), step - TABLE_PAD)
+        let b = TextBlock.lay(mut pen, source, plain_text(categories.label(i, general, false, chart.habits), style, 0.5), step - TABLE_PAD)
         out.header_height = out.header_height.max(b.height + TABLE_PAD)
         out.header.push(move b)
     }
@@ -45,7 +45,7 @@ fn DataTable.lay(mut pen: Pen, source: Source, looks: Looks, chart: Chart, step:
             let row: Vec<TextBlock> = []
             for i in 0..sets[0].count {
                 let v = s.values.at(i)
-                let text = if v.is_nan() { "" } else { NumberLook.parse(s.values.format_at(i)).show(v, chart.date_1904) }
+                let text = if v.is_nan() { "" } else { NumberLook.parse(s.values.format_at(i)).show(v, chart.habits) }
                 let b = TextBlock.lay(mut pen, source, plain_text(text, style, 0.5), step - TABLE_PAD)
                 out.row_height = out.row_height.max(b.height + TABLE_PAD)
                 row.push(move b)

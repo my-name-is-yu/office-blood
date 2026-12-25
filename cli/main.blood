@@ -81,6 +81,7 @@ priv fn run_job(
         directory: job.input[..job.input.len() - name.len()].clone(),
         file_name: move name,
         now: wall.ns / 1_000_000_000 + offset,
+        locale: args.locale.clone(),
     }
     let document = convert(data, mut fonts, options, mut warnings)?
     limits.check_pages(document.pages.len())?

@@ -57,7 +57,8 @@ Classes describe; they do not decide any verdict. `--cause TEXT` picks the files
 
 **The LibreOffice references are not the correct result.** PDFs that Office exported are
 in the pairs of `docs/truth.md`, for `--src-dir`; they are fewer, but right. Where
-LibreOffice differs from Office, a correct converter loses points. LibreOffice also draws tracked changes, while
+LibreOffice differs from Office, a correct converter loses points. They were made with the settings of the United States, so the program is
+run with `--locale en-US` on both sets, while with `--src-dir` numbers and dates look as the workbook's author had them, as in PDFs of Excel. LibreOffice also draws tracked changes, while
 `SCOPE.md` wants them accepted, in the references as well. `python3 tools/score/accept_changes.py --set SET` lets LibreOffice accept them
 and exports those files again to `ref/SET-accepted`, which goes before `ref/SET`. Files without such a reference are marked
 `(tracked changes)`, and text that is gone is not held against them.

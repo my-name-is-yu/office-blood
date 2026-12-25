@@ -65,7 +65,7 @@ fn stored_row_heights(
                 continue
             }
             if v.merges.at(row.index, column).is_some() { continue }
-            if !writer.load(mut kit, fonts, v.workbook, cells, c, id, look, 11, v.setup.errors, .None) { continue }
+            if !writer.load(mut kit, fonts, v.workbook, cells, c, id, look, .None, v.setup.errors, .None) { continue }
             let wanted = writer.wanted_height(m.pixel, look.align, v.grid.width(column), v.grid.indent)
             if wanted > normal { height = height.max(wanted) }
         }

@@ -10,6 +10,8 @@ pub const USAGE: str = """
       --warnings FILE  write what was not drawn, or not exactly, as JSON
       --batch DIR      convert every IN to DIR/NAME.pdf
       --png            with --batch: write PNG files
+      --locale TAG     separators and dates of numbers in workbooks, such as de-DE; by default
+                       those of the author, as far as the workbook tells
       --time-limit S   give up on a file after S seconds, 60 by default
 
     A PNG of a file with several pages becomes OUT-1.png, OUT-2.png and so on, unless --page picks one.
@@ -27,6 +29,8 @@ pub struct Args {
     /// The output directory of a batch, which is made when it does not exist.
     pub batch: Option<str> = .None
     pub seconds: u64 = 60
+    /// Checked, or empty for that of the author.
+    pub locale: str = ""
     pub help: bool = false
 }
 @derive(Eq, Show)
@@ -52,7 +56,7 @@ pub fn Args.parse(argv: [str]) -> Args fails { UsageError } {
         if word == "--png" { png = true; continue }
         let inline = (try word.find("=")).ok()
         let name: str = if inline is .Some(at) { word[..at].clone() } else { word.clone() }
-        let known = match name { "--page" | "--dpi" | "--font-dir" | "--warnings" | "--batch" | "--time-limit" => true, _ => false }
+        let known = match name { "--page" | "--dpi" | "--font-dir" | "--warnings" | "--batch" | "--time-limit" | "--locale" => true, _ => false }
         if !known {
             fail UsageError { message: "unknown option $name" }
         }
@@ -73,6 +77,10 @@ pub fn Args.parse(argv: [str]) -> Args fails { UsageError } {
             },
             "--font-dir" => a.font_dirs.push(move value),
             "--warnings" => { a.warnings = .Some(move value) },
+            "--locale" => {
+                if office.numfmt.Country.from_tag(value).is_none() { fail UsageError { message: "--locale takes a language tag such as de-DE" } }
+                a.locale = move value
+            },
             "--batch" => { a.batch = .Some(move value) },
             _ => {
                 a.seconds = std.num.parse_u64(value) ?? 0

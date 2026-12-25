@@ -21,6 +21,9 @@ struct PivotTable {
     row_stripes: bool
     column_stripes: bool
     last_column: bool
+    /// Groups of rows have buttons to open and close them; `compact` says that the labels of all fields share the first column.
+    buttons: bool
+    compact: bool
 }
 @derive(Copy)
 struct PivotItem {
@@ -46,7 +49,18 @@ fn PivotTable.read(t: office.opc.Tree) -> Option<PivotTable> {
         row_headers: t.attr_bool(info, "showRowHeaders") ?? false, column_headers: t.attr_bool(info, "showColHeaders") ?? false,
         row_stripes: t.attr_bool(info, "showRowStripes") ?? false, column_stripes: t.attr_bool(info, "showColStripes") ?? false,
         last_column: t.attr_bool(info, "showLastColumn") ?? false,
+        buttons: t.attr_bool(root, "showDrill") ?? true, compact: is_compact(t, root),
     })
+}
+/// Whether the outermost field of the rows is in compact form.
+priv fn is_compact(t: office.opc.Tree, root: office.opc.Node) -> bool {
+    let first = t.attr_i64(t.child(t.child(root, "x:rowFields"), "x:field"), "x") ?? -1
+    let i: i64 = 0
+    for f in t.each(t.child(root, "x:pivotFields"), "x:pivotField") {
+        if i == first { return t.attr_bool(f, "compact") ?? true }
+        i += 1
+    }
+    true
 }
 /// The fields of an `x:rowFields` or `x:colFields`, without the one that stands for the names of several values.
 priv fn count_fields(t: office.opc.Tree, node: office.opc.Node) -> u32 {
@@ -65,9 +79,42 @@ priv fn read_items(t: office.opc.Tree, node: office.opc.Node) -> Vec<PivotItem> 
     }
     out
 }
+/// The room that the button of a group takes before its label, and what each further level is moved besides the indent that its
+/// cells have, in points: the labels of a pivot table in a PDF that Excel exported, where the buttons themselves are not printed.
+priv const BUTTON_ROOM: f64 = 10.0
+priv const BUTTON_STEP: f64 = 3.1
+
+/// Moves the labels of rows that are grouped by several fields away from the edge, where Excel has the buttons of the groups.
+priv fn PivotTable.add_buttons(p: PivotTable, mut out: Vec<Region>) {
+    if !p.buttons || p.row_fields < 2 { return }
+    for i in 0..p.rows.len() {
+        let row = p.range.top.to_u64() + p.header_rows.to_u64() + i
+        if row > p.range.bottom.to_u64() { return }
+        let x = p.rows[i]
+        if x.kind != .Data || x.depth == 0 { continue }
+        let column = if p.compact { p.range.left } else {
+            if x.depth >= p.row_fields { continue }
+            p.range.left + x.depth - 1
+        }
+        let shift = BUTTON_ROOM + (if p.compact { (x.depth - 1).to_f64() * BUTTON_STEP } else { 0.0 })
+        out.push(.{ range: CellRange.cell(row.to_u32(), column), dxf: .{ shift }, stripe: .None })
+    }
+}
+/// Without a style the header and the grand total are still bold, as in a PDF that Excel exported.
+priv fn PivotTable.add_plain(p: PivotTable, mut out: Vec<Region>) {
+    let r = p.range
+    let bold = Dxf { font: .{ bold: .Some(true) } }
+    if p.header_rows > 0 { out.push(.{ range: .{ bottom: std.num.min(r.top + p.header_rows - 1, r.bottom), ..r }, dxf: bold.clone(), stripe: .None }) }
+    for i in 0..p.rows.len() {
+        let row = r.top.to_u64() + p.header_rows.to_u64() + i
+        if row > r.bottom.to_u64() { return }
+        if p.rows[i].kind == .Grand { out.push(.{ range: .{ top: row.to_u32(), bottom: row.to_u32(), ..r }, dxf: bold.clone(), stripe: .None }) }
+    }
+}
 /// Adds the regions of the style, in the order in which they are laid over each other.
 fn PivotTable.add_regions(p: PivotTable, styles: Styles, mut warnings: office.base.Warnings, mut out: Vec<Region>) {
-    if p.style.is_empty() || p.style == "None" { return }
+    p.add_buttons(mut out)
+    if p.style.is_empty() || p.style == "None" { p.add_plain(mut out); return }
     let .Some(s) = styles.pivot_style(p.style) else { warnings.add(.PivotTable, "style ${p.style}"); return }
     let r = p.range
     let first_row = r.top + p.header_rows

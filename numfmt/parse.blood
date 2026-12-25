@@ -17,6 +17,7 @@ enum Token {
     Exponent { plus: bool }
     Power { ch: u8 }
     Numerator { ch: u8 }
+    /// Of a fraction, or between the parts of a date.
     Slash
     Denominator { ch: u8 }
     FixedDenominator { value: u32 }
@@ -261,7 +262,9 @@ priv fn Section.take_point(mut s: Section) -> bool {
 priv fn Section.punctuation(mut s: Section, c: u8) {
     if c == ',' { s.tokens.push(.Comma); return }
     if c == '.' { if s.is_date || !s.tokens.contains(.Point) { s.tokens.push(.Point) } else { s.add_char('.') }; return }
-    if s.is_date || s.fraction || s.exponent || !s.has_digits() { s.add_char('/'); return }
+    // Of a date it stands for the separator of the country, which shows once the section is complete.
+    if !s.fraction && !s.exponent && !s.has_digits() { s.tokens.push(.Slash); return }
+    if s.is_date || s.fraction || s.exponent { s.add_char('/'); return }
     // The digits just before the slash are the numerator.
     let i = s.tokens.len()
     while i > 0 && s.tokens[i - 1] is .Whole(ch) { i -= 1; s.tokens[i] = .Numerator(ch) }
@@ -339,6 +342,7 @@ priv fn Section.finish(mut s: Section) {
     for t in move tokens {
         match t {
             .Point => { if s.is_date || s.fraction { s.add_char('.') } else { s.tokens.push(t) } },
+            .Slash => { if s.is_date || s.fraction { s.tokens.push(t) } else { s.add_char('/') } },
             .Whole(_) => { s.whole += 1; s.tokens.push(t) },
             .Part(_) => { s.parts += 1; s.tokens.push(t) },
             _ => s.tokens.push(t),

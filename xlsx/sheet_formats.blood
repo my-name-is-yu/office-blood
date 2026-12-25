@@ -198,6 +198,7 @@ priv fn SheetFormats.mixed_look(mut f: SheetFormats, workbook: Workbook, move ke
 }
 /// Takes what a cell leaves as in the `Normal` style from the table below it.
 priv fn CellLook.fill_from(mut look: CellLook, table: CellLook, normal: CellLook) {
+    look.shift = table.shift
     if look.fill == .None { look.fill = table.fill.clone() }
     if look.font.bold == normal.font.bold { look.font.bold = table.font.bold }
     if look.font.italic == normal.font.italic { look.font.italic = table.font.italic }
@@ -233,9 +234,9 @@ pub fn show_cell(workbook: Workbook, cells: Cells, cell: Cell, look: CellLook, w
 priv fn show_with(workbook: Workbook, cells: Cells, cell: Cell, format: office.numfmt.Format, width: u64) -> office.numfmt.Shown {
     match cell.kind {
         .Empty => .{},
-        .Number => format.number(cell.value, .{ date1904: workbook.date1904, japanese: workbook.japanese, width }),
-        .Bool => .{ text: if cell.value != 0.0 { "TRUE" } else { "FALSE" } },
-        .Error => .{ text: cell_fault(cell).name() },
+        .Number => format.number(cell.value, .{ date1904: workbook.date1904, japanese: workbook.japanese, country: workbook.styles.author.country, width }),
+        .Bool => .{ text: workbook.styles.author.truth(cell.value != 0.0) },
+        .Error => .{ text: workbook.styles.author.fault(cell_fault(cell).name()) },
         .Shared | .Inline => {
             // No character takes more than four bytes, and nothing past the longest text of a cell shows.
             let all = cells.strings_of(cell, workbook).get(cell.text_id())

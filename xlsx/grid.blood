@@ -8,8 +8,7 @@ pub struct Grid {
     priv rows: Vec<GridRow>
     /// Of rows that are not stored.
     pub row_height: f64
-    /// The width of a digit in the default font, and what each step of an indent takes, in points.
-    pub digit: f64
+    /// What each step of an indent takes, in points.
     pub indent: f64
     /// How many times as wide columns, and as high rows, are in print as on the screen. Objects follow the cells.
     pub widening: f64
@@ -38,7 +37,7 @@ pub fn Grid.new(sheet: Sheet, default_height: f64, m: Measures) -> Grid {
         x += m.printed_width(width)
     }
     lefts.push(x)
-    Grid { lefts: move lefts, rows: [], row_height: m.printed_height(default_height), digit: m.digit, indent: m.indent, widening: m.widening(), heightening: m.rows, pixel: m.pixel, mirrored: sheet_is_mirrored(sheet) }
+    Grid { lefts: move lefts, rows: [], row_height: m.printed_height(default_height), indent: m.indent, widening: m.widening(), heightening: m.rows, pixel: m.pixel, mirrored: sheet_is_mirrored(sheet) }
 }
 priv fn sheet_is_mirrored(sheet: Sheet) -> bool {
     let t = sheet.tree

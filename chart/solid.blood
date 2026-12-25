@@ -71,8 +71,8 @@ fn draw_solid(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: of
         range.steps = (field.length(.Up) / if field.is_flat(.Up) { y_view.widest_label().max(line) } else { line }).floor()
         y_scale = if g.kind == .Surface { surface_scale(source, chart, set) } else { value_scale(y_axis, range) }
         field.y = y_scale.clone()
-        x_view.arrange(mut pen, source, x_axis, field, categories, chart.date_1904, room.w * 0.4, false)
-        y_view.arrange(mut pen, source, y_axis, field, categories, chart.date_1904, room.w * 0.4, false)
+        x_view.arrange(mut pen, source, x_axis, field, categories, chart.habits, room.w * 0.4, false)
+        y_view.arrange(mut pen, source, y_axis, field, categories, chart.habits, room.w * 0.4, false)
         if fixed.is_some() { if round >= 1 { break }; continue }
         // The room that the labels take beyond the box.
         let (l, t, r, b): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
@@ -347,7 +347,7 @@ priv fn draw_solid_labels(
             let high = stacks[k].high[i]
             if high.is_nan() || x.values.at(i).is_nan() { continue }
             let spec = book.of(i) ?? { continue }
-            let block = book.block(mut pen, source, spec, facts_of(x, categories, i, chart.date_1904), chart.date_1904, source.width / 5.0)
+            let block = book.block(mut pen, source, spec, facts_of(x, categories, i, chart.habits), chart.habits, source.width / 5.0)
             let (z0, z1) = layers.of(if deep { k } else { 0 }, false)
             let anchor = s.at(x_scale.at((i + 1).to_f64()), y_scale.at_inside(high), (z0 + z1) / 2.0)
             let way: office.base.Point = .{ x: 0.0, y: -1.0 }

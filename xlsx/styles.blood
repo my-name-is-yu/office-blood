@@ -16,12 +16,13 @@ pub struct Styles {
     pub normal_font: CellFont
     /// The first font is a Japanese one: such a workbook was most likely made and is read in Japan.
     pub japanese: bool
+    pub author: Author
 }
 /// The styles of a workbook without a styles part.
 pub fn Styles.standard(palette: office.dml.Palette) -> Styles {
     let s = Styles {
         looks: [CellLook {}], formats: [], format_ids: Map.new(), codes: Map.new(), dxfs: [], table_styles: [], default_table_style: "",
-        colors: Colors.new(palette), normal_font: CellFont {}, japanese: false,
+        colors: Colors.new(palette), normal_font: CellFont {}, japanese: false, author: .{},
     }
     let _ = s.format_index(0)
     s
@@ -35,8 +36,9 @@ pub fn Styles.number_format(s: Styles, id: u32) -> view office.numfmt.Format {
     if id.to_u64() < s.formats.len() { s.formats[id.to_u64()] } else { s.formats[0] }
 }
 
-/// Reads `x:styleSheet`. What is missing or damaged takes the look of an empty workbook.
-pub fn Styles.read(t: office.opc.Tree, palette: office.dml.Palette, limits: office.base.Limits, mut warnings: office.base.Warnings) -> Styles fails { office.base.Error } {
+/// Reads `x:styleSheet`. `heading` is for `Author.find`. What is missing or damaged takes the look of an empty workbook.
+pub fn Styles.read(t: office.opc.Tree, palette: office.dml.Palette, heading: str, options: office.base.Options, mut warnings: office.base.Warnings) -> Styles fails { office.base.Error } {
+    let limits = options.limits
     let root = t.root()
     let s = Styles.standard(palette)
     s.colors.set_indexed(t, t.child(t.child(root, "x:colors"), "x:indexedColors"))
@@ -48,12 +50,24 @@ pub fn Styles.read(t: office.opc.Tree, palette: office.dml.Palette, limits: offi
     }
     if fonts.is_empty() { fonts.push(CellFont {}) }
     s.japanese = is_japanese(fonts[0])
+    let normal = ""
     // Japanese Excel names the normal style in its own language, whatever the font.
     for n in t.each(t.child(root, "x:cellStyles"), "x:cellStyle") {
-        if t.attr_i64(n, "builtinId") == .Some(0) && t.attr(n, "name") is .Some("標準") { s.japanese = true }
+        if t.attr_i64(n, "builtinId") != .Some(0) { continue }
+        normal = (t.attr(n, "name") ?? "").to_owned()
+        if normal == "標準" { s.japanese = true }
     }
     for n in t.each(t.child(root, "x:numFmts"), "x:numFmt") {
         if t.attr_i64(n, "numFmtId") is .Some(id) { if id >= 0 { s.codes.insert(id.to_u64(), (t.attr(n, "formatCode") ?? "").to_owned()) } }
+    }
+    if Author.asked(options.locale) is .Some(asked) {
+        s.author = asked
+        s.japanese = asked.language == 0x11
+    } else if !s.japanese {
+        let codes: Vec<(u64, str)> = []
+        s.codes.for_each { id, code => if codes.len() < 1000 { codes.push((id, code.clone())) } }
+        codes.sort_by { a, b => a.0.cmp(b.0) }
+        s.author = Author.find(heading, normal, codes)
     }
     // A workbook may give built-in ids codes of its own.
     s.formats.clear()
@@ -126,7 +140,7 @@ priv fn read_borders(t: office.opc.Tree, n: office.opc.Node, colors: Colors) -> 
 /// The place in `formats` of a `numFmtId`. An unknown id is `General`.
 fn Styles.format_index(mut s: Styles, id: u64) -> u32 {
     if s.format_ids.lookup(id) is .Some(i) { return i }
-    let code = if s.codes.lookup(id) is .Some(own) { own } else { office.numfmt.builtin_code(id, s.japanese) ?? "General" }
+    let code = if s.codes.lookup(id) is .Some(own) { own } else { office.numfmt.builtin_code(id, s.japanese, s.author.country) ?? "General" }
     let i = s.formats.len().to_u32()
     s.formats.push(office.numfmt.Format.parse(code))
     s.format_ids.insert(id, i)

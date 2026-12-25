@@ -51,7 +51,7 @@ fn draw_funnel(mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: Grou
         let box = office.base.Rect { x: full.center().x - w / 2.0, w, ..full }
         pen.shape_rect(source, box, view.of_point(looks, g, s, i, mut pen.warnings))
         let spec = book.of(i) ?? { continue }
-        let block = book.block(mut pen, source, spec, facts_of(s, categories, i, false), false, 0.0)
+        let block = book.block(mut pen, source, spec, facts_of(s, categories, i, .{ country: source.country }), .{ country: source.country }, 0.0)
         let c = box.center()
         let center = match spec.place {
             .Left => beside(block, 0.0, .{ x: box.x, y: c.y }, .{ x: -1.0, y: 0.0 }, 2.83), .Right => beside(block, 0.0, .{ x: box.right(), y: c.y }, .{ x: 1.0, y: 0.0 }, 2.83),
@@ -210,7 +210,7 @@ priv fn twig_label(mut pen: Pen, source: Source, book: LabelBook, s: Series, t: 
     let spec = if t.point is .Some(i) { book.of(i)? } else if book.base is .Some(b) { b.clone() } else { return .None }
     if !source.tree.has(spec.node, "cx:txPr") { spec.style.color = office.base.WHITE }
     let facts = LabelFacts { index: t.point ?? 0, series: s.name.clone(), category: t.name.clone(), value: t.size, format: s.values.format.clone() }
-    .Some(book.block(mut pen, source, spec, facts, false, 0.0))
+    .Some(book.block(mut pen, source, spec, facts, .{ country: source.country }, 0.0))
 }
 /// Fills `room` with the children of a twig, each as large as its share and as near to a square as the rows allow.
 priv fn draw_tiles(

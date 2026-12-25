@@ -52,7 +52,7 @@ priv fn parse_hex(s: view str) -> Option<u64> {
     }
     .Some(v)
 }
-priv fn Locale.read_tag(l: Locale, text: view str) -> Locale {
+fn Locale.read_tag(l: Locale, text: view str) -> Locale {
     let out = l
     let tag = lower_text(text)
     if tag.contains("x-sysdate") { out.system = 1; return out }

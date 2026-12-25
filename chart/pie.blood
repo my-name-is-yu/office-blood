@@ -251,14 +251,14 @@ priv fn place_pie_labels(
     for x in r.slices {
         let spec = r.book.of(x.index) ?? { continue }
         if out.len() % 64 == 0 { pen.limits.check_time()? }
-        let facts = facts_of(s, s.categories, x.index, chart.date_1904)
+        let facts = facts_of(s, s.categories, x.index, chart.habits)
         if x.index >= s.values.items.len() { facts.category = "Other"; facts.value = x.value }
         facts.sum = sum
         let d = r.disk.pulled(x)
         let middle = x.start + x.sweep / 2.0
         let anchor = d.at(middle, d.radius)
         let place: LabelSpot = if g.kind == .Doughnut { .Center } else if spec.place == .Usual { .BestFit } else { spec.place }
-        let block = r.book.block(mut pen, source, spec, facts, chart.date_1904, 0.0)
+        let block = r.book.block(mut pen, source, spec, facts, chart.habits, 0.0)
         // A label that the file moves is moved from its place beside the pie.
         let moved = spec.layout.x.is_some() || spec.layout.y.is_some()
         let outside = place == .OutsideEnd || moved && place == .BestFit
@@ -441,9 +441,9 @@ priv fn draw_of_pie(
             pen.shape_rect(source, box, view.of_point(own, g, s, x.index, mut pen.warnings))
             y += h
             let spec = book.of(x.index) ?? { continue }
-            let facts = facts_of(s, s.categories, x.index, chart.date_1904)
+            let facts = facts_of(s, s.categories, x.index, chart.habits)
             facts.sum = sum
-            let block = book.block(mut pen, source, spec, facts, chart.date_1904, 0.0)
+            let block = book.block(mut pen, source, spec, facts, chart.habits, 0.0)
             let inside = spec.place != .OutsideEnd && block.width <= bar.w && block.height <= h
             let center = if inside { box.center() } else { beside(block, spec.turn, .{ x: box.right(), y: box.center().y }, .{ x: 1.0, y: 0.0 }, 2.83) }
             book.draw(mut pen, source, spec, block, center, box.center(), .None, true)

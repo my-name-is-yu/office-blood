@@ -256,7 +256,7 @@ fn Printer.print(mut p: Printer, s: Source, mut job: SheetJob, mut document: off
     let v = s.view_of(job.index, job.grid, job.merges, job.setup)
     let values = HeaderValues {
         page: p.next, pages: p.total, sheet: sheet.name.clone(), now: s.options.now, file: s.options.file_name.clone(),
-        folder: s.options.directory.clone(), japanese: s.workbook.japanese,
+        folder: s.options.directory.clone(), japanese: s.workbook.japanese, country: s.workbook.styles.author.country,
     }
     for number in 0..job.pages.len() {
         limits.check_time()?

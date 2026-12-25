@@ -76,7 +76,9 @@ fn show_date(s: Section, value: f64, context: Context) -> Shown {
     let half = false
     for t in s.tokens { if t is .HalfDay(_) { half = true } }
     let japanese = s.locale.language == JAPANESE || (s.locale.language == 0 && context.japanese)
-    let names = names_of(s.locale.language)
+    // A format with a locale of its own takes nothing from the country.
+    let country = if s.locale.language == 0 { context.country } else { Country {} }
+    let names = names_of(if s.locale.language == 0 { country.language } else { s.locale.language })
     for t in s.tokens {
         match t {
             .Year(n) => push_year(s, date, n, mut out.text),
@@ -109,7 +111,7 @@ fn show_date(s: Section, value: f64, context: Context) -> Shown {
             .Second(n) => push_count(s, clock % 60, n.to_u64(), mut out.text),
             .SubSecond(n) => {
                 let part = "${ticks % unit + unit}"
-                out.text.push(".")
+                push_ch(mut out.text, context.country.point)
                 out.text.push(part[1..std.num.min(1 + n.to_u64(), part.len())])
             },
             .Elapsed { unit: u, n } => {
@@ -117,6 +119,7 @@ fn show_date(s: Section, value: f64, context: Context) -> Shown {
                 push_count(s, total, n.to_u64(), mut out.text)
             },
             .HalfDay(short) => out.text.push(half_day(s.locale.language, clock >= 43200, short)),
+            .Slash => push_ch(mut out.text, country.slash),
             _ => out.push_fixed(s, t),
         }
     }
@@ -125,8 +128,8 @@ fn show_date(s: Section, value: f64, context: Context) -> Shown {
 }
 /// The long date and the time as Windows shows them, for `[$-F800]` and `[$-F400]`.
 priv fn show_system(s: Section, value: f64, context: Context) -> Shown {
-    let code = if s.locale.system == 2 { if context.japanese { "h:mm:ss" } else { "h:mm:ss AM/PM" } }
-        else if context.japanese { "yyyy\"年\"m\"月\"d\"日\"" } else { "dddd, mmmm d, yyyy" }
+    let code = if s.locale.system == 2 { if context.japanese { "h:mm:ss" } else { context.country.time() } }
+        else if context.japanese { "yyyy\"年\"m\"月\"d\"日\"" } else { context.country.long_date() }
     let sections = parse_sections(code)
     Shown { color: s.color, ..show_date(sections[0], value, context) }
 }

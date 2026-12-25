@@ -1,0 +1,102 @@
+namespace office.xlsx
+
+/// Where a workbook was made, as far as it tells: that decides how Excel shows its numbers and dates, since format codes name neither
+/// separators nor the order of the short date.
+@derive(Copy, Eq, Show)
+pub struct Author {
+    pub country: office.numfmt.Country = office.numfmt.Country {}
+    /// The primary language id in which the menus of Excel were, for truth values and errors; 0 is English.
+    pub language: u16 = 0
+}
+
+/// Finds the author by, in this order: the language of Excel, which names the normal style and the heading of the sheets in the list of
+/// the contents (`heading`); the formats of money that Excel writes into every file with the currency of its country; and codes for dates
+/// that begin with the day. Excel in English says nothing of the country. `codes` are the formats of the workbook by their ids.
+fn Author.find(heading: str, normal: str, codes: [(u64, str)]) -> Author {
+    let id = country_of_heading(heading) ?? (country_of_style(normal) ?? 0x409)
+    let author = Author { country: office.numfmt.Country.of(id), language: if id == 0x409 { 0 } else { id & 0x3FF } }
+    let days_first = false
+    for (number, code) in codes {
+        if number >= 5 && number <= 8 || number >= 41 && number <= 44 || code.contains("₹") {
+            if country_of_money(code, id) is .Some(found) { return .{ country: found, ..author } }
+        }
+        if starts_with_day(code) { days_first = true }
+    }
+    if id == 0x409 && days_first { return .{ country: .of(0x809), ..author } }
+    author
+}
+/// The country for one that the caller asks for by its tag.
+fn Author.asked(tag: str) -> Option<Author> {
+    if tag.is_empty() { return .None }
+    let country = office.numfmt.Country.from_tag(tag)?
+    .Some(.{ country, language: if country.id & 0x3FF == 9 { 0 } else { country.id & 0x3FF } })
+}
+
+/// The heading that Excel gives worksheets in `docProps/app.xml`.
+priv fn country_of_heading(text: str) -> Option<u16> {
+    .Some(match text {
+        "Arbeitsblätter" => 0x407, "Feuilles de calcul" => 0x40C, "Hojas de cálculo" => 0xC0A, "Fogli di lavoro" => 0x410, "Planilhas" => 0x416,
+        "Folhas de cálculo" | "Folhas de Cálculo" => 0x816, "Werkbladen" => 0x413, "Листы" => 0x419, "Arkusze" => 0x415, "listy" | "Listy" => 0x405,
+        "Munkalapok" => 0x40E, "Çalışma Sayfaları" => 0x41F, "Kalkylblad" => 0x41D, "Laskentataulukot" => 0x40B, "Φύλλα εργασίας" => 0x408,
+        "Аркуші" => 0x422, "Работни листове" => 0x402, "Radni listovi" => 0x41A, "Delovni listi" => 0x424, "Foi de lucru" => 0x418,
+        "工作表" => 0x804, "워크시트" => 0x412,
+        _ => return .None,
+    })
+}
+/// The name of the normal style, where it is in no other language.
+priv fn country_of_style(name: str) -> Option<u16> {
+    .Some(match name {
+        "Standard" => 0x407, "Normale" => 0x410, "Standaard" => 0x413, "Обычный" => 0x419, "Normalny" => 0x415, "Normální" => 0x405, "Normál" => 0x40E,
+        "Normaali" => 0x40B, "Κανονικό" => 0x408, "Звичайний" => 0x422, "Нормален" => 0x402, "Normálne" | "Normálna" => 0x41B, "Navadno" => 0x424,
+        "常规" => 0x804, "一般" => 0x404, "표준" => 0x412,
+        _ => return .None,
+    })
+}
+/// The country of a format of money; `id` is what the language of Excel says.
+priv fn country_of_money(code: str, id: u16) -> Option<office.numfmt.Country> {
+    let english = id == 0x409
+    let found: u16 = if code.contains("₹") { 0x4009 } else if code.contains("£") { 0x809 } else if code.contains("R$$") { 0x416 }
+        else if code.contains("zł") { 0x415 } else if code.contains("Kč") { 0x405 } else if code.contains("Ft") { 0x40E } else if code.contains("₽") { 0x419 }
+        else if code.contains("₴") { 0x422 } else if code.contains("₺") { 0x41F } else if code.contains("₩") { 0x412 }
+        else if code.contains("CHF") || code.contains("Fr.") { if id == 0x40C { 0x100C } else { 0x807 } }
+        else if code.contains("$$") {
+            // Australia, Canada and New Zealand write a minus sign, the United States brackets.
+            if id == 0xC0A { 0x80A } else if english && code.contains("_-") { 0xC09 } else { return .None }
+        } else if english && code.starts_with("_-\"€\"") { 0x1809 } else if english && code.contains("€") { 0x410 } else { return .None }
+    let country = office.numfmt.Country.of(found)
+    // Whoever works in English with euros has English names of months.
+    .Some(if english && found == 0x410 { .{ language: 0, ..country } } else { country })
+}
+/// A date with the day before the month, both as numbers, in the separators of its reader.
+priv fn starts_with_day(code: str) -> bool {
+    code.starts_with("d/m/") || code.starts_with("dd/mm/")
+}
+
+/// `TRUE` and `FALSE` in the language of Excel.
+fn Author.truth(a: Author, value: bool) -> str {
+    let (yes, no): (str, str) = match a.language {
+        0x07 => ("WAHR", "FALSCH"), 0x0C => ("VRAI", "FAUX"), 0x0A => ("VERDADERO", "FALSO"), 0x10 => ("VERO", "FALSO"), 0x16 => ("VERDADEIRO", "FALSO"),
+        0x13 => ("WAAR", "ONWAAR"), 0x19 => ("ИСТИНА", "ЛОЖЬ"), 0x15 => ("PRAWDA", "FAŁSZ"), 0x05 => ("PRAVDA", "NEPRAVDA"), 0x0E => ("IGAZ", "HAMIS"),
+        0x1F => ("DOĞRU", "YANLIŞ"), 0x1D => ("SANT", "FALSKT"), 0x0B => ("TOSI", "EPÄTOSI"), 0x08 => ("ΑΛΗΘΕΣ", "ΨΕΥΔΕΣ"), 0x22 => ("ІСТИНА", "ХИБНІСТЬ"),
+        _ => ("TRUE", "FALSE"),
+    }
+    if value { yes } else { no }
+}
+/// The name of an error in the language of Excel, by the English one. Newer errors keep that.
+fn Author.fault(a: Author, name: str) -> str {
+    let names: [str; 7] = match a.language {
+        0x07 => ["#NV", "#DIV/0!", "#WERT!", "#BEZUG!", "#NAME?", "#ZAHL!", "#NULL!"],
+        0x0C => ["#N/A", "#DIV/0!", "#VALEUR!", "#REF!", "#NOM?", "#NOMBRE!", "#NUL!"],
+        0x0A => ["#N/D", "#¡DIV/0!", "#¡VALOR!", "#¡REF!", "#¿NOMBRE?", "#¡NUM!", "#¡NULO!"],
+        0x10 => ["#N/D", "#DIV/0!", "#VALORE!", "#RIF!", "#NOME?", "#NUM!", "#NULLO!"],
+        0x16 => ["#N/D", "#DIV/0!", "#VALOR!", "#REF!", "#NOME?", "#NÚM!", "#NULO!"],
+        0x13 => ["#N/B", "#DEEL/0!", "#WAARDE!", "#VERW!", "#NAAM?", "#GETAL!", "#LEEG!"],
+        0x19 => ["#Н/Д", "#ДЕЛ/0!", "#ЗНАЧ!", "#ССЫЛКА!", "#ИМЯ?", "#ЧИСЛО!", "#ПУСТО!"],
+        0x15 => ["#N/D!", "#DZIEL/0!", "#ARG!", "#ADR!", "#NAZWA?", "#LICZBA!", "#ZERO!"],
+        0x0E => ["#HIÁNYZIK", "#ZÉRÓOSZTÓ!", "#ÉRTÉK!", "#HIV!", "#NÉV?", "#SZÁM!", "#NULLA!"],
+        0x05 => ["#NENÍ_K_DISPOZICI", "#DĚLENÍ_NULOU!", "#HODNOTA!", "#ODKAZ!", "#NÁZEV?", "#ČÍSLO!", "#NULL!"],
+        _ => return name.clone(),
+    }
+    let i: u64 = match name { "#N/A" => 0, "#DIV/0!" => 1, "#VALUE!" => 2, "#REF!" => 3, "#NAME?" => 4, "#NUM!" => 5, "#NULL!" => 6, _ => return name.clone() }
+    names[i].clone()
+}

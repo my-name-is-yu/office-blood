@@ -116,23 +116,33 @@ fn Evaluator.conditional<S: Source>(mut e: Evaluator<S>, name: str, args: [Value
     // A condition for equal values that leaves few cells goes first, if there is one.
     let hits: Vec<(u32, u32)> = []
     let (lead, key, fewest): (u64, Option<str>, u32) = (0, .None, std.u32.MAX)
+    // Or one for numbers beyond a limit, which are a stretch of all numbers by size.
+    let stretch: Option<(u64, u64)> = .None
     for k in 0..tests.len() {
-        let wanted = tests[k].key() ?? continue
-        if !e.index_area(places[k])? { continue }
-        let count = if e.counts.spots(places[k], wanted) is .Some(s) { s.count } else { 0 }
-        if count < fewest { lead = k; key = .Some(move wanted); fewest = count }
-    }
-    if counts && tests.len() == 1 && key.is_none() {
-        let op = tests[0].op
-        if tests[0].value is .Number(limit) && (op == .Less || op == .LessEqual || op == .Greater || op == .GreaterEqual) {
-            if e.index_area(base)? { return .Number(e.counts.beyond(base, op, limit).to_f64()) }
+        if tests[k].key() is .Some(wanted) {
+            if !e.index_area(places[k])? { continue }
+            let count = if e.counts.spots(places[k], wanted) is .Some(s) { s.count } else { 0 }
+            if count < fewest { lead = k; key = .Some(wanted.clone()); stretch = .None; fewest = count }
+        } else if tests[k].limit() is .Some(limit) {
+            if !e.index_area(places[k])? { continue }
+            let (from, to) = e.counts.beyond(places[k], tests[k].op, limit)
+            let count = (to - from).to_u32()
+            if count < fewest { lead = k; key = .None; stretch = .Some((from, to)); fewest = count }
         }
     }
-    if key.is_some() && counts && tests.len() == 1 { return .Number(fewest.to_f64()) }
+    if tests.len() == 1 && (key.is_some() || stretch.is_some()) {
+        if counts { return .Number(fewest.to_f64()) }
+        if name != "MAXIFS" && name != "MINIFS" && stretch is .Some((from, to)) {
+            if e.sum_stretch(base, values, from, to)? is .Some((sum, count)) {
+                return if name == "SUMIF" || name == "SUMIFS" { number(sum) } else if count > 0.0 { number(sum / count) } else { error(DIVISION) }
+            }
+        }
+    }
     let empties = tests[0].takes_empty()
     let at = Cursor {}
     let (seen, size) = (0.0f64, base.rows().to_f64() * base.columns().to_f64())
     if key is .Some(k) { e.counts.push_places(places[lead], k, mut hits) }
+    else if stretch is .Some((from, to)) { e.counts.push_stretch(places[lead], from, to, mut hits) }
     else if empties && !counts || empties && tests.len() > 1 {
         let a = e.clip(base)
         let far = e.clip(values)
@@ -180,13 +190,25 @@ fn Evaluator.conditional<S: Source>(mut e: Evaluator<S>, name: str, args: [Value
 }
 
 /// Where each value stands in an area, for areas that formulas ask about again and again.
-pub struct CountCache { priv areas: Map<Area, AreaIndex>, priv size: u64 = 0 }
+pub struct CountCache {
+    priv areas: Map<Area, AreaIndex>
+    /// By the area of the condition and that of the values that are added up.
+    priv sums: Map<(Area, Area), SumIndex>
+    priv size: u64 = 0
+}
+/// The sums of the values beside the first numbers of an area by the size of those numbers, and beside the last ones, and how many of the
+/// values are numbers. A difference of two sums would be less exact than either.
+priv struct SumIndex {
+    first: Vec<(f64, u32)>
+    last: Vec<(f64, u32)>
+    dated: bool
+}
 /// `dated` is set when values in the area depend on the date.
 priv struct AreaIndex {
     spots: Map<str, Spots>
     places: Vec<CellSpot>
-    /// All numbers by size.
-    sorted: Vec<f64>
+    /// All numbers by size, with their places.
+    sorted: Vec<(f64, u32)>
     dated: bool
 }
 /// The places with one value: `count` of them, from `first` on through `CellSpot.next`.
@@ -195,7 +217,7 @@ priv struct Spots { first: u32, last: u32, count: u32 }
 /// Row and column from the corner of the area.
 @derive(Copy)
 priv struct CellSpot { row: u32, column: u32, next: u32 }
-pub fn CountCache.new() -> CountCache { CountCache { areas: Map.new() } }
+pub fn CountCache.new() -> CountCache { CountCache { areas: Map.new(), sums: Map.new() } }
 /// Smaller areas are walked through each time, and no more than so many areas and places are remembered.
 priv const COUNTED_CELLS: u64 = 100
 priv const COUNTED_AREAS: u64 = 64
@@ -205,6 +227,11 @@ priv const COUNTED_PLACES: u64 = 4_000_000
 priv fn Criterion.key(c: Criterion) -> Option<str> {
     if c.op != .Equal || c.pattern.is_some() { return .None }
     match c.value { .Number(x) => .Some(count_key(x)), .Text(t) => if t.is_empty() { .None } else { .Some("t${t.lower()}") }, _ => .None }
+}
+/// What a number has to lie beyond, by a condition such as `<=5`.
+priv fn Criterion.limit(c: Criterion) -> Option<f64> {
+    if !(c.op == .Less || c.op == .LessEqual || c.op == .Greater || c.op == .GreaterEqual) { return .None }
+    if c.value is .Number(x) { .Some(x) } else { .None }
 }
 /// Zero has one key, whatever its sign.
 priv fn count_key(x: f64) -> str { "n${x + 0.0}" }
@@ -220,7 +247,7 @@ priv fn Evaluator.index_area<S: Source>(mut e: Evaluator<S>, area: Area) -> bool
             let .Some(x) = e.next(area, mut at)? else { break }
             let (row, column) = (x.row - area.top, x.column - area.left)
             match x.value {
-                .Number(v) => { index.add(count_key(v), row, column); index.sorted.push(v) },
+                .Number(v) => { index.sorted.push((v, index.places.len().to_u32())); index.add(count_key(v), row, column) },
                 .Text(t) => {
                     index.add("t${t.lower()}", row, column)
                     if parse_number(t) is .Some(v) { index.add(count_key(v), row, column) }
@@ -228,7 +255,7 @@ priv fn Evaluator.index_area<S: Source>(mut e: Evaluator<S>, area: Area) -> bool
                 _ => {},
             }
         }
-        index.sorted.sort_by { a, b => order(a, b) }
+        index.sorted.sort_by { a, b => order(a.0, b.0) }
         index.dated = e.dated
         e.dated = e.dated || earlier
         // While cells wait for others, some values are not there yet.
@@ -249,18 +276,18 @@ priv fn AreaIndex.add(mut a: AreaIndex, move key: str, row: u32, column: u32) {
 priv fn CountCache.spots(c: CountCache, area: Area, key: str) -> Option<Spots> {
     if c.areas.get_view(area) is .Some(known) { known.spots.lookup_str(key) } else { .None }
 }
-/// How many numbers of an area that has an index lie on the side of another one that `op` asks for.
-priv fn CountCache.beyond(c: CountCache, area: Area, op: Operator, limit: f64) -> u64 {
-    let .Some(known) = c.areas.get_view(area) else { return 0 }
+/// Which numbers of an area that has an index, of all by size, lie on the side of another one that `op` asks for.
+priv fn CountCache.beyond(c: CountCache, area: Area, op: Operator, limit: f64) -> (u64, u64) {
+    let .Some(known) = c.areas.get_view(area) else { return (0, 0) }
     // Those before the limit, with the ones that equal it for `<=` and `>`.
     let with_equal = op == .LessEqual || op == .Greater
     let (low, high) = (0u64, known.sorted.len())
     while low < high {
         let mid = (low + high) / 2
-        let o = compare(.Number(known.sorted[mid]), .Number(limit))
+        let o = compare(.Number(known.sorted[mid].0), .Number(limit))
         if o == .Less || with_equal && o == .Equal { low = mid + 1 } else { high = mid }
     }
-    if op == .Less || op == .LessEqual { low } else { known.sorted.len() - low }
+    if op == .Less || op == .LessEqual { (0, low) } else { (low, known.sorted.len()) }
 }
 /// The places of the cells with a value in an area that has an index, by rising row.
 priv fn CountCache.push_places(c: CountCache, area: Area, key: str, mut out: Vec<(u32, u32)>) {
@@ -268,6 +295,68 @@ priv fn CountCache.push_places(c: CountCache, area: Area, key: str, mut out: Vec
     let .Some(s) = known.spots.lookup_str(key) else { return }
     let at = s.first
     for _ in 0..s.count { let p = known.places[at.to_u64()]; out.push((p.row, p.column)); at = p.next }
+}
+
+/// The places of a stretch of the numbers by size, by rising row.
+priv fn CountCache.push_stretch(c: CountCache, area: Area, from: u64, to: u64, mut out: Vec<(u32, u32)>) {
+    let .Some(known) = c.areas.get_view(area) else { return }
+    for i in from..to { let p = known.places[known.sorted[i].1.to_u64()]; out.push((p.row, p.column)) }
+    out.sort()
+}
+/// The sum of the values beside the first or the last numbers by size of an area that has an index, and how many values are numbers. `.None` when one is an
+/// error or not there yet, or when there is no room for the sums.
+priv fn Evaluator.sum_stretch<S: Source>(mut e: Evaluator<S>, area: Area, values: Area, from: u64, to: u64) -> Option<(f64, f64)> fails { office.base.Error } {
+    if !e.counts.sums.contains((area, values)) {
+        if e.counts.sums.len() >= COUNTED_AREAS || e.counts.size >= COUNTED_PLACES { return .None }
+        let beside: Vec<Option<f64>> = []
+        let earlier = std.mem.replace(mut e.dated, false)
+        let whole = true
+        let i: u64 = 0
+        while whole {
+            let .Some((row, column)) = e.counts.place_of(area, i) else { break }
+            i += 1
+            e.tick()?
+            match e.cell(values.sheet, values.top + row, values.left + column)? {
+                .Number(x) => beside.push(.Some(x)),
+                .Error(_) => whole = false,
+                _ => beside.push(.None),
+            }
+        }
+        let dated = e.dated
+        e.dated = e.dated || earlier
+        if e.deferred.is_some() { return .None }
+        // An empty list says that there is an error among the values.
+        let sums = SumIndex { first: [], last: [], dated }
+        if whole {
+            sums.first = running_sums(beside)
+            beside.reverse()
+            sums.last = running_sums(beside)
+            sums.last.reverse()
+        }
+        e.counts.size += 2 * sums.first.len()
+        e.counts.sums.insert((area, values), move sums)
+    }
+    let .Some(known) = e.counts.sums.get_view((area, values)) else { return .None }
+    e.dated = e.dated || known.dated
+    if to >= known.first.len() { return .None }
+    // Every stretch goes to one of the ends.
+    if from == 0 { return .Some((known.first[to].0, known.first[to].1.to_f64())) }
+    .Some((known.last[from].0, known.last[from].1.to_f64()))
+}
+/// The sums of the first 0, 1, 2 and more values, and how many of these are numbers.
+priv fn running_sums(values: [Option<f64>]) -> Vec<(f64, u32)> {
+    let (sum, count) = (0.0f64, 0u32)
+    let out = Vec.with_capacity<(f64, u32)>(values.len() + 1)
+    out.push((sum, count))
+    for v in values { if v is .Some(x) { sum += x; count += 1 }; out.push((sum, count)) }
+    out
+}
+/// The place of a number by its rank in an area that has an index.
+priv fn CountCache.place_of(c: CountCache, area: Area, rank: u64) -> Option<(u32, u32)> {
+    let .Some(known) = c.areas.get_view(area) else { return .None }
+    if rank >= known.sorted.len() { return .None }
+    let at = known.sorted[rank].1.to_u64()
+    .Some((known.places[at].row, known.places[at].column))
 }
 
 /// DSUM and the like: the rows of a table with headings that a block of conditions takes.

@@ -6,8 +6,8 @@ struct Chart {
     /// `c:style`, 1 to 48.
     style: u64 = 2
     blanks: Blanks = .Zero
-    /// Dates count from 1904.
-    date_1904: bool = false
+    /// Where dates begin, and the separators of numbers.
+    habits: office.numfmt.Context = office.numfmt.Context {}
     rounded: bool = false
     title: Option<Title> = .None
     legend: Option<Legend> = .None

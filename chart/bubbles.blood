@@ -50,10 +50,10 @@ fn draw_bubble_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, 
             let way: office.base.Point = match spec.place {
                 .Above => .{ x: 0.0, y: -1.0 }, .Below => .{ x: 0.0, y: 1.0 }, .Left => .{ x: -1.0, y: 0.0 }, .Center => .{}, _ => .{ x: 1.0, y: 0.0 },
             }
-            let facts = facts_of(s, .{}, i, chart.date_1904)
-            facts.category = NumberLook.parse(s.across.format).show(x, chart.date_1904)
+            let facts = facts_of(s, .{}, i, chart.habits)
+            facts.category = NumberLook.parse(s.across.format).show(x, chart.habits)
             facts.size = s.sizes.at(i)
-            let block = book.block(mut pen, source, spec, facts, chart.date_1904, 0.0)
+            let block = book.block(mut pen, source, spec, facts, chart.habits, 0.0)
             let key: Option<LegendKey> = if spec.key { .Some(.Box(view.of_point(own, g, s, i, mut pen.warnings))) } else { .None }
             book.draw(mut pen, source, spec, block, beside(block, spec.turn, at, way, r + 2.83), at, key, true)
         }

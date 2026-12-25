@@ -25,6 +25,8 @@ pub struct Context {
     pub date1904: bool = false
     /// Month, weekday and AM/PM names without a locale of their own are Japanese.
     pub japanese: bool = false
+    /// Its separators, and its names for months and days in formats without a locale of their own.
+    pub country: Country = Country {}
     /// How many digits fit in the column, sign and point counted as one each; `General` writes no more than that.
     pub width: u64 = 255
 }

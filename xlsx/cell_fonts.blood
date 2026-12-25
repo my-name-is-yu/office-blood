@@ -8,7 +8,12 @@ struct ReadyFont {
     underline: Underline
     strike: bool
     raise: f64
+    /// How many times as large the letters are printed as the file says, for sizes of whole dots.
+    stretch: f64
 }
+/// How far superscripts stand above the line, in sizes of the text: 0.48 to 0.53 in three workbooks that Excel exported.
+priv const SUPERSCRIPT: f64 = 0.5
+
 /// The fonts met so far, so that every one is looked up once in a conversion.
 struct FontShelf {
     fonts: Vec<ReadyFont>
@@ -46,14 +51,15 @@ fn FontShelf.of(mut s: FontShelf, fonts: office.font.Db, font: CellFont, mut war
     // Superscripts and subscripts are two thirds as large.
     let small = font.script != .Baseline
     let size = std.num.clamp(font.size, 1.0, 409.0)
+    let natural = size
     if s.step > 0.0 { size = (size / s.step).round().max(1.0) * s.step }
     let style = office.text.RunStyle.new(
         fonts, .{ latin: font.name.clone(), east_asian: font.name.clone() }, .new(font.bold, font.italic),
         if small { size * 2.0 / 3.0 } else { size }, mut warnings,
     )
     s.fonts.push(.{
-        runs: [.{ end: 0, style: move style }], color: font.color, underline: font.underline, strike: font.strike,
-        raise: match font.script { .Superscript => size * 0.35, .Subscript => size * -0.1, .Baseline => 0.0 },
+        runs: [.{ end: 0, style: move style }], color: font.color, underline: font.underline, strike: font.strike, stretch: size / natural,
+        raise: match font.script { .Superscript => size * SUPERSCRIPT, .Subscript => size * -0.14, .Baseline => 0.0 },
     })
     s.known.insert(move key, (s.fonts.len() - 1).to_u32())
     s.fonts.len() - 1

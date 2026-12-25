@@ -25,7 +25,7 @@ fn legend_entries(chart: Chart, looks: Looks, legend: Legend, mut warnings: offi
                 let low = scale.min + scale.major * b.to_f64()
                 let look = office.dml.Look.empty()
                 look.fill = .Some(.Solid(Looks { last_index: bands - 1, ..looks }.series_color(b)))
-                out.push(.{ key: .Box(look), text: "${show.show(low, false)}-${show.show(low + scale.major, false)}", style: legend.entry_style(looks, b, base, mut warnings) })
+                out.push(.{ key: .Box(look), text: "${show.show(low, chart.habits)}-${show.show(low + scale.major, chart.habits)}", style: legend.entry_style(looks, b, base, mut warnings) })
             }
             return out
         }
@@ -48,7 +48,7 @@ fn legend_entries(chart: Chart, looks: Looks, legend: Legend, mut warnings: offi
             let n = std.num.min(std.num.max(s.values.items.len(), s.categories.count), MAX_LEGEND_ENTRIES)
             for i in 0..n {
                 if legend.deleted.contains(i) { continue }
-                let text = s.categories.label(i, NumberLook.parse("General"), false, chart.date_1904)
+                let text = s.categories.label(i, NumberLook.parse("General"), false, chart.habits)
                 let look = view.of_point(own, g, s, i, mut warnings)
                 let key = if g.kind is .Line | .Scatter { LegendKey.Line { line: look.line.clone(), marker: view.marker_of(i) } } else { LegendKey.Box(look) }
                 out.push(.{ key: move key, text, style: legend.entry_style(looks, i, base, mut warnings) })

@@ -13,6 +13,8 @@ pub struct Dxf {
     pub horizontal: Option<BorderLine> = .None
     pub align: Option<Alignment> = .None
     pub number_format: Option<office.numfmt.Format> = .None
+    /// Room for a button before the text, in points.
+    pub shift: f64 = 0.0
 }
 pub struct FontChange {
     pub name: Option<str> = .None
@@ -43,6 +45,7 @@ fn CellLook.apply(mut look: CellLook, d: Dxf, edges: Edges) {
     set_line(mut look.borders.top, if edges.top { d.top } else { d.horizontal })
     set_line(mut look.borders.bottom, if edges.bottom { d.bottom } else { d.horizontal })
     if d.align is .Some(a) { look.align = a }
+    if d.shift > 0.0 { look.shift = d.shift }
     if d.number_format is .Some(n) { look.own_format = .Some(n.clone()) }
 }
 priv fn set_line(mut line: BorderLine, change: Option<BorderLine>) { if change is .Some(l) { line = l } }

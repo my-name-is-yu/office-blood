@@ -44,6 +44,7 @@ fn draw_chart(
     }
     let context = office.chart.Context {
         theme: workbook.theme, palette: workbook.palette, language: if workbook.japanese { "ja-JP" } else { "" }, cells: move cells,
+        country: workbook.styles.author.country,
     }
     office.chart.draw(package, chart, box, context, mut page, fonts, mut kit.shaper, mut kit.images, limits, mut kit.warnings)?
 }

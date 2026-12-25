@@ -225,9 +225,9 @@ fn draw_line_labels(mut pen: Pen, source: Source, looks: Looks, chart: Chart, gr
             let way: office.base.Point = match if spec.place == .Usual { usual } else { spec.place } {
                 .Above => .{ x: 0.0, y: -1.0 }, .Below => .{ x: 0.0, y: 1.0 }, .Left => .{ x: -1.0, y: 0.0 }, .Center => .{}, _ => .{ x: 1.0, y: 0.0 },
             }
-            let facts = facts_of(s, categories, i, chart.date_1904)
-            if across { facts.category = NumberLook.parse(s.across.format).show(x, chart.date_1904) }
-            let block = book.block(mut pen, source, spec, facts, chart.date_1904, 0.0)
+            let facts = facts_of(s, categories, i, chart.habits)
+            if across { facts.category = NumberLook.parse(s.across.format).show(x, chart.habits) }
+            let block = book.block(mut pen, source, spec, facts, chart.habits, 0.0)
             let radius = if view.marker is .Some(m) { m.size / 2.0 } else { 0.0 }
             let center = beside(block, spec.turn, at, way, 2.83 + radius)
             let key: Option<LegendKey> = if spec.key { .Some(.Line { line: view.look.line.clone(), marker: view.marker_of(i) }) } else { .None }

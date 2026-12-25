@@ -1,11 +1,11 @@
 namespace office.chart
 
-/// A number format as charts use it.
+/// A number format as charts use it. `habits` say where dates begin and what separators the reader has.
 struct NumberLook { format: office.numfmt.Format }
 fn NumberLook.parse(code: view str) -> NumberLook { NumberLook { format: office.numfmt.Format.parse(code) } }
 fn NumberLook.is_date(n: NumberLook) -> bool { n.format.is_date }
-fn NumberLook.show(n: NumberLook, value: f64, date_1904: bool) -> str {
-    n.format.number(value, .{ date1904: date_1904 }).text
+fn NumberLook.show(n: NumberLook, value: f64, habits: office.numfmt.Context) -> str {
+    n.format.number(value, habits).text
 }
 /// The colour that the format gives a value, as `[Red]` does.
 fn NumberLook.color(n: NumberLook, value: f64) -> Option<office.base.Color> { n.format.number(value, .{}).color }

@@ -169,8 +169,8 @@ priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart:
     range.steps = steps_for(p.field.is_flat(.Up), p.field.length(.Up), p.y_view, line)
     p.field.y = value_scale(p.set.y_axis, range)
     let reach = if !p.field.is_flat(.Across) { if fixed { p.field.side_room(p.set.x_axis, source.width) } else { room.w * 0.5 } } else if fixed { (source.height - p.field.box.bottom() - LABEL_GAP * 1.5).max(room.h * 0.1) } else { room.h * 0.4 }
-    p.x_view.arrange(mut pen, source, p.set.x_axis, p.field, p.categories, chart.date_1904, reach, fixed)
-    p.y_view.arrange(mut pen, source, p.set.y_axis, p.field, p.categories, chart.date_1904, room.w * 0.5, fixed)
+    p.x_view.arrange(mut pen, source, p.set.x_axis, p.field, p.categories, chart.habits, reach, fixed)
+    p.y_view.arrange(mut pen, source, p.set.y_axis, p.field, p.categories, chart.habits, room.w * 0.5, fixed)
 }
 /// How many labels go side by side on a value axis.
 priv fn steps_for(flat: bool, length: f64, view: AxisView, line: f64) -> f64 {

@@ -4,7 +4,7 @@ priv const X: str = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/200
 fn test_tree(body: str) -> office.opc.Tree fails { office.base.Error } { office.opc.Tree.parse("<x $X>$body</x>", "t.xml", .{})? }
 fn test_styles(body: str) -> Styles fails { office.base.Error } {
     let w = office.base.Warnings.new()
-    Styles.read(test_tree(body)?, office.dml.Theme.standard().palette(office.dml.ColorMap.standard()), .{}, mut w)?
+    Styles.read(test_tree(body)?, office.dml.Theme.standard().palette(office.dml.ColorMap.standard()), "", .{}, mut w)?
 }
 fn test_cells(rows: str) -> Cells fails { office.base.Error } {
     let c = Cells.new()
@@ -128,4 +128,17 @@ test "an array formula whose area is somewhere else fills its own cell" {
     let a = c.formulas.written(c.formulas.find(0, 0) ?? { assert false; return }).array ?? { assert false; return }
     let b = c.formulas.written(c.formulas.find(0, 1) ?? { assert false; return }).array ?? { assert false; return }
     assert a.top == 0 && a.left == 0 && a.bottom == 0 && a.right == 0 && b.bottom == 1
+}
+
+test "a workbook tells the country of its author" {
+    let of = office.numfmt.Country.of(0x407)
+    assert Author.find("Arbeitsbl\u{E4}tter", "Standard", []) == Author { country: of, language: 7 }
+    assert Author.find("Worksheets", "Normal", [(14u64, "m/d/yyyy"), (164, "0.0")]) == Author {}
+    let rupees = Author.find("Worksheets", "Normal", [(164u64, "\"\u{20B9}\"\\ #,##0")])
+    assert rupees.country.pairs && rupees.language == 0 && rupees.truth(true) == "TRUE"
+    assert Author.find("", "", [(164u64, "dd/mm/yyyy")]).country.id == 0x809 && Author.find("", "", [(44u64, "_-\"$$\"* #,##0.00_-")]).country.id == 0xC09
+    assert Author.find("", "", [(44u64, "_(\"$$\"* #,##0.00_)")]).country.id == 0x409
+    let hungarian = Author.find("Munkalapok", "Norm\u{E1}l", [])
+    assert hungarian.truth(true) == "IGAZ" && hungarian.fault("#VALUE!") == "#\u{C9}RT\u{C9}K!" && hungarian.fault("#SPILL!") == "#SPILL!"
+    assert Author.asked("en-US") == .Some(Author {}) && Author.asked("").is_none()
 }

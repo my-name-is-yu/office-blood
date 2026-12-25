@@ -12,7 +12,7 @@ fn draw_radar(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: of
     let shown = set.x_axis.label_place != .None && !set.x_axis.deleted && n <= 500
     if shown {
         for i in 0..n {
-            let text = categories.label(i, x_view.format, set.x_axis.format.is_some(), chart.date_1904)
+            let text = categories.label(i, x_view.format, set.x_axis.format.is_some(), chart.habits)
             labels.push(TextBlock.lay(mut pen, source, plain_text(text, x_view.style, 0.5), room.w / 4.0))
         }
     }
@@ -85,7 +85,7 @@ fn draw_radar(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: of
     // Values beside the first spoke, categories beyond the ends.
     if !set.y_axis.deleted && set.y_axis.label_place != .None {
         for v in scale.ticks(false) {
-            let block = TextBlock.lay(mut pen, source, plain_text(y_view.format.show(v / set.y_axis.unit, chart.date_1904), y_view.style, 1.0), 0.0)
+            let block = TextBlock.lay(mut pen, source, plain_text(y_view.format.show(v / set.y_axis.unit, chart.habits), y_view.style, 1.0), 0.0)
             block.draw(mut pen, .{ x: c.x - 5.0 - block.width, y: c.y - radius * scale.at(v) - block.height / 2.0 })
         }
     }
@@ -105,7 +105,7 @@ fn draw_radar(mut pen: Pen, source: Source, looks: Looks, chart: Chart, room: of
                 let v = s.values.at(i)
                 if v.is_nan() { continue }
                 let spec = book.of(i) ?? { continue }
-                let block = book.block(mut pen, source, spec, facts_of(s, categories, i, chart.date_1904), chart.date_1904, 0.0)
+                let block = book.block(mut pen, source, spec, facts_of(s, categories, i, chart.habits), chart.habits, 0.0)
                 let at = spoke(c, radius * scale.at_inside(v), i, n)
                 let a = spoke_angle(i, n)
                 let key: Option<LegendKey> = if spec.key { .Some(.Line { line: view.look.line.clone(), marker: view.marker_of(i) }) } else { .None }

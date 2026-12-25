@@ -178,6 +178,13 @@ test "every built-in pivot style exists, and its parts lie where the table has t
     assert header.font.bold && header.font.color == .Some(office.base.WHITE) && header.fill is .Solid(_)
     assert styled_look(regions, 4, 1).fill is .Solid(_) && styled_look(regions, 5, 1).fill == .None
     assert styled_look(regions, 6, 2).borders.top.kind == .Double && styled_look(regions, 6, 2).font.bold
+    // The labels of both levels leave room for the button of the group.
+    assert styled_look(regions, 4, 1).shift == 10.0 && styled_look(regions, 5, 1).shift > 10.0 && styled_look(regions, 6, 1).shift == 0.0
     assert styled_look(regions, 1, 1).borders.top.kind == .Thin && styled_look(regions, 1, 2).borders.top.kind == .Thin && styled_look(regions, 1, 3).borders.top.kind == .None
+    p.style = ""
+    regions.clear()
+    p.add_regions(styles, mut warnings, mut regions)
+    let plain = styled_look(regions, 3, 1)
+    assert plain.font.bold && plain.fill == .None && !styled_look(regions, 4, 2).font.bold && styled_look(regions, 6, 2).font.bold
     assert warnings.is_clean()
 }

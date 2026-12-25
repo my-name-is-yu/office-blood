@@ -7,6 +7,7 @@ import multiprocessing as mp
 import multiprocessing.connection
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -173,6 +174,9 @@ def engine_config(a):
     extra = []
     for d in a.font_dir or ():
         extra += ["--font-dir", os.path.abspath(d)]
+    # LibreOffice made the references of both sets with the settings of the United States; Excel shows numbers by those of its user.
+    if not getattr(a, "src_dir", None) and "--locale" in subprocess.run([binary, "--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout:
+        extra += ["--locale", "en-US"]
     return {"kind": "office-blood", "bin": binary, "extra": extra, "limit": a.time_limit}
 
 

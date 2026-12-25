@@ -292,6 +292,8 @@ pub struct Properties {
     pub application: str = ""
     pub company: str = ""
     pub manager: str = ""
+    /// The first heading in the list of the contents, in the language of the program.
+    pub heading: str = ""
 }
 /// Reads the core and extended properties; parts that are missing or damaged give empty entries.
 pub fn Package.properties(p: Package) -> Properties {
@@ -325,6 +327,7 @@ pub fn Package.properties(p: Package) -> Properties {
                 "ep:Application" => out.application = move text,
                 "ep:Company" => out.company = move text,
                 "ep:Manager" => out.manager = move text,
+                "ep:HeadingPairs" => { for n in t.descendants(c, "vt:lpstr") { out.heading = t.text(n).trim(); break } },
                 _ => {},
             }
         }

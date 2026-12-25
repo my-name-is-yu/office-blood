@@ -32,7 +32,13 @@ fn used_range(
                     seen
                 })
             }
-            if shows { used = .Some(extended(used, row.index, column)); break }
+            if shows {
+                // The slanted side of a last cell goes on over the next column, and no further.
+                let look = formats.look(formats.cell(v.workbook, v.all, v.index, row.index, column, c.style).look)
+                let leans = look.align.rotation > 0 && column + 1 < MAX_COLUMNS && look.leans() && v.merges.at(row.index, column).is_none()
+                used = .Some(extended(used, row.index, if leans { column + 1 } else { column }))
+                break
+            }
         }
     }
     for m in v.merges.ranges {
@@ -114,12 +120,17 @@ fn SheetView.spill_end(
     let left = v.grid.x(column) + look.align.indent.to_f64() * v.grid.indent + PAD_LEFT
     if left + v.longest(look, c) <= edge { return 0.0 }
     let a = look.align
-    if a.wraps() || a.shrink || a.stacked || a.rotation != 0 { return 0.0 }
+    if a.wraps() || a.shrink || a.stacked || a.rotation == 90 || a.rotation == -90 { return 0.0 }
     let centered = a.horizontal == .Center
     if !centered && a.horizontal != .General && a.horizontal != .Left { return 0.0 }
     if v.merges.at(row, column).is_some() { return 0.0 }
-    if !writer.load(mut kit, fonts, v.workbook, cells, c, paint.look, look, 11, .Displayed, .None) { return 0.0 }
+    if !writer.load(mut kit, fonts, v.workbook, cells, c, paint.look, look, .None, .Displayed, .None) { return 0.0 }
     writer.break_lines(.None)
+    if a.rotation != 0 {
+        let area = v.grid.area(CellRange.cell(row, column))
+        let end = writer.slanted_end(look, area, v.grid.indent)
+        return if end > edge { end } else { 0.0 }
+    }
     if a.horizontal == .General && writer.usual != .Left { return 0.0 }
     let end = if centered { v.grid.x(column) + (v.grid.width(column) + PAD_LEFT - PAD_RIGHT + writer.width) / 2.0 } else { left + writer.width }
     if end > edge { end } else { 0.0 }

@@ -16,7 +16,7 @@ struct Headers {
 struct HeaderPicture { place: str, picture: office.dml.Picture, width: f64, height: f64 }
 
 /// What the fields of a header show on one page.
-struct HeaderValues { page: i64, pages: u64, sheet: str, now: i64, file: str, folder: str, japanese: bool }
+struct HeaderValues { page: i64, pages: u64, sheet: str, now: i64, file: str, folder: str, japanese: bool, country: office.numfmt.Country }
 
 fn Headers.read(
     package: office.opc.Package, t: office.opc.Tree, part: str, workbook: Workbook, mut kit: office.dml.DrawingKit, options: office.base.Options,
@@ -196,26 +196,16 @@ fn HeaderValues.show(h: HeaderValues, c: HeaderContent) -> str {
         .File => h.file.clone(),
         .Folder => h.folder.clone(),
         .Date => {
-            let (y, m, d) = civil_date(std.num.max(h.now, 0) / 86400)
-            if h.japanese { "$y/$m/$d" } else { "$m/$d/$y" }
+            let day = std.num.max(h.now, 0) / 86400 + 25569
+            let code = office.numfmt.builtin_code(14, h.japanese, h.country) ?? ""
+            office.numfmt.Format.parse(code).number(day.to_f64(), .{ country: h.country }).text
         },
         .Time => {
             let minutes = std.num.max(h.now, 0) % 86400 / 60
             let (hour, minute) = (minutes / 60, minutes % 60)
             let two = if minute < 10 { "0$minute" } else { "$minute" }
-            if h.japanese { "$hour:$two" } else { "${if hour % 12 == 0 { 12 } else { hour % 12 }}:$two ${if hour < 12 { "AM" } else { "PM" }}" }
+            if h.japanese || !h.country.has_half_days() { if h.japanese || hour > 9 { "$hour:$two" } else { "0$hour:$two" } } else { "${if hour % 12 == 0 { 12 } else { hour % 12 }}:$two ${if hour < 12 { "AM" } else { "PM" }}" }
         },
         .Picture => "",
     }
-}
-/// Year, month and day of a number of days since 1970-01-01, not below 0.
-priv fn civil_date(days: i64) -> (i64, i64, i64) {
-    let z = days + 719468
-    let era = z / 146097
-    let of_era = z - era * 146097
-    let year = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
-    let of_year = of_era - (365 * year + year / 4 - year / 100)
-    let m = (5 * of_year + 2) / 153
-    let month = if m < 10 { m + 3 } else { m - 9 }
-    (year + era * 400 + (if month <= 2 { 1 } else { 0 }), month, of_year - (153 * m + 2) / 5 + 1)
 }

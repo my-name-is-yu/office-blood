@@ -6,7 +6,7 @@ fn read_chart(source: Source, cells: [CellRange], limits: office.base.Limits, mu
     let root = t.root()
     let out = Chart {}
     out.style = read_style(t, root)
-    out.date_1904 = chart_flag(t, root, "c:date1904", false)
+    out.habits = .{ date1904: chart_flag(t, root, "c:date1904", false), country: source.country }
     // Without the element the corners are square, though the schema gives true.
     out.rounded = chart_flag(t, root, "c:roundedCorners", false)
     out.shape = t.child(root, "c:spPr")
@@ -19,7 +19,7 @@ fn read_chart(source: Source, cells: [CellRange], limits: office.base.Limits, mu
     out.side_wall = t.child(chart, "c:sideWall")
     out.back_wall = t.child(chart, "c:backWall")
 
-    let data = DataReader.new(source, cells, out.date_1904, limits)
+    let data = DataReader.new(source, cells, out.habits, limits)
     let plot = t.child(chart, "c:plotArea")
     // Office saves the formulas of hidden cells without values, next to series that have some.
     for g in t.children(plot) { for s in t.each(g, "c:ser") { data.some_saved = data.some_saved || has_cache(t, s) == .Some(true) } }

@@ -22,11 +22,11 @@ fn read_extended(source: Source, cells: [CellRange], limits: office.base.Limits,
     let t = source.tree
     let root = t.root()
     let chart = t.child(root, "cx:chart")
-    let out = Chart { modern: true, shape: t.child(root, "cx:spPr"), text: t.child(root, "cx:txPr") }
+    let out = Chart { modern: true, habits: .{ country: source.country }, shape: t.child(root, "cx:spPr"), text: t.child(root, "cx:txPr") }
     let plot = t.child(chart, "cx:plotArea")
     let plots = t.child(plot, "cx:plotAreaRegion")
     out.plot_shape = t.child(t.child(plots, "cx:plotSurface"), "cx:spPr")
-    let data = DataReader.new(source, cells, false, limits)
+    let data = DataReader.new(source, cells, .{ country: source.country }, limits)
 
     let kinds: Vec<str> = []
     for s in t.each(plots, "cx:series") { kinds.push((t.attr(s, "layoutId") ?? "").to_owned()) }
@@ -67,7 +67,7 @@ fn read_extended(source: Source, cells: [CellRange], limits: office.base.Limits,
         for i in t.each(t.child(properties, "cx:subtotals"), "cx:idx") { if t.attr_i64(i, "val") is .Some(v) { if v >= 0 { g.split_points.push(v.to_u64()) } } }
         if kind == .Bar {
             let binning = t.child(properties, "cx:binning")
-            if binning.exists() || series.categories.count == 0 { bin_values(t, binning, mut series) } else { sum_by_category(mut series) }
+            if binning.exists() || series.categories.count == 0 { bin_values(source, binning, mut series) } else { sum_by_category(mut series) }
             if pareto { sort_down(mut series) }
         }
         if kind == .Box { series.take_samples() }
@@ -219,12 +219,13 @@ priv fn ex_count(t: office.opc.Tree, level: office.opc.Node, mut warnings: offic
 }
 
 /// Turns the values of a histogram into counts for each bin.
-priv fn bin_values(t: office.opc.Tree, node: office.opc.Node, mut s: Series) {
+priv fn bin_values(source: Source, node: office.opc.Node, mut s: Series) {
+    let t = source.tree
     let values: Vec<f64> = []
     for v in s.values.items { if !v.is_nan() { values.push(v) } }
     let edges = BinEdges.pick(values, t.attr_f64(t.child(node, "cx:binSize"), "val"), t.attr_i64(t.child(node, "cx:binCount"), "val"), t.attr_f64(node, "underflow"), t.attr_f64(node, "overflow"))
     let left = t.attr(node, "intervalClosed") is .Some("l")
-    let (counts, names) = edges.count(values, left, NumberLook.parse(s.values.format))
+    let (counts, names) = edges.count(values, left, NumberLook.parse(s.values.format), .{ country: source.country })
     s.categories = Categories { count: counts.len(), texts: names }
     s.values = Values { items: counts }
 }
@@ -250,7 +251,7 @@ priv fn round_digits(v: f64, digits: i64) -> f64 {
     let k = 10.0f64.pow((digits - 1).to_f64() - v.log10().floor())
     (v * k).round() / k
 }
-fn BinEdges.count(e: BinEdges, values: [f64], left: bool, look: NumberLook) -> (Vec<f64>, Vec<str>) {
+fn BinEdges.count(e: BinEdges, values: [f64], left: bool, look: NumberLook, habits: office.numfmt.Context) -> (Vec<f64>, Vec<str>) {
     let extra: u64 = (if e.under { 1 } else { 0 })
     let n = e.number + extra + if e.over { 1 } else { 0 }
     let counts: Vec<f64> = []
@@ -259,7 +260,7 @@ fn BinEdges.count(e: BinEdges, values: [f64], left: bool, look: NumberLook) -> (
     for i in 0..n {
         counts.push(0.0)
         let k = i.to_f64() - extra.to_f64()
-        let (a, b) = (look.show(round_digits_of(e.first + e.width * k, e.width), false), look.show(round_digits_of(e.first + e.width * (k + 1.0), e.width), false))
+        let (a, b) = (look.show(round_digits_of(e.first + e.width * k, e.width), habits), look.show(round_digits_of(e.first + e.width * (k + 1.0), e.width), habits))
         names.push(if e.under && i == 0 { "\u{2264} $b" } else if e.over && i + 1 == n { "> $a" } else if left { if i + 1 == n { "[$a, $b]" } else { "[$a, $b)" } } else if i == 0 { "[$a, $b]" } else { "($a, $b]" })
     }
     for v in values {

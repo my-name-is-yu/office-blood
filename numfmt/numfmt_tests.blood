@@ -176,11 +176,11 @@ test "numerals of other scripts" {
     check("[$-2000401]0", 120.0, "١٢٠")
 }
 test "built-in codes" {
-    assert builtin_code(14, false) == .Some("m/d/yyyy") && builtin_code(14, true) == .Some("yyyy/m/d")
-    check(builtin_code(28, true) ?? "", 45000.0, "令和5年3月15日")
-    check(builtin_code(37, false) ?? "", -1234.0, "(1,234)")
-    assert builtin_code(164, false).is_none()
-    for id in 0u64..60 { if builtin_code(id, true) is .Some(code) { let _ = Format.parse(code).number(-1.5, .{}) } }
+    assert builtin_code(14, false, .{}) == .Some("m/d/yyyy") && builtin_code(14, true, .{}) == .Some("yyyy/m/d")
+    check(builtin_code(28, true, .{}) ?? "", 45000.0, "令和5年3月15日")
+    check(builtin_code(37, false, .{}) ?? "", -1234.0, "(1,234)")
+    assert builtin_code(164, false, .{}).is_none()
+    for id in 0u64..60 { if builtin_code(id, true, .{}) is .Some(code) { let _ = Format.parse(code).number(-1.5, .{}) } }
 }
 test "broken codes show something and do not trap" {
     let codes = ["[", "[$$-411][h]e[DBNum1]", "\"abc", "\\", "_", "*", "[$", "[$-", "[>", "[>x]0", "/", "0/", "E+", "0E+", "0/0/0", "?/?/?", "ss.000000", "[hhhhhhhhhhhhhhhh]", ";;;;;;;", "0.0.0.0", ",,,", "0,,,,,,,,,,,,,,,,", "%%%%%%%%0", "aa", "日本語", "yyyyyyyyyyyyyyyyyyyyyyy", "@@@@", "0@0", "[DBNum1]0.00", "# ?/0", "# ?/00000000000000000009"]
@@ -189,4 +189,26 @@ test "broken codes show something and do not trap" {
         for v in [0.0f64, -1.0, 1.5, 1e300, -1e-300, 45000.123, 99999999999.0, 2958465.9, 1e18] { let _ = f.number(v, .{}); let _ = f.number(v, .{ date1904: true, japanese: true, width: 0 }) }
         assert f.text("x").text.len() <= 200
     }
+}
+
+test "countries have their own separators, groups and short dates" {
+    let said: Vec<str> = []
+    for (tag, code, value) in [
+        ("de-DE", "#,##0.00", 1234567.891f64), ("en-IN", "#,##0", 1234567.0), ("en-IN", "#,##0", -704697.2), ("fr-FR", "0.0%", 0.125), ("de-DE", "0.00E+00", 12345.0), ("de", "General", 1.5),
+        ("en-IN", "mmm/yy", 45366.0), ("de-DE", "d mmm yyyy", 45366.0), ("de-DE", "[$$-409]d mmm/yy", 45366.0), ("en-GB", "# ??/??", 0.5), ("pl", "ss.0", 0.00001),
+    ] {
+        let country = Country.from_tag(tag) ?? { assert false; return }
+        said.push(Format.parse(code).number(value, .{ country }).text.clone())
+    }
+    let wanted: Vec<str> = ["1.234.567,89", "12,34,567", "-7,04,697", "12,5%", "1,23E+04", "1,5", "Mar-24", "15 M\u{E4}r 2024", "15 Mar/24", "  1/2 ", "00,9"]
+    for i in 0..wanted.len() { if said[i] != wanted[i] { dbg("$i ${said[i]}") }; assert said[i] == wanted[i] }
+    let dates: Vec<str> = []
+    for tag in ["en-US", "en-GB", "en-IN", "de", "hu", "sv", "nl", "en-CA"] {
+        let country = Country.from_tag(tag) ?? { assert false; return }
+        dates.push(Format.parse(builtin_code(14, false, country) ?? "").number(45366.0, .{ country }).text.clone())
+    }
+    let list = ""
+    for d in dates { list.push(d); list.push("|") }
+    assert list == "3/15/2024|15/03/2024|15-03-2024|15.03.2024|2024. 03. 15.|2024-03-15|15-3-2024|2024-03-15|"
+    assert Country.from_tag("x-none").is_none() && Country.from_tag("").is_none()
 }

@@ -189,9 +189,9 @@ fn Trend.find(kind: TrendKind, degree: u64, points: [(f64, f64)], through: Optio
 }
 /// A number of a trend line: in the format of the file, or with four decimals at most.
 priv fn trend_number(look: Option<NumberLook>, v: f64) -> str {
-    if look is .Some(l) { return l.show(v, false) }
-    if v != 0.0 && v.abs() < 0.001 { return NumberLook.parse("0E+00").show(v, false) }
-    NumberLook.parse("General").show((v * 10000.0).round() / 10000.0, false)
+    if look is .Some(l) { return l.show(v, .{}) }
+    if v != 0.0 && v.abs() < 0.001 { return NumberLook.parse("0E+00").show(v, .{}) }
+    NumberLook.parse("General").show((v * 10000.0).round() / 10000.0, .{})
 }
 /// The formula as Excel writes it under a trend line.
 fn Trend.formula(t: Trend, look: Option<NumberLook>) -> str {

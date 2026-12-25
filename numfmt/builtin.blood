@@ -1,8 +1,8 @@
 namespace office.numfmt
 
-/// The code of a built-in `numFmtId`, those of East Asian Excel included. `japanese` tells how the ones that follow the
-/// system look: dates such as 14, currency and accounting. `.None` for ids that a workbook defines.
-pub fn builtin_code(id: u64, japanese: bool) -> Option<str> {
+/// The code of a built-in `numFmtId`, those of East Asian Excel included. `japanese` and `country` tell how the ones that
+/// follow the system look: dates such as 14, and for Japanese also currency and accounting. `.None` for ids that a workbook defines.
+pub fn builtin_code(id: u64, japanese: bool, country: Country) -> Option<str> {
     if japanese {
         let own = match id {
             5 => "\"¥\"#,##0;\"¥\"\\-#,##0",
@@ -39,7 +39,7 @@ pub fn builtin_code(id: u64, japanese: bool) -> Option<str> {
         11 => "0.00E+00",
         12 | 69 => "# ?/?",
         13 | 70 => "# ??/??",
-        14 => "m/d/yyyy",
+        14 => country.short_date(),
         15 => "d-mmm-yy",
         16 => "d-mmm",
         17 => "mmm-yy",
@@ -47,7 +47,7 @@ pub fn builtin_code(id: u64, japanese: bool) -> Option<str> {
         19 => "h:mm:ss AM/PM",
         20 => "h:mm",
         21 => "h:mm:ss",
-        22 => "m/d/yyyy h:mm",
+        22 => "${country.short_date()} h:mm",
         27 | 36 | 50 | 57 => "[$$-411]ge.m.d",
         28 | 29 | 51 | 54 | 58 => "[$$-411]ggge\"年\"m\"月\"d\"日\"",
         30 => "m/d/yy",

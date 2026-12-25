@@ -48,7 +48,7 @@ pub fn Workbook.load(package: office.opc.Package, main: str, options: office.bas
     let styles = Styles.standard(palette)
     if rels.by_kind("styles") is .Some(rel) {
         warnings.set_location(rel.target)
-        styles = Styles.read(package.tree_or_empty(rel.target, mut warnings), palette, options.limits, mut warnings)?
+        styles = Styles.read(package.tree_or_empty(rel.target, mut warnings), palette, package.properties().heading, options, mut warnings)?
     }
     options.limits.check_time()?
     let strings = Strings.with(styles.colors.clone(), styles.normal_font.clone())

@@ -12,6 +12,8 @@ pub struct Context {
     pub palette: view office.dml.Palette
     /// The language of text that names none, such as `ja-JP`, for theme fonts.
     pub language: str = ""
+    /// Whose separators and dates numbers have.
+    pub country: office.numfmt.Country = office.numfmt.Country {}
     /// Values of cells for charts that were saved without them. Ask `missing_ranges` which ones to give.
     pub cells: Vec<CellRange> = []
     /// Charts that do not say otherwise have no ground and no frame, as in PowerPoint. In Word and Excel they are white
@@ -77,7 +79,7 @@ priv fn draw_in_place(mut pen: Pen, tree: office.opc.Tree, rels: office.opc.Rels
     }
     let map = tree.child(tree.root(), "c:clrMapOvr")
     if map.exists() { palette = palette.with_map(office.dml.ColorMap.read(tree, map)) }
-    let source = Source { tree, theme, palette, rels, language: context.language.clone(), width: rect.w, height: rect.h }
+    let source = Source { tree, theme, palette, rels, language: context.language.clone(), country: context.country, width: rect.w, height: rect.h }
     let root = tree.root()
     pen.page.save()
     pen.page.translate(rect.x, rect.y)

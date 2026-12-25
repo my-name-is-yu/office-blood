@@ -100,13 +100,42 @@ test "blanks at the end of a cell count, and a tab does not start a line" {
     let widths: Vec<f64> = []
     for (value, style, kind) in [(7.0f64, 0u32, CellKind.Number), (7.0f64, 1, .Number), (id, 0, .Inline), (tabbed, 0, .Inline)] {
         let c = Cell { value, style, column: 0, kind }
-        assert w.load(mut kit, fonts, book, cells, c, style, book.styles.cell(style), 9, .Displayed, .None)
+        assert w.load(mut kit, fonts, book, cells, c, style, book.styles.cell(style), .Some(50.0), .Displayed, .None)
         w.break_lines(.None)
         assert w.lines.len() == 1
         widths.push(w.width)
     }
     fonts.close()
     assert widths[1] > widths[0] && widths[2] > widths[3]
+}
+
+test "natural widths decide where lines end, and the room of a cell how many digits are shown" {
+    let warnings = office.base.Warnings.new()
+    let book = Workbook.load(workbook_of("", "", "<cellXfs><xf/><xf><alignment wrapText='1'/></xf></cellXfs>")?, "xl/workbook.xml", .{}, mut warnings)?
+    let w = CellWriter.new()
+    // Dots so large that letters 5 pt wide become 6 pt wide in print.
+    w.shelf.begin_sheet(3.0)
+    let kit = office.dml.DrawingKit.new()
+    let fonts = office.font.Db.empty()
+    let cells = Cells.new()
+    let text = Cell { value: cells.strings.add(b"aaaa aaaa").to_f64(), style: 1, column: 0, kind: .Inline }
+    assert w.load(mut kit, fonts, book, cells, text, 1, book.styles.cell(1), .None, .Displayed, .None)
+    let letter = w.shaped.width(0, 1, .{}) / w.shelf.fonts[w.font].stretch
+    w.break_lines(.Some(9.0 * letter + 0.1))
+    let one = w.lines.len()
+    let printed = w.lines[0].width
+    assert w.load(mut kit, fonts, book, cells, text, 1, book.styles.cell(1), .None, .Displayed, .None)
+    w.break_lines(.Some(9.0 * letter - 0.1))
+    let two = w.lines.len()
+    let shown: Vec<str> = []
+    for value in [1.23456789012f64, -1.23456789012] {
+        let c = Cell { value, style: 0, column: 0, kind: .Number }
+        assert w.load(mut kit, fonts, book, cells, c, 0, book.styles.cell(0), .Some(7.5 * letter + 5.9), .Displayed, .None)
+        shown.push(w.shaped.text.clone())
+    }
+    fonts.close()
+    assert one == 1 && two == 2 && printed > 9.0 * letter + 0.1
+    assert shown[0] == "1.23457" && shown[1] == "-1.2346"
 }
 
 test "subtotals leave out other subtotals and hidden rows, and functions unknown to the version that saved are computed" {
@@ -283,4 +312,13 @@ test "empty pages are printed before the last one that has something, unless the
     order = ""
     for p in warned_pages("<sheetFormatPr defaultRowHeight='15'/><sheetData>$row<row r='500000'><c r='A500000' t='str'><v>z</v></c></row></sheetData>$A4", "", "", mut warnings)?.pages { order.push("[${text_on(p)}]") }
     assert order == "[a][z]" && warnings.to_json().contains("LimitReached")
+}
+
+test "cells that lean share their slanted edges" {
+    let styles = "<borders><border/><border><left style='thin'/><right style='thin'/><top style='thin'/><bottom style='thin'/></border></borders><cellXfs><xf/><xf borderId='1'><alignment textRotation='45' horizontal='center'/></xf></cellXfs>"
+    let page = styled_pages("<sheetData><row r='1' ht='40'><c r='A1' s='1' t='str'><v>ab</v></c><c r='B1' s='1' t='str'><v>ab</v></c></row></sheetData>$A4", "", styles)?
+    // Level and upright borders are filled rectangles.
+    let slants = 0u64
+    for op in page.pages[0].ops { if op is .Stroke { .. } { slants += 1 } }
+    assert slants == 3
 }
