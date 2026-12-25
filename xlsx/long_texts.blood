@@ -64,7 +64,7 @@ fn CellWriter.draw_long(
 ) {
     let f = w.shelf.fonts[t.font]
     let size = f.runs[0].style.size
-    let (from, end, x) = t.part(left - size, right + size)
+    let (from, end, x) = t.part(left - 4.0 * size, right + size)
     if from >= end { return }
     w.paints.clear()
     w.marks.clear()
@@ -72,10 +72,7 @@ fn CellWriter.draw_long(
     w.marks.push(f.marks(t.color))
     kit.shaper.shape(fonts, t.text[from..end], f.runs, .{}, mut w.shaped, mut kit.warnings)
     w.shaped.snap(w.shelf.step)
-    let at = office.base.Point { x, y: t.at.y }
-    let n = w.shaped.len()
     page.push_clip_rect(t.clip)
-    w.shaped.draw(mut page, 0, n, at, .{}, w.paints)
-    w.shaped.draw_lines(mut page, fonts, 0, n, at, .{}, w.marks)
+    w.draw_part(mut page, fonts, 0, w.shaped.len(), .{ x, y: t.at.y }, size, left, right)
     page.pop_clip()
 }

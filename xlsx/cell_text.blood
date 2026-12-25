@@ -327,7 +327,7 @@ fn CellWriter.draw_lines(
         if l.from == 0 && scale == 1.0 { w.start = .Some(at) }
         if l.width > LONG_LINE && scale == 1.0 && a.rotation == 0 && w.fill.is_none() && w.shaped.level == 0 {
             if w.window is .Some((left, right)) {
-                w.draw_part(mut page, fonts, l, at, left, right)
+                w.draw_part(mut page, fonts, l.from, l.to, at, w.shelf.fonts[w.font].runs[0].style.size, left, right)
                 if w.lines.len() == 1 { w.long = w.long_text(l, at) }
                 top += l.height + spread
                 continue
@@ -344,15 +344,16 @@ fn CellWriter.draw_lines(
 }
 /// Lines longer than this, in points, are not drawn whole on every page that they cross.
 priv const LONG_LINE: f64 = 3000.0
-/// Draws the stretch of a line that can be seen between two places.
-priv fn CellWriter.draw_part(w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, l: TextLine, at: office.base.Point, left: f64, right: f64) {
-    let size = w.shelf.fonts[w.font].runs[0].style.size
-    let (first, start) = w.shaped.cluster_from(l.from, l.to, left - 4.0 * size - at.x)
-    let (end, _) = w.shaped.cluster_from(first, l.to, right + size - at.x - start)
-    if first >= end { return }
-    let from = office.base.Point { x: at.x + start, y: at.y }
-    w.shaped.draw(mut page, first, end, from, .{}, w.paints)
-    w.shaped.draw_lines(mut page, fonts, first, end, from, .{}, w.marks)
+/// Draws what can be seen between two places of the line `from..to` that starts at `at`, in letters of `size`.
+fn CellWriter.draw_part(
+    w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, from: u64, to: u64, at: office.base.Point, size: f64, left: f64, right: f64,
+) {
+    let (first, start) = w.shaped.cluster_from(from, to, left - 4.0 * size - at.x)
+    let (last, _) = w.shaped.cluster_from(first, to, right + size - at.x - start)
+    if first >= last { return }
+    let place = office.base.Point { x: at.x + start, y: at.y }
+    w.shaped.draw(mut page, first, last, place, .{}, w.paints)
+    w.shaped.draw_lines(mut page, fonts, first, last, place, .{}, w.marks)
 }
 /// Draws a line with one character repeated in its middle: `a` at the left, `b` at the right.
 priv fn CellWriter.draw_filled(
