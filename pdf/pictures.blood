@@ -1,0 +1,361 @@
+namespace office.pdf
+
+/// Images are kept as they are up to `MOST_DENSITY` pixels per inch at the largest size they are drawn, and
+/// scaled down to `DENSITY` beyond it.
+priv const DENSITY: f64 = 300.0
+priv const MOST_DENSITY: f64 = 450.0
+/// For photographs that have to be compressed again.
+priv const JPEG_QUALITY: u32 = 88
+
+/// The objects of a picture; the last one is the image. `.None` when its data is damaged.
+fn build_picture(plan: PicturePlan, images: office.scene.ImageStore, mut packer: Packer) -> Option<Vec<Object>> {
+    let item = images.get(plan.image)
+    let small = smaller_size(item.width, item.height, plan.width, plan.height)
+    let plain = plan.recolor.is_identity()
+    if plain && small.is_none() && file_objects(item, mut packer) is .Some(parts) { return .Some(move parts) }
+    let picture: image.Image = if item.format == .Jpeg {
+        let (w, h) = small ?? (item.width, item.height)
+        let scale: u32 = 8
+        while scale > 1 && item.width * (scale / 2) / 8 >= w && item.height * (scale / 2) / 8 >= h { scale /= 2 }
+        let caps = image.Caps { max_pixels: office.scene.MAX_IMAGE_PIXELS, max_chunks: 1_000_000 }
+        let options = image.JpegOptions { scale, conversion: .Pillow }
+        let .Ok(decoded) = try image.jpeg_decode_with(item.bytes, caps, options) else {
+            return if plain { file_objects(item, mut packer) } else { .None }
+        }
+        decoded
+    } else {
+        let .Some(decoded) = images.decode(plan.image) else { return .None }
+        decoded
+    }
+    if small is .Some(size) {
+        if (try image.resize(picture, size.0, size.1)) is .Ok(resized) { picture = move resized }
+    }
+    plan.recolor.apply(mut picture.pixels)
+    if item.format == .Jpeg {
+        if (try image.jpeg_encode_420(picture, JPEG_QUALITY)) is .Ok(encoded) {
+            // Scaling down a file that was already strongly compressed can make it larger.
+            if plain && encoded.len() >= item.bytes.len() {
+                if file_objects(item, mut packer) is .Some(parts) { return .Some(move parts) }
+            }
+            if picture.pixels.len() > 0 && !has_alpha(picture.pixels) { return jpeg_objects(encoded) }
+        }
+    }
+    .Some(pixel_objects(move picture, mut packer))
+}
+/// How many pixels an image needs when it has far more than can be seen, or `.None`.
+priv fn smaller_size(w: u32, h: u32, width: f64, height: f64) -> Option<(u32, u32)> {
+    let (x, y) = (w.to_f64() * 72.0 / width, h.to_f64() * 72.0 / height)
+    let density = x.min(y)
+    if !(density > MOST_DENSITY) || !density.is_finite() { return .None }
+    let k = DENSITY / density
+    let (nw, nh) = ((w.to_f64() * k).ceil().to_u32(), (h.to_f64() * k).ceil().to_u32())
+    if nw == 0 || nh == 0 || nw >= w || nh >= h { .None } else { .Some((nw, nh)) }
+}
+
+/// The objects for a file whose compressed data a PDF can hold as it is. Other files are decoded when `item`
+/// needs nothing else; `.None` when that fails.
+priv fn file_objects(item: office.scene.StoredImage, mut packer: Packer) -> Option<Vec<Object>> {
+    match item.format {
+        .Jpeg => jpeg_objects(item.bytes),
+        .Png => png_objects(item.bytes, mut packer),
+        _ => .None,
+    }
+}
+/// The objects for the bytes of a PNG file; the last one is the image. `.None` when it is damaged.
+fn picture_objects(png: [u8], mut packer: Packer) -> Option<Vec<Object>> {
+    if png_objects(png, mut packer) is .Some(parts) { return .Some(move parts) }
+    let caps = image.Caps { max_pixels: office.scene.MAX_IMAGE_PIXELS, max_chunks: 1_000_000 }
+    let .Ok(picture) = try image.decode(png, caps) else { return .None }
+    .Some(pixel_objects(move picture, mut packer))
+}
+
+/// The dictionary entries every image has.
+priv fn image_body(w: u64, h: u64) -> Vec<u8> {
+    let body: Vec<u8> = []
+    body.push_str("/Type/XObject/Subtype/Image/Width ")
+    body.push_u64(w)
+    body.push_str("/Height ")
+    body.push_u64(h)
+    body
+}
+priv fn be16(b: [u8], at: u64) -> u64 { b[at].to_u64() << 8 | b[at + 1].to_u64() }
+priv fn be32(b: [u8], at: u64) -> u64 { be16(b, at) << 16 | be16(b, at + 2) }
+
+/// A JPEG file without its metadata, passed through. `.None` for kinds that PDF readers cannot decode: 12 bits,
+/// lossless, arithmetic coding; and for files broken before the first scan.
+priv fn jpeg_objects(b: [u8]) -> Option<Vec<Object>> {
+    let n = b.len()
+    if n < 4 || b[0] != 0xFF || b[1] != 0xD8 { return .None }
+    let out: Vec<u8> = Vec.with_capacity(n)
+    out.push_bytes([0xFFu8, 0xD8u8])
+    let (w, h, count) = (0u64, 0u64, 0u64)
+    let adobe = false
+    let jfif = false
+    let named_rgb = false
+    let scanned = false
+    let at: u64 = 2
+    while at + 1 < n {
+        // Between segments anything up to the next marker is skipped, as decoders do.
+        if b[at] != 0xFF || b[at + 1] == 0xFF || b[at + 1] == 0 { at += 1; continue }
+        let marker = b[at + 1]
+        if marker == 0xD9 { break }
+        if marker == 0x01 || (marker >= 0xD0 && marker <= 0xD8) { at += 2; continue }
+        if at + 4 > n { break }
+        let size = be16(b, at + 2)
+        let end = at + 2 + size
+        if size < 2 || end > n { break }
+        let keep = if marker == 0xE0 {
+            let is_jfif = size >= 16 && b[at + 4] == 'J' && b[at + 5] == 'F' && b[at + 6] == 'I' && b[at + 7] == 'F'
+            if is_jfif { jfif = true }
+            is_jfif
+        } else if marker == 0xEE {
+            let is_adobe = size >= 14 && b[at + 4] == 'A' && b[at + 5] == 'd' && b[at + 6] == 'o'
+            if is_adobe { adobe = true }
+            is_adobe
+        } else { !(marker >= 0xE1 && marker <= 0xEF) && marker != 0xFE }
+        if marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 {
+            if marker > 0xC2 || size < 8 || b[at + 4] != 8 { return .None }
+            h = be16(b, at + 5)
+            w = be16(b, at + 7)
+            count = b[at + 9].to_u64()
+            if size < 8 + count * 3 { return .None }
+            named_rgb = count == 3 && b[at + 10] == 'R' && b[at + 13] == 'G' && b[at + 16] == 'B'
+        }
+        if keep { out.push_bytes(b[at..end]) }
+        at = end
+        if marker != 0xDA { continue }
+        if count == 0 { return .None }
+        scanned = true
+        while at + 1 < n && !(b[at] == 0xFF && b[at + 1] != 0 && !(b[at + 1] >= 0xD0 && b[at + 1] <= 0xD7)) { at += 1 }
+        if at + 1 >= n { at = n }
+        out.push_bytes(b[end..at])
+    }
+    if !scanned || w == 0 || h == 0 || (count != 1 && count != 3 && count != 4) { return .None }
+    out.push_bytes([0xFFu8, 0xD9u8])
+    let body = image_body(w, h)
+    body.push_str(if count == 1 { "/ColorSpace/DeviceGray" } else if count == 3 { "/ColorSpace/DeviceRGB" } else { "/ColorSpace/DeviceCMYK" })
+    body.push_str("/BitsPerComponent 8/Filter/DCTDecode")
+    // Adobe programs store CMYK inverted.
+    if count == 4 && adobe { body.push_str("/Decode[1 0 1 0 1 0 1 0]") }
+    if named_rgb && !jfif && !adobe { body.push_str("/DecodeParms<</ColorTransform 0>>") }
+    .Some([Object.stream(move body, move out)])
+}
+
+/// A PNG file whose compressed rows are passed through: grey, RGB or palette, not interlaced, 8 bits or less.
+/// `.None` for the others and for damaged files.
+priv fn png_objects(b: [u8], mut packer: Packer) -> Option<Vec<Object>> {
+    if b.len() < 45 || b[0] != 0x89 || b[1] != 'P' || be32(b, 12) != 0x49484452 { return .None }
+    let (w, h) = (be32(b, 16), be32(b, 20))
+    let (depth, kind) = (b[24].to_u64(), b[25])
+    if w == 0 || h == 0 || depth == 0 || depth > 8 || b[28] != 0 || (kind != 0 && kind != 2 && kind != 3) { return .None }
+    let data: Vec<u8> = []
+    let palette = (0u64, 0u64)
+    let see_through = false
+    let ended = false
+    let at: u64 = 8
+    while at + 12 <= b.len() {
+        let size = be32(b, at)
+        let from = at + 8
+        if size > b.len() - 12 - at { return .None }
+        let end = from + size
+        let tag = be32(b, at + 4)
+        if tag == 0x49444154 {
+            if std.hash.crc32(b[at + 4..end]).to_u64() != be32(b, end) { return .None }
+            if data.len() == 0 { data = Vec.with_capacity(b.len() - at) }
+            data.push_bytes(b[from..end])
+        } else if tag == 0x504C5445 { palette = (from, end) }
+        else if tag == 0x74524E53 {
+            if kind != 3 { return .None }
+            for v in b[from..end] { if v != 255 { see_through = true } }
+        } else if tag == 0x49454E44 { ended = true; break }
+        at = end + 4
+    }
+    if !ended || data.len() == 0 || (kind == 3 && palette.1 < palette.0 + 3) { return .None }
+    let objects: Vec<Object> = []
+    if see_through {
+        let caps = image.Caps { max_pixels: office.scene.MAX_IMAGE_PIXELS, max_chunks: 1_000_000 }
+        let .Ok(picture) = try image.decode(b, caps) else { return .None }
+        objects.push(alpha_object(alpha_plane(picture.pixels), w, h, mut packer))
+    }
+    let body = image_body(w, h)
+    body.push_str("/BitsPerComponent ")
+    body.push_u64(depth)
+    if kind == 3 {
+        put_palette(mut body, b[palette.0..palette.0 + std.num.min((palette.1 - palette.0) / 3, 256) * 3])
+    } else { body.push_str(if kind == 0 { "/ColorSpace/DeviceGray" } else { "/ColorSpace/DeviceRGB" }) }
+    put_predictor(mut body, if kind == 2 { 3 } else { 1 }, depth, w)
+    let o = Object.stream(move body, move data)
+    if see_through {
+        o.body.push_str("/SMask ")
+        o.put_ref(0)
+    }
+    objects.push(move o)
+    .Some(move objects)
+}
+priv fn put_predictor(mut body: Vec<u8>, colors: u64, depth: u64, columns: u64) {
+    body.push_str("/Filter/FlateDecode/DecodeParms<</Predictor 15/Columns ")
+    body.push_u64(columns)
+    if colors != 1 { body.push_str("/Colors "); body.push_u64(colors) }
+    if depth != 8 { body.push_str("/BitsPerComponent "); body.push_u64(depth) }
+    body.push_str(">>")
+}
+priv fn put_palette(mut body: Vec<u8>, rgb: [u8]) {
+    body.push_str("/ColorSpace[/Indexed/DeviceRGB ")
+    body.push_u64(rgb.len() / 3 - 1)
+    body.push_byte('<')
+    for v in rgb { body.push_hex(v.to_u64(), 2, .Upper) }
+    body.push_str(">]")
+}
+
+priv fn has_alpha(pixels: [u8]) -> bool {
+    let at: u64 = 3
+    while at < pixels.len() {
+        if pixels[at] != 255 { return true }
+        at += 4
+    }
+    false
+}
+priv fn alpha_plane(pixels: [u8]) -> Vec<u8> {
+    let n = pixels.len() / 4
+    let out: Vec<u8> = Vec.filled(n, 0)
+    for i in 0..n { out[i] = pixels[i * 4 + 3] }
+    out
+}
+
+/// A soft mask from one byte per pixel, stored in one bit where it only has 0 and 255.
+fn alpha_object(move alpha: Vec<u8>, w: u64, h: u64, mut packer: Packer) -> Object {
+    let hard = for a in alpha { if a != 0 && a != 255 { break false } } else { true }
+    let body = image_body(w, h)
+    body.push_str("/ColorSpace/DeviceGray/BitsPerComponent ")
+    if hard {
+        body.push_byte('1')
+        for a in mut alpha { a = a & 1 }
+        return pack_stream(mut packer, move body, pack_bits(alpha, w, h, 1))
+    }
+    body.push_byte('8')
+    gray_stream(move body, alpha, w, h, mut packer)
+}
+/// Packs samples of `bits` bits, one per byte, into rows of whole bytes.
+priv fn pack_bits(samples: [u8], w: u64, h: u64, bits: u64) -> Vec<u8> {
+    let row = (w * bits + 7) / 8
+    let out: Vec<u8> = Vec.filled(row * h, 0)
+    for y in 0..h {
+        for x in 0..w {
+            let bit = x * bits
+            out[y * row + bit / 8] |= samples[y * w + x] << (8 - bits - bit % 8).to_u8()
+        }
+    }
+    out
+}
+/// Finishes an 8 bit grey image, with the PNG filter that suits each row.
+priv fn gray_stream(move body: Vec<u8>, samples: [u8], w: u64, h: u64, mut packer: Packer) -> Object {
+    let rows: Vec<u8> = Vec.with_capacity((w + 1) * h)
+    let none: Vec<u8> = Vec.filled(w, 0)
+    for y in 0..h {
+        let row = samples[y * w..y * w + w]
+        let up = if y == 0 { none.view_of() } else { samples[(y - 1) * w..y * w] }
+        // Smaller differences compress better: compare the sums for each filter.
+        let (plain, sub, above, both) = (0u64, 0u64, 0u64, 0u64)
+        for x in 0..w {
+            let left: u8 = if x == 0 { 0 } else { row[x - 1] }
+            plain += distance(row[x])
+            sub += distance(row[x].wrapping_sub(left))
+            above += distance(row[x].wrapping_sub(up[x]))
+            both += distance(row[x].wrapping_sub(((left.to_u32() + up[x].to_u32()) / 2).to_u8()))
+        }
+        let best = std.num.min(std.num.min(plain, sub), std.num.min(above, both))
+        let filter: u8 = if above == best { 2 } else if sub == best { 1 } else if plain == best { 0 } else { 3 }
+        rows.push_byte(filter)
+        for x in 0..w {
+            let left: u8 = if x == 0 { 0 } else { row[x - 1] }
+            rows.push_byte(match filter {
+                0 => row[x],
+                1 => row[x].wrapping_sub(left),
+                2 => row[x].wrapping_sub(up[x]),
+                _ => row[x].wrapping_sub(((left.to_u32() + up[x].to_u32()) / 2).to_u8()),
+            })
+        }
+    }
+    put_predictor(mut body, 1, 8, w)
+    Object.stream(move body, std.compress.deflate.deflate_zlib(rows))
+}
+@inline
+priv fn distance(v: u8) -> u64 { if v < 128 { v.to_u64() } else { 256 - v.to_u64() } }
+
+/// The objects for straight RGBA pixels: a palette, grey or RGB image and, unless opaque, its soft mask.
+fn pixel_objects(move p: image.Image, mut packer: Packer) -> Vec<Object> {
+    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+    let count = w * h
+    let objects: Vec<Object> = []
+    let masked = has_alpha(p.pixels)
+    if masked { objects.push(alpha_object(alpha_plane(p.pixels), w, h, mut packer)) }
+    let body = image_body(w, h)
+    let o = if index_colors(p.pixels, count) is .Some(found) {
+        let (palette, samples) = move found
+        let colors = palette.len() / 3
+        let bits: u64 = if colors <= 2 { 1 } else if colors <= 4 { 2 } else if colors <= 16 { 4 } else { 8 }
+        put_palette(mut body, palette)
+        body.push_str("/BitsPerComponent ")
+        body.push_u64(bits)
+        pack_stream(mut packer, move body, if bits == 8 { move samples } else { pack_bits(samples, w, h, bits) })
+    } else if is_gray(p.pixels) {
+        let gray: Vec<u8> = Vec.filled(count, 0)
+        for i in 0..count { gray[i] = p.pixels[i * 4] }
+        body.push_str("/ColorSpace/DeviceGray/BitsPerComponent 8")
+        gray_stream(move body, gray, w, h, mut packer)
+    } else {
+        if masked { for i in 0..count { p.pixels[i * 4 + 3] = 255 } }
+        let parts: Option<Vec<Object>> = if (try image.png_encode(p)) is .Ok(png) { png_objects(png, mut packer) } else { .None }
+        if parts is .Some(have) && have.len() == 1 {
+            for one in move have {
+                if masked { one.body.push_str("/SMask "); one.put_ref(0) }
+                objects.push(move one)
+            }
+            return objects
+        }
+        let rgb: Vec<u8> = Vec.with_capacity(count * 3)
+        for i in 0..count { rgb.push_bytes(p.pixels[i * 4..i * 4 + 3]) }
+        body.push_str("/ColorSpace/DeviceRGB/BitsPerComponent 8")
+        pack_stream(mut packer, move body, move rgb)
+    }
+    if masked { o.body.push_str("/SMask "); o.put_ref(0) }
+    objects.push(move o)
+    objects
+}
+priv fn is_gray(pixels: [u8]) -> bool {
+    let at: u64 = 0
+    while at < pixels.len() {
+        if pixels[at] != pixels[at + 1] || pixels[at] != pixels[at + 2] { return false }
+        at += 4
+    }
+    true
+}
+/// The palette as RGB bytes and one index per pixel, when there are at most 256 colours.
+priv fn index_colors(pixels: [u8], count: u64) -> Option<(Vec<u8>, Vec<u8>)> {
+    let slots: Vec<u32> = Vec.filled(1024, 0)
+    let owner: Vec<u8> = Vec.filled(1024, 0)
+    let palette: Vec<u8> = []
+    let samples: Vec<u8> = Vec.filled(count, 0)
+    let last: u32 = 0
+    let last_index: u8 = 0
+    for i in 0..count {
+        let at = i * 4
+        // The top bit marks a slot in use.
+        let c = pixels[at].to_u32() << 16 | pixels[at + 1].to_u32() << 8 | pixels[at + 2].to_u32() | 0x8000_0000
+        if c != last {
+            let k = (c.wrapping_mul(0x9E37_79B1) >> 22).to_u64()
+            while slots[k] != 0 && slots[k] != c { k = (k + 1) % 1024 }
+            if slots[k] == 0 {
+                let n = palette.len() / 3
+                if n == 256 { return .None }
+                slots[k] = c
+                owner[k] = n.to_u8()
+                palette.push_bytes(pixels[at..at + 3])
+            }
+            last = c
+            last_index = owner[k]
+        }
+        samples[i] = last_index
+    }
+    .Some((move palette, move samples))
+}

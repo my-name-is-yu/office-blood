@@ -1,0 +1,68 @@
+namespace office.pdf
+
+/// Draws a layer with the operations `from` up to `end`.
+fn Canvas.draw_layer(mut c: Canvas, shared: Shared, layer: office.scene.Layer, from: u64, end: u64) {
+    if layer.opacity <= 0.0 || from >= end { return }
+    let plain = layer.shadow.is_none() && layer.glow.is_none() && !(layer.soft_edge > 0.0)
+    if plain && layer.opacity >= 1.0 { c.draw(shared, from, end); return }
+    if plain && c.can_fade(shared, from, end) {
+        let before = c.opacity
+        c.opacity = before * layer.opacity
+        c.draw(shared, from, end)
+        c.opacity = before
+        return
+    }
+    let .Some(bounds) = layer.reach().outset(1.0).intersect(c.page_box) else { return }
+    if layer.opacity >= 1.0 && c.opacity >= 1.0 {
+        c.enter_clips(shared)
+        c.draw_effects(shared, layer, from, end)
+        return
+    }
+    let opacity = c.opacity * layer.opacity
+    c.opacity = 1.0
+    c.enter_clips(shared)
+    let outer = std.mem.replace(mut c.s, Stream.for_form())
+    c.draw_effects(shared, layer, from, end)
+    let form = c.finish_form(move outer, bounds, false)
+    c.show_form(form, opacity)
+    c.opacity = opacity / layer.opacity
+}
+/// Whether fading each operation gives the same picture as fading the group: there is only one, and it does not
+/// paint over itself.
+priv fn Canvas.can_fade(c: Canvas, shared: Shared, from: u64, end: u64) -> bool {
+    if end - from != 1 { return false }
+    match shared.page.ops[from] {
+        .Glyphs(run) => {
+            let r = shared.page.runs[run.to_u64()]
+            r.outline.is_none() && !r.synthetic_bold
+        },
+        _ => true,
+    }
+}
+fn Canvas.show_form(mut c: Canvas, form: u32, opacity: f64) {
+    c.s.settle()
+    c.use_alpha(office.base.unit_to_byte(opacity))
+    c.put_use(.Form(form))
+    c.s.out.push_str(" Do\n")
+}
+
+/// The effects and the content on top of each other, at full opacity.
+priv fn Canvas.draw_effects(mut c: Canvas, shared: Shared, layer: office.scene.Layer, from: u64, end: u64) {
+    if layer.shadow is .Some(shadow) { c.draw_shadow(shared, layer, shadow, from, end) }
+    c.draw(shared, from, end)
+}
+
+/// The silhouette of the content in the colour of the shadow.
+priv fn Canvas.draw_shadow(mut c: Canvas, shared: Shared, layer: office.scene.Layer, shadow: office.scene.Shadow, from: u64, end: u64) {
+    if shadow.color.a == 0 || c.silhouette.is_some() { return }
+    let outer = std.mem.replace(mut c.s, Stream.for_form())
+    c.silhouette = .Some(.{ a: 255, ..shadow.color })
+    c.draw(shared, from, end)
+    c.silhouette = .None
+    let form = c.finish_form(move outer, layer.bounds.outset(1.0), false)
+    c.s.save()
+    put_matrix(mut c.s.out, c.flip.concat(shadow.matrix).concat(c.flip), 5)
+    c.s.out.push_str(" cm\n")
+    c.show_form(form, shadow.color.a.to_f64() / 255.0)
+    c.s.restore()
+}

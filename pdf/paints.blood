@@ -1,0 +1,356 @@
+namespace office.pdf
+
+/// Repetitions of a gradient written at most; further out the last one goes on.
+priv const MOST_CYCLES: f64 = 200.0
+
+/// A gradient as a shading pattern, and a soft mask when its opacity changes along it.
+fn Canvas.gradient_shade(mut c: Canvas, g: office.scene.Gradient) -> Shade {
+    let last = g.stops[g.stops.len() - 1].color
+    let ramp = unrolled(g, c.target.intersect(c.page_box) ?? c.page_box)
+    if ramp.len() < 2 { return .Color(last) }
+    let alpha = g.stops[0].color.a
+    let steady = true
+    let plain = true
+    for s in g.stops {
+        if s.color.a != alpha { steady = false }
+        if s.color != g.stops[0].color { plain = false }
+    }
+    if plain { return .Color(last) }
+    let object = c.shading_pattern(g, ramp, false)
+    if steady { return .Pattern { object, alpha: alpha.to_f64() / 255.0, mask: .None } }
+    let shade = c.shading_pattern(g, ramp, true)
+    let content: Vec<u8> = []
+    content.push_str("/Pattern cs")
+    let u = Use.Pattern(shade)
+    put_use(mut content, u)
+    content.push_str(" scn\n")
+    put_rect(mut content, c.flip.apply_rect(c.page_box))
+    content.push_str("f\n")
+    let mask = c.add_form([u], move content, c.page_box, true)
+    .Pattern { object, alpha: 1.0, mask: .Some(mask) }
+}
+
+/// The stops over the whole range of offsets the page needs, from the first to the last: 0 to 1, or more for a
+/// gradient that repeats. Empty when the shape has no extent, so that the last colour covers everything.
+priv fn unrolled(g: office.scene.Gradient, page: office.base.Rect) -> Vec<office.scene.Stop> {
+    let ramp: Vec<office.scene.Stop> = []
+    let first = g.stops[0].color
+    if g.stops[0].offset > 0.0 { ramp.push(.{ offset: 0.0, color: first }) }
+    for s in g.stops { ramp.push(.{ offset: s.offset.max(0.0).min(1.0), color: s.color }) }
+    let n = ramp.len()
+    if ramp[n - 1].offset < 1.0 { ramp.push(.{ offset: 1.0, color: ramp[n - 1].color }) }
+    let .Some(back) = g.matrix.invert() else { return [] }
+    let area = back.apply_rect(page)
+    let corners = [
+        office.base.Point { x: area.x, y: area.y }, office.base.Point { x: area.right(), y: area.y },
+        office.base.Point { x: area.x, y: area.bottom() }, office.base.Point { x: area.right(), y: area.bottom() },
+    ]
+    let (low, high) = (0.0f64, 1.0f64)
+    match g.shape {
+        .Linear { from, to } => {
+            let d = to.sub(from)
+            let square = d.x * d.x + d.y * d.y
+            if !(square > 0.0) || !square.is_finite() { return [] }
+            for p in corners {
+                let t = ((p.x - from.x) * d.x + (p.y - from.y) * d.y) / square
+                low = low.min(t)
+                high = high.max(t)
+            }
+        },
+        .Radial { from, from_radius, to, to_radius } => {
+            let grow = to_radius - from_radius
+            let apart = from.distance(to)
+            if !(grow.abs() + apart > 1.0e-9) || !(from_radius >= 0.0 && to_radius >= 0.0) { return [] }
+            if g.spread != .Pad && grow.abs() > apart {
+                let far: f64 = 0.0
+                for p in corners { far = far.max(p.distance(from)) }
+                let reach = (far + from_radius) / (grow.abs() - apart)
+                // Circles shrink to nothing on one side and leave the page on the other.
+                let zero = 0.0 - from_radius / grow
+                if grow > 0.0 { low = zero; high = high.max(reach) } else { low = low.min(0.0 - reach); high = zero }
+            }
+        },
+        .Rect { inner, outer } => {
+            if !(outer.w > 0.0 || outer.h > 0.0) || (outer.w <= inner.w && outer.h <= inner.h) { return [] }
+            for (space, need) in [
+                (inner.x - outer.x, inner.x - area.x), (outer.right() - inner.right(), area.right() - inner.right()),
+                (inner.y - outer.y, inner.y - area.y), (outer.bottom() - inner.bottom(), area.bottom() - inner.bottom()),
+            ] { if space > 1.0e-6 { high = high.max(need / space) } }
+        },
+    }
+    if g.spread == .Pad || !low.is_finite() || !high.is_finite() { return ramp }
+    let (from, to) = (low.floor().max(0.0 - MOST_CYCLES), high.ceil().min(MOST_CYCLES))
+    let all: Vec<office.scene.Stop> = []
+    let k = from
+    while k < to {
+        let turned = g.spread == .Reflect && (k / 2.0).floor() * 2.0 != k
+        for i in 0..ramp.len() {
+            let s = if turned { ramp[ramp.len() - 1 - i] } else { ramp[i] }
+            let at = k + (if turned { 1.0 - s.offset } else { s.offset })
+            // Cut at the circle of no size.
+            let limit = if g.shape is .Radial { .. } { at.max(low) } else { at }
+            all.push(.{ offset: limit, color: s.color })
+        }
+        k += 1.0
+    }
+    all
+}
+
+priv fn Canvas.shading_pattern(mut c: Canvas, g: office.scene.Gradient, ramp: [office.scene.Stop], gray: bool) -> u32 {
+    if g.shape is .Rect { inner, outer } { return c.ring_pattern(g, inner, outer, ramp, gray) }
+    let (t0, t1) = (ramp[0].offset, ramp[ramp.len() - 1].offset)
+    let o = Object.plain([])
+    o.body.push_str("<</Type/Pattern/PatternType 2/Matrix[")
+    put_matrix(mut o.body, c.flip.concat(g.matrix), 6)
+    o.body.push_str("]/Shading")
+    match g.shape {
+        .Linear { from, to } => {
+            put_shading(mut o.body, 2, gray)
+            let (a, b) = (from.lerp(to, t0), from.lerp(to, t1))
+            put_numbers(mut o.body, [a.x, a.y, b.x, b.y])
+        },
+        .Radial { from, from_radius, to, to_radius } => {
+            put_shading(mut o.body, 3, gray)
+            let (a, b) = (from.lerp(to, t0), from.lerp(to, t1))
+            let (r0, r1) = (from_radius + (to_radius - from_radius) * t0, from_radius + (to_radius - from_radius) * t1)
+            put_numbers(mut o.body, [a.x, a.y, r0.max(0.0), b.x, b.y, r1.max(0.0)])
+        },
+        .Rect { .. } => {},
+    }
+    o.body.push_str("]/Extend[true true]/Function")
+    put_ramp(mut o.body, ramp, gray)
+    o.body.push_str(">>>>")
+    c.add(move o)
+}
+priv fn put_shading(mut out: Vec<u8>, kind: u64, gray: bool) {
+    out.push_str("<</ShadingType ")
+    out.push_u64(kind)
+    out.push_str(if gray { "/ColorSpace/DeviceGray/Coords[" } else { "/ColorSpace/DeviceRGB/Coords[" })
+}
+priv fn put_numbers(mut out: Vec<u8>, values: [f64]) {
+    for i in 0..values.len() {
+        if i > 0 { separate(mut out) }
+        put_number(mut out, values[i], 5)
+    }
+}
+
+/// The colours, or the opacity as grey, along 0 to 1 as a function.
+priv fn put_ramp(mut out: Vec<u8>, ramp: [office.scene.Stop], gray: bool) {
+    let n = ramp.len()
+    let (t0, length) = (ramp[0].offset, ramp[n - 1].offset - ramp[0].offset)
+    let parts: Vec<u64> = []
+    let bounds: Vec<u8> = []
+    let last: f64 = 0.0
+    for i in 0..n - 1 {
+        // Two stops at one place are a sharp change: nothing lies between them.
+        let from = (ramp[i].offset - t0) / length
+        if !((ramp[i + 1].offset - t0) / length - last > 1.0e-5) { continue }
+        if parts.len() > 0 {
+            if parts.len() > 1 { separate(mut bounds) }
+            put_number(mut bounds, from.max(last), 6)
+        }
+        parts.push(i)
+        last = (ramp[i + 1].offset - t0) / length
+    }
+    if parts.len() == 1 { put_blend(mut out, ramp[parts[0]].color, ramp[parts[0] + 1].color, gray); return }
+    out.push_str("<</FunctionType 3/Domain[0 1]/Functions[")
+    for i in parts { put_blend(mut out, ramp[i].color, ramp[i + 1].color, gray) }
+    out.push_str("]/Bounds[")
+    out.push_bytes(bounds)
+    out.push_str("]/Encode[")
+    for i in 0..parts.len() { out.push_str(if i == 0 { "0 1" } else { " 0 1" }) }
+    out.push_str("]>>")
+}
+priv fn put_blend(mut out: Vec<u8>, a: office.base.Color, b: office.base.Color, gray: bool) {
+    out.push_str("<</FunctionType 2/Domain[0 1]/N 1/C0[")
+    if gray { put_unit(mut out, a.a) } else { put_rgb(mut out, a) }
+    out.push_str("]/C1[")
+    if gray { put_unit(mut out, b.a) } else { put_rgb(mut out, b) }
+    out.push_str("]>>")
+}
+
+/// The gradient of nested rectangles as a pattern of one cell. The colours of the left and right sides cover
+/// everything; those above and below go over them inside two wedges. Both agree along the edges of the wedges,
+/// so no seam shows.
+priv fn Canvas.ring_pattern(
+    mut c: Canvas,
+    g: office.scene.Gradient,
+    inner: office.base.Rect,
+    outer: office.base.Rect,
+    ramp: [office.scene.Stop],
+    gray: bool,
+) -> u32 {
+    let area = if g.matrix.invert() is .Some(back) { back.apply_rect(c.page_box).outset(1.0) } else { outer }
+    let ring = Ring { inner, outer }
+    let end = ramp[ramp.len() - 1].offset
+    let far = ring.at(end)
+    let across = through(ramp, inner.x - far.x, inner.w, far.right() - inner.right())
+    let down = through(ramp, inner.y - far.y, inner.h, far.bottom() - inner.bottom())
+    let around = area.union(outer)
+    // Wedges that reach past the page.
+    let t: f64 = 1.0
+    for _ in 0..40 {
+        let r = ring.at(t)
+        if r.y <= around.y && r.bottom() >= around.bottom() && r.x <= around.x && r.right() >= around.right() { break }
+        if t > 1.0e5 { break }
+        t *= 2.0
+    }
+    let r = ring.at(t)
+    let first = c.axis_pattern(g, .{ x: far.x, y: 0.0 }, .{ x: far.right(), y: 0.0 }, across, gray)
+    let second = c.axis_pattern(g, .{ x: 0.0, y: far.y }, .{ x: 0.0, y: far.bottom() }, down, gray)
+    let m = c.flip.concat(g.matrix)
+    let content: Vec<u8> = []
+    if first is .Some(object) {
+        content.push_str("/Pattern cs")
+        put_use(mut content, .Pattern(object))
+        content.push_str(" scn\n")
+        put_rect(mut content, c.flip.apply_rect(c.page_box))
+        content.push_str("f\n")
+    }
+    if second is .Some(object) {
+        content.push_str("/Pattern cs")
+        put_use(mut content, .Pattern(object))
+        content.push_str(" scn\n")
+        let wedges = office.base.Path.new()
+        wedges.move_to(.{ x: inner.x, y: inner.y })
+        wedges.line_to(.{ x: r.x, y: r.y })
+        wedges.line_to(.{ x: r.right(), y: r.y })
+        wedges.line_to(.{ x: inner.right(), y: inner.y })
+        wedges.close()
+        wedges.move_to(.{ x: inner.x, y: inner.bottom() })
+        wedges.line_to(.{ x: inner.right(), y: inner.bottom() })
+        wedges.line_to(.{ x: r.right(), y: r.bottom() })
+        wedges.line_to(.{ x: r.x, y: r.bottom() })
+        wedges.close()
+        put_path(mut content, wedges.segs(), m)
+        content.push_str("f\n")
+    }
+    let o = tiling_body(.{}, c.page_box.w, c.page_box.h)
+    let uses: Vec<Use> = []
+    for p in [first, second] { if p is .Some(object) { uses.push(.Pattern(object)) } }
+    o.put_resources(uses)
+    o.data = c.packer.pack(mut o.body, move content)
+    c.add(move o)
+}
+/// The stops along a line through the middle: down to the inner rectangle, across it, and out again.
+/// The three lengths give the place of each part.
+priv fn through(ramp: [office.scene.Stop], before: f64, middle: f64, after: f64) -> Vec<office.scene.Stop> {
+    let all: Vec<office.scene.Stop> = []
+    let n = ramp.len()
+    let (t0, length) = (ramp[0].offset, ramp[n - 1].offset - ramp[0].offset)
+    let total = before + middle + after
+    if !(total > 0.0) { return all }
+    for i in 0..n {
+        let s = ramp[n - 1 - i]
+        all.push(.{ offset: before * (1.0 - (s.offset - t0) / length) / total, color: s.color })
+    }
+    for s in ramp { all.push(.{ offset: (before + middle + after * (s.offset - t0) / length) / total, color: s.color }) }
+    all[0].offset = 0.0
+    all[all.len() - 1].offset = 1.0
+    all
+}
+/// A linear gradient under the matrix of `g`, or `.None` without stops.
+priv fn Canvas.axis_pattern(
+    mut c: Canvas,
+    g: office.scene.Gradient,
+    from: office.base.Point,
+    to: office.base.Point,
+    move ramp: Vec<office.scene.Stop>,
+    gray: bool,
+) -> Option<u32> {
+    if ramp.is_empty() { return .None }
+    let line = office.scene.Gradient { shape: .Linear { from, to }, matrix: g.matrix, stops: [] }
+    .Some(c.shading_pattern(line, ramp, gray))
+}
+@derive(Copy)
+priv struct Ring { inner: office.base.Rect, outer: office.base.Rect }
+priv fn Ring.at(r: Ring, t: f64) -> office.base.Rect {
+    let (a, b) = (r.inner, r.outer)
+    let (x, y) = (a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+    let (x1, y1) = (a.right() + (b.right() - a.right()) * t, a.bottom() + (b.bottom() - a.bottom()) * t)
+    .{ x, y, w: x1 - x, h: y1 - y }
+}
+/// The entries of a tiling pattern whose cell is `w` by `h` with y down.
+priv fn tiling_body(m: office.base.Matrix, w: f64, h: f64) -> Object {
+    let o = Object.stream([], [])
+    o.body.push_str("/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 ")
+    put_number(mut o.body, w, 5)
+    separate(mut o.body)
+    put_number(mut o.body, h, 5)
+    o.body.push_str("]/XStep ")
+    put_number(mut o.body, w, 5)
+    o.body.push_str("/YStep ")
+    put_number(mut o.body, h, 5)
+    o.body.push_str("/Matrix[")
+    put_matrix(mut o.body, m, 6)
+    o.body.push_byte(']')
+    o
+}
+
+/// A repeated image as a tiling pattern.
+fn Canvas.tile_shade(mut c: Canvas, shared: Shared, t: office.scene.Tile) -> Shade {
+    let number = if shared.plan.picture(t.image, .{}) is .Some(i) { shared.pictures[i] } else { 0 }
+    let m = t.matrix
+    let (w, h) = (m.a.hypot(m.b), m.c.hypot(m.d))
+    if number == 0 || !(w > 1.0e-4) || !(h > 1.0e-4) { return .Color(office.base.TRANSPARENT) }
+    let (columns, rows): (u64, u64) = (if t.mirror_x { 2 } else { 1 }, if t.mirror_y { 2 } else { 1 })
+    let unit = office.base.Matrix { a: m.a / w, b: m.b / w, c: m.c / h, d: m.d / h, e: m.e, f: m.f }
+    let o = tiling_body(c.flip.concat(unit), w * columns.to_f64(), h * rows.to_f64())
+    let content: Vec<u8> = []
+    for y in 0..rows {
+        for x in 0..columns {
+            let cell = office.base.Matrix {
+                a: if x == 0 { w } else { 0.0 - w },
+                d: if y == 0 { h } else { 0.0 - h },
+                e: if x == 0 { 0.0 } else { w * 2.0 },
+                f: if y == 0 { 0.0 } else { h * 2.0 },
+            }
+            content.push_str("q ")
+            put_matrix(mut content, cell.concat(IMAGE_FLIP), 5)
+            content.push_str(" cm")
+            put_use(mut content, .Picture(number))
+            content.push_str(" Do Q\n")
+        }
+    }
+    o.put_resources([Use.Picture(number)])
+    o.data = c.packer.pack(mut o.body, move content)
+    .Pattern { object: c.add(move o), alpha: t.opacity.max(0.0).min(1.0), mask: .None }
+}
+
+/// A two-colour pattern: the background as a rectangle with the foreground bits as a stencil on top.
+fn Canvas.pattern_shade(mut c: Canvas, p: office.scene.Pattern) -> Shade {
+    let side = p.cell * 8.0
+    let o = tiling_body(c.flip.concat(office.base.Matrix.translation(p.origin.x, p.origin.y)), side, side)
+    let content: Vec<u8> = []
+    let uses: Vec<Use> = []
+    let alike = p.foreground.a == p.background.a
+    for (color, is_ground) in [(p.background, true), (p.foreground, false)] {
+        if color.a == 0 { continue }
+        if !alike {
+            let u = Use.Alpha { fill: color.a, stroke: color.a }
+            uses.push(u)
+            put_use(mut content, u)
+            content.push_str(" gs\n")
+        }
+        put_rgb(mut content, color)
+        content.push_str(" rg\n")
+        if is_ground {
+            content.push_str("0 0 ")
+            put_number(mut content, side, 5)
+            separate(mut content)
+            put_number(mut content, side, 5)
+            content.push_str(" re f\n")
+        } else {
+            content.push_str("q ")
+            put_matrix(mut content, office.base.Matrix.scaling(side, side).concat(IMAGE_FLIP), 5)
+            content.push_str(" cm\nBI/IM true/W 8/H 8/BPC 1/D[1 0]ID ")
+            content.push_u64_be(p.bits)
+            content.push_str("\nEI Q\n")
+        }
+    }
+    o.put_resources(uses)
+    o.data = c.packer.pack(mut o.body, move content)
+    let alpha = if alike { p.foreground.a.to_f64() / 255.0 } else { 1.0 }
+    if !alike { c.transparent = true }
+    .Pattern { object: c.add(move o), alpha, mask: .None }
+}

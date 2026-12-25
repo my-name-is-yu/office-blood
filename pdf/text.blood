@@ -1,0 +1,238 @@
+namespace office.pdf
+
+/// The vertical origin of a glyph above its horizontal one, in thousandths: what `DW2` defaults to.
+priv const VERTICAL_ORIGIN: f64 = 880.0
+
+/// The operand of `TJ` as it grows: strings of codes with pen moves between them.
+priv struct Line {
+    parts: Vec<u8>
+    in_string: bool
+    has_moves: bool
+}
+priv fn Line.put_code(mut l: Line, code: GlyphCode) {
+    if !l.in_string { l.parts.push_byte('('); l.in_string = true }
+    match code {
+        .Cid(cid) => {
+            put_escaped(mut l.parts, (cid >> 8).to_u8())
+            put_escaped(mut l.parts, (cid & 255).to_u8())
+        },
+        .Drawn { byte, .. } => put_escaped(mut l.parts, byte),
+        .None => {},
+    }
+}
+priv fn Line.put_move(mut l: Line, n: i64) {
+    if l.in_string { l.parts.push_byte(')'); l.in_string = false }
+    l.parts.push_i64(n)
+    l.has_moves = true
+}
+/// Shows what has been collected.
+priv fn Line.flush(mut l: Line, mut out: Vec<u8>) {
+    if l.parts.is_empty() { return }
+    if l.in_string { l.parts.push_byte(')') }
+    if l.has_moves {
+        out.push_byte('[')
+        out.push_bytes(l.parts)
+        out.push_str("]TJ\n")
+    } else {
+        out.push_bytes(l.parts)
+        out.push_str("Tj\n")
+    }
+    l.parts.clear()
+    l.in_string = false
+    l.has_moves = false
+}
+
+/// How the glyphs of one run are placed.
+priv struct Setting {
+    run: office.scene.GlyphRun
+    /// Text space of size 1 per point to PDF space, without translation.
+    linear: office.base.Matrix
+    /// The font size in thousandths of a point.
+    size: i64
+    /// Thousandths of the font size per unit of run space.
+    per_unit: f64
+    vertical: bool
+    /// The smallest pen error worth a correction, in thousandths of the font size.
+    slack: f64
+}
+
+fn Canvas.draw_run(mut c: Canvas, shared: Shared, run: office.scene.GlyphRun) {
+    let glyphs = shared.page.glyphs_of(run)
+    let text: [u8] = shared.page.text_of(run)
+    let .Some(index) = shared.plan.face(run.font) else { return }
+    let plan = shared.plan.faces[index]
+    let face = shared.faces[index]
+    let m = run.matrix
+    let scale = m.c.hypot(m.d)
+    let size = (run.size * scale * 1000.0).round().min(1.0e9).to_i64()
+    if glyphs.len() == 0 || size <= 0 { return }
+
+    // From text space, y up, through run space and the page to PDF space.
+    let k = 1.0 / scale
+    let (a, b, u, v) = (m.a * k, 0.0 - m.b * k, 0.0 - m.c * k, m.d * k)
+    let slant = if run.synthetic_italic { office.scene.SYNTHETIC_SLANT } else { 0.0 }
+    let set = Setting {
+        run,
+        linear: tidy(.{ a, b, c: u + a * slant, d: v + b * slant }),
+        size,
+        per_unit: scale * 1.0e6 / size.to_f64(),
+        vertical: face.vertical != 0 && runs_down(glyphs, plan.glyphs, run.size),
+        slack: (20_000.0 / size.to_f64()).max(1.0),
+    }
+
+    let hidden = run.paint.is_invisible()
+    let wraps: u64 = 0
+    let mode: u8 = 0
+    if hidden && run.outline.is_none() { mode = 3 } else {
+        if !hidden { if c.set_paint(shared, run.paint, false) { wraps += 1 } }
+        if run.outline is .Some(o) {
+            // The outline of a thickened glyph: its outer edge moves out by half the thickening.
+            let bold = if run.synthetic_bold { run.size * scale * office.scene.SYNTHETIC_BOLD } else { 0.0 }
+            let fill_alpha = c.s.state.fill_alpha
+            if c.set_paint(shared, o.paint, true) { wraps += 1 }
+            if !hidden { c.s.set_alpha(fill_alpha, c.s.state.stroke_alpha) }
+            c.s.set_style(shared.page.strokes[o.style.index.to_u64()], o.style.index, bold)
+            mode = if hidden { 1 } else { 2 }
+        } else if run.synthetic_bold {
+            if c.set_paint(shared, run.paint, true) { wraps += 1 }
+            let style = office.scene.StrokeStyle { width: run.size * scale * office.scene.SYNTHETIC_BOLD, join: .Round }
+            c.s.set_style(style, SOLID, 0.0)
+            mode = 2
+        }
+    }
+    if mode == 3 && face.drawn.len() > 0 {
+        // Type 3 glyphs know no invisible mode.
+        c.s.save()
+        wraps += 1
+        c.s.out.push_str("0 0 0 0 re W n\n")
+    }
+    if c.s.open_path != .None { c.s.paint_path() }
+    if mode != c.s.state.text_mode {
+        c.s.out.push_i64(mode.to_i64())
+        c.s.out.push_str(" Tr\n")
+        c.s.state.text_mode = mode
+    }
+    c.show_glyphs(shared.plan, plan, face, set, glyphs, text)
+    for _ in 0..wraps { c.s.restore() }
+}
+/// Rounds what a unit matrix became by arithmetic back to it.
+priv fn tidy(m: office.base.Matrix) -> office.base.Matrix {
+    .{ a: near_whole(m.a), b: near_whole(m.b), c: near_whole(m.c), d: near_whole(m.d) }
+}
+priv fn near_whole(v: f64) -> f64 { if (v - v.round()).abs() < 2.0e-6 { v.round() } else { v } }
+
+/// Shows the glyphs. Codes whose meaning would read wrong get their text from an `ActualText`.
+priv fn Canvas.show_glyphs(
+    mut c: Canvas,
+    plan: Plan,
+    known: FacePlan,
+    face: FaceUse,
+    set: Setting,
+    glyphs: [office.scene.Glyph],
+    text: [u8],
+) {
+    let line = Line { parts: Vec.with_capacity(glyphs.len() * 3 + 16), in_string: false, has_moves: false }
+    // Where the pen is and where the line started, in thousandths of the font size and in run space.
+    let pen: f64 = 0.0
+    let origin = office.base.Point {}
+    let started = false
+    let from: u64 = 0
+    while from < glyphs.len() {
+        let part = cluster_at(glyphs, from, text.len())
+        let end = part.end
+        let good = plan.spells(known, glyphs, text, part)
+        if !good {
+            let (low, high) = (part.text, part.text_end)
+            while end < glyphs.len() {
+                let next = cluster_at(glyphs, end, text.len())
+                if plan.spells(known, glyphs, text, next) { break }
+                end = next.end
+                low = std.num.min(low, next.text)
+                high = std.num.max(high, next.text_end)
+            }
+            line.flush(mut c.s.out)
+            c.s.begin_text()
+            c.s.out.push_str("/Span<</ActualText<FEFF")
+            let at = low
+            while next_meant(text, mut at, high) is .Some(meant) { put_utf16(mut c.s.out, meant) }
+            c.s.out.push_str(">>>BDC\n")
+        }
+        for i in from..end {
+            let g = glyphs[i]
+            let glyph = known.glyphs[g.id.to_u64()]
+            let code = face.codes[g.id.to_u64()]
+            let number = match code {
+                .Cid(_) => if set.vertical { face.vertical } else { face.horizontal },
+                .Drawn { font, .. } => face.drawn[font.to_u64()],
+                .None => continue,
+            }
+            if number != c.s.state.font || set.size != c.s.state.size {
+                line.flush(mut c.s.out)
+                c.put_use(.Font(number))
+                separate(mut c.s.out)
+                put_fixed(mut c.s.out, set.size, 3)
+                c.s.out.push_str(" Tf\n")
+                c.s.state.font = number
+                c.s.state.size = set.size
+            }
+            // The place of the glyph along and across the line.
+            let half = glyph.width.to_f64() / 2.0 / set.per_unit
+            let at = if set.vertical {
+                office.base.Point { x: g.x.to_f64() + half, y: g.y.to_f64() - VERTICAL_ORIGIN / set.per_unit }
+            } else { office.base.Point { x: g.x.to_f64(), y: g.y.to_f64() } }
+            let along = (if set.vertical { at.y - origin.y } else { at.x - origin.x }) * set.per_unit
+            let across = (if set.vertical { at.x - origin.x } else { at.y - origin.y }) * set.per_unit
+            if !started || across.abs() > set.slack {
+                line.flush(mut c.s.out)
+                c.s.move_text(set.linear, c.flip.apply(set.run.matrix.apply(at)))
+                started = true
+                origin = at
+                pen = 0.0
+            } else {
+                // A positive number moves the pen back along a line, and on down a column.
+                let gap = if set.vertical { along - pen } else { pen - along }
+                if gap.abs() >= set.slack {
+                    let n = gap.round().max(-1.0e7).min(1.0e7).to_i64()
+                    line.put_move(n)
+                    pen += if set.vertical { n.to_f64() } else { 0.0 - n.to_f64() }
+                }
+            }
+            line.put_code(code)
+            pen += if set.vertical { 1000.0 } else { glyph.width.to_f64() }
+        }
+        if !good {
+            line.flush(mut c.s.out)
+            c.s.out.push_str("EMC\n")
+        }
+        from = end
+    }
+    line.flush(mut c.s.out)
+}
+
+fn Stream.begin_text(mut s: Stream) {
+    if s.in_text { return }
+    s.out.push_str("BT\n")
+    s.in_text = true
+    s.text_linear = .{}
+    s.text_x = 0
+    s.text_y = 0
+}
+/// Starts a line of text at `to` in PDF space.
+priv fn Stream.move_text(mut s: Stream, linear: office.base.Matrix, to: office.base.Point) {
+    s.begin_text()
+    let (x, y) = (steps(to.x), steps(to.y))
+    if s.text_linear == linear && linear == office.base.Matrix.identity() {
+        put_pair(mut s.out, x - s.text_x, y - s.text_y)
+        s.out.push_str(" Td\n")
+    } else {
+        for v in [linear.a, linear.b, linear.c, linear.d] {
+            put_number(mut s.out, v, 5)
+            separate(mut s.out)
+        }
+        put_pair(mut s.out, x, y)
+        s.out.push_str(" Tm\n")
+        s.text_linear = linear
+    }
+    s.text_x = x
+    s.text_y = y
+}

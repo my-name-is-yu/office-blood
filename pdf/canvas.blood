@@ -1,0 +1,529 @@
+namespace office.pdf
+
+/// What every page reads while it is written.
+struct Shared {
+    plan: view Plan
+    faces: view Vec<FaceUse>
+    /// Object numbers of `Plan.pictures`; 0 where the image was damaged.
+    pictures: view Vec<u32>
+    page: view office.scene.Page
+}
+/// A face in the file: `FaceFile` with object numbers.
+struct FaceUse { codes: Vec<GlyphCode>, horizontal: u32, vertical: u32, drawn: Vec<u32> }
+
+/// An entry of a resource dictionary. Its name follows from its value, so equal resources share a name.
+@derive(Copy, Eq, Hash)
+enum Use {
+    /// A numbered object.
+    Font { number: u32 }
+    Picture { number: u32 }
+    /// An object of the page.
+    Form { object: u32 }
+    Pattern { object: u32 }
+    /// Opacity for fills and for strokes.
+    Alpha { fill: u8, stroke: u8 }
+    /// A graphics state that sets a soft mask.
+    Mask { object: u32 }
+}
+
+@derive(Copy, Eq)
+enum Ink { Rgb { v: u32 }, Pattern { object: u32 } }
+
+/// The part of the graphics state that is worth remembering, as `q` saves it.
+@derive(Copy)
+struct State {
+    fill: Ink
+    stroke: Ink
+    fill_alpha: u8
+    stroke_alpha: u8
+    width: i64
+    cap: office.scene.LineCap
+    join: office.scene.LineJoin
+    miter: i64
+    /// The stroke style whose dashes are set, or `SOLID`.
+    dash: u32
+    font: u32
+    size: i64
+    text_mode: u8
+}
+const SOLID: u32 = 0xFFFF_FFFF
+priv const FIRST_STATE: State = State {
+    fill: .Rgb(0), stroke: .Rgb(0), fill_alpha: 255, stroke_alpha: 255, width: 1000, cap: .Butt, join: .Miter,
+    miter: 1000, dash: SOLID, font: 0, size: 0, text_mode: 0,
+}
+
+/// A path that more shapes of the same look can join before it is painted.
+@derive(Copy, Eq)
+enum OpenPath { None, Fill, Stroke }
+
+/// One content stream: that of the page or of a form on it.
+struct Stream {
+    out: Vec<u8>
+    state: State
+    saved: Vec<State>
+    uses: Set<Use>
+    open_path: OpenPath
+    /// Subpaths in the open path.
+    joined: u64
+    /// Clips asked for and not written yet: many hold nothing.
+    waiting: Vec<office.scene.Op>
+    in_text: bool
+    /// The linear part of the text matrix and the start of the line, in steps.
+    text_linear: office.base.Matrix
+    text_x: i64
+    text_y: i64
+}
+fn Stream.new() -> Stream {
+    Stream {
+        out: [], state: FIRST_STATE, saved: [], uses: Set.new(), open_path: .None, joined: 0, waiting: [],
+        in_text: false, text_linear: .{}, text_x: 0, text_y: 0,
+    }
+}
+
+/// The stream of a form. It is painted with whatever state is current, so it first sets what `State` assumes.
+/// A transparency group resets the opacity by itself.
+fn Stream.for_form() -> Stream {
+    let s = Stream.new()
+    s.out.push_str("0 g 0 G 1 w 0 J 0 j 10 M [] 0 d 0 Tr\n")
+    s
+}
+
+/// Draws one page. All coordinates in the streams are in the page's default space, with y up, and no stream
+/// changes it for long: patterns and masks then mean the same everywhere.
+struct Canvas {
+    objects: Vec<Object>
+    s: Stream
+    packer: Packer
+    /// Scene space to PDF space.
+    flip: office.base.Matrix
+    page_box: office.base.Rect
+    /// By index on the page: the pattern of a paint, once made.
+    gradients: Vec<Option<Shade>>
+    tiles: Vec<Option<Shade>>
+    patterns: Vec<Option<Shade>>
+    /// Multiplies the opacity of the next operations.
+    opacity: f64
+    /// Everything is drawn in this colour: the silhouette of a hard shadow.
+    silhouette: Option<office.base.Color>
+    transparent: bool
+    /// Where the current operation paints; what lies outside may be left out of a paint.
+    target: office.base.Rect
+}
+/// A paint as PDF knows it.
+@derive(Copy)
+enum Shade {
+    Color { color: office.base.Color }
+    /// `alpha` holds everywhere; `mask` is a soft mask for opacity that changes.
+    Pattern { object: u32, alpha: f64, mask: Option<u32> }
+}
+
+fn Canvas.new(page: office.scene.Page) -> Canvas {
+    Canvas {
+        objects: [], s: Stream.new(), packer: Packer.new(),
+        flip: .{ d: -1.0, f: page.height },
+        page_box: .{ w: page.width, h: page.height },
+        gradients: Vec.filled(page.gradients.len(), .None),
+        tiles: Vec.filled(page.tiles.len(), .None),
+        patterns: Vec.filled(page.patterns.len(), .None),
+        opacity: 1.0, silhouette: .None, transparent: false, target: .{ w: page.width, h: page.height },
+    }
+}
+
+// Graphics state.
+
+/// Ends what later operators must not fall into: an open path and a text object.
+@inline
+fn Stream.settle(mut s: Stream) {
+    if s.open_path != .None { s.paint_path() }
+    if s.in_text { s.out.push_str("ET\n"); s.in_text = false }
+}
+/// Paints the open path, if any.
+fn Stream.paint_path(mut s: Stream) {
+    match s.open_path { .None => return, .Fill => s.out.push_str("f\n"), .Stroke => s.out.push_str("S\n") }
+    s.open_path = .None
+    s.joined = 0
+}
+fn Stream.save(mut s: Stream) {
+    s.settle()
+    s.out.push_str("q\n")
+    s.saved.push(s.state)
+}
+fn Stream.restore(mut s: Stream) {
+    s.settle()
+    s.out.push_str("Q\n")
+    if s.saved.try_pop() is .Some(state) { s.state = state }
+}
+fn Stream.set_alpha(mut s: Stream, fill: u8, stroke: u8) {
+    if s.state.fill_alpha == fill && s.state.stroke_alpha == stroke { return }
+    s.paint_path()
+    s.state.fill_alpha = fill
+    s.state.stroke_alpha = stroke
+    let u = Use.Alpha { fill, stroke }
+    put_use(mut s.out, u)
+    s.out.push_str(" gs\n")
+    let _ = s.uses.insert(u)
+}
+fn Stream.set_ink(mut s: Stream, ink: Ink, stroke: bool) {
+    if (if stroke { s.state.stroke } else { s.state.fill }) == ink { return }
+    s.paint_path()
+    match ink {
+        .Rgb(v) => {
+            let c = office.base.Color.from_rgb24(v)
+            if c.r == c.g && c.g == c.b {
+                put_unit(mut s.out, c.r)
+                s.out.push_str(if stroke { " G\n" } else { " g\n" })
+            } else {
+                put_rgb(mut s.out, c)
+                s.out.push_str(if stroke { " RG\n" } else { " rg\n" })
+            }
+        },
+        .Pattern(object) => {
+            s.out.push_str(if stroke { "/Pattern CS" } else { "/Pattern cs" })
+            let u = Use.Pattern(object)
+            put_use(mut s.out, u)
+            s.out.push_str(if stroke { " SCN\n" } else { " scn\n" })
+            let _ = s.uses.insert(u)
+        },
+    }
+    if stroke { s.state.stroke = ink } else { s.state.fill = ink }
+}
+/// Sets width, caps, joins and dashes. `index` is the place of `style` on the page.
+fn Stream.set_style(mut s: Stream, style: office.scene.StrokeStyle, index: u32, extra_width: f64) {
+    let width = ((style.width + extra_width).max(0.0).min(1.0e6) * 1000.0).round().to_i64()
+    if width != s.state.width {
+        s.paint_path()
+        put_fixed(mut s.out, width, 3)
+        s.out.push_str(" w\n")
+        s.state.width = width
+    }
+    if style.cap != s.state.cap {
+        s.paint_path()
+        s.out.push_str(match style.cap { .Butt => "0 J\n", .Round => "1 J\n", .Square => "2 J\n" })
+        s.state.cap = style.cap
+    }
+    if style.join != s.state.join {
+        s.paint_path()
+        s.out.push_str(match style.join { .Miter => "0 j\n", .Round => "1 j\n", .Bevel => "2 j\n" })
+        s.state.join = style.join
+    }
+    let miter = (style.miter_limit.max(1.0).min(1000.0) * 100.0).round().to_i64()
+    if style.join == .Miter && miter != s.state.miter {
+        s.paint_path()
+        put_fixed(mut s.out, miter, 2)
+        s.out.push_str(" M\n")
+        s.state.miter = miter
+    }
+    let dash = if style.dash.is_empty() { SOLID } else { index }
+    if dash != s.state.dash {
+        s.paint_path()
+        s.out.push_byte('[')
+        let first = true
+        for d in style.dash {
+            if !first { separate(mut s.out) }
+            first = false
+            put_number(mut s.out, d, 3)
+        }
+        s.out.push_str("] ")
+        put_number(mut s.out, if dash == SOLID { 0.0 } else { style.dash_phase.max(0.0) }, 3)
+        s.out.push_str(" d\n")
+        s.state.dash = dash
+    }
+}
+
+/// The name of a resource, with its slash.
+fn put_use(mut out: Vec<u8>, u: Use) {
+    let (letter, n): (u8, u32) = match u {
+        .Font(number) => ('F', number),
+        .Picture(number) => ('I', number),
+        .Form(object) => ('X', object),
+        .Pattern(object) => ('P', object),
+        .Mask(object) => ('M', object),
+        .Alpha { fill, .. } => ('A', fill.to_u32()),
+    }
+    out.push_byte('/')
+    out.push_byte(letter)
+    out.push_u64(n.to_u64())
+    if u is .Alpha { fill, stroke } {
+        if fill != stroke { out.push_byte('_'); out.push_u64(stroke.to_u64()) }
+    }
+}
+/// Writes the resource dictionary for `uses`.
+fn Object.put_resources(mut o: Object, uses: [Use]) {
+    o.body.push_str("/Resources<<")
+    for (kind, name) in [(0u64, "/Font<<"), (1, "/XObject<<"), (2, "/Pattern<<"), (3, "/ExtGState<<")] {
+        let any = false
+        for u in uses {
+            let have: u64 = match u { .Font(_) => 0, .Picture(_) | .Form(_) => 1, .Pattern(_) => 2, .Alpha { .. } | .Mask(_) => 3 }
+            if have != kind { continue }
+            if !any { o.body.push_str(name) }
+            any = true
+            put_use(mut o.body, u)
+            match u {
+                .Font(number) | .Picture(number) => { separate(mut o.body); put_ref(mut o.body, number) },
+                .Form(object) | .Pattern(object) => { separate(mut o.body); o.put_ref(object) },
+                .Alpha { fill, stroke } => {
+                    o.body.push_str("<</ca ")
+                    put_unit(mut o.body, fill)
+                    o.body.push_str("/CA ")
+                    put_unit(mut o.body, stroke)
+                    o.body.push_str(">>")
+                },
+                .Mask(object) => {
+                    o.body.push_str("<</SMask<</S/Luminosity/G ")
+                    o.put_ref(object)
+                    o.body.push_str(">>>>")
+                },
+            }
+        }
+        if any { o.body.push_str(">>") }
+    }
+    o.body.push_str(">>")
+}
+
+/// Turns what `draw` left in the current stream into a form and gives its index. `outer` becomes current again.
+fn Canvas.finish_form(mut c: Canvas, move outer: Stream, bounds: office.base.Rect, gray: bool) -> u32 {
+    c.s.settle()
+    let form = std.mem.replace(mut c.s, move outer)
+    c.add_form(form.uses.items_view(), std.mem.take(mut form.out), bounds, gray)
+}
+/// Adds a transparency group with these operators. `bounds` are in scene space.
+fn Canvas.add_form(mut c: Canvas, uses: [Use], move content: Vec<u8>, bounds: office.base.Rect, gray: bool) -> u32 {
+    let o = Object.stream([], [])
+    o.body.push_str("/Type/XObject/Subtype/Form/BBox")
+    put_box(mut o.body, c.flip.apply_rect(bounds))
+    o.body.push_str(if gray { "/Group<</S/Transparency/CS/DeviceGray>>" } else { "/Group<</S/Transparency/CS/DeviceRGB/I true>>" })
+    o.put_resources(uses)
+    o.data = c.packer.pack(mut o.body, move content)
+    c.transparent = true
+    c.add(move o)
+}
+fn Canvas.add(mut c: Canvas, move o: Object) -> u32 {
+    c.objects.push(move o)
+    (c.objects.len() - 1).to_u32()
+}
+
+// Painting.
+
+/// Makes `paint` current for fills or strokes. True when the caller has to `restore` after painting.
+fn Canvas.set_paint(mut c: Canvas, shared: Shared, paint: office.scene.Paint, stroke: bool) -> bool {
+    match c.shade(shared, paint) {
+        .Color(color) => {
+            let a = office.base.unit_to_byte(color.a.to_f64() / 255.0 * c.opacity)
+            c.use_alpha(a)
+            c.s.set_ink(.Rgb(color.to_rgb24()), stroke)
+            false
+        },
+        .Pattern { object, alpha, mask } => {
+            if mask is .Some(form) {
+                c.s.save()
+                c.use_mask(form)
+            }
+            c.use_alpha(office.base.unit_to_byte(alpha * c.opacity))
+            c.s.set_ink(.Pattern(object), stroke)
+            mask.is_some()
+        },
+    }
+}
+fn Canvas.use_alpha(mut c: Canvas, a: u8) {
+    if a != 255 { c.transparent = true }
+    c.s.set_alpha(a, a)
+}
+fn Canvas.use_mask(mut c: Canvas, form: u32) {
+    let u = Use.Mask(form)
+    put_use(mut c.s.out, u)
+    c.s.out.push_str(" gs\n")
+    let _ = c.s.uses.insert(u)
+    c.transparent = true
+}
+priv fn Canvas.shade(mut c: Canvas, shared: Shared, paint: office.scene.Paint) -> Shade {
+    let page = shared.page
+    if c.silhouette is .Some(color) {
+        let a: u8 = if paint is .Solid(own) { own.a } else if paint == .None { 0 } else { 255 }
+        return .Color(.{ a, ..color })
+    }
+    match paint {
+        .None => .Color(office.base.TRANSPARENT),
+        .Solid(color) => .Color(color),
+        .Gradient(index) => {
+            let i = index.to_u64()
+            if c.gradients[i] is .Some(known) { return known }
+            let pads = page.gradients[i].spread is .Pad
+            let made = c.gradient_shade(page.gradients[i])
+            // One that repeats is only written as far as the target needs.
+            if pads { c.gradients[i] = .Some(made) }
+            made
+        },
+        .Tile(index) => {
+            let i = index.to_u64()
+            if c.tiles[i] is .Some(known) { return known }
+            let made = c.tile_shade(shared, page.tiles[i])
+            c.tiles[i] = .Some(made)
+            made
+        },
+        .Pattern(index) => {
+            let i = index.to_u64()
+            if c.patterns[i] is .Some(known) { return known }
+            let made = c.pattern_shade(page.patterns[i])
+            c.patterns[i] = .Some(made)
+            made
+        },
+    }
+}
+
+/// Subpaths one painting operator may cover: readers slow down on very long paths.
+priv const MOST_JOINED: u64 = 400
+
+/// Draws the operations `from` up to `end`.
+fn Canvas.draw(mut c: Canvas, shared: Shared, from: u64, end: u64) {
+    let page = shared.page
+    let i = from
+    while i < end {
+        let op = page.ops[i]
+        i += 1
+        match op {
+            .PushClip { .. } | .PushClipRect { .. } => c.s.waiting.push(op),
+            .PopClip => if c.s.waiting.len() > 0 { let _ = c.s.waiting.try_pop() } else { c.s.restore() },
+            .PushLayer(layer) => {
+                let close = matching_pop(page.ops, i, end)
+                c.draw_layer(shared, page.layers[layer.to_u64()], i, close)
+                i = close + 1
+            },
+            .PopLayer => {},
+            .FillRect { rect, paint } => c.fill_rect(shared, rect.to_rect(), paint),
+            .Fill { path, rule, paint } => {
+                c.enter_clips(shared)
+                if paint is .Gradient(_) { c.target = page.geometry.range_bounds(page.range(path)) ?? c.page_box }
+                let wrapped = c.set_paint(shared, paint, false)
+                c.target = c.page_box
+                c.s.settle()
+                put_path(mut c.s.out, page.segs(path), c.flip)
+                c.s.out.push_str(if rule == .EvenOdd { "f*\n" } else { "f\n" })
+                if wrapped { c.s.restore() }
+            },
+            .Stroke { path, style, paint } => c.stroke(shared, path, style, paint),
+            .Glyphs(run) => {
+                c.enter_clips(shared)
+                c.draw_run(shared, page.runs[run.to_u64()])
+            },
+            .Image(draw) => c.draw_image(shared, page.images[draw.to_u64()]),
+        }
+    }
+}
+/// The place of the `PopLayer` for a layer whose content starts at `from`, or `end`.
+fn matching_pop(ops: [office.scene.Op], from: u64, end: u64) -> u64 {
+    let depth: u64 = 0
+    for i in from..end {
+        if ops[i] is .PushLayer { .. } { depth += 1 }
+        if ops[i] == .PopLayer {
+            if depth == 0 { return i }
+            depth -= 1
+        }
+    }
+    end
+}
+
+/// Writes the clips that were put off.
+@inline
+fn Canvas.enter_clips(mut c: Canvas, shared: Shared) { if c.s.waiting.len() > 0 { c.write_clips(shared) } }
+priv fn Canvas.write_clips(mut c: Canvas, shared: Shared) {
+    for op in std.mem.take(mut c.s.waiting) {
+        c.s.save()
+        match op {
+            .PushClipRect(rect) => {
+                put_rect(mut c.s.out, c.flip.apply_rect(rect.to_rect()))
+                c.s.out.push_str("W n\n")
+            },
+            .PushClip { path, rule } => {
+                put_path(mut c.s.out, shared.page.segs(path), c.flip)
+                c.s.out.push_str(if rule == .EvenOdd { "W* n\n" } else { "W n\n" })
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn Canvas.fill_rect(mut c: Canvas, shared: Shared, r: office.base.Rect, paint: office.scene.Paint) {
+    if r.intersect(c.page_box).is_none() { return }
+    c.enter_clips(shared)
+    if c.s.in_text { c.s.settle() }
+    if c.s.open_path == .Stroke || c.s.joined >= MOST_JOINED { c.s.paint_path() }
+    c.target = r
+    let wrapped = c.set_paint(shared, paint, false)
+    c.target = c.page_box
+    put_rect(mut c.s.out, c.flip.apply_rect(r))
+    if wrapped {
+        c.s.out.push_str("f\n")
+        c.s.restore()
+        return
+    }
+    c.s.open_path = .Fill
+    c.s.joined += 1
+    // Where rectangles overlap, one path would show a translucent paint once and not twice.
+    if c.s.state.fill_alpha != 255 || !(c.s.state.fill is .Rgb { .. }) { c.s.paint_path() }
+}
+
+priv fn Canvas.stroke(mut c: Canvas, shared: Shared, path: office.scene.PathId, style: office.scene.StrokeId, paint: office.scene.Paint) {
+    let page = shared.page
+    c.enter_clips(shared)
+    if c.s.in_text { c.s.settle() }
+    if c.s.open_path == .Fill || c.s.joined >= MOST_JOINED { c.s.paint_path() }
+    let wrapped = c.set_paint(shared, paint, true)
+    c.s.set_style(page.strokes[style.index.to_u64()], style.index, 0.0)
+    put_path(mut c.s.out, page.segs(path), c.flip)
+    if wrapped {
+        c.s.out.push_str("S\n")
+        c.s.restore()
+        return
+    }
+    c.s.open_path = .Stroke
+    c.s.joined += 1
+    if c.s.state.stroke_alpha != 255 || !(c.s.state.stroke is .Rgb { .. }) { c.s.paint_path() }
+}
+
+/// The unit square of a PDF image, upright with its top at 1, to the unit square of the scene.
+const IMAGE_FLIP: office.base.Matrix = office.base.Matrix { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: 0.0, f: 1.0 }
+
+priv fn Canvas.draw_image(mut c: Canvas, shared: Shared, d: office.scene.ImageDraw) {
+    let unit = office.base.Rect { w: 1.0, h: 1.0 }
+    if d.matrix.apply_rect(unit).intersect(c.page_box).is_none() { return }
+    let .Some(index) = shared.plan.picture(d.image, d.recolor) else { return }
+    let number = shared.pictures[index]
+    if number == 0 { return }
+    // The visible part of the image, in fractions of the image, and where it lies in the unit square.
+    let .Some(seen) = d.crop.intersect(unit) else { return }
+    let whole = d.matrix.concat(office.base.Matrix.rect_to_rect(d.crop, unit))
+    c.enter_clips(shared)
+    if c.silhouette is .Some(color) {
+        let _ = c.set_paint(shared, .Solid(color), false)
+        c.s.settle()
+        let path = office.base.Path.with_capacity(5, 4)
+        path.rect(seen)
+        put_path(mut c.s.out, path.segs(), c.flip.concat(whole))
+        c.s.out.push_str("f\n")
+        return
+    }
+    c.s.settle()
+    c.use_alpha(office.base.unit_to_byte(d.opacity * c.opacity))
+    c.s.save()
+    if seen != unit {
+        if whole.keeps_rects() { put_rect(mut c.s.out, c.flip.apply_rect(whole.apply_rect(seen))) } else {
+            let path = office.base.Path.with_capacity(5, 4)
+            path.rect(seen)
+            put_path(mut c.s.out, path.segs(), c.flip.concat(whole))
+        }
+        c.s.out.push_str("W n\n")
+    }
+    c.put_picture(number, c.flip.concat(whole).concat(IMAGE_FLIP))
+    c.s.restore()
+}
+/// Draws a numbered image with its unit square mapped by `m` to PDF space.
+fn Canvas.put_picture(mut c: Canvas, number: u32, m: office.base.Matrix) {
+    put_matrix(mut c.s.out, m, 3)
+    c.s.out.push_str(" cm")
+    c.put_use(.Picture(number))
+    c.s.out.push_str(" Do\n")
+}
+fn Canvas.put_use(mut c: Canvas, u: Use) {
+    put_use(mut c.s.out, u)
+    let _ = c.s.uses.insert(u)
+}

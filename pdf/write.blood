@@ -1,6 +1,18 @@
 /// Scene documents to PDF 1.7.
 namespace office.pdf
 
+/// One piece of work that needs no page: a face or a picture.
+@derive(Copy)
+priv enum Part { Face { index: u64 }, Picture { index: u64 } }
+priv enum PartFile { Face { file: FaceFile }, Picture { objects: Option<Vec<Object>> } }
+
+/// A drawn page: its objects, the last of them the content, and the entries of its dictionary that need no
+/// number, with references into `objects`.
+priv struct PageFile { objects: Vec<Object>, entries: Object, late: bool }
+
+/// Pictures of more pixels than this are handled one after another, to limit the memory in use.
+priv const LARGE_PICTURE: u64 = 12_000_000
+
 /// The whole file. Pages may be written on several threads; the bytes are the same for the same input whatever
 /// their number. `warnings` gets what the format or the fonts did not allow.
 pub fn write(
@@ -9,5 +21,325 @@ pub fn write(
     options: office.base.Options,
     mut warnings: office.base.Warnings,
 ) -> Vec<u8> needs { std.tasks.Tasks } fails { office.base.Error } {
-    fail .Unsupported("PDF output is not written yet")
+    let plan = Plan.new()
+    let size: u64 = 4096
+    for page in document.pages {
+        options.limits.check_time()?
+        plan.add_page(page, document.images, fonts)
+        size += page.ops.len() * 12 + page.glyphs.len() * 2
+    }
+    for item in document.images.items { if item.format == .Jpeg || item.format == .Png { size += item.bytes.len() } }
+    let file = File.new(std.num.min(size, 1 << 28))
+    let (root, tree, info) = (file.reserve(), file.reserve(), file.reserve())
+
+    let faces: Vec<FaceUse> = [.{ codes: [], horizontal: 0, vertical: 0, drawn: [] } for _ in plan.faces]
+    let pictures: Vec<u32> = Vec.filled(plan.pictures.len(), 0)
+    let parts: Vec<Part> = [.Face(i) for i in 0..plan.faces.len()]
+    let large: Vec<Part> = []
+    for i in 0..plan.pictures.len() {
+        let item = document.images.get(plan.pictures[i].image)
+        if item.width.to_u64() * item.height.to_u64() > LARGE_PICTURE { large.push(.Picture(i)) } else { parts.push(.Picture(i)) }
+    }
+    let done = std.tasks.par_map_dynamic(parts, 1) { part => build_part(part, plan, document.images, fonts) }
+    options.limits.check_time()?
+    let i: u64 = 0
+    for f in move done {
+        file.put_part(parts[i], move f, mut faces, mut pictures)
+        i += 1
+    }
+    for part in large {
+        options.limits.check_time()?
+        file.put_part(part, build_part(part, plan, document.images, fonts), mut faces, mut pictures)
+    }
+    warnings.set_location("")
+    for i in 0..pictures.len() {
+        if pictures[i] == 0 { warnings.add(.ImageMalformed, "image ${plan.pictures[i].image.index}") }
+    }
+
+    let page_numbers: Vec<u32> = [file.reserve() for _ in document.pages]
+    let pages = std.tasks.par_map_dynamic(document.pages, 1) { page =>
+        draw_page(.{ plan, faces, pictures, page }, options.limits)
+    }
+    let common = common_size(document.pages)
+    let i: u64 = 0
+    for p in move pages {
+        if p.late { options.limits.check_time()? }
+        let PageFile { objects, entries, .. } = move p
+        let numbers = file.put_objects(move objects)
+        let page = document.pages[i]
+        let body: Vec<u8> = []
+        body.push_str("<</Type/Page/Parent ")
+        put_ref(mut body, tree)
+        if (page.width, page.height) != common { put_media_box(mut body, page.width, page.height) }
+        body.push_str("/Contents ")
+        put_ref(mut body, numbers[numbers.len() - 1])
+        entries.resolve_into(numbers, mut body)
+        put_links(mut body, document, page, page_numbers)
+        body.push_str(">>")
+        file.put(page_numbers[i], body)
+        i += 1
+    }
+
+    let body: Vec<u8> = []
+    body.push_str("<</Type/Pages/Count ")
+    body.push_u64(page_numbers.len())
+    put_media_box(mut body, common.0, common.1)
+    body.push_str("/Kids[")
+    for i in 0..page_numbers.len() {
+        if i > 0 { separate(mut body) }
+        put_ref(mut body, page_numbers[i])
+    }
+    body.push_str("]>>")
+    file.put(tree, body)
+    let outline = file.put_bookmarks(document, page_numbers)
+    file.put_catalog(root, tree, outline, document.meta)
+    file.put_info(info, document.meta)
+    file.finish(root, info)
+}
+
+priv fn build_part(part: Part, plan: Plan, images: office.scene.ImageStore, fonts: office.font.Db) -> PartFile {
+    let packer = Packer.new()
+    match part {
+        .Face(i) => .Face(build_face(plan.faces[i], plan.strings, fonts.face(plan.faces[i].font), mut packer)),
+        .Picture(i) => .Picture(build_picture(plan.pictures[i], images, mut packer)),
+    }
+}
+priv fn File.put_part(mut file: File, part: Part, move done: PartFile, mut faces: Vec<FaceUse>, mut pictures: Vec<u32>) {
+    match (part, move done) {
+        (.Face(i), .Face(f)) => {
+            let FaceFile { objects, horizontal, vertical, drawn, codes } = move f
+            let numbers = file.put_objects(move objects)
+            faces[i] = .{
+                codes: move codes,
+                horizontal: if horizontal is .Some(k) { numbers[k.to_u64()] } else { 0 },
+                vertical: if vertical is .Some(k) { numbers[k.to_u64()] } else { 0 },
+                drawn: [numbers[k.to_u64()] for k in drawn],
+            }
+        },
+        (.Picture(i), .Picture(.Some(objects))) => {
+            let numbers = file.put_objects(move objects)
+            pictures[i] = numbers[numbers.len() - 1]
+        },
+        _ => {},
+    }
+}
+
+priv fn draw_page(shared: Shared, limits: office.base.Limits) -> PageFile {
+    let entries = Object.plain([])
+    if (try limits.check_time()) is .Err(_) { return .{ objects: [Object.stream([], [])], entries: move entries, late: true } }
+    let c = Canvas.new(shared.page)
+    c.draw(shared, 0, shared.page.ops.len())
+    c.s.settle()
+    entries.put_resources(c.s.uses.items_view())
+    // Without a group some readers blend in the colour space of a printer.
+    if c.transparent { entries.body.push_str("/Group<</S/Transparency/CS/DeviceRGB>>") }
+    let content = pack_stream(mut c.packer, [], std.mem.take(mut c.s.out))
+    c.objects.push(move content)
+    let Canvas { objects, .. } = move c
+    .{ objects: move objects, entries: move entries, late: false }
+}
+
+/// The size most of the pages have; the page tree states it once for all of them.
+priv fn common_size(pages: [office.scene.Page]) -> (f64, f64) {
+    let counts: Map<(u64, u64), u64> = Map.new()
+    let best: u64 = 0
+    let size = (612.0f64, 792.0f64)
+    for p in pages {
+        let key = (p.width.to_bits(), p.height.to_bits())
+        let n = (counts.lookup(key) ?? 0) + 1
+        counts.insert(key, n)
+        if n > best { best = n; size = (p.width, p.height) }
+    }
+    size
+}
+priv fn put_media_box(mut body: Vec<u8>, w: f64, h: f64) {
+    body.push_str("/MediaBox[0 0 ")
+    put_number(mut body, w.max(0.01), 3)
+    separate(mut body)
+    put_number(mut body, h.max(0.01), 3)
+    body.push_byte(']')
+}
+
+/// Writes the annotations for the links of a page.
+priv fn put_links(mut body: Vec<u8>, document: office.scene.Document, page: office.scene.Page, numbers: [u32]) {
+    let any = false
+    let flip = office.base.Matrix { d: -1.0, f: page.height }
+    for l in page.links {
+        let place = document.resolve(l.target)
+        if place.is_none() && !(l.target is .Uri(_)) { continue }
+        if !any { body.push_str("/Annots[") }
+        any = true
+        body.push_str("<</Subtype/Link/Border[0 0 0]/F 4/Rect")
+        put_box(mut body, flip.apply_rect(l.rect))
+        if l.target is .Uri(uri) {
+            body.push_str("/A<</S/URI/URI")
+            put_uri(mut body, uri)
+            body.push_str(">>")
+        }
+        if place is .Some(dest) {
+            body.push_str("/Dest")
+            put_dest(mut body, dest, document, numbers)
+        }
+        if !l.tooltip.is_empty() {
+            body.push_str("/Contents")
+            put_text(mut body, l.tooltip)
+        }
+        body.push_str(">>")
+    }
+    if any { body.push_byte(']') }
+}
+priv fn put_dest(mut body: Vec<u8>, dest: office.scene.Dest, document: office.scene.Document, numbers: [u32]) {
+    let page = dest.page.to_u64()
+    body.push_byte('[')
+    put_ref(mut body, numbers[page])
+    body.push_str("/XYZ ")
+    put_number(mut body, dest.at.x, 1)
+    separate(mut body)
+    put_number(mut body, document.pages[page].height - dest.at.y, 1)
+    // Zero keeps the zoom of the reader.
+    body.push_str(" 0]")
+}
+/// Writes a URI as a string of ASCII characters: others are percent encoded.
+priv fn put_uri(mut body: Vec<u8>, uri: str) {
+    body.push_byte('(')
+    for b in std.bytes.of_str(uri) {
+        if b > 0x20 && b < 0x7F { put_escaped(mut body, b) } else {
+            body.push_byte('%')
+            body.push_hex(b.to_u64(), 2, .Upper)
+        }
+    }
+    body.push_byte(')')
+}
+
+/// Writes the outline and gives the number of its root, or `.None` without bookmarks.
+priv fn File.put_bookmarks(mut file: File, document: office.scene.Document, numbers: [u32]) -> Option<u32> {
+    let marks: Vec<u64> = []
+    for i in 0..document.bookmarks.len() {
+        if document.bookmarks[i].dest.page.to_u64() < numbers.len() { marks.push(i) }
+    }
+    let n = marks.len()
+    if n == 0 { return .None }
+    let root = file.reserve()
+    let ids: Vec<u32> = [file.reserve() for _ in marks]
+    let none: u64 = n
+    let nodes: Vec<Outline> = Vec.filled(n + 1, Outline { parent: none, first: none, last: none, before: none, after: none, children: 0 })
+    // The open ancestors, outermost first; the root stands at index `n`.
+    let open: Vec<u64> = [none]
+    for i in 0..n {
+        let level = std.num.min(document.bookmarks[marks[i]].level.to_u64(), open.len() - 1)
+        open.truncate(level + 1)
+        let parent = open[level]
+        nodes[i].parent = parent
+        let last = nodes[parent].last
+        if nodes[parent].children == 0 { nodes[parent].first = i } else {
+            nodes[i].before = last
+            nodes[last].after = i
+        }
+        nodes[parent].last = i
+        nodes[parent].children += 1
+        open.push(i)
+    }
+    for i in 0..n {
+        let b = document.bookmarks[marks[i]]
+        let o = nodes[i]
+        let body: Vec<u8> = []
+        body.push_str("<</Title")
+        put_text(mut body, b.title)
+        body.push_str("/Parent ")
+        put_ref(mut body, if o.parent == none { root } else { ids[o.parent] })
+        if o.before != none { body.push_str("/Prev "); put_ref(mut body, ids[o.before]) }
+        if o.after != none { body.push_str("/Next "); put_ref(mut body, ids[o.after]) }
+        if o.children > 0 {
+            body.push_str("/First ")
+            put_ref(mut body, ids[o.first])
+            body.push_str("/Last ")
+            put_ref(mut body, ids[o.last])
+            // Negative: shown closed.
+            body.push_str("/Count -")
+            body.push_u64(o.children)
+        }
+        body.push_str("/Dest")
+        put_dest(mut body, b.dest, document, numbers)
+        body.push_str(">>")
+        file.put(ids[i], body)
+    }
+    let body: Vec<u8> = []
+    body.push_str("<</Type/Outlines/First ")
+    put_ref(mut body, ids[nodes[n].first])
+    body.push_str("/Last ")
+    put_ref(mut body, ids[nodes[n].last])
+    body.push_str("/Count ")
+    body.push_u64(nodes[n].children)
+    body.push_str(">>")
+    file.put(root, body)
+    .Some(root)
+}
+@derive(Copy)
+priv struct Outline { parent: u64, first: u64, last: u64, before: u64, after: u64, children: u64 }
+
+priv fn File.put_catalog(mut file: File, root: u32, tree: u32, outline: Option<u32>, meta: office.scene.Metadata) {
+    let body: Vec<u8> = []
+    body.push_str("<</Type/Catalog/Pages ")
+    put_ref(mut body, tree)
+    if outline is .Some(number) {
+        body.push_str("/Outlines ")
+        put_ref(mut body, number)
+        body.push_str("/PageMode/UseOutlines")
+    }
+    if !meta.language.is_empty() {
+        body.push_str("/Lang")
+        put_text(mut body, meta.language)
+    }
+    if !meta.title.is_empty() { body.push_str("/ViewerPreferences<</DisplayDocTitle true>>") }
+    body.push_str(">>")
+    file.put(root, body)
+}
+priv fn File.put_info(mut file: File, number: u32, meta: office.scene.Metadata) {
+    let body: Vec<u8> = []
+    body.push_str("<</Producer(office-blood)")
+    put_entry(mut body, "/Title", meta.title)
+    put_entry(mut body, "/Author", meta.author)
+    put_entry(mut body, "/Subject", meta.subject)
+    put_entry(mut body, "/Keywords", meta.keywords)
+    put_entry(mut body, "/Creator", meta.creator)
+    if pdf_date(meta.created) is .Some(date) { put_entry(mut body, "/CreationDate", date) }
+    if pdf_date(meta.modified) is .Some(date) { put_entry(mut body, "/ModDate", date) }
+    body.push_str(">>")
+    file.put(number, body)
+}
+priv fn put_entry(mut body: Vec<u8>, key: str, value: str) {
+    if value.is_empty() { return }
+    body.push_str(key)
+    put_text(mut body, value)
+}
+/// `D:20240501093000Z` for `2024-05-01T09:30:00Z`, or `.None` for text that is no date. A zone such as `+09:00`
+/// becomes `+09'00'`.
+priv fn pdf_date(w3c: str) -> Option<str> {
+    let b: [u8] = w3c
+    if b.len() < 10 { return .None }
+    let out: Vec<u8> = []
+    out.push_str("D:")
+    let fields = [(0u64, 4u64), (5, 2), (8, 2), (11, 2), (14, 2), (17, 2)]
+    let at: u64 = 0
+    for (from, size) in fields {
+        if from + size > b.len() { break }
+        for i in from..from + size { if b[i] < '0' || b[i] > '9' { return .None } }
+        out.push_bytes(b[from..from + size])
+        at = from + size
+    }
+    if at < 19 { return .Some(out.to_str() ?? "") }
+    // Fractions of a second have no place in the format.
+    if at < b.len() && b[at] == '.' {
+        at += 1
+        while at < b.len() && b[at] >= '0' && b[at] <= '9' { at += 1 }
+    }
+    if at < b.len() && b[at] == 'Z' { out.push_byte('Z') }
+    else if at + 6 <= b.len() && (b[at] == '+' || b[at] == '-') {
+        for i in [at + 1, at + 2, at + 4, at + 5] { if b[i] < '0' || b[i] > '9' { return .Some(out.to_str() ?? "") } }
+        out.push_bytes(b[at..at + 3])
+        out.push_byte('\'')
+        out.push_bytes(b[at + 4..at + 6])
+        out.push_byte('\'')
+    }
+    .Some(out.to_str() ?? "")
 }

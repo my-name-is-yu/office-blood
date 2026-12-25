@@ -1,0 +1,118 @@
+namespace office.pdf
+
+/// Coordinates are written in steps of 1/100 pt, a 7200th of an inch.
+const STEPS_PER_POINT: f64 = 100.0
+priv const POW10: [i64; 7] = [1, 10, 100, 1000, 10000, 100000, 1000000]
+/// Beyond this no page has anything to show, and readers lose precision.
+priv const FARTHEST: f64 = 1.0e7
+
+/// A coordinate in steps, limited to what readers can take. NaN gives 0.
+@inline
+fn steps(v: f64) -> i64 { (tame(v) * STEPS_PER_POINT).round().to_i64() }
+@inline
+priv fn tame(v: f64) -> f64 { if v != v { 0.0 } else { v.max(-FARTHEST).min(FARTHEST) } }
+
+/// Appends `v / 10^places` in the shortest form: no trailing zeros and no zero before the point.
+fn put_fixed(mut out: Vec<u8>, v: i64, places: u64) {
+    if v < 0 { out.push_byte('-') }
+    let n = v.unsigned_abs()
+    let unit = POW10[std.num.min(places, 6)].to_u64()
+    let whole = n / unit
+    let rest = n % unit
+    if whole != 0 || rest == 0 { out.push_u64(whole) }
+    if rest == 0 { return }
+    out.push_byte('.')
+    while rest != 0 {
+        unit /= 10
+        out.push_byte('0' + (rest / unit).to_u8())
+        rest = rest % unit
+    }
+}
+/// Appends `v` rounded to `places` decimals, at most 6.
+fn put_number(mut out: Vec<u8>, v: f64, places: u64) {
+    let p = std.num.min(places, 6)
+    put_fixed(mut out, (tame(v) * POW10[p].to_f64()).round().to_i64(), p)
+}
+/// Appends a coordinate given in steps.
+@inline
+fn put_steps(mut out: Vec<u8>, v: i64) { put_fixed(mut out, v, 2) }
+fn put_pair(mut out: Vec<u8>, x: i64, y: i64) {
+    put_steps(mut out, x)
+    separate(mut out)
+    put_steps(mut out, y)
+}
+@inline
+fn separate(mut out: Vec<u8>) { out.push_byte(' ') }
+
+/// Appends the six numbers of `m`, the linear part with `places` digits after the point.
+fn put_matrix(mut out: Vec<u8>, m: office.base.Matrix, places: u64) {
+    for v in [m.a, m.b, m.c, m.d] {
+        put_number(mut out, v, places)
+        separate(mut out)
+    }
+    put_number(mut out, m.e, 3)
+    separate(mut out)
+    put_number(mut out, m.f, 3)
+}
+/// Appends `r`, which is already in PDF space, as its lower left and upper right corners, rounded outwards.
+fn put_box(mut out: Vec<u8>, r: office.base.Rect) {
+    out.push_byte('[')
+    put_number(mut out, (r.x * 100.0).floor() / 100.0, 2)
+    separate(mut out)
+    put_number(mut out, (r.y * 100.0).floor() / 100.0, 2)
+    separate(mut out)
+    put_number(mut out, (r.right() * 100.0).ceil() / 100.0, 2)
+    separate(mut out)
+    put_number(mut out, (r.bottom() * 100.0).ceil() / 100.0, 2)
+    out.push_byte(']')
+}
+/// Appends 0 to 255 as 0 to 1. Three decimals bring back the same byte.
+fn put_unit(mut out: Vec<u8>, v: u8) { put_fixed(mut out, ((v.to_u64() * 2000 + 255) / 510).to_i64(), 3) }
+/// Appends the colour as three numbers from 0 to 1.
+fn put_rgb(mut out: Vec<u8>, c: office.base.Color) {
+    put_unit(mut out, c.r)
+    separate(mut out)
+    put_unit(mut out, c.g)
+    separate(mut out)
+    put_unit(mut out, c.b)
+}
+
+/// Appends a text string object: plain where ASCII is enough, UTF-16 otherwise.
+fn put_text(mut out: Vec<u8>, s: str) {
+    let plain = for b in std.bytes.of_str(s) { if b < 0x20 || b > 0x7E { break false } } else { true }
+    if plain {
+        out.push_byte('(')
+        for b in std.bytes.of_str(s) { put_escaped(mut out, b) }
+        out.push_byte(')')
+        return
+    }
+    out.push_str("<FEFF")
+    for c in s.chars() { put_utf16(mut out, c) }
+    out.push_byte('>')
+}
+/// Appends one byte of a literal string.
+@inline
+fn put_escaped(mut out: Vec<u8>, b: u8) {
+    if b == '(' || b == ')' || b == '\\' { out.push_byte('\\'); out.push_byte(b) }
+    else if b == '\r' { out.push_byte('\\'); out.push_byte('r') }
+    else { out.push_byte(b) }
+}
+/// Appends a character as the hexadecimal digits of its UTF-16 code units.
+fn put_utf16(mut out: Vec<u8>, c: u32) {
+    if c < 0x10000 { out.push_hex(c.to_u64(), 4, .Upper); return }
+    let v = (c - 0x10000).to_u64()
+    out.push_hex(0xD800 + (v >> 10 & 0x3FF), 4, .Upper)
+    out.push_hex(0xDC00 + (v & 0x3FF), 4, .Upper)
+}
+/// Appends a name object. Bytes a name cannot hold are written as `#xx`.
+fn put_name(mut out: Vec<u8>, s: str) {
+    out.push_byte('/')
+    for b in std.bytes.of_str(s) {
+        let c = b
+        let safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '+' || c == '.'
+        if safe { out.push_byte(c) } else {
+            out.push_byte('#')
+            out.push_hex(c.to_u64(), 2, .Upper)
+        }
+    }
+}

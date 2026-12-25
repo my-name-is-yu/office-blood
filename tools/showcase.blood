@@ -1,0 +1,311 @@
+/// Programs for development. The product does not use them.
+namespace office.tools.showcase
+
+/// Draws every feature of the display list onto a few pages and writes them as a PDF, to look at and to run
+/// PDF readers on: `blood run office.tools.showcase.main -- OUT.pdf [FONT_DIR..]`.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0 { std.sys.Stdio.eprintln("usage: showcase OUT.pdf [FONT_DIR..]"); return 2 }
+    let dirs = if args.len() > 1 { args.slice(1, args.len()) } else { office.font.system_dirs("") }
+    let fonts = office.font.Db.scan(dirs)
+    let document = document(fonts)
+    let warnings = office.base.Warnings.new()
+    let status: u8 = 0
+    provide { std.tasks.PoolTasks } {
+        try {
+            let started = std.perf.now_ns()
+            let bytes = office.pdf.write(document, fonts, .{}, mut warnings)?
+            std.sys.Stdio.eprintln("${bytes.len()} bytes in ${(std.perf.now_ns() - started) / 1000} us")
+            std.sys.Fs.write(args[0], bytes)?
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot write $path"); status = 1 },
+            e => { std.sys.Stdio.eprintln("no output"); status = 1 },
+        }
+    }
+    std.sys.Stdio.eprintln(warnings.to_json())
+    fonts.close()
+    status
+}
+
+/// The pages: vector shapes, paints, images, layers, and text in several scripts.
+pub fn document(fonts: office.font.Db) -> office.scene.Document {
+    let d = office.scene.Document.new()
+    d.meta = .{ title: "Showcase: 見本", author: "office-blood", subject: "Drawing (test)", created: "2024-05-01T09:30:00Z", language: "en-US" }
+    d.pages.push(show_shapes())
+    d.pages.push(show_paints(mut d.images))
+    d.pages.push(show_images(mut d.images))
+    d.pages.push(show_layers(mut d.images))
+    d.pages.push(show_text(fonts))
+    d.bookmarks = [
+        .{ title: "Shapes", level: 0, dest: .{ page: 0 } },
+        .{ title: "Paints (gradients)", level: 1, dest: .{ page: 1 } },
+        .{ title: "Images", level: 1, dest: .{ page: 2, at: .{ x: 10.0, y: 100.0 } } },
+        .{ title: "Layers", level: 3, dest: .{ page: 3 } },
+        .{ title: "文字", level: 0, dest: .{ page: 4 } },
+    ]
+    d.dests.insert("text", .{ page: 4 })
+    d
+}
+
+priv fn hex(v: u32) -> office.scene.Paint { .Solid(office.base.Color.from_rgb24(v)) }
+priv fn star(cx: f64, cy: f64, r: f64) -> office.base.Path {
+    let p = office.base.Path.new()
+    for i in 0..5 {
+        let (s, c) = ((i * 144).to_f64() * office.base.RADIANS).sin_cos()
+        let q = office.base.Point { x: cx + s * r, y: cy - c * r }
+        if i == 0 { p.move_to(q) } else { p.line_to(q) }
+    }
+    p.close()
+    p
+}
+
+priv fn show_shapes() -> office.scene.Page {
+    let b = office.scene.PageBuilder.new(400.0, 300.0)
+    for i in 0..10 {
+        for k in 0..5 {
+            let x = 10.0 + i.to_f64() * 12.0
+            b.fill_rect(.{ x, y: 10.0 + k.to_f64() * 12.0, w: 12.0, h: 12.0 }, hex(if (i + k) % 2 == 0 { 0x4472C4 } else { 0xED7D31 }))
+        }
+    }
+    b.fill(star(180.0, 40.0, 30.0), .NonZero, hex(0x70AD47))
+    b.fill(star(250.0, 40.0, 30.0), .EvenOdd, hex(0x70AD47))
+    b.fill(star(320.0, 40.0, 30.0), .NonZero, .Solid(office.base.Color.rgba(255, 0, 0, 100)))
+    b.fill(star(335.0, 40.0, 30.0), .NonZero, .Solid(office.base.Color.rgba(0, 0, 255, 100)))
+    let caps: [office.scene.LineCap; 3] = [.Butt, .Round, .Square]
+    let joins: [office.scene.LineJoin; 3] = [.Miter, .Round, .Bevel]
+    for i in 0u64..3 {
+        let p = office.base.Path.new()
+        let x = 20.0 + i.to_f64() * 90.0
+        p.move_to(.{ x, y: 140.0 })
+        p.line_to(.{ x: x + 30.0, y: 100.0 })
+        p.line_to(.{ x: x + 60.0, y: 140.0 })
+        b.stroke(p, .{ width: 10.0, cap: caps[i], join: joins[i] }, hex(0x404040))
+        b.line(.{ x, y: 160.0 }, .{ x: x + 80.0, y: 160.0 }, .{ width: 4.0, cap: caps[i], dash: [8.0, 6.0], dash_phase: 2.0 }, hex(0xC00000))
+        b.line(.{ x, y: 172.0 }, .{ x: x + 80.0, y: 172.0 }, .{ width: 0.0 }, hex(0x000000))
+    }
+    let round = office.base.Path.new()
+    round.round_rect(.{ x: 300.0, y: 100.0, w: 80.0, h: 50.0 }, 12.0, 12.0)
+    b.fill(round, .NonZero, hex(0xFFC000))
+    b.stroke(round, .{ width: 2.25 }, hex(0x7F6000))
+    // Clips: a circle over stripes, and one that hides everything.
+    b.save()
+    let circle = office.base.Path.new()
+    circle.ellipse(.{ x: 20.0, y: 190.0, w: 90.0, h: 90.0 })
+    b.push_clip(circle, .NonZero)
+    for i in 0..10 { b.fill_rect(.{ x: 20.0, y: 190.0 + i.to_f64() * 10.0, w: 90.0, h: 5.0 }, hex(0x5B9BD5)) }
+    b.pop_clip()
+    b.push_clip_rect(.{})
+    b.fill_rect(.{ x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, hex(0xFF0000))
+    b.pop_clip()
+    b.restore()
+    b.save()
+    b.concat(office.base.Matrix.rotation_about(30.0, .{ x: 200.0, y: 240.0 }))
+    b.fill_rect(.{ x: 160.0, y: 220.0, w: 80.0, h: 40.0 }, hex(0x7030A0))
+    b.link(.{ x: 160.0, y: 220.0, w: 80.0, h: 40.0 }, .Uri("https://example.com/日本?a=(1)"), "A link")
+    b.restore()
+    b.link(.{ x: 300.0, y: 100.0, w: 80.0, h: 50.0 }, .Named("text"), "")
+    b.link(.{ x: 0.0, y: 0.0, w: 8.0, h: 8.0 }, .Named("nowhere"), "")
+    b.finish()
+}
+
+priv fn show_paints(mut images: office.scene.ImageStore) -> office.scene.Page {
+    let b = office.scene.PageBuilder.new(400.0, 300.0)
+    let red = office.base.Color.rgb(220, 30, 30)
+    let blue = office.base.Color.rgb(30, 30, 220)
+    let gold = office.base.Color.rgb(255, 200, 0)
+    let clear = office.base.Color.rgba(30, 30, 220, 0)
+    let two: Vec<office.scene.Stop> = [.{ offset: 0.0, color: red }, .{ offset: 1.0, color: blue }]
+    let many: Vec<office.scene.Stop> = [
+        .{ offset: 0.1, color: red }, .{ offset: 0.4, color: gold }, .{ offset: 0.4, color: office.base.WHITE }, .{ offset: 0.8, color: blue },
+    ]
+    let fading: Vec<office.scene.Stop> = [.{ offset: 0.0, color: red }, .{ offset: 1.0, color: clear }]
+    let spreads: [office.scene.Spread; 3] = [.Pad, .Repeat, .Reflect]
+    for row in 0u64..3 {
+        let y = 10.0 + row.to_f64() * 70.0
+        let spread = spreads[row]
+        for column in 0u64..5 {
+            let x = 10.0 + column.to_f64() * 76.0
+            let k: f64 = if row == 0 { 1.0 } else { 0.25 }
+            let shape: office.scene.GradientShape = match column {
+                0 | 1 => .Linear { from: .{ x, y }, to: .{ x: x + 70.0 * k, y: y + (if column == 1 { 60.0 * k } else { 0.0 }) } },
+                2 => .Radial { from: .{ x: x + 35.0, y: y + 30.0 }, from_radius: 0.0, to: .{ x: x + 35.0, y: y + 30.0 }, to_radius: 35.0 * k },
+                3 => .Rect { inner: .{ x: x + 35.0, y: y + 30.0 }, outer: .{ x: x + 35.0 - 35.0 * k, y: y + 30.0 - 30.0 * k, w: 70.0 * k, h: 60.0 * k } },
+                _ => .Radial { from: .{ x: x + 20.0, y: y + 20.0 }, from_radius: 5.0, to: .{ x: x + 35.0, y: y + 30.0 }, to_radius: 40.0 * k + 5.0 },
+            }
+            let stops = if column % 2 == 0 { two.clone() } else { many.clone() }
+            let paint = b.add_gradient(.{ shape, spread, stops: move stops })
+            b.fill_rect(.{ x, y, w: 70.0, h: 60.0 }, paint)
+        }
+    }
+    b.fill_rect(.{ x: 10.0, y: 225.0, w: 380.0, h: 10.0 }, hex(0x000000))
+    let fade = b.add_gradient(.{ shape: .Linear { from: .{ x: 10.0, y: 0.0 }, to: .{ x: 90.0, y: 0.0 } }, stops: fading.clone() })
+    b.fill_rect(.{ x: 10.0, y: 220.0, w: 80.0, h: 60.0 }, fade)
+    let ring = b.add_gradient(.{ shape: .Rect { inner: .{ x: 130.0, y: 240.0, w: 10.0, h: 10.0 }, outer: .{ x: 100.0, y: 220.0, w: 70.0, h: 60.0 } }, stops: move fading })
+    b.fill_rect(.{ x: 100.0, y: 220.0, w: 70.0, h: 60.0 }, ring)
+    if images.add_rgba(2, 2, [255, 0, 0, 255, 0, 160, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]) is .Some(image) {
+        let plain = b.add_tile(.{ image, matrix: .{ a: 20.0, d: 20.0, e: 180.0, f: 220.0 } })
+        b.fill_rect(.{ x: 180.0, y: 220.0, w: 60.0, h: 60.0 }, plain)
+        let turned = office.base.Matrix.translation(250.0, 220.0).concat(office.base.Matrix.rotation(20.0)).concat(office.base.Matrix.scaling(20.0, 20.0))
+        let mirrored = b.add_tile(.{ image, matrix: turned, mirror_x: true, mirror_y: true, opacity: 0.6 })
+        b.fill_rect(.{ x: 250.0, y: 220.0, w: 60.0, h: 60.0 }, mirrored)
+    }
+    let bits: u64 = 0x8844_2211_8844_2211
+    let hatch = b.add_pattern(.{ bits, foreground: red, background: office.base.WHITE, origin: .{ x: 320.0, y: 220.0 } })
+    b.fill_rect(.{ x: 320.0, y: 220.0, w: 30.0, h: 60.0 }, hatch)
+    let see_through = b.add_pattern(.{ bits, foreground: blue, background: office.base.Color.rgba(255, 255, 0, 90), cell: 1.5 })
+    b.fill_rect(.{ x: 355.0, y: 220.0, w: 30.0, h: 60.0 }, see_through)
+    b.finish()
+}
+
+/// A soft ball on a transparent ground, with noise so that no palette fits.
+priv fn ball(n: u32) -> image.Image {
+    let pixels: Vec<u8> = Vec.with_capacity(n.to_u64() * n.to_u64() * 4)
+    let mid = n.to_f64() / 2.0
+    for y in 0..n {
+        for x in 0..n {
+            let (dx, dy) = ((x.to_f64() + 0.5 - mid) / mid, (y.to_f64() + 0.5 - mid) / mid)
+            let r = dx.hypot(dy)
+            let grain = ((x * 7 + y * 13) % 11).to_f64() / 255.0
+            pixels.push(office.base.unit_to_byte(0.5 - dx / 2.0 + grain))
+            pixels.push(office.base.unit_to_byte(0.5 + dy / 2.0 + grain))
+            pixels.push(office.base.unit_to_byte(0.8 - r / 2.0))
+            pixels.push(office.base.unit_to_byte((1.0 - r) * 4.0))
+        }
+    }
+    .{ w: n, h: n, pixels: move pixels }
+}
+
+priv fn show_images(mut images: office.scene.ImageStore) -> office.scene.Page {
+    let b = office.scene.PageBuilder.new(400.0, 300.0)
+    b.fill_rect(.{ x: 0.0, y: 40.0, w: 400.0, h: 20.0 }, hex(0xBBBBBB))
+    let soft = ball(120)
+    let solid = ball(1200)
+    for i in 0..solid.pixels.len() / 4 { solid.pixels[i * 4 + 3] = 255 }
+    let all: Vec<office.base.ImageId> = []
+    for data in [try image.png_encode(soft), try image.jpeg_encode(solid, 90), try image.png_encode(solid)] {
+        if data is .Ok(bytes) { if images.add(bytes.clone()) is .Some(id) { all.push(id) } }
+    }
+    for i in 0..all.len() {
+        let x = 10.0 + i.to_f64() * 130.0
+        b.image_in(all[i], .{ x, y: 10.0, w: 80.0, h: 80.0 })
+        let turned = office.base.Matrix.translation(x + 20.0, 110.0).concat(office.base.Matrix.rotation(15.0)).concat(office.base.Matrix.scaling(80.0, 50.0))
+        b.image(.{ image: all[i], matrix: turned, crop: .{ x: 0.25, y: 0.25, w: 0.5, h: 0.5 }, opacity: 0.7 })
+        b.image(.{
+            image: all[i],
+            matrix: .{ a: 80.0, d: 80.0, e: x, f: 210.0 },
+            crop: .{ x: -0.25, y: 0.0, w: 1.5, h: 1.0 },
+            recolor: .{ duotone: .Some((office.base.Color.rgb(60, 0, 60), office.base.Color.rgb(255, 240, 200))) },
+        })
+    }
+    b.finish()
+}
+
+priv fn show_layers(mut images: office.scene.ImageStore) -> office.scene.Page {
+    let b = office.scene.PageBuilder.new(400.0, 300.0)
+    b.fill_rect(.{ x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, hex(0xF4F4EC))
+    let offset = office.base.Matrix.translation(4.0, 4.0)
+    let shade = office.base.Color.rgba(0, 0, 0, 120)
+    let layers: Vec<office.scene.Layer> = [
+        .{ opacity: 0.5 },
+        .{ shadow: .Some(.{ matrix: offset, blur: 0.0, color: shade }) },
+        .{ shadow: .Some(.{ matrix: offset, blur: 6.0, color: shade }) },
+        .{ glow: .Some(.{ radius: 8.0, color: office.base.Color.rgba(255, 160, 0, 200) }) },
+        .{ soft_edge: 8.0 },
+        .{ opacity: 0.6, shadow: .Some(.{ matrix: offset, blur: 4.0, color: shade }), glow: .Some(.{ radius: 5.0, color: office.base.Color.rgb(0, 200, 0) }) },
+        .{ shadow: .Some(.{ matrix: .{ a: 1.0, c: -0.6, d: 0.5, e: 160.0, f: 120.0 }, blur: 3.0, color: shade }) },
+    ]
+    for i in 0..layers.len() {
+        let (x, y) = (15.0 + (i % 4).to_f64() * 95.0, 20.0 + (i / 4).to_f64() * 130.0)
+        b.push_layer(layers[i])
+        b.fill_rect(.{ x, y, w: 50.0, h: 50.0 }, hex(0x4472C4))
+        let p = office.base.Path.new()
+        p.ellipse(.{ x: x + 25.0, y: y + 25.0, w: 50.0, h: 50.0 })
+        b.fill(p, .NonZero, hex(0xED7D31))
+        b.stroke(p, .{ width: 3.0 }, hex(0x222222))
+        b.pop_layer()
+    }
+    b.finish()
+}
+
+/// Places text with the plain advances of the face, one glyph per character.
+priv fn put_line(mut b: office.scene.PageBuilder, fonts: office.font.Db, family: str, size: f64, at: office.base.Point, text: str, extra: f64) {
+    let m = fonts.find(family, .{})
+    let face = fonts.face(m.id)
+    let glyphs: Vec<office.scene.Glyph> = []
+    let x: f64 = 0.0
+    let byte: u64 = 0
+    for c in text.chars() {
+        let id = face.glyph(c)
+        glyphs.push(.{ x: x.to_f32(), y: 0.0, cluster: byte.to_u32(), id })
+        x += face.advance(id) * size + extra
+        byte += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    b.glyphs(office.scene.GlyphRun.at(m.id, size, at, hex(0x202020)), glyphs, text)
+}
+
+priv fn show_text(fonts: office.font.Db) -> office.scene.Page {
+    let b = office.scene.PageBuilder.new(400.0, 300.0)
+    let latin = "Liberation Serif"
+    let kana = "WenQuanYi Zen Hei"
+    put_line(mut b, fonts, latin, 18.0, .{ x: 20.0, y: 30.0 }, "Hamburgefonstiv 0123 (a\\b)", 0.0)
+    put_line(mut b, fonts, latin, 12.0, .{ x: 20.0, y: 50.0 }, "Spaced and\u{00A0}fixed", 1.5)
+    put_line(mut b, fonts, kana, 16.0, .{ x: 20.0, y: 75.0 }, "日本語の文章、カタカナ。", 0.0)
+    put_line(mut b, fonts, "Inter", 14.0, .{ x: 20.0, y: 95.0 }, "Compact outlines: Inter", 0.0)
+    // A ligature, one glyph for two characters, and a character of two glyphs.
+    let m = fonts.find(latin, .{})
+    let face = fonts.face(m.id)
+    let fi = face.glyph(0xFB01)
+    let run = office.scene.GlyphRun.at(m.id, 20.0, .{ x: 20.0, y: 125.0 }, hex(0x0050A0))
+    b.glyphs(run, [
+        .{ x: 0.0, y: 0.0, cluster: 0, id: fi },
+        .{ x: 12.0, y: 0.0, cluster: 2, id: face.glyph('n') },
+        .{ x: 23.0, y: 0.0, cluster: 3, id: face.glyph('e') },
+        .{ x: 24.0, y: 0.0, cluster: 3, id: face.glyph(0xB4) },
+    ], "fin\u{00E9}")
+    // The same glyph for another character.
+    let again = office.scene.GlyphRun.at(m.id, 20.0, .{ x: 100.0, y: 125.0 }, hex(0x0050A0))
+    b.glyphs(again, [.{ x: 0.0, y: 0.0, cluster: 0, id: fi }], "\u{FB01}")
+    // Bold, slanted, outlined, faded, hidden and turned.
+    let word = "Style"
+    for i in 0u64..6 {
+        let glyphs: Vec<office.scene.Glyph> = []
+        let x: f64 = 0.0
+        let n: u32 = 0
+        for c in word.chars() {
+            glyphs.push(.{ x: x.to_f32(), y: 0.0, cluster: n, id: face.glyph(c) })
+            x += face.advance(face.glyph(c)) * 24.0
+            n += 1
+        }
+        let at = office.base.Point { x: 20.0 + (i % 3).to_f64() * 70.0, y: 160.0 + (i / 3).to_f64() * 35.0 }
+        let r = office.scene.GlyphRun.at(m.id, 24.0, at, hex(0x303030))
+        match i {
+            0 => { r.synthetic_bold = true },
+            1 => { r.synthetic_italic = true },
+            2 => {
+                r.outline = .Some(.{ style: b.add_stroke(.{ width: 0.75 }), paint: hex(0xC00000) })
+                r.paint = hex(0xFFE080)
+            },
+            3 => {
+                r.paint = b.add_gradient(.{
+                    shape: .Linear { from: .{ x: 20.0, y: 0.0 }, to: .{ x: 75.0, y: 0.0 } },
+                    stops: [.{ offset: 0.0, color: office.base.BLACK }, .{ offset: 1.0, color: office.base.Color.rgba(255, 0, 0, 40) }],
+                })
+            },
+            4 => { r.paint = .None },
+            _ => { r.matrix = r.matrix.concat(office.base.Matrix.rotation(20.0)) },
+        }
+        b.glyphs(r, glyphs, word)
+    }
+    // A column of upright glyphs.
+    let v = fonts.find(kana, .{})
+    let tall = fonts.face(v.id)
+    let glyphs: Vec<office.scene.Glyph> = []
+    let n: u32 = 0
+    for c in "縦書きの文".chars() {
+        let id = tall.glyph(c)
+        glyphs.push(.{ x: (-8.0 * tall.advance(id)).to_f32(), y: 14.0 + n.to_f32() * 17.0, cluster: n * 3, id })
+        n += 1
+    }
+    b.glyphs(office.scene.GlyphRun.at(v.id, 16.0, .{ x: 350.0, y: 40.0 }, hex(0x800000)), glyphs, "縦書きの文")
+    b.finish()
+}

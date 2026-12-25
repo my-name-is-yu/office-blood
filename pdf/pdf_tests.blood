@@ -1,0 +1,334 @@
+namespace office.pdf
+
+priv fn red() -> office.scene.Paint { .Solid(office.base.Color.rgb(255, 0, 0)) }
+priv fn page() -> office.scene.PageBuilder { office.scene.PageBuilder.new(200.0, 100.0) }
+
+/// Writes a document of one page.
+priv fn pdf_of(move p: office.scene.PageBuilder, move images: office.scene.ImageStore) -> Vec<u8> needs { std.tasks.Tasks } fails { office.base.Error } {
+    let d = office.scene.Document.new()
+    d.images = move images
+    d.pages.push(p.finish())
+    write_plain(d)?
+}
+priv fn write_plain(d: office.scene.Document) -> Vec<u8> needs { std.tasks.Tasks } fails { office.base.Error } {
+    let fonts = office.font.Db.empty()
+    let w = office.base.Warnings.new()
+    let out = try write(d, fonts, .{}, mut w)
+    fonts.close()
+    match move out { .Ok(bytes) => bytes, .Err(e) => fail e }
+}
+
+/// All streams of a file, unpacked, one after another, and what stands between them.
+priv fn unpacked(file: [u8]) -> str {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while find(file, b"stream\n", at) is .Some(k) {
+        out.push_bytes(file[at..k])
+        let from = k + 7
+        let end = find(file, b"\nendstream", from) ?? file.len()
+        if (try std.compress.deflate.inflate_zlib(file[from..end], .{})) is .Ok(data) { out.push_bytes(data) }
+        else { out.push_bytes(file[from..end]) }
+        at = std.num.min(end + 11, file.len())
+    }
+    out.push_bytes(file[at..])
+    for b in mut out { if b >= 0x80 || b == 0 { b = '?' } }
+    out.to_str() ?? ""
+}
+priv fn find(all: [u8], part: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i + part.len() <= all.len() {
+        if all[i] == part[0] && all[i..i + part.len()].eq(part) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+priv fn content_of(move p: office.scene.PageBuilder) -> str needs { std.tasks.Tasks } fails { office.base.Error } {
+    unpacked(pdf_of(move p, office.scene.ImageStore.new())?)
+}
+
+/// Follows the cross-reference stream and says what is wrong with it, or nothing.
+priv fn faults(file: [u8]) -> str {
+    let mark: Option<u64> = .None
+    let i: u64 = 0
+    while find(file, b"startxref\n", i) is .Some(k) { mark = .Some(k); i = k + 1 }
+    let .Some(k) = mark else { return "no startxref" }
+    let start: u64 = 0
+    let i = k + 10
+    while i < file.len() && file[i] >= '0' && file[i] <= '9' { start = start * 10 + (file[i] - '0').to_u64(); i += 1 }
+    let .Some(from) = find(file, b"stream\n", start) else { return "no xref stream" }
+    let end = find(file, b"\nendstream", from) ?? file.len()
+    let rows = std.compress.deflate.inflate_zlib(file[from + 7..end], .{}) ?? { return "packed badly" }
+    let .Some(w) = find(file, b"/W[1 ", start) else { return "no widths" }
+    let wide = (file[w + 5] - '0').to_u64()
+    let row = wide + 3
+    if rows.len() % (row + 1) != 0 { return "row size" }
+    let above: Vec<u8> = Vec.filled(row, 0)
+    for n in 0..rows.len() / (row + 1) {
+        for k in 0..row { above[k] = above[k].wrapping_add(rows[n * (row + 1) + 1 + k]) }
+        let at: u64 = 0
+        for k in 0..wide { at = at << 8 | above[1 + k].to_u64() }
+        if above[0] == 0 && n > 0 { return "object $n was never written" }
+        if above[0] == 1 {
+            let want = "$n 0 obj"
+            if at + want.len() > file.len() || !file[at..at + want.len()].eq(std.bytes.of_str(want)) { return "object $n is elsewhere" }
+        }
+    }
+    ""
+}
+
+test "numbers take the shortest form" {
+    let say = Vec<u8>.new()
+    for v in [0.0f64, 1.0, 0.5, -0.25, 12.340, -100.0, 0.001, 1.0e30, std.f64.NAN] {
+        put_number(mut say, v, 2)
+        say.push_byte(' ')
+    }
+    assert say.to_str()? == "0 1 .5 -.25 12.34 -100 0 10000000 0 "
+    let units = Vec<u8>.new()
+    for v in 0u32..256 {
+        units.clear()
+        put_unit(mut units, v.to_u8())
+        let text = units.to_str()?
+        let back = std.num.parse_f64(if text.starts_with(".") { "0$text" } else { text.clone() })?
+        assert (back * 255.0).round().to_u32() == v
+    }
+}
+
+test "strings are escaped or written as UTF-16" {
+    let out = Vec<u8>.new()
+    put_text(mut out, "a(b)\\")
+    put_text(mut out, "\u{00E9}\u{1F600}")
+    put_name(mut out, "A B#")
+    assert out.to_str()? == "(a\\(b\\)\\\\)<FEFF00E9D83DDE00>/A#20B#23"
+}
+
+test "dates change form" {
+    assert pdf_date("2024-05-01T09:30:00Z") == .Some("D:20240501093000Z")
+    assert pdf_date("2024-05-01T09:30:00.25+09:00") == .Some("D:20240501093000+09'00'")
+    assert pdf_date("2024-05-01") == .Some("D:20240501")
+    assert pdf_date("yesterday").is_none() && pdf_date("").is_none() && pdf_date("2024-05-xx").is_none()
+}
+
+test "an empty document is still a file" {
+    provide { std.tasks.PoolTasks } {
+        let file = write_plain(office.scene.Document.new())?
+        assert faults(file) == ""
+        assert unpacked(file).contains("/Type/Pages/Count 0")
+    }
+}
+
+test "neighbouring rectangles share a path and touch" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        b.fill_rect(.{ x: 10.0, y: 10.0, w: 0.333, h: 10.0 }, red())
+        b.fill_rect(.{ x: 10.333, y: 10.0, w: 20.0, h: 10.0 }, red())
+        b.fill_rect(.{ x: 500.0, y: 10.0, w: 20.0, h: 10.0 }, red())
+        b.fill_rect(.{ x: 0.0, y: 99.0, w: 200.0, h: 0.001 }, .Solid(office.base.BLACK))
+        let text = content_of(move b)?
+        assert text.contains("1 0 0 rg\n10 80 .33 10 re\n10.33 80 20 10 re\nf\n0 g\n0 1 200 .01 re\nf\n")
+    }
+}
+
+test "translucent paints are not joined" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        let half = office.scene.Paint.Solid(office.base.Color.rgba(0, 0, 0, 128))
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, half)
+        b.fill_rect(.{ x: 5.0, y: 0.0, w: 10.0, h: 10.0 }, half)
+        let text = content_of(move b)?
+        assert text.contains("/A128 gs\n0 90 10 10 re\nf\n5 90 10 10 re\nf\n")
+        assert text.contains("/A128<</ca .502/CA .502>>") && text.contains("/Group<</S/Transparency")
+    }
+}
+
+test "curves use the short operators" {
+    let p = office.base.Path.new()
+    p.move_to(.{ x: 0.0, y: 0.0 })
+    p.cubic_to(.{ x: 0.0, y: 0.0 }, .{ x: 1.0, y: 1.0 }, .{ x: 2.0, y: 2.0 })
+    p.cubic_to(.{ x: 3.0, y: 3.0 }, .{ x: 4.0, y: 4.0 }, .{ x: 4.0, y: 4.0 })
+    p.quad_to(.{ x: 7.0, y: 4.0 }, .{ x: 7.0, y: 7.0 })
+    p.close()
+    p.move_to(.{ x: 9.0, y: 9.0 })
+    let out = Vec<u8>.new()
+    put_path(mut out, p.segs(), .{})
+    assert out.to_str()? == "0 0 m\n1 1 2 2 v\n3 3 4 4 y\n6 4 7 5 7 7 c\nh\n"
+}
+
+test "clips around nothing are left out" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        b.push_clip_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 })
+        b.pop_clip()
+        b.push_clip_rect(.{ x: 0.0, y: 0.0, w: 20.0, h: 20.0 })
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, red())
+        b.pop_clip()
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, red())
+        let text = content_of(move b)?
+        assert text.contains("q\n0 80 20 20 re\nW n\n1 0 0 rg\n0 90 10 10 re\nf\nQ\n1 0 0 rg\n0 90 10 10 re\nf\n")
+        assert !text.contains("0 90 10 10 re\nW")
+    }
+}
+
+test "strokes set only what changed" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        let style = office.scene.StrokeStyle { width: 2.0, cap: .Round, dash: [3.0, 1.5] }
+        b.line(.{ x: 0.0, y: 0.0 }, .{ x: 10.0, y: 0.0 }, style, red())
+        b.line(.{ x: 0.0, y: 5.0 }, .{ x: 10.0, y: 5.0 }, style, red())
+        b.line(.{ x: 0.0, y: 9.0 }, .{ x: 10.0, y: 9.0 }, .{}, red())
+        let text = content_of(move b)?
+        assert text.contains("1 0 0 RG\n2 w\n1 J\n[3 1.5] 0 d\n0 100 m\n10 100 l\n0 95 m\n10 95 l\nS\n1 w\n0 J\n[] 0 d\n0 91 m\n10 91 l\nS\n")
+    }
+}
+
+test "a gradient keeps sharp changes and fades through a mask" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        let stops: Vec<office.scene.Stop> = [
+            .{ offset: 0.0, color: office.base.BLACK }, .{ offset: 0.5, color: office.base.WHITE },
+            .{ offset: 0.5, color: office.base.BLACK }, .{ offset: 1.0, color: office.base.Color.rgba(0, 0, 0, 0) },
+        ]
+        let g = b.add_gradient(.{ shape: .Linear { from: .{}, to: .{ x: 200.0, y: 0.0 } }, stops: move stops })
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 200.0, h: 100.0 }, g)
+        let text = content_of(move b)?
+        assert text.contains("/Bounds[.5]/Encode[0 1 0 1]")
+        assert text.contains("/SMask<</S/Luminosity") && text.contains("/ColorSpace/DeviceGray/Coords[0 0 200 0]")
+    }
+}
+
+test "gradients without extent use the last colour" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        for shape in [
+            office.scene.GradientShape.Linear { from: .{ x: 1.0, y: 1.0 }, to: .{ x: 1.0, y: 1.0 } },
+            .Radial { from: .{}, from_radius: 5.0, to: .{}, to_radius: 5.0 },
+            .Rect { inner: .{ w: 5.0, h: 5.0 }, outer: .{ w: 5.0, h: 5.0 } },
+        ] {
+            let stops: Vec<office.scene.Stop> = [.{ offset: 0.0, color: office.base.BLACK }, .{ offset: 1.0, color: office.base.Color.rgb(0, 0, 255) }]
+            for spread in [office.scene.Spread.Pad, .Repeat, .Reflect] {
+                let g = b.add_gradient(.{ shape, spread, stops: stops.clone() })
+                b.fill_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, g)
+            }
+        }
+        let text = content_of(move b)?
+        assert text.contains("0 0 1 rg") && !text.contains("/Pattern")
+    }
+}
+
+test "equal content is stored once" {
+    provide { std.tasks.PoolTasks } {
+        let d = office.scene.Document.new()
+        for i in 0u32..3 {
+            let b = page()
+            b.fill_rect(.{ x: 1.0, y: 2.0, w: 3.0, h: 4.0 }, red())
+            let stops: Vec<office.scene.Stop> = [.{ offset: 0.0, color: office.base.BLACK }, .{ offset: 1.0, color: office.base.WHITE }]
+            let g = b.add_gradient(.{ shape: .Linear { from: .{}, to: .{ x: 9.0, y: 0.0 } }, stops: move stops })
+            b.fill_rect(.{ x: 5.0, y: 2.0, w: 3.0, h: 4.0 }, g)
+            b.link(.{ w: 9.0, h: 9.0 }, .Place(.{ page: 2 - i }), "")
+            d.pages.push(b.finish())
+        }
+        d.bookmarks = [.{ title: "a", level: 4, dest: .{ page: 0 } }, .{ title: "b", level: 4, dest: .{ page: 1 } }, .{ title: "c", level: 0, dest: .{ page: 9 } }]
+        let file = write_plain(d)?
+        assert faults(file) == ""
+        let text = unpacked(file)
+        assert count(text, "1 98 3 -4 re") + count(text, "1 94 3 4 re") == 1
+        assert count(text, "/PatternType 2") == 1 && count(text, "/Subtype/Link") == 3
+        assert count(text, "/Title") == 2 && text.contains("/Count -1")
+        assert write_plain(d)? == file
+    }
+}
+priv fn count(text: str, part: str) -> u64 {
+    let (n, at) = (0u64, 0u64)
+    let all: [u8] = text
+    while find(all, std.bytes.of_str(part), at) is .Some(k) { n += 1; at = k + 1 }
+    n
+}
+
+test "opacity goes to the operation or to a group" {
+    provide { std.tasks.PoolTasks } {
+        let b = page()
+        b.push_layer(.{ opacity: 0.5 })
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, red())
+        b.pop_layer()
+        let text = content_of(move b)?
+        assert text.contains("/A128 gs") && !text.contains("/Subtype/Form")
+        let b = page()
+        b.push_layer(.{ opacity: 0.5 })
+        b.fill_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, red())
+        b.fill_rect(.{ x: 5.0, y: 0.0, w: 10.0, h: 10.0 }, .Solid(office.base.BLACK))
+        b.pop_layer()
+        let text = content_of(move b)?
+        assert text.contains("/A128 gs\n/X0 Do") && text.contains("/Subtype/Form")
+    }
+}
+
+test "damaged images give a warning and no trap" {
+    provide { std.tasks.PoolTasks } {
+        let png = image.png_encode(.{ w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 128] })?
+        for cut in 24..png.len() {
+            let store = office.scene.ImageStore.new()
+            let part = png.view_of()[..cut].to_vec()
+            part.push_bytes(b"\xFF\xFF\xFF\xFF\x00\x01")
+            let .Some(id) = store.add(move part) else { continue }
+            let d = office.scene.Document.new()
+            d.images = move store
+            let b = page()
+            b.image_in(id, .{ w: 10.0, h: 10.0 })
+            d.pages.push(b.finish())
+            assert faults(write_plain(d)?) == ""
+        }
+    }
+}
+
+test "a JPEG file passes through without its metadata" {
+    let picture = image.Image { w: 8, h: 8, pixels: Vec.filled(256, 200) }
+    let plain = image.jpeg_encode(picture, 80)?
+    let long: Vec<u8> = []
+    long.push_bytes(plain.view_of()[..2])
+    long.push_bytes(b"\xFF\xE1\x00\x08Exif\x00\x00\xFF\xFE\x00\x04ab")
+    long.push_bytes(plain.view_of()[2..])
+    long.push_bytes(b"trailing")
+    let .Some(parts) = jpeg_objects(long) else { assert false; return }
+    assert parts.len() == 1 && parts[0].data == plain
+    for cut in 0..plain.len() { let _ = jpeg_objects(plain.view_of()[..cut]) }
+    // Twelve bits per sample, and a lossless frame.
+    let .Some(k) = find(plain, b"\xFF\xC0", 0) else { assert false; return }
+    let other = plain.clone()
+    other[k + 4] = 12
+    assert jpeg_objects(other).is_none()
+    other[k + 4] = 8
+    other[k + 1] = 0xC3
+    assert jpeg_objects(other).is_none()
+}
+
+test "far too large images are scaled down" {
+    assert smaller_size(3000, 1500, 72.0, 36.0) == .Some((300, 150))
+    assert smaller_size(3000, 1500, 720.0, 360.0).is_none()
+    assert smaller_size(3000, 1500, 0.0, 0.0) == .Some((1, 1)) || smaller_size(3000, 1500, 0.0, 0.0).is_none()
+    assert smaller_size(3000, 100, 72.0, 72.0).is_none()
+}
+
+test "clusters end where the next one begins" {
+    let glyphs: Vec<office.scene.Glyph> = [
+        .{ x: 0.0, y: 0.0, cluster: 0, id: 1 }, .{ x: 1.0, y: 0.0, cluster: 2, id: 2 }, .{ x: 2.0, y: 0.0, cluster: 2, id: 3 },
+    ]
+    let c = cluster_at(glyphs, 0, 5)
+    assert c.end == 1 && c.text == 0 && c.text_end == 2
+    let c = cluster_at(glyphs, 1, 5)
+    assert c.end == 3 && c.text == 2 && c.text_end == 5
+    glyphs.reverse()
+    let c = cluster_at(glyphs, 0, 5)
+    assert c.end == 2 && c.text == 2 && c.text_end == 5
+    let c = cluster_at(glyphs, 2, 5)
+    assert c.text == 0 && c.text_end == 2
+}
+
+test "meanings skip what cannot be seen" {
+    let text = "a\n\u{200B}\t\u{00A0}漢"
+    let at: u64 = 0
+    let all: Vec<u32> = []
+    while next_meant(text, mut at, text.len()) is .Some(c) { all.push(c) }
+    assert all == [97, 32, 0xA0, 0x6F22]
+    // Cut inside a character.
+    let at = text.len() - 3
+    assert next_meant(text, mut at, text.len() - 1).is_none()
+}

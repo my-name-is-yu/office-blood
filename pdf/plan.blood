@@ -1,0 +1,247 @@
+namespace office.pdf
+
+/// What the pages use of the fonts and images: read once from the whole document before anything is written,
+/// so that pages can then be written on their own and in any order.
+struct Plan {
+    faces: Vec<FacePlan>
+    /// `FontId.index` to the index in `faces`.
+    face_of: Map<u32, u32>
+    /// Character strings that stand for one glyph, such as those of ligatures.
+    strings: Vec<str>
+    pictures: Vec<PicturePlan>
+    picture_of: Map<PictureKey, u32>
+}
+
+struct FacePlan {
+    font: office.base.FontId
+    /// By glyph id, as far as glyphs are used.
+    glyphs: Vec<GlyphPlan>
+    /// A run in vertical writing exists, or one in horizontal writing.
+    vertical: bool
+    horizontal: bool
+}
+@derive(Copy)
+struct GlyphPlan {
+    used: bool
+    /// The advance in the PDF, in thousandths of the font size.
+    width: i32
+    /// What the glyph means when nothing else is said: a character, `STRING` plus an index, or `NO_TEXT`.
+    text: u32
+    code: GlyphCode
+}
+/// How a content stream asks for the glyph.
+@derive(Copy)
+enum GlyphCode {
+    None
+    /// The two-byte code of the embedded font.
+    Cid { cid: u16 }
+    /// Type 3 font number `font` of the face and the byte in it.
+    Drawn { font: u16, byte: u8 }
+}
+const NO_TEXT: u32 = 0xFFFF_FFFF
+const STRING: u32 = 0x8000_0000
+
+/// An image with its recolouring: one object in the file.
+@derive(Copy, Eq, Hash)
+struct PictureKey { image: u32, look: u64 }
+struct PicturePlan {
+    image: office.base.ImageId
+    recolor: office.scene.Recolor
+    /// The largest size it is drawn at, in points.
+    width: f64
+    height: f64
+}
+
+/// One use of glyphs for text: the glyphs `from` up to `end` of the run's glyphs stand for the bytes `text` up to
+/// `text_end` of its text.
+@derive(Copy)
+struct Cluster { from: u64, end: u64, text: u64, text_end: u64 }
+
+/// The cluster that starts with glyph `from`.
+fn cluster_at(glyphs: [office.scene.Glyph], from: u64, text_len: u64) -> Cluster {
+    let n = glyphs.len()
+    let start = glyphs[from].cluster
+    let end = from + 1
+    while end < n && glyphs[end].cluster == start { end += 1 }
+    let first = glyphs[0].cluster
+    let last = glyphs[n - 1].cluster
+    let text_end = if first > last {
+        if from == 0 { text_len } else { glyphs[from - 1].cluster.to_u64() }
+    } else if end < n { glyphs[end].cluster.to_u64() } else { text_len }
+    let text = std.num.min(start.to_u64(), text_len)
+    Cluster { from, end, text, text_end: std.num.max(std.num.min(text_end, text_len), text) }
+}
+
+/// Reads the next character that has a meaning in extracted text, from byte `at.at` on. `.None` at the end.
+/// Control characters and invisible formatting are left out, and a tab reads as a space.
+fn next_meant(text: [u8], mut at: u64, end: u64) -> Option<u32> {
+    while at < end {
+        let b = text[at]
+        if b < 0x80 {
+            at += 1
+            if b == 9 { return .Some(32) }
+            if b >= 32 && b != 127 { return .Some(b.to_u32()) }
+            continue
+        }
+        let (size, bits): (u64, u32) = if b >= 0xF0 { (4, (b & 7).to_u32()) } else if b >= 0xE0 { (3, (b & 15).to_u32()) }
+            else if b >= 0xC0 { (2, (b & 31).to_u32()) } else { (1, 0xFFFD) }
+        if at + size > end { at = end; return .None }
+        for k in 1..size { bits = bits << 6 | (text[at + k] & 63).to_u32() }
+        at += size
+        if bits < 0xA0 || bits == 0x200B || bits == 0x2060 || bits == 0xFEFF { continue }
+        return .Some(bits)
+    }
+    .None
+}
+fn push_meant(mut s: str, c: u32) { s.push_char(std.text.Char.check(c) ?? std.text.Char(0xFFFD)) }
+/// Whether a reader may take one for the other: the same character, or two kinds of space.
+@inline
+fn means_same(a: u32, b: u32) -> bool { a == b || (is_blank(a) && is_blank(b)) }
+priv fn is_blank(c: u32) -> bool { c == 0x20 || c == 0xA0 || (c >= 0x2000 && c <= 0x200A) || c == 0x202F || c == 0x205F }
+
+fn Plan.new() -> Plan {
+    Plan { faces: [], face_of: Map.new(), strings: [], pictures: [], picture_of: Map.new() }
+}
+fn Plan.face(p: Plan, font: office.base.FontId) -> Option<u64> {
+    if p.face_of.lookup(font.index) is .Some(i) { .Some(i.to_u64()) } else { .None }
+}
+fn Plan.picture(p: Plan, image: office.base.ImageId, recolor: office.scene.Recolor) -> Option<u64> {
+    if p.picture_of.lookup(picture_key(image, recolor)) is .Some(i) { .Some(i.to_u64()) } else { .None }
+}
+
+/// Notes everything `page` uses.
+fn Plan.add_page(mut p: Plan, page: office.scene.Page, images: office.scene.ImageStore, fonts: office.font.Db) {
+    for run in page.runs {
+        let index = if p.face_of.lookup(run.font.index) is .Some(i) { i.to_u64() } else {
+            let i = p.faces.len()
+            p.face_of.insert(run.font.index, i.to_u32())
+            p.faces.push(.{ font: run.font, glyphs: [], vertical: false, horizontal: false })
+            i
+        }
+        let face = fonts.face(run.font)
+        let glyphs = page.glyphs_of(run)
+        for g in glyphs { p.faces[index].add_glyph(g.id.to_u64(), face) }
+        if runs_down(glyphs, p.faces[index].glyphs, run.size) { p.faces[index].vertical = true }
+        else { p.faces[index].horizontal = true }
+        p.add_meanings(index, face, glyphs, page.text_of(run))
+    }
+    for d in page.images {
+        let m = d.matrix
+        p.add_picture(d.image, d.recolor, images, m.a.hypot(m.b) / d.crop.w, m.c.hypot(m.d) / d.crop.h)
+    }
+    for t in page.tiles {
+        let m = t.matrix
+        p.add_picture(t.image, .{}, images, m.a.hypot(m.b), m.c.hypot(m.d))
+    }
+}
+
+@inline
+priv fn FacePlan.add_glyph(mut f: FacePlan, id: u64, face: office.font.Face) {
+    if id < f.glyphs.len() && f.glyphs[id].used { return }
+    f.add_new_glyph(id, face)
+}
+priv fn FacePlan.add_new_glyph(mut f: FacePlan, id: u64, face: office.font.Face) {
+    let none = GlyphPlan { used: false, width: 0, text: NO_TEXT, code: .None }
+    if id >= f.glyphs.len() { 
+        let want = std.num.max(id + 1, std.num.min(f.glyphs.len() * 2, 65536))
+        f.glyphs.reserve(want - f.glyphs.len())
+        while f.glyphs.len() < want { f.glyphs.push(none) }
+    }
+    let width = face.advance(id.to_u16()) * 1000.0
+    f.glyphs[id] = .{ used: true, width: width.max(-30000.0).min(30000.0).round().to_i32(), ..none }
+}
+
+/// Learns what glyphs stand for. The first meaning found is kept; text that disagrees is spelled out in place.
+priv fn Plan.add_meanings(mut p: Plan, index: u64, face: office.font.Face, glyphs: [office.scene.Glyph], text: str) {
+    let bytes: [u8] = text
+    let from: u64 = 0
+    while from < glyphs.len() {
+        let c = cluster_at(glyphs, from, bytes.len())
+        from = c.end
+        let at = c.text
+        if c.end - c.from == 1 {
+            let id = glyphs[c.from].id.to_u64()
+            // Glyph 0 stands for whatever the font lacks.
+            if id == 0 || p.faces[index].glyphs[id].text != NO_TEXT { continue }
+            let .Some(first) = next_meant(bytes, mut at, c.text_end) else { continue }
+            let .Some(second) = next_meant(bytes, mut at, c.text_end) else {
+                p.faces[index].glyphs[id].text = first
+                continue
+            }
+            let all = ""
+            push_meant(mut all, first)
+            push_meant(mut all, second)
+            while next_meant(bytes, mut at, c.text_end) is .Some(more) { push_meant(mut all, more) }
+            p.faces[index].glyphs[id].text = STRING + p.strings.len().to_u32()
+            p.strings.push(move all)
+            continue
+        }
+        for g in glyphs[c.from..c.end] {
+            let .Some(meant) = next_meant(bytes, mut at, c.text_end) else { break }
+            let id = g.id.to_u64()
+            if id != 0 && p.faces[index].glyphs[id].text == NO_TEXT && face.glyph(meant) == g.id {
+                p.faces[index].glyphs[id].text = meant
+            }
+        }
+    }
+}
+
+/// Whether the meanings of the cluster's glyphs, in the order drawn, already spell its text.
+fn Plan.spells(p: Plan, face: FacePlan, glyphs: [office.scene.Glyph], text: [u8], c: Cluster) -> bool {
+    let at = c.text
+    for g in glyphs[c.from..c.end] {
+        let meaning = face.glyphs[g.id.to_u64()].text
+        if meaning == NO_TEXT { continue }
+        if meaning < STRING {
+            let .Some(have) = next_meant(text, mut at, c.text_end) else { return false }
+            if !means_same(have, meaning) { return false }
+            continue
+        }
+        for want in p.strings[(meaning - STRING).to_u64()].chars() {
+            let .Some(have) = next_meant(text, mut at, c.text_end) else { return false }
+            if have != want { return false }
+        }
+    }
+    next_meant(text, mut at, c.text_end).is_none()
+}
+
+/// Whether the run is a column of upright glyphs: each below the one before, all about one centre line.
+fn runs_down(glyphs: [office.scene.Glyph], known: [GlyphPlan], size: f64) -> bool {
+    let n = glyphs.len()
+    if n < 2 { return false }
+    // Horizontal runs are the rule and leave at the first step.
+    if !(glyphs[1].y > glyphs[0].y) { return false }
+    let near = (size * 0.12).to_f32()
+    let half = (size / 2000.0).to_f32()
+    let center = glyphs[0].x + known[glyphs[0].id.to_u64()].width.to_f32() * half
+    for i in 1..n {
+        if !(glyphs[i].y - glyphs[i - 1].y > near) { return false }
+        if (glyphs[i].x + known[glyphs[i].id.to_u64()].width.to_f32() * half - center).abs() > near { return false }
+    }
+    true
+}
+
+priv fn picture_key(image: office.base.ImageId, r: office.scene.Recolor) -> PictureKey {
+    if r.is_identity() { return .{ image: image.index, look: 0 } }
+    .{ image: image.index, look: std.hash.xxh64(std.bytes.of_str("$r"), 0) | 1 }
+}
+priv fn Plan.add_picture(
+    mut p: Plan,
+    image: office.base.ImageId,
+    recolor: office.scene.Recolor,
+    images: office.scene.ImageStore,
+    width: f64,
+    height: f64,
+) {
+    if image.index.to_u64() >= images.items.len() { return }
+    let key = picture_key(image, recolor)
+    if p.picture_of.lookup(key) is .Some(i) {
+        let have = p.pictures[i.to_u64()]
+        let (w, h) = (have.width.max(width), have.height.max(height))
+        p.pictures[i.to_u64()].width = w
+        p.pictures[i.to_u64()].height = h
+        return
+    }
+    p.picture_of.insert(key, p.pictures.len().to_u32())
+    p.pictures.push(.{ image, recolor, width, height })
+}

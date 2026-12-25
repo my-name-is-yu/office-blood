@@ -1,0 +1,77 @@
+namespace office.pdf
+
+/// Writes path operators for points mapped by `m`, with the shortest curve forms. A subpath that is only a move
+/// is left out.
+fn put_path(mut out: Vec<u8>, path: office.base.Segs, m: office.base.Matrix) {
+    // The current point, in steps and exact, and the last move while nothing has been drawn from it.
+    let (cx, cy) = (0i64, 0i64)
+    let at = office.base.Point {}
+    let start = office.base.Point {}
+    let moved = false
+    for s in path {
+        if s is .Move { p } {
+            at = m.apply(p)
+            start = at
+            moved = true
+            continue
+        }
+        if moved {
+            moved = false
+            cx = steps(at.x)
+            cy = steps(at.y)
+            put_pair(mut out, cx, cy)
+            out.push_str(" m\n")
+        }
+        match s {
+            .Move { .. } => {},
+            .Line { p } => {
+                at = m.apply(p)
+                let (x, y) = (steps(at.x), steps(at.y))
+                put_pair(mut out, x, y)
+                out.push_str(" l\n")
+                cx = x
+                cy = y
+            },
+            .Quad { c, p } => {
+                let (c, to) = (m.apply(c), m.apply(p))
+                put_curve(mut out, mut cx, mut cy, at.lerp(c, 2.0 / 3.0), to.lerp(c, 2.0 / 3.0), to)
+                at = to
+            },
+            .Cubic { c1, c2, p } => {
+                let to = m.apply(p)
+                put_curve(mut out, mut cx, mut cy, m.apply(c1), m.apply(c2), to)
+                at = to
+            },
+            .Close => {
+                out.push_str("h\n")
+                at = start
+                // What follows without a move starts again from the start of this subpath, as in PDF.
+                cx = steps(at.x)
+                cy = steps(at.y)
+            },
+        }
+    }
+}
+priv fn put_curve(mut out: Vec<u8>, mut cx: i64, mut cy: i64, a: office.base.Point, b: office.base.Point, to: office.base.Point) {
+    let (ax, ay, bx, by) = (steps(a.x), steps(a.y), steps(b.x), steps(b.y))
+    let (x, y) = (steps(to.x), steps(to.y))
+    let first = ax != cx || ay != cy
+    let second = bx != x || by != y
+    if first || !second { put_pair(mut out, ax, ay); separate(mut out) }
+    if second { put_pair(mut out, bx, by); separate(mut out) }
+    put_pair(mut out, x, y)
+    out.push_str(if !second { " y\n" } else if !first { " v\n" } else { " c\n" })
+    cx = x
+    cy = y
+}
+/// Writes the rectangle in PDF space as an `re` operator. Edges are rounded, not the size, so rectangles that
+/// touch still touch; one that has a size never loses it.
+fn put_rect(mut out: Vec<u8>, r: office.base.Rect) {
+    let (x0, y0, x1, y1) = (steps(r.x), steps(r.y), steps(r.right()), steps(r.bottom()))
+    if x1 == x0 && r.w > 0.0 { x1 += 1 }
+    if y1 == y0 && r.h > 0.0 { y1 += 1 }
+    put_pair(mut out, x0, y0)
+    separate(mut out)
+    put_pair(mut out, x1 - x0, y1 - y0)
+    out.push_str(" re\n")
+}

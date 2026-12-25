@@ -1,0 +1,440 @@
+namespace office.pdf
+
+/// The objects of one face, and how to use them.
+struct FaceFile {
+    objects: Vec<Object>
+    /// Indexes into `objects`: the font for text along a line and for text down a column.
+    horizontal: Option<u32>
+    vertical: Option<u32>
+    /// Type 3 fonts for glyphs that cannot be embedded, by `GlyphCode.Drawn.font`.
+    drawn: Vec<u32>
+    /// By glyph id.
+    codes: Vec<GlyphCode>
+}
+
+/// Glyphs in one Type 3 font. Code 0 stays free, because some readers take it for the end of the text.
+priv const DRAWN_PER_FONT: u64 = 255
+/// Colour bitmaps are taken at about 300 pixels per inch for 32 pt.
+priv const BITMAP_PPEM: f64 = 136.0
+
+/// Cuts the font down to the used glyphs and builds its objects. Glyphs with colour bitmaps, and all glyphs of
+/// a face that must not or cannot be embedded, become drawings in Type 3 fonts.
+fn build_face(plan: FacePlan, strings: [str], face: office.font.Face, mut packer: Packer) -> FaceFile {
+    let f = FaceFile { objects: [], horizontal: .None, vertical: .None, drawn: [], codes: Vec.filled(plan.glyphs.len(), .None) }
+    let embedded: Vec<u16> = []
+    let drawn: Vec<u16> = []
+    let can_embed = face.can_embed()
+    for i in 0..plan.glyphs.len() {
+        if !plan.glyphs[i].used { continue }
+        let id = i.to_u16()
+        if can_embed && face.bitmap(id, BITMAP_PPEM).is_none() { embedded.push(id) } else { drawn.push(id) }
+    }
+    if embedded.len() > 0 {
+        if (try face.subset(embedded)) is .Ok(subset) {
+            f.embed(plan, strings, face, move subset, mut packer)
+        } else {
+            for id in embedded { drawn.push(id) }
+            drawn.sort()
+        }
+    }
+    let from: u64 = 0
+    while from < drawn.len() {
+        let end = std.num.min(from + DRAWN_PER_FONT, drawn.len())
+        f.draw(plan, strings, face, drawn[from..end], mut packer)
+        from = end
+    }
+    f
+}
+
+priv fn FaceFile.embed(
+    mut f: FaceFile,
+    plan: FacePlan,
+    strings: [str],
+    face: office.font.Face,
+    move subset: office.font.Subset,
+    mut packer: Packer,
+) {
+    let count = subset.glyphs.len()
+    // By CID; the glyphs a composite glyph needs come last and are never asked for by a code.
+    let widths: Vec<i32> = Vec.with_capacity(count)
+    let texts: Vec<u32> = Vec.with_capacity(count)
+    for cid in 0..count {
+        let id = subset.glyphs[cid].to_u64()
+        if id < plan.glyphs.len() && plan.glyphs[id].used {
+            f.codes[id] = .Cid(cid.to_u16())
+            widths.push(plan.glyphs[id].width)
+            texts.push(if cid == 0 { NO_TEXT } else { plan.glyphs[id].text })
+        } else {
+            widths.push(0)
+            texts.push(NO_TEXT)
+        }
+    }
+    while widths.len() > 1 && widths[widths.len() - 1] == 0 && texts[texts.len() - 1] == NO_TEXT {
+        let _ = widths.pop() ?? 0
+        let _ = texts.pop() ?? 0
+    }
+    let cff = subset.format == .Cff
+    let name = font_name(face, subset.glyphs)
+    let box: Option<[i32; 4]> = if cff { .None } else { head_box(subset.data) }
+
+    let file: Vec<u8> = []
+    if cff { file.push_str("/Subtype/CIDFontType0C") } else {
+        file.push_str("/Length1 ")
+        file.push_u64(subset.data.len())
+    }
+    let office.font.Subset { data, .. } = move subset
+    let data = packer.pack(mut file, move data)
+    f.objects.push(Object.stream(move file, move data))
+
+    let d = Object.plain(font_descriptor(face, name, box))
+    d.body.push_str(if cff { "/FontFile3 " } else { "/FontFile2 " })
+    d.put_ref((f.objects.len() - 1).to_u32())
+    d.body.push_str(">>")
+    f.objects.push(move d)
+
+    let c = Object.plain([])
+    c.body.push_str("<</Type/Font/Subtype")
+    c.body.push_str(if cff { "/CIDFontType0" } else { "/CIDFontType2/CIDToGIDMap/Identity" })
+    c.body.push_str("/BaseFont")
+    put_name(mut c.body, name)
+    c.body.push_str("/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor ")
+    c.put_ref((f.objects.len() - 1).to_u32())
+    put_widths(mut c.body, widths)
+    c.body.push_str(">>")
+    f.objects.push(move c)
+    let descendant = (f.objects.len() - 1).to_u32()
+
+    let mapping: Option<u32> = if to_unicode(texts, strings, 2) is .Some(map) {
+        f.objects.push(pack_stream(mut packer, [], move map))
+        .Some((f.objects.len() - 1).to_u32())
+    } else { .None }
+    for (wanted, encoding) in [(plan.horizontal, "Identity-H"), (plan.vertical, "Identity-V")] {
+        if !wanted { continue }
+        let t = Object.plain([])
+        t.body.push_str("<</Type/Font/Subtype/Type0/BaseFont")
+        put_name(mut t.body, name)
+        if cff { t.body.push_byte('-'); t.body.push_str(encoding) }
+        t.body.push_str("/Encoding/")
+        t.body.push_str(encoding)
+        t.body.push_str("/DescendantFonts[")
+        t.put_ref(descendant)
+        t.body.push_byte(']')
+        if mapping is .Some(object) {
+            t.body.push_str("/ToUnicode ")
+            t.put_ref(object)
+        }
+        t.body.push_str(">>")
+        let index: Option<u32> = .Some(f.objects.len().to_u32())
+        if encoding == "Identity-V" { f.vertical = index } else { f.horizontal = index }
+        f.objects.push(move t)
+    }
+}
+
+/// A stream object with `data` compressed.
+fn pack_stream(mut packer: Packer, move body: Vec<u8>, move data: Vec<u8>) -> Object {
+    let packed = packer.pack(mut body, move data)
+    Object.stream(move body, move packed)
+}
+
+/// `ABCDEF+Name`, where the letters tell apart subsets of one font.
+priv fn font_name(face: office.font.Face, glyphs: [u16]) -> str {
+    let bytes: Vec<u8> = Vec.with_capacity(glyphs.len() * 2)
+    for g in glyphs { bytes.push_u16_le(g) }
+    let names = face.names()
+    let own = if names.postscript.is_empty() { names.family.clone() } else { names.postscript.clone() }
+    let hash = std.hash.xxh64(bytes, std.hash.xxh64(std.bytes.of_str(own), 0))
+    let out: Vec<u8> = []
+    for _ in 0..6 {
+        out.push_byte('A' + (hash % 26).to_u8())
+        hash /= 26
+    }
+    out.push_byte('+')
+    // Names of more than 63 bytes, or with other than plain characters, trouble old readers.
+    let n: u64 = 0
+    for b in std.bytes.of_str(own) {
+        let ok = b > 0x20 && b < 0x7F && b != '/' && b != '(' && b != ')' && b != '<' && b != '>' && b != '[' && b != ']'
+            && b != '{' && b != '}' && b != '%' && b != '#'
+        if ok && n < 63 { out.push_byte(b); n += 1 }
+    }
+    if n == 0 { out.push_str("Font") }
+    out.to_str() ?? "Font"
+}
+
+/// The font box from the `head` table, in thousandths, or `.None`.
+priv fn head_box(d: [u8]) -> Option<[i32; 4]> {
+    if d.len() < 12 { return .None }
+    let count = d[4].to_u64() << 8 | d[5].to_u64()
+    for i in 0..count {
+        let at = 12 + i * 16
+        if at + 16 > d.len() { return .None }
+        if d[at] != 'h' || d[at + 1] != 'e' || d[at + 2] != 'a' || d[at + 3] != 'd' { continue }
+        let from = d[at + 8].to_u64() << 24 | d[at + 9].to_u64() << 16 | d[at + 10].to_u64() << 8 | d[at + 11].to_u64()
+        if from + 54 > d.len() { return .None }
+        let em = (d[from + 18].to_i32() << 8 | d[from + 19].to_i32()).to_f64()
+        if em < 16.0 { return .None }
+        let box = [0i32; 4]
+        for k in 0u64..4 {
+            let v = d[from + 36 + k * 2].to_i32() << 8 | d[from + 37 + k * 2].to_i32()
+            let v = if v >= 0x8000 { v - 0x10000 } else { v }
+            box[k] = (v.to_f64() * 1000.0 / em).round().to_i32()
+        }
+        return .Some(box)
+    }
+    .None
+}
+
+/// The descriptor without its font file and closing brackets.
+priv fn font_descriptor(face: office.font.Face, name: str, box: Option<[i32; 4]>) -> Vec<u8> {
+    let m = face.metrics()
+    let names = face.names()
+    let (ascent, descent) = (m.hhea.ascent * 1000.0, m.hhea.descent * 1000.0)
+    let edges = box ?? [-200, (0.0 - descent - 100.0).to_i32(), 1200, (ascent + 100.0).to_i32()]
+    let out: Vec<u8> = []
+    out.push_str("<</Type/FontDescriptor/FontName")
+    put_name(mut out, name)
+    // Symbolic: the codes are glyph numbers and follow no standard encoding.
+    let lean = names.italic || m.italic_angle != 0.0
+    out.push_str(if lean { "/Flags 68/FontBBox[" } else { "/Flags 4/FontBBox[" })
+    for k in 0u64..4 {
+        if k > 0 { separate(mut out) }
+        out.push_i64(edges[k].to_i64())
+    }
+    out.push_str("]/ItalicAngle ")
+    put_number(mut out, m.italic_angle, 1)
+    out.push_str("/Ascent ")
+    put_number(mut out, ascent, 0)
+    out.push_str("/Descent ")
+    put_number(mut out, 0.0 - descent, 0)
+    out.push_str("/CapHeight ")
+    put_number(mut out, m.cap_height * 1000.0, 0)
+    out.push_str("/StemV ")
+    let weight = names.weight.to_f64() / 65.0
+    put_number(mut out, 50.0 + weight * weight, 0)
+    out
+}
+
+/// Writes `DW` and `W` for the widths by CID, leaving out the most common one.
+priv fn put_widths(mut out: Vec<u8>, widths: [i32]) {
+    let counts: Map<i32, u32> = Map.new()
+    let common: i32 = 1000
+    let best: u32 = 0
+    for w in widths {
+        let n = (counts.lookup(w) ?? 0) + 1
+        counts.insert(w, n)
+        if n > best { best = n; common = w }
+    }
+    if common != 1000 {
+        out.push_str("/DW ")
+        out.push_i64(common.to_i64())
+    }
+    let n = widths.len()
+    if best.to_u64() == n { return }
+    out.push_str("/W[")
+    let i: u64 = 0
+    while i < n {
+        if widths[i] == common { i += 1; continue }
+        let same = equal_run(widths, i)
+        if same >= 4 {
+            out.push_u64(i)
+            separate(mut out)
+            out.push_u64(i + same - 1)
+            separate(mut out)
+            out.push_i64(widths[i].to_i64())
+            separate(mut out)
+            i += same
+            continue
+        }
+        out.push_u64(i)
+        out.push_byte('[')
+        let first = true
+        // A short stretch of the common width costs less inside the list than a new list.
+        while i < n && !(widths[i] == common && equal_run(widths, i) >= 3) && !(widths[i] != common && equal_run(widths, i) >= 6) {
+            if !first { separate(mut out) }
+            first = false
+            out.push_i64(widths[i].to_i64())
+            i += 1
+        }
+        out.push_byte(']')
+    }
+    out.push_byte(']')
+}
+priv fn equal_run(widths: [i32], from: u64) -> u64 {
+    let end = from + 1
+    while end < widths.len() && widths[end] == widths[from] { end += 1 }
+    end - from
+}
+
+/// The `ToUnicode` map for codes of `bytes` bytes, or `.None` when no code has a meaning.
+priv fn to_unicode(texts: [u32], strings: [str], bytes: u64) -> Option<Vec<u8>> {
+    // Ranges as first code, last code, first character; and single codes with their strings.
+    let ranges: Vec<(u32, u32, u32)> = []
+    let singles: Vec<(u32, u32)> = []
+    for i in 0..texts.len() {
+        let t = texts[i]
+        if t == NO_TEXT { continue }
+        let code = i.to_u32()
+        if t >= STRING { singles.push((code, t - STRING)); continue }
+        let k = ranges.len()
+        if k > 0 {
+            let (first, last, from) = ranges[k - 1]
+            // Only the last byte may count up, in the code and in the character.
+            if last + 1 == code && from + (code - first) == t && t < 0x10000 && code & 255 != 0 && t & 255 != 0 {
+                ranges[k - 1] = (first, code, from)
+                continue
+            }
+        }
+        ranges.push((code, code, t))
+    }
+    if ranges.len() + singles.len() == 0 { return .None }
+    let digits = bytes * 2
+    let out: Vec<u8> = []
+    out.push_str("/CIDInit/ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo<</Registry(Adobe)/Ordering(UCS)/Supplement 0>>def\n/CMapName/Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n")
+    out.push_str(if bytes == 1 { "<00><FF>" } else { "<0000><FFFF>" })
+    out.push_str("\nendcodespacerange\n")
+    let chars: Vec<(u32, u32)> = []
+    let wide: Vec<(u32, u32, u32)> = []
+    for r in ranges { if r.0 == r.1 { chars.push((r.0, r.2)) } else { wide.push(r) } }
+    let total = chars.len() + singles.len()
+    let i: u64 = 0
+    while i < total {
+        let end = std.num.min(i + 100, total)
+        out.push_u64(end - i)
+        out.push_str(" beginbfchar\n")
+        while i < end {
+            out.push_byte('<')
+            if i < chars.len() {
+                out.push_hex(chars[i].0.to_u64(), digits, .Upper)
+                out.push_str("><")
+                put_utf16(mut out, chars[i].1)
+            } else {
+                let (code, index) = singles[i - chars.len()]
+                out.push_hex(code.to_u64(), digits, .Upper)
+                out.push_str("><")
+                for c in strings[index.to_u64()].chars() { put_utf16(mut out, c) }
+            }
+            out.push_str(">\n")
+            i += 1
+        }
+        out.push_str("endbfchar\n")
+    }
+    i = 0
+    while i < wide.len() {
+        let end = std.num.min(i + 100, wide.len())
+        out.push_u64(end - i)
+        out.push_str(" beginbfrange\n")
+        while i < end {
+            let (first, last, from) = wide[i]
+            out.push_byte('<')
+            out.push_hex(first.to_u64(), digits, .Upper)
+            out.push_str("><")
+            out.push_hex(last.to_u64(), digits, .Upper)
+            out.push_str("><")
+            put_utf16(mut out, from)
+            out.push_str(">\n")
+            i += 1
+        }
+        out.push_str("endbfrange\n")
+    }
+    out.push_str("endcmap\nCMapName currentdict/CMap defineresource pop\nend\nend")
+    .Some(out)
+}
+
+/// Adds a Type 3 font that draws `ids`, at most `DRAWN_PER_FONT` of them, as pictures or outlines.
+priv fn FaceFile.draw(mut f: FaceFile, plan: FacePlan, strings: [str], face: office.font.Face, ids: [u16], mut packer: Packer) {
+    let font = f.drawn.len().to_u16()
+    let procs: Vec<u32> = []
+    let pictures: Vec<(u64, u32)> = []
+    let texts: Vec<u32> = [NO_TEXT]
+    let outline = office.base.Path.new()
+    for i in 0..ids.len() {
+        let id = ids[i].to_u64()
+        f.codes[id] = .Drawn { font, byte: (i + 1).to_u8() }
+        texts.push(if id == 0 { NO_TEXT } else { plan.glyphs[id].text })
+        let body: Vec<u8> = []
+        body.push_i64(plan.glyphs[id].width.to_i64())
+        let drawn = false
+        if face.bitmap(ids[i], BITMAP_PPEM) is .Some(b) {
+            if picture_objects(face.data_at(b.at, b.end), mut packer) is .Some(parts) {
+                body.push_str(" 0 d0\n")
+                let m = office.base.Matrix {
+                    a: b.width * 1000.0, d: b.height * 1000.0, e: b.left * 1000.0, f: (b.top - b.height) * 1000.0,
+                }
+                put_matrix(mut body, m, 3)
+                body.push_str(" cm\n/I")
+                body.push_u64(i)
+                body.push_str(" Do")
+                pictures.push((i, f.add_objects(move parts)))
+                drawn = true
+            }
+        }
+        if !drawn {
+            outline.clear()
+            let known = face.outline(ids[i], office.base.Matrix.scaling(1000.0, 1000.0), mut outline)
+            let box = if known { outline.bounds() ?? office.base.Rect {} } else { office.base.Rect {} }
+            for v in [0.0f64, box.x, box.y, box.right(), box.bottom()] {
+                separate(mut body)
+                put_number(mut body, v, 0)
+            }
+            body.push_str(" d1\n")
+            if known {
+                put_path(mut body, outline.segs(), .{})
+                body.push_byte('f')
+            }
+        }
+        procs.push(f.objects.len().to_u32())
+        f.objects.push(pack_stream(mut packer, [], move body))
+    }
+    let mapping: Option<u32> = if to_unicode(texts, strings, 1) is .Some(map) {
+        f.objects.push(pack_stream(mut packer, [], move map))
+        .Some((f.objects.len() - 1).to_u32())
+    } else { .None }
+    let t = Object.plain([])
+    t.body.push_str("<</Type/Font/Subtype/Type3/FontBBox[0 0 0 0]/FontMatrix[.001 0 0 .001 0 0]/FirstChar 1/LastChar ")
+    t.body.push_u64(ids.len())
+    t.body.push_str("/Widths[")
+    for i in 0..ids.len() {
+        if i > 0 { separate(mut t.body) }
+        t.body.push_i64(plan.glyphs[ids[i].to_u64()].width.to_i64())
+    }
+    t.body.push_str("]/Encoding<</Type/Encoding/Differences[1")
+    for i in 0..ids.len() { t.body.push_str("/g"); t.body.push_u64(i) }
+    t.body.push_str("]>>/CharProcs<<")
+    for i in 0..procs.len() {
+        t.body.push_str("/g")
+        t.body.push_u64(i)
+        separate(mut t.body)
+        t.put_ref(procs[i])
+    }
+    t.body.push_str(">>/Resources<<")
+    if pictures.len() > 0 {
+        t.body.push_str("/XObject<<")
+        for (i, object) in pictures {
+            t.body.push_str("/I")
+            t.body.push_u64(i)
+            separate(mut t.body)
+            t.put_ref(object)
+        }
+        t.body.push_str(">>")
+    }
+    t.body.push_str(">>")
+    if mapping is .Some(object) {
+        t.body.push_str("/ToUnicode ")
+        t.put_ref(object)
+    }
+    t.body.push_str(">>")
+    f.drawn.push(f.objects.len().to_u32())
+    f.objects.push(move t)
+}
+/// Moves the objects of a part in and gives the index of its last one.
+priv fn FaceFile.add_objects(mut f: FaceFile, move parts: Vec<Object>) -> u32 {
+    append_objects(mut f.objects, move parts)
+}
+/// Appends a list whose references count from its own start, and gives the index of its last object.
+fn append_objects(mut all: Vec<Object>, move parts: Vec<Object>) -> u32 {
+    let base = all.len().to_u32()
+    for o in move parts {
+        for r in mut o.refs { r.object += base }
+        all.push(move o)
+    }
+    all.len().to_u32() - 1
+}
