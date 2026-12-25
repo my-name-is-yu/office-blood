@@ -100,6 +100,7 @@ priv fn dump_drawing(m: Model, d: Drawing, depth: u64, mut out: str) {
         match part {
             .Art { art, width, height, matrix } => out.push(" art $art $width x $height at ${matrix.e} ${matrix.f}"),
             .Text { frame, width, height, matrix } => {
+                if frame.chain is .Some(c) { out.push(" chain ${c.id}.${c.sequence}") }
                 out.push(" text $width x $height at ${matrix.e} ${matrix.f} {\n")
                 dump_blocks(m, frame.blocks, depth + 2, mut out)
                 dump_indent(depth + 1, mut out)

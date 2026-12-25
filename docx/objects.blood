@@ -12,10 +12,17 @@ fn Engine.object_stories(mut e: Engine, cx: Context, d: Drawing, size: (f64, f64
         let m = frame.margins
         let turned = frame.direction != .Horizontal
         let inner = if turned { h - m.top - m.bottom } else { w - m.left - m.right }
-        let story = e.turned_story(cx, frame.blocks, .{
-            width: if frame.wrap { inner.max(1.0) } else { WIDE },
-            height: if turned { w } else { h },
-        }, frame.direction)?
+        let going_on: Option<Story> = if frame.chain is .Some(c) && c.sequence > 0 { e.chains.remove(c.id) } else { .None }
+        let story = if move going_on is .Some(rest) { rest } else {
+            e.turned_story(cx, frame.blocks, .{
+                width: if frame.wrap { inner.max(1.0) } else { WIDE },
+                height: if turned { w } else { h },
+            }, frame.direction)?
+        }
+        if frame.chain is .Some(c) {
+            let room = if turned { w - m.left - m.right } else { h - m.top - m.bottom }
+            if story.height > room + 0.1 { if e.split_story(cx, mut story, room) is .Some(rest) { e.chains.insert(c.id, move rest) } }
+        }
         if !frame.wrap { story.width = inner.max(1.0) }
         if frame.grow && !turned {
             let need = story.height + m.top + m.bottom

@@ -136,6 +136,7 @@ class Source:
         self.required, self.optional = [], []
         self.features = {}
         self.numbers = 0        # shown spreadsheet cells with a number, whose text depends on the format
+        self.has_metafiles = False
         self.tracked = False    # tracked changes, which some references draw as marked-up text
 
     def note(self, feature, where):
@@ -157,6 +158,8 @@ def read(path):
     if root is None:
         raise Unreadable("no main part")
     s = Source()
+    # The text of metafiles is real text in some outputs. What it says is not read here.
+    s.has_metafiles = any(n.lower().endswith((".emf", ".wmf", ".emz", ".wmz")) for n in pkg.names)
     ns = etree.QName(root).namespace if isinstance(root.tag, str) else ""
     if ns == NS["w"]:
         s.format = "docx"
@@ -440,6 +443,8 @@ def _wml(pkg, part, root, s, vanish, required):
             elif t == q("m:oMath") or t == q("m:oMathPara"):
                 s.note("math", part)
                 s.optional.extend(x.text for x in c.iter(q("m:t")) if x.text)
+            elif t == q("v:textpath"):
+                s.optional.append(c.get("string") or "")
             elif t == q("wps:wsp") and warped(c):
                 s.optional.extend(x.text for x in c.iter(W_T) if x.text)
             else:
@@ -744,7 +749,7 @@ def compare_text(source, text, fold, reference=None):
         "recall": round(min(found / total if total else 1.0, chars), 4),
         "source_recall": round(plain / whole, 4) if whole else 1.0,
         "numbers": round(numbers, 4),
-        "extra": round(strange / letters, 4) if letters >= 5 else 0.0,
+        "extra": round(strange / letters, 4) if letters >= 5 and not source.has_metafiles else 0.0,
         "bad_share": round(text.bad / max(1, len(mine.text) + text.bad), 4),
         "lost": [w for _, w in sorted(lost, reverse=True)[:8]],
     }

@@ -240,9 +240,11 @@ fn DocReader.make_label(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.No
     let language = r.run_notes[props.to_u64()].latin_language.clone()
     let text = r.numbering.next(num, level, language, mut r.warnings)
     if r.run_notes[props.to_u64()].hidden { return .None }
+    let bullet = r.numbering.tree.attr_i64(r.numbering.tree.child(node, "w:lvlPicBulletId"), "w:val")
+    let size = r.model.runs[props.to_u64()].size
+    let picture: Option<u32> = if bullet is .Some(id) { r.sized_bullet(id, size) } else { .None }
     let nt = r.numbering.tree
     let suffix: LabelSuffix = match nt.child_val(node, "w:suff") ?? "tab" { "space" => .Space, "nothing" => .Nothing, _ => .Tab }
-    let picture: Option<u32> = if nt.attr_i64(nt.child(node, "w:lvlPicBulletId"), "w:val") is .Some(id) { r.bullet_pictures.lookup(id) } else { .None }
     let legacy = nt.child(node, "w:legacy")
     // An empty label still has its tab, unless the level has no text by intent.
     if text.is_empty() && picture.is_none() && (suffix == .Nothing || !node.exists()) { return .None }
@@ -253,6 +255,22 @@ fn DocReader.make_label(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.No
             .Some(.{ space: measure(nt, legacy, "w:legacySpace", 0.05) ?? 0.0, indent: measure(nt, legacy, "w:legacyIndent", 0.05) ?? 0.0 })
         } else { .None },
     })
+}
+/// A picture bullet as high as the text of its label.
+priv fn DocReader.sized_bullet(mut r: DocReader, id: i64, size: f64) -> Option<u32> {
+    let index = r.bullet_pictures.lookup(id)?
+    let key = "bullet $index $size"
+    if r.link_ids.lookup_str(key) is .Some(i) { return .Some(i) }
+    let d = r.model.drawings[index.to_u64()]
+    if !(d.width > 0.0 && d.height > 0.0) { return .Some(index) }
+    let k = size / d.height
+    let parts: Vec<DrawingPart> = []
+    for p in d.parts {
+        if p is .Art { art, width, height, matrix } { parts.push(.Art { art, width: width * k, height: height * k, matrix: .{ e: matrix.e * k, f: matrix.f * k, ..matrix } }) }
+    }
+    let i = r.add_drawing(.{ width: d.width * k, height: size, parts: move parts })
+    r.link_ids.insert(move key, i)
+    .Some(i)
 }
 priv fn DocReader.apply_label_format(r: DocReader, mut s: RunState, node: office.opc.Node) { r.apply_character(mut s, r.numbering.tree, node) }
 
