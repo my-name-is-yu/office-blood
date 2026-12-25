@@ -219,6 +219,14 @@ test "links in a table of contents look like the rest of the entry" {
     for b in m.body { if b is .Paragraph(q) { seen.push(m.runs[q.runs[0].props.to_u64()].underline.is_some()) } }
     assert seen == [true, false]
 }
+test "a turned picture of Word 2007 keeps the box from before the turn" {
+    let picture = "<w:r><w:drawing><wp:anchor><wp:extent cx='1270000' cy='254000'/><wp:wrapSquare wrapText='bothSides'/><a:graphic><a:graphicData uri='http://schemas.openxmlformats.org/drawingml/2006/picture'><pic:pic><pic:spPr><a:xfrm rot='5400000'><a:off x='0' y='0'/><a:ext cx='1270000' cy='254000'/></a:xfrm></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"
+    for mode in [12u64, 15] {
+        let settings = part("settings", "<w:compat><w:compatSetting w:name='compatibilityMode' w:uri='http://schemas.microsoft.com/office/word' w:val='$mode'/></w:compat>")
+        let (m, _) = read(p(picture), [("settings", settings)])?
+        assert m.drawings[0].anchor is .Some(a) && a.on_side == (mode == 15)
+    }
+}
 /// A VML text box called `id` that goes on in `next`.
 priv fn vml_chain_box(id: str, next: str) -> str {
     "<w:r><w:pict><v:shape id='$id' style='width:9pt;height:9pt'><v:textbox style='mso-next-textbox:#$next'><w:txbxContent/></v:textbox></v:shape></w:pict></w:r>"
