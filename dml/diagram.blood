@@ -21,10 +21,13 @@ pub fn draw_diagram<H: DrawingHost>(
                 package: part.package, tree, rels, theme: part.theme,
                 palette: part.palette.clone(), fonts: part.fonts, options: part.options, name: drawing, above: .Some(part),
             }
+            let palette = diagram_part(part, ids, "r:cs")
+            if !palette.is_empty() { kit.diagram_text = diagram_text_colors(model, part.package.tree_or_empty(palette, mut kit.warnings), part.palette) }
             page.save()
             page.translate(box.x, box.y)
             draw_tree(mut kit, mut host, mut page, inner, shapes)?
             page.restore()
+            kit.diagram_text.clear()
             return
         }
     }
