@@ -205,6 +205,10 @@ priv fn show_with(workbook: Workbook, cells: Cells, cell: Cell, format: office.n
         .Number => format.number(cell.value, .{ date1904: workbook.date1904, japanese: workbook.japanese, width }),
         .Bool => .{ text: if cell.value != 0.0 { "TRUE" } else { "FALSE" } },
         .Error => .{ text: cell_fault(cell).name() },
-        .Shared | .Inline => format.text(std.text.from_utf8_lossy(cells.strings_of(cell, workbook).get(cell.text_id()))),
+        .Shared | .Inline => {
+            // No character takes more than four bytes, and nothing past the longest text of a cell shows.
+            let all = cells.strings_of(cell, workbook).get(cell.text_id())
+            format.text(std.text.from_utf8_lossy(all[..std.num.min(all.len(), MAX_TEXT * 4)]))
+        },
     }
 }

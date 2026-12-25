@@ -266,6 +266,7 @@ priv fn TextLayout.set_paragraph(
         }, 1)
         return
     }
+    part.options.limits.check_text(p.text)?
     kit.shaper.shape(part.fonts, p.text, runs, options, mut set.shaped, mut kit.warnings)
     // Lines are as high as the equations in them.
     for (run, e) in set.equations {

@@ -136,3 +136,9 @@ test "limits fail instead of trapping" {
     assert Error.LimitExceeded(.Pages).message() == "limit exceeded: Pages"
     assert Error.malformed("a.xml", "no root").message() == "malformed file: a.xml: no root"
 }
+test "a step that would take more memory than allowed is refused before it begins" {
+    let l = Limits { memory_bytes: (std.perf.rss_bytes() ?? 0) + 50_000_000 }
+    assert (try l.check_room(1_000_000)).is_ok() && (try l.check_room(std.u64.MAX)).is_err()
+    assert (try l.check_text("short")).is_ok() && (try l.check_text(std.text.repeat("a", 5_000_000))).is_err()
+    assert (try (Limits {}).check_room(std.u64.MAX)).is_ok()
+}

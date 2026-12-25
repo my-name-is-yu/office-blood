@@ -112,3 +112,9 @@ test "styles join fonts, fills, borders and formats" {
     look.apply(s.dxfs[0], .{})
     assert look.fill == .Solid(office.base.Color.rgb(0xFF, 0xC7, 0xCE)) && look.font.color == .Some(office.base.Color.rgb(0x9C, 0, 6)) && look.font.size == 11.0
 }
+test "an array formula whose area is somewhere else fills its own cell" {
+    let c = test_cells("<row><c r='A1'><f t='array' ref='C5:D9'>ROW(A1:A3)</f></c><c r='B1'><f t='array' ref='B1:B2'>1</f></c></row>")?
+    let a = c.formulas.written(c.formulas.find(0, 0) ?? { assert false; return }).array ?? { assert false; return }
+    let b = c.formulas.written(c.formulas.find(0, 1) ?? { assert false; return }).array ?? { assert false; return }
+    assert a.top == 0 && a.left == 0 && a.bottom == 0 && a.right == 0 && b.bottom == 1
+}

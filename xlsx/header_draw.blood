@@ -41,9 +41,16 @@ priv fn header_pair(
     t: office.opc.Tree, node: office.opc.Node, header: str, footer: str, usual: CellFont, workbook: Workbook, mut warnings: office.base.Warnings,
 ) -> (HeaderText, HeaderText) {
     (
-        read_header(t.text(t.child(node, header)).to_owned(), usual, workbook, mut warnings),
-        read_header(t.text(t.child(node, footer)).to_owned(), usual, workbook, mut warnings),
+        read_header(header_code(t.text(t.child(node, header)), mut warnings), usual, workbook, mut warnings),
+        read_header(header_code(t.text(t.child(node, footer)), mut warnings), usual, workbook, mut warnings),
     )
+}
+/// Excel allows 255 characters for all three parts together.
+priv const MAX_CODE: u64 = 10_000
+priv fn header_code(text: view str, mut warnings: office.base.Warnings) -> str {
+    if text.len() <= MAX_CODE { return text.to_owned() }
+    warnings.add(.LimitReached, "header or footer")
+    text[..text.floor_char_boundary(MAX_CODE)]
 }
 priv fn Headers.read_pictures(mut h: Headers, package: office.opc.Package, part: str, mut kit: office.dml.DrawingKit) {
     let t = package.tree_or_empty(part, mut kit.warnings)

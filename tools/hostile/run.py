@@ -6,7 +6,7 @@ A NAME is a part of the name of a case, such as `docx-notes`. The result lists t
 hold more than `--memory` MB, and with `--all` the others too. An error in the report of the program is a fine result: these
 files ask for more than any program can give. The files and what they became stay in WORK_DIR.
 """
-import argparse, importlib.util, os, subprocess, sys, threading, time
+import argparse, importlib.util, os, resource, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -20,9 +20,15 @@ def load(name):
     return module
 
 
+def limit():
+    """No case takes the memory of other programs on the machine: it fails well before."""
+    resource.setrlimit(resource.RLIMIT_AS, (3 << 30, 3 << 30))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
 def convert(program, source, out, seconds, extra):
     start = time.monotonic()
-    p = subprocess.Popen([program, *extra, source, out], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    p = subprocess.Popen([program, *extra, source, out], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=limit)
     said = []
     reader = threading.Thread(target=lambda: said.append(p.stderr.read()))
     reader.start()
@@ -35,25 +41,35 @@ def convert(program, source, out, seconds, extra):
     return p.returncode, time.monotonic() - start, used.ru_maxrss // 1024, said[0].decode(errors="replace").strip()
 
 
+def make(name, path):
+    """Writes the file of a case. A process of its own does this: the memory it takes would count for the program started after it."""
+    with open(path, "wb") as f:
+        f.write(all_cases()[name][1]())
+
+
+def all_cases():
+    load("package")
+    out = {}
+    for name in ["docx", "xlsx", "pptx", "charts", "packages"]:
+        out.update(load(name).cases())
+    return out
+
+
 def main():
+    if sys.argv[1:2] == ["--make"]:
+        return make(*sys.argv[2:4])
     p = argparse.ArgumentParser()
     p.add_argument("program"), p.add_argument("work"), p.add_argument("names", nargs="*")
     p.add_argument("--jobs", type=int, default=2), p.add_argument("--all", action="store_true"), p.add_argument("--memory", type=int, default=1100)
     p.add_argument("--slow", type=float, default=62, help="list cases that take longer than this many seconds")
     a = p.parse_args()
     os.makedirs(a.work, exist_ok=True)
-    load("package")
-    cases = []
-    for name in ["docx", "xlsx", "pptx", "charts"]:
-        for case, (kind, make) in load(name).cases().items():
-            if not a.names or any(n in case for n in a.names):
-                cases.append((case, kind, make))
+    cases = [(name, kind) for name, (kind, _) in all_cases().items() if not a.names or any(n in name for n in a.names)]
 
     def work(case):
-        name, kind, make = case
+        name, kind = case
         source = os.path.join(a.work, f"{name}.{kind}")
-        with open(source, "wb") as f:
-            f.write(make())
+        subprocess.run([sys.executable, "-I", os.path.abspath(__file__), "--make", name, source], check=True)
         rows = []
         for out in ("pdf", "png"):
             status, took, peak, said = convert(a.program, source, os.path.join(a.work, f"{name}.{out}"), 90, ["--dpi", "48"] if out == "png" else [])

@@ -34,7 +34,8 @@ fn SheetFormulas.add(mut f: SheetFormulas, row: u32, column: u32, formula: [u8],
     let start = f.text.len().to_u32()
     f.text.push_bytes(formula)
     let item = CellFormula { row, column, start, end: f.text.len().to_u32(), shared: (shared ?? 0).to_u32(), array: 0, trust }
-    if area is .Some(a) { f.arrays.push(a); item.array = f.arrays.len().to_u32() }
+    // An area somewhere else says nothing about this cell.
+    if area is .Some(a) { f.arrays.push(if a.contains(row, column) { a } else { CellRange.cell(row, column) }); item.array = f.arrays.len().to_u32() }
     if shared is .Some(n) { if formula.len() > 0 && !f.shared.contains(n) { f.shared.insert(n, item) } }
     if trust != .Saved { f.unsaved = true }
     f.dated = f.dated || asks_for_date(formula)

@@ -12,11 +12,11 @@ pub fn Cells.read(mut c: Cells, mut r: office.opc.Reader, limits: office.base.Li
         let r = c.rows[i]
         if r.count > 0 { c.last_column = std.num.max(c.last_column, c.cells[(r.first + r.count - 1).to_u64()].column.to_u32()) }
     }
-    if c.formulas.arrays.len() > 0 { c.join_arrays() }
+    if c.formulas.arrays.len() > 0 { c.join_arrays(limits)? }
     out?
 }
 /// Makes the other cells of array formulas formulas too.
-priv fn Cells.join_arrays(mut c: Cells) {
+priv fn Cells.join_arrays(mut c: Cells, limits: office.base.Limits) fails { office.base.Error } {
     let firsts: Vec<CellFormula> = []
     for f in c.formulas.items { if f.array > 0 { firsts.push(f) } }
     for f in firsts {
@@ -26,6 +26,7 @@ priv fn Cells.join_arrays(mut c: Cells) {
         while i < c.rows.len() && c.rows[i].index <= a.bottom {
             let row = c.rows[i]
             i += 1
+            if i % 256 == 0 { limits.check_time()? }
             for k in row.first.to_u64()..(row.first + row.count).to_u64() {
                 let column = c.cells[k].column.to_u32()
                 if column < a.left || column > a.right || c.cells[k].is_formula() { continue }

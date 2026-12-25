@@ -63,6 +63,17 @@ pub fn Limits.check_time(l: Limits) fails { Error } {
 pub fn Limits.check_memory(l: Limits) fails { Error } {
     if (std.perf.rss_bytes() ?? 0) > l.memory_bytes { fail Error.LimitExceeded { limit: .Memory } }
 }
+/// Fails when a single step that needs `bytes` more would go over the memory allowed. For steps that take no limits themselves.
+pub fn Limits.check_room(l: Limits, bytes: u64) fails { Error } {
+    if l.memory_bytes == std.u64.MAX { return }
+    if std.num.min(bytes, l.memory_bytes) + (std.perf.rss_bytes() ?? 0) > l.memory_bytes { fail Error.LimitExceeded { limit: .Memory } }
+}
+/// What shaping `text` takes. Only long texts are worth a check.
+pub fn Limits.check_text(l: Limits, text: str) fails { Error } {
+    if text.len() > 1_000_000 { l.check_room(text.len() * SHAPED_BYTES)? }
+}
+/// The clusters and glyphs of one letter, and what growing their lists takes.
+priv const SHAPED_BYTES: u64 = 48
 /// Fails when `count` pages are over the limit.
 pub fn Limits.check_pages(l: Limits, count: u64) fails { Error } {
     if count > l.pages { fail Error.LimitExceeded { limit: .Pages } }

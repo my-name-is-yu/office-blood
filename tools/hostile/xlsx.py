@@ -121,6 +121,8 @@ def cases():
         "formulas-over-everything": lambda: xlsx(formula_cells(3000, lambda i: f"SUMPRODUCT((B:XFD=C:XFD)*1,--(B1:XFC{LAST_ROW}&lt;&gt;&quot;&quot;))")),
         "formulas-with-giant-arrays": lambda: xlsx(formula_cells(2000, lambda i: "SUM(MMULT(ROW(1:1048576),TRANSPOSE(ROW(1:1048576))))")),
         "formulas-repeating-text": lambda: xlsx(formula_cells(2000, lambda i: 'LEN(REPT(REPT(&quot;abc&quot;,32767),32767)&amp;SUBSTITUTE(REPT(&quot;a&quot;,32767),&quot;a&quot;,REPT(&quot;b&quot;,32767)))')),
+        "formulas-of-arrays-over-each-other": lambda: xlsx(data("".join(f'<row r="{i}"><c r="A{i}"><f t="array" ref="A1:Z20000">ROW(A1:A20000)</f></c>' + "<c><v>1</v></c>" * 20 + "</row>" for i in range(1, 20001)))),
+        "formulas-of-arrays-elsewhere": lambda: xlsx(data("".join(f'<row r="{i}"><c r="A{i}"><f t="array" ref="C{i + 5}:XFD1048576">ROW(A1:C3)</f></c></row>' for i in range(1, 300)))),
         "formulas-nested": lambda: xlsx(formula_cells(50, lambda i: "IF(1," * 5000 + "1" + ")" * 5000)),
         "formulas-of-signs": lambda: xlsx(formula_cells(20, lambda i: "-" * 200000 + "1")),
         "formulas-indirect": lambda: xlsx(formula_cells(3000, lambda i: f"INDIRECT(&quot;A&quot;&amp;{i})+OFFSET(A1,{i},0,1048576,16384)")),

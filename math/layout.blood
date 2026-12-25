@@ -109,7 +109,7 @@ fn MathWork.collect<H: MathHost>(
     let t = m.tree
     for c in t.children(node) {
         match t.name(c) {
-            "m:r" => w.run(m, host, p, c, mut out),
+            "m:r" => w.run(m, host, p, c, mut out)?,
             "m:f" => out.push(w.fraction(m, host, p, c, depth + 1)?),
             "m:rad" => out.push(w.radical(m, host, p, c, depth + 1)?),
             "m:sSup" | "m:sSub" | "m:sSubSup" | "m:sPre" => out.push(w.scripts(m, host, p, c, depth + 1)?),
@@ -136,7 +136,7 @@ fn MathWork.collect<H: MathHost>(
             "w:r" => {
                 let place = MathPlace { look: host.look(t, t.child(c, "w:rPr"), p.look), level: p.level, cramped: p.cramped }
                 let style = LetterStyle { italic: false, normal: true }
-                for s in t.each(c, "w:t") { w.letters(m, place, t.text(s), style, true, mut out) }
+                for s in t.each(c, "w:t") { w.letters(m, place, t.text(s), style, true, mut out)? }
             },
             "m:ctrlPr" | "m:argPr" | "w:del" | "w:moveFrom" | "w:bookmarkStart" | "w:bookmarkEnd" | "w:proofErr" | "w:commentRangeStart"
                 | "w:commentRangeEnd" | "w:permStart" | "w:permEnd" | "w:sdtPr" | "w:sdtEndPr" => {},
@@ -154,7 +154,9 @@ fn MathInput.signs<H: MathHost>(m: MathInput, host: H, p: MathPlace, properties:
     // The size belongs to the contents: signs of another size would not fit around them.
     MathPlace { look: MathLook { size: p.look.size, ..host.look(t, own, p.look) }, level: p.level, cramped: p.cramped }
 }
-priv fn MathWork.run<H: MathHost>(mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, mut out: Vec<MathBox>) {
+priv fn MathWork.run<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, mut out: Vec<MathBox>,
+) fails { office.base.Error } {
     let t = m.tree
     let own = t.child(node, "w:rPr")
     if !own.exists() { own = t.child(node, "a:rPr") }
@@ -172,13 +174,16 @@ priv fn MathWork.run<H: MathHost>(mut w: MathWork, m: MathInput, host: H, p: Mat
     for s in t.each(node, "m:t") {
         let text: view str = t.text(s)
         if t.attr(s, "xml:space") is .None { text = text.trim_view() }
-        w.letters(m, place, text, style, literal, mut out)
+        w.letters(m, place, text, style, literal, mut out)?
     }
 }
 /// `literal` characters are letters to their neighbours, whatever they are.
-priv fn MathWork.letters(mut w: MathWork, m: MathInput, p: MathPlace, text: view str, style: LetterStyle, literal: bool, mut out: Vec<MathBox>) {
+priv fn MathWork.letters(
+    mut w: MathWork, m: MathInput, p: MathPlace, text: view str, style: LetterStyle, literal: bool, mut out: Vec<MathBox>,
+) fails { office.base.Error } {
     let c = m.constants(p)
     for cp in text.chars() {
+        if out.len() % 256 == 255 { m.limits.check_time()? }
         if cp == '&' && !literal { out.push(MathBox { align_mark: true }); continue }
         // Signs that only say how to read what follows, and controls.
         if cp < 0x20 || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2061 && cp <= 0x2064) || cp == 0xFEFF { continue }

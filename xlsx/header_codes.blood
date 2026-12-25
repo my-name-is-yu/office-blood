@@ -35,6 +35,8 @@ fn read_header(code: str, usual: CellFont, workbook: Workbook, mut warnings: off
             continue
         }
         let k = code.byte(i + 1)
+        // Before a character of another script it is no code, and the character counts.
+        if k >= 0x80 { i += 1; continue }
         i += 2
         if k == '&' { text.push("&"); continue }
         // Digits belong to the size, and end the text before them.
