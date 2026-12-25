@@ -191,3 +191,8 @@ make of the rest. LibreOffice has no column of its own here.
   whether the screen made them 15, 14.4 or 14.5 pt. The scale of the sheet multiplies both afterwards. PDFs made through a printer driver of 300 or 1200 dots differ by up to a percent.
 - Text is set in sizes of whole dots at the scale of the sheet: 11 pt is 11.04, and 9.96 at 90%.
 - Baselines: 11.57 pt below the top of the cell for Calibri 11 at the top, 3.3 pt above the bottom at the bottom.
+- **Sheets fitted to pages** are drawn at whole percents (30 sheets of 13 workbooks). Excel for Windows draws the scale that it saves, to the percent, in 8 of 14 such
+  sheets; the others were changed after the last look at their pages. Excel for Mac saves 100 and works the scale out when it exports. Excel 2013 and PDFMaker now and then
+  enlarge the page instead (`d2499bf2e1`: A4 / 0.86 and text at full size).
+- **Paper**: `pageSetup` without `paperSize` is Letter, as the standard says, in 19 of 21 exports. Sheets without any `pageSetup` take the paper of the printer of their author:
+  that of the other sheets of the workbook where these say it, otherwise A4 and Letter are as frequent.
