@@ -31,11 +31,6 @@ class Pairs(unittest.TestCase):
         files = [("a/budget.xlsx", "1"), ("a/Budget 2024.pdf", "2"), ("a/other.pdf", "3"), ("b/budget_v2.pdf", "4")]
         self.assertEqual([(p[1], p[3]) for p in find_pairs.match_names(files)], [("1", "2")])
 
-    def test_a_few_pdfs_beside_the_file_are_all_tried(self):
-        files = [("a/budget.xlsx", "1")] + [("a/%s.pdf" % (c * 3), c) for c in "xyz"]
-        self.assertEqual([p[3] for p in find_pairs.match_names(files)], ["x", "y", "z"])
-        self.assertEqual(find_pairs.match_names(files + [("a/%s.pdf" % (c * 3), c) for c in "vw"]), [])
-
     def test_sheets_that_were_not_exported_are_hidden(self):
         with tempfile.TemporaryDirectory() as room:
             a, b = os.path.join(room, "a.xlsx"), os.path.join(room, "b.xlsx")

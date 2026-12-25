@@ -33,7 +33,6 @@ import pairs  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 KEPT, TRIED = 3, 12             # files of a format from one repository
 WORKBOOKS = 5                   # the same as KEPT for workbooks, which are scarce
-FEW = 4                         # so many PDFs beside a file are all tried, whatever their names
 CLASSES = {"office": "", "mac": "-mac", "acrobat": "-acrobat", "print": "-print"}
 FOLDERS = [half + end for half in ("dev", "private", "private2") for end in CLASSES.values()]
 LICENCES = (("GNU AFFERO", "AGPL"), ("GNU LESSER", "LGPL"), ("GNU GENERAL PUBLIC", "GPL"), ("Apache License", "Apache-2.0"),
@@ -129,8 +128,8 @@ def plain(path):
 
 def match_names(files):
     """[(source, its hash, pdf, its hash)] for files given as (path, hash): beside each other, in sister directories, or alone of their name.
-    Where that finds nothing, PDFs beside the file count that share a part of its name, and all of them if they are few. PDFs of workbooks
-    are often named after a sheet or a date."""
+    Where that finds nothing, PDFs beside the file count that share a part of its name, since PDFs of workbooks are often named after a sheet
+    or a date. It is much the same as nothing: of 520 lists of files without a PDF of the same name 10 gave a pair, of 243 of workbooks one."""
     named, beside = collections.defaultdict(list), collections.defaultdict(list)
     for path, digest in files:
         if path.lower().endswith(".pdf"):
@@ -148,8 +147,6 @@ def match_names(files):
         if not found and len(name) > 2 and len(beside[room]) <= 200:
             other = [(plain(p[0]), p) for p in beside[room]]
             found = [p for n, p in sorted(other, key=lambda o: abs(len(o[0]) - len(name))) if len(n) > 2 and (n in name or name in n)][:3]
-        if not found and len(beside[room]) <= FEW:
-            found = beside[room]
         for pdf, pdf_digest in found:
             out.append((path, digest, pdf, pdf_digest))
     return out
