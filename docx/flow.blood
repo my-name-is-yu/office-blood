@@ -338,6 +338,12 @@ priv fn Engine.place_box(
         }
         return .Some(.Full)
     }
+    if k < n && ends == .Wrap && f.body && !cx.model.settings.hyphenation.at_column_end && b.is_divided(k - 1) {
+        // The last word of a column is not divided.
+        b.whole_line = .Some((k - 1).to_u32())
+        e.break_lines(cx, mut b, k - 1, .{ left: f.left, top: y + b.span(start, k - 1), width: f.width, outs: f.outs })?
+        n = b.lines.len()
+    }
     let span = b.span(start, k)
     f.items.push(.{ kind: .Lines { para: id, from: start.to_u32(), to: k.to_u32() }, x: f.left, y, height: span })
     f.y = y + span

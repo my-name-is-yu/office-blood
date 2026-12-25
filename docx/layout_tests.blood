@@ -28,7 +28,7 @@ fn lay(m: Model) -> office.scene.Document fails { office.base.Error, zip.Error }
     let warnings = office.base.Warnings.new()
     lay_warned(m, mut warnings)?
 }
-priv fn lay_warned(m: Model, mut warnings: office.base.Warnings) -> office.scene.Document fails { office.base.Error, zip.Error } {
+fn lay_warned(m: Model, mut warnings: office.base.Warnings) -> office.scene.Document fails { office.base.Error, zip.Error } {
     let a = zip.Archive.new()
     a.put("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'/>", .Deflated)?
     let package = office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
@@ -670,17 +670,6 @@ test "the paragraph of the line above notes counts with its spacing" {
     }
 }
 
-test "a file that asks for automatic hyphenation gets a warning where a long word leaves room" {
-    provide { std.tasks.PoolTasks } {
-        for (on, text, clean) in [(true, "one two three four extraordinarily", false), (true, "one two three four five six seven", true), (false, "one two three four extraordinarily", true)] {
-            let m = sample([.Paragraph(words(text, 0))])
-            m.settings.auto_hyphenation = on
-            let warnings = office.base.Warnings.new()
-            let _ = lay_warned(m, mut warnings)?
-            assert warnings.to_json().contains("not divided") != clean
-        }
-    }
-}
 test "text beside the line above notes is drawn" {
     provide { std.tasks.PoolTasks } {
         let first = words("n*", 0)

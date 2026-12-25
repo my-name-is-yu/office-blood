@@ -78,7 +78,7 @@ fn Engine.note_styles(mut e: Engine, cx: Context, b: ParaBox, from: u64, to: u64
     let page = e.page.index
     let (list, level) = (b.list ?? 0, b.level)
     let number = if b.label is .Some(l) { l.shaped.text.trim() } else { "" }
-    if from == 0 { e.seen.push(.{ page, style: cx.para(b.props).style, text: b.shaped.text.trim(), number: number.clone(), list, level }) }
+    if from == 0 { e.seen.push(.{ page, style: cx.para(b.props).style, text: b.plain_text(0, b.shaped.text.len()).trim(), number: number.clone(), list, level }) }
     if from >= to || to > b.lines.len() { return }
     let (first, last) = (b.lines[from].from, b.lines[to - 1].to)
     let start = 0u32
@@ -90,7 +90,7 @@ fn Engine.note_styles(mut e: Engine, cx: Context, b: ParaBox, from: u64, to: u64
         while i < b.runs.len() && cx.run(b.runs[i].props).style == style { end = b.runs[i].end; i += 1 }
         let at = b.shaped.cluster_at(start.to_u64()).to_u32()
         if style is .Some(s) && at >= first && at < last {
-            let text = b.shaped.text[start.to_u64()..end.to_u64()].trim()
+            let text = b.plain_text(start.to_u64(), end.to_u64()).trim()
             // The style of a paragraph holds for its words as well.
             if !text.is_empty() { e.seen.push(.{ page, style: s, text: text, number: number.clone(), list, level }) }
         }

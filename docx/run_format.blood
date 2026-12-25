@@ -45,6 +45,8 @@ struct RunState {
     latin_language: str = ""
     east_asian_language: str = ""
     complex_language: str = ""
+    /// `w:noProof`: words of no language, which are not divided.
+    no_proof: bool = false
     /// The run stands for a deleted mark: `w:del` in the properties of a paragraph mark.
     deleted: bool = false
     /// From `w14:textFill`, which wins over `w:color`.
@@ -124,6 +126,7 @@ priv fn RunState.apply_one(mut s: RunState, t: office.opc.Tree, c: office.opc.No
                 } })
             } else { .None }
         },
+        "w:noProof" => s.no_proof = run_flag(t, c),
         "w:lang" => {
             if t.attr(c, "w:val") is .Some(v) { s.latin_language = v.to_owned() }
             if t.attr(c, "w:eastAsia") is .Some(v) { s.east_asian_language = v.to_owned() }

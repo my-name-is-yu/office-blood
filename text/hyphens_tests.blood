@@ -1,0 +1,48 @@
+namespace office.text
+
+priv fn divided(word: str, language: Hyphens) -> str {
+    let h = Hyphenator.new()
+    let at: Vec<u32> = []
+    h.divide(word, 0, word.len(), language, mut at)
+    let out = ""
+    let from: u64 = 0
+    for a in at { out.push(word[from..a.to_u64()]); out.push("-"); from = a.to_u64() }
+    out.push(word[from..])
+    out
+}
+
+test "words are divided by the patterns of their language" {
+    assert divided("hyphenation", .AmericanEnglish) == "hy-phen-ation"
+    assert divided("Associate", .AmericanEnglish) == "As-so-ciate"
+    assert divided("computer", .AmericanEnglish) == "com-puter"
+    assert divided("Silbentrennung", .German) == "Sil-ben-tren-nung"
+    assert divided("Überraschung", .German) == "Über-ra-schung"
+    assert divided("zusammengesetzte", .German) == "zu-sam-men-ge-setz-te"
+    assert divided("développement", .French) == "dé-ve-lop-pe-ment"
+    assert divided("universidad", .Spanish) == "uni-ver-si-dad"
+}
+test "short and very long words stay whole" {
+    assert divided("and", .AmericanEnglish) == "and"
+    assert divided("", .German) == ""
+    let long = "a".repeat(200)
+    assert divided(long, .German) == long
+}
+test "the second time a word comes from memory" {
+    let h = Hyphenator.new()
+    for _ in 0..3u64 {
+        let at: Vec<u32> = []
+        h.divide("a hyphenation", 2, 13, .AmericanEnglish, mut at)
+        assert at.len() == 2 && at[0] == 4 && at[1] == 8
+    }
+}
+test "tags tell the language" {
+    assert Hyphens.from_tag("de-AT") == .Some(.German) && Hyphens.from_tag("en-US") == .Some(.AmericanEnglish) && Hyphens.from_tag("en-GB") == .Some(.BritishEnglish)
+    assert Hyphens.from_tag("hu-HU").is_none() && Hyphens.from_tag("").is_none()
+}
+test "words are stretches of letters that are no part of an address or a number" {
+    let found = ""
+    let text = "The writer's co-operation (www.example.com, a_b, 12pt, me@home.org) ended."
+    let at: u64 = 0
+    while next_word(text, at) is .Some(w) { found.push(text[w.0..w.1]); found.push("|"); at = w.1 }
+    assert found == "The|writer's|co|operation|ended|"
+}

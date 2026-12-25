@@ -1,0 +1,116 @@
+/// Automatic hyphenation: soft hyphens in the text of a paragraph, which only the ends of lines look at.
+namespace office.docx
+
+/// Paragraphs of fewer bytes hardly ever fill a line.
+const SHORTEST_DIVIDED: u64 = 12
+
+/// The text of a paragraph with a soft hyphen wherever a word may be divided. Places in `b` and `runs` move along.
+fn Engine.divide_words(mut e: Engine, cx: Context, text: str, mut b: ParaBox, mut runs: Vec<office.text.Run>) -> str {
+    b.divisions.clear()
+    let places: Vec<u32> = []
+    let run: u64 = 0
+    let at: u64 = 0
+    while office.text.next_word(text, at) is .Some(word) {
+        let (from, to) = word
+        at = to
+        while run < b.runs.len() && b.runs[run].end.to_u64() <= from { run += 1 }
+        if run >= b.runs.len() { break }
+        let p = cx.run(b.runs[run].props)
+        let .By { language } = p.division else { continue }
+        if !cx.model.settings.hyphenation.capitals && (p.caps == .All || text[from..to].upper() == text[from..to]) { continue }
+        e.hyphenator.divide(text, from, to, language, mut places)
+    }
+    if places.is_empty() { return "" }
+    let out = ""
+    let done: u64 = 0
+    for x in places {
+        out.push(text[done..x.to_u64()])
+        b.divisions.push(out.len().to_u32())
+        out.push("\u{AD}")
+        done = x.to_u64()
+    }
+    out.push(text[done..])
+    for r in mut b.runs { r.end = moved(places, r.end) }
+    for r in mut runs { r.end = moved(places, r.end.to_u32()).to_u64() }
+    for a in mut b.anchors { a.cluster = moved(places, a.cluster) }
+    for n in mut b.notes { n.cluster = moved(places, n.cluster) }
+    for k in mut b.bookmarks { k.cluster = moved(places, k.cluster) }
+    out
+}
+/// Where byte `at` is after two bytes were put in at every place before it.
+fn moved(places: [u32], at: u32) -> u32 {
+    let (lo, hi) = (0u64, places.len)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if places[mid] < at { lo = mid + 1 } else { hi = mid }
+    }
+    at + 2 * lo.to_u32()
+}
+/// Turns the bytes in `divisions` into clusters, before which only `ParaBox.divide` ends a line.
+fn ParaBox.settle_divisions(mut b: ParaBox) {
+    for i in 0..b.divisions.len() {
+        let c = b.shaped.cluster_at(b.divisions[i].to_u64()) + 1
+        if c < b.shaped.clusters.len() && b.shaped.clusters[c].before == .Allowed { b.shaped.clusters[c].before = .No }
+        b.divisions[i] = c.to_u32()
+    }
+}
+
+/// Whether the last word of a line that starts at `from` may be divided when `fit` is what goes into `room` without that.
+fn ParaBox.may_divide(b: ParaBox, how: Hyphenation, from: u64, fit: office.text.Fit, room: f64) -> bool {
+    if b.divisions.is_empty() || fit.reason != .Full || fit.end >= b.shaped.len() { return false }
+    let line = b.lines.len()
+    if b.whole_line == .Some(line.to_u32()) { return false }
+    // A word that is longer than the line was cut somewhere.
+    let cut = fit.end > from && b.shaped.clusters[fit.end].before == .No
+    if !cut && room - (fit.width - fit.hanging) <= how.zone { return false }
+    if how.limit == 0 { return true }
+    let before: u32 = 0
+    while before < how.limit && line > before.to_u64() && b.is_divided(line - 1 - before.to_u64()) { before += 1 }
+    before < how.limit
+}
+/// The line from `from` on with as much of the word behind `fit` as `room` holds, a hyphen included.
+fn ParaBox.divide(b: ParaBox, from: u64, fit: office.text.Fit, room: f64) -> Option<office.text.Fit> {
+    let s = b.shaped
+    let start = fit.end
+    if start > from && s.clusters[start].before == .No { while start > from && s.clusters[start].before == .No { start -= 1 } }
+    let end = start + 1
+    while end < s.len() && s.clusters[end].before == .No && s.clusters[end].kind != .Space { end += 1 }
+    let best: Option<office.text.Fit> = .None
+    let k = b.first_division(start + 1)
+    while k < b.divisions.len() && b.divisions[k].to_u64() < end {
+        let at = b.divisions[k].to_u64()
+        let width = s.width(from, at, .{})
+        if width > room + 0.001 { break }
+        best = .Some(.{ end: at, visible_end: at, width, reason: .Full })
+        k += 1
+    }
+    best
+}
+/// The number of the first division at cluster `at` or behind it.
+priv fn ParaBox.first_division(b: ParaBox, at: u64) -> u64 {
+    let (lo, hi) = (0u64, b.divisions.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if b.divisions[mid].to_u64() < at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+/// Whether a line ends in the middle of a word that was divided by itself.
+fn ParaBox.is_divided(b: ParaBox, line: u64) -> bool {
+    if b.divisions.is_empty() { return false }
+    let to = b.lines[line].to
+    let k = b.first_division(to.to_u64())
+    b.lines[line].ends == .Wrap && k < b.divisions.len() && b.divisions[k] == to
+}
+/// How the words at a cluster are divided.
+fn ParaBox.division_at(b: ParaBox, cx: Context, at: u64) -> Division {
+    if b.shaped.pieces.is_empty() { return .Never }
+    let run = b.shaped.pieces[std.num.min(b.shaped.clusters[at].piece.to_u64(), b.shaped.pieces.len() - 1)].run.to_u64()
+    if run < b.runs.len() { cx.run(b.runs[run].props).division } else { .Never }
+}
+/// The text between two bytes as the file has it.
+fn ParaBox.plain_text(b: ParaBox, from: u64, to: u64) -> str {
+    let own = b.shaped.text[from..to].clone()
+    if !b.divisions.is_empty() { own = own.replace("\u{AD}", "").clone() }
+    own
+}

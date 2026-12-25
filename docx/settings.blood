@@ -14,7 +14,12 @@ fn read_settings(t: office.opc.Tree) -> Settings {
         compress_punctuation: (t.child_val(root, "w:characterSpacingControl") ?? "").starts_with("compress"),
         kern_punctuation: !(t.flag(root, "w:noPunctuationKerning") ?? false),
         strict_kinsoku: t.flag(root, "w:strictFirstAndLastChars") ?? false,
-        auto_hyphenation: t.flag(root, "w:autoHyphenation") ?? false,
+        hyphenation: .{
+            on: t.flag(root, "w:autoHyphenation") ?? false,
+            zone: if t.child_val(root, "w:hyphenationZone") is .Some(v) { (parse_measure(v, 0.05) ?? 18.0).max(0.0) } else { 18.0 },
+            limit: std.num.clamp(t.attr_i64(t.child(root, "w:consecutiveHyphenLimit"), "w:val") ?? 0, 0, 10000).to_u32(),
+            capitals: !(t.flag(root, "w:doNotHyphenateCaps") ?? false),
+        },
     }
     // The last entry for a language wins; only the Japanese lists are used, or else the first ones.
     for (name, start) in [("w:noLineBreaksBefore", true), ("w:noLineBreaksAfter", false)] {
@@ -31,6 +36,7 @@ fn read_settings(t: office.opc.Tree) -> Settings {
         match t.attr(c, "w:name") {
             .Some("compatibilityMode") => s.mode = std.num.clamp(t.attr_i64(c, "w:val") ?? 12, 11, 15).to_u32(),
             .Some("allowTextAfterFloatingTableBreak") => s.compat.text_after_floating_table_break = t.attr_bool(c, "w:val") ?? false,
+            .Some("allowHyphenationAtTrackBottom") => s.hyphenation.at_column_end = t.attr_bool(c, "w:val") ?? false,
             .Some("overrideTableStyleFontSizeAndJustification") => s.compat.override_table_style_font_size = t.attr_bool(c, "w:val") ?? false,
             _ => {},
         }

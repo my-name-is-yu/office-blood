@@ -606,7 +606,7 @@ fn Engine.record(mut e: Engine, cx: Context, page: office.scene.PageBuilder, b: 
     if from == 0 && b.outline is .Some(level) {
         let title = ""
         if b.label is .Some(l) && !l.shaped.text.is_empty() { title.push(l.shaped.text); title.push(" ") }
-        title.push(b.shaped.text.trim())
+        title.push(b.plain_text(0, b.shaped.text.len()).trim())
         let at = page.transform().apply(.{ x, y })
         if !title.is_empty() { e.headings.push(.{ title: title.replace("\u{2028}", " ").replace("\t", " "), level, dest: .{ page: index, at } }) }
     }

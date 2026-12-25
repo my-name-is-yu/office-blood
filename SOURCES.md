@@ -17,6 +17,9 @@ LibreOffice files consulted, by module.
 
 ## text
 
+- Hyphenation patterns (`text/hyphens_data.blood`): `hyph-utf8/tex/generic/hyph-utf8/patterns/tex/hyph-*.tex` of https://github.com/hyphenation/tex-hyphen
+  for twelve languages, turned into a table by `tools/gen_hyphens.py`. All are under the MIT licence, a BSD licence (Portuguese) or one that asks for
+  no more than its notice (American English); their headers with authors and licences are in the comments of the file
 - `sw/source/filter/ww8/wrtww8.cxx`: Word's kinsoku sets for Japanese, Chinese and Korean
 - `i18npool/source/localedata/data/{ja_JP,zh_CN,zh_TW,ko_KR}.xml`: forbidden and hanging characters
 - `i18npool/source/breakiterator/breakiterator_cjk.cxx`: Hangul words, hanging punctuation

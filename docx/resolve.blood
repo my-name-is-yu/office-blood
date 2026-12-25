@@ -159,7 +159,11 @@ fn DocReader.apply_character(r: DocReader, mut s: RunState, t: office.opc.Tree, 
     s.apply(t, node, true, r.themed)
 }
 fn DocReader.add_run(mut r: DocReader, s: RunState) -> u32 {
-    r.model.runs.push(s.finish())
+    let props = s.finish()
+    if r.model.settings.hyphenation.on && !s.no_proof {
+        props.division = if office.text.Hyphens.from_tag(s.latin_language) is .Some(language) { .By { language } } else { .Unknown }
+    }
+    r.model.runs.push(move props)
     r.run_notes.push(.{
         hidden: s.is_hidden(), deleted: s.deleted, latin_language: s.latin_language.clone(), east_asian_language: s.east_asian_language.clone(),
     })

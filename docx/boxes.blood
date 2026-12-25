@@ -21,6 +21,10 @@ struct ParaBox {
     objects: Vec<ObjectBox> = []
     /// Boxes with a text of their own in the line: ruby and two lines in one.
     minis: Vec<MiniBox> = []
+    /// The clusters behind the hyphens that `Engine.divide_words` put into the text, before which a line may end.
+    divisions: Vec<u32> = []
+    /// The line at the end of a column, whose last word stays whole.
+    whole_line: Option<u32> = .None
     anchors: Vec<AnchorAt> = []
     notes: Vec<NoteAt> = []
     bookmarks: Vec<BookmarkAt> = []
@@ -236,6 +240,8 @@ fn ParaBox.reset(mut b: ParaBox) {
     b.list = .None
     b.objects.clear()
     b.minis.clear()
+    b.divisions.clear()
+    b.whole_line = .None
     b.anchors.clear()
     b.notes.clear()
     b.bookmarks.clear()

@@ -1,0 +1,169 @@
+/// Where words may be divided, by the patterns of F. M. Liang as TeX uses them.
+namespace office.text
+
+/// A language whose words can be divided.
+@derive(Copy, Eq, Show)
+pub enum Hyphens { AmericanEnglish, BritishEnglish, German, French, Spanish, Portuguese, Italian, Dutch, Polish, Danish, Slovak, Slovenian }
+
+/// The rules for a language tag such as `de-AT`; none when there are no patterns for it.
+pub fn Hyphens.from_tag(tag: str) -> Option<Hyphens> {
+    let t = std.text.ascii_lower_str(tag)
+    let end = t.find("-") ?? t.len()
+    .Some(match t[..end] {
+        // Only the United States and what follows them divide by sound.
+        "en" => match t { "en" | "en-us" | "en-ph" | "en-ca" => .AmericanEnglish, _ => .BritishEnglish },
+        "de" => .German, "fr" => .French, "es" => .Spanish, "pt" => .Portuguese, "it" => .Italian, "nl" => .Dutch, "pl" => .Polish,
+        "da" => .Danish, "sk" => .Slovak, "sl" => .Slovenian,
+        _ => return .None,
+    })
+}
+
+/// Patterns ready for lookups: where each entry starts, sorted by letters.
+priv struct HyphenTable { language: Hyphens, entries: str, starts: Vec<u32>, first: u64, last: u64 }
+
+/// Divides words and remembers them. Keep one for a conversion.
+pub struct Hyphenator {
+    priv tables: Vec<HyphenTable>
+    /// By language and word: a bit for every place where the word may be divided, counted in letters.
+    priv words: Map<str, u64>
+}
+/// Words longer than this are left alone.
+priv const LONGEST_WORD: u64 = 60
+/// How many words are remembered.
+priv const MOST_WORDS: u64 = 20000
+
+pub fn Hyphenator.new() -> Hyphenator { Hyphenator { tables: [], words: Map.new() } }
+
+/// Adds to `out` the bytes of `text` before which the word `from..to`, letters and apostrophes only, may be divided.
+pub fn Hyphenator.divide(mut h: Hyphenator, text: str, from: u64, to: u64, language: Hyphens, mut out: Vec<u32>) {
+    if to < from + 4 { return }
+    // The word in small letters between full stops, which stand for its ends in the patterns.
+    let word = "."
+    let count: u64 = 0
+    let i = from
+    while i < to {
+        let d = std.text.decode_char(text, i)
+        let c: u32 = d.c
+        if c == 0x2019 { word.push("'") } else { word.push(text[i..i + std.num.max(d.len, 1)].lower()) }
+        count += 1
+        i += std.num.max(d.len, 1)
+    }
+    if count > LONGEST_WORD || count < 4 { return }
+    word.push(".")
+    let table = h.table(language)
+    let key = "$table$word"
+    let known = h.words.lookup_str(key)
+    let places = known ?? h.tables[table].places(word)
+    if known.is_none() {
+        if h.words.len() >= MOST_WORDS { h.words = Map.new() }
+        h.words.insert(move key, places)
+    }
+    if places == 0 { return }
+    let at = from
+    for k in 0..count {
+        if places & (1u64 << k) != 0 { out.push(at.to_u32()) }
+        at += std.num.max(std.text.decode_char(text, at).len, 1)
+    }
+}
+
+/// The next stretch of letters in `text` from byte `from` on that is a word: not a part of a number, an address or a path. Apostrophes
+/// between letters belong to it.
+pub fn next_word(text: str, from: u64) -> Option<(u64, u64)> {
+    let i = from
+    // The character before, as far as it matters.
+    let joined = false
+    while i < text.len() {
+        let start = i
+        while i < text.len() {
+            let d = std.text.decode_char(text, i)
+            let len = std.num.max(d.len, 1)
+            if is_word_letter(d.c) { i += len; continue }
+            if i > start && (d.c == '\'' || d.c == 0x2019) && i + len < text.len() && is_word_letter(std.text.decode_char(text, i + len).c) { i += len; continue }
+            break
+        }
+        let next = if i < text.len() { text.byte(i) } else { ' ' }
+        if i > start {
+            let inside = joins_words(next) || (next == '.' || next == ':') && i + 1 < text.len() && is_word_letter(std.text.decode_char(text, i + 1).c)
+            if !joined && !inside { return .Some((start, i)) }
+            joined = inside
+            continue
+        }
+        joined = joins_words(next) || joined && next != ' ' && next != 9
+        i += std.num.max(std.text.decode_char(text, i).len, 1)
+    }
+    .None
+}
+/// Characters that letters stand beside in addresses, paths and names of programs.
+priv fn joins_words(b: u8) -> bool { b >= '0' && b <= '9' || b == '@' || b == '_' || b == '/' || b == '\\' || b == '=' || b == '&' }
+priv fn is_word_letter(c: u32) -> bool {
+    if c < 0x80 { return c | 32 >= 'a' && c | 32 <= 'z' }
+    let info = char_info(c)
+    info.line_class() == LB_AL && !info.is_symbol() && c >= 0xAA
+}
+
+/// The number of the table of a language, which is made when it is asked for first.
+priv fn Hyphenator.table(mut h: Hyphenator, language: Hyphens) -> u64 {
+    for i in 0..h.tables.len() { if h.tables[i].language == language { return i } }
+    let entries = hyphen_patterns(language)
+    let (first, last) = hyphen_ends(language)
+    let starts: Vec<u32> = []
+    let bytes: [u8] = entries
+    let gap = true
+    for i in 0..bytes.len {
+        let blank = bytes[i] <= 32
+        if gap && !blank { starts.push(i.to_u32()) }
+        gap = blank
+    }
+    h.tables.push(.{ language, entries: move entries, starts: move starts, first, last })
+    h.tables.len() - 1
+}
+
+/// The byte at `at` of entry `e`; 0 after its letters.
+@inline priv fn HyphenTable.letter(t: HyphenTable, e: u64, at: u64) -> u8 {
+    let b = t.entries.byte(t.starts[e].to_u64() + at)
+    if b >= '0' && b <= '9' { 0 } else { b }
+}
+/// The first entry in `lo..hi` whose byte at `at` is `b` or more. They agree in the bytes before.
+priv fn HyphenTable.lower_bound(t: HyphenTable, lo: u64, hi: u64, at: u64, b: u32) -> u64 {
+    let (a, z) = (lo, hi)
+    while a < z {
+        let mid = (a + z) / 2
+        if t.letter(mid, at).to_u32() < b { a = mid + 1 } else { z = mid }
+    }
+    a
+}
+/// Where `word`, which stands between two full stops, may be divided: bit `k` is the place before letter `k`.
+priv fn HyphenTable.places(t: HyphenTable, word: str) -> u64 {
+    let bytes: [u8] = word
+    let n = bytes.len
+    // The strongest digit at every place, and the number of the letter that starts at a byte. The full stop is letter 0.
+    let marks: Vec<u8> = Vec.filled(n + 1, 0)
+    let letters: Vec<u64> = []
+    let count: u64 = 0
+    for b in bytes {
+        letters.push(count)
+        if b & 0xC0 != 0x80 { letters[letters.len() - 1] = count; count += 1 } else { letters[letters.len() - 1] = std.num.max(count, 1) - 1 }
+    }
+    for s in 0..n {
+        if bytes[s] & 0xC0 == 0x80 { continue }
+        let (lo, hi) = (0u64, t.starts.len())
+        for at in 0..n - s {
+            let b = bytes[s + at].to_u32()
+            lo = t.lower_bound(lo, hi, at, b)
+            hi = t.lower_bound(lo, hi, at, b + 1)
+            if lo >= hi { break }
+            if t.letter(lo, at + 1) != 0 { continue }
+            let digit = t.starts[lo].to_u64() + at + 1
+            let k = letters[s]
+            while digit < t.entries.len() && t.entries.byte(digit) >= '0' && t.entries.byte(digit) <= '9' {
+                if k < marks.len() { marks[k] = std.num.max(marks[k], t.entries.byte(digit) - '0') }
+                digit += 1
+                k += 1
+            }
+        }
+    }
+    let out: u64 = 0
+    let size = count - 2
+    for k in t.first..size { if k + t.last <= size && marks[k + 1] % 2 == 1 { out |= 1u64 << k } }
+    out
+}

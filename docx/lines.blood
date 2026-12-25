@@ -124,6 +124,7 @@ priv fn Engine.fill_line(
             let room = right - pen
             let force = !narrow && at == from && pen <= start + 0.01 || !narrow && at == from && b.lines.is_empty() && b.label.is_some()
             let fit = if !tabs && pp.align == .Both && cx.model.settings.mode >= 15 { fit_shrunk(b.shaped, at, room, force) } else { b.shaped.fit(at, room, force) }
+            if b.may_divide(cx.model.settings.hyphenation, at, fit, room) { if b.divide(at, fit, room) is .Some(part) { fit = part } }
             text_from = at
             text_x = pen
             stretch = .Some(fit)
@@ -160,8 +161,9 @@ priv fn Engine.fill_line(
         let reason: office.text.FitReason = if stretch is .Some(f) { f.reason } else if at >= n { .End } else { .Full }
         ends = match reason { .Newline => e.break_kind(b, at - 1), .End => .Last, _ => .Wrap }
         if at >= n && reason == .Full { ends = .Last }
-        if ends == .Wrap && cx.model.settings.auto_hyphenation && !pp.suppress_hyphens && right - pen > HYPHENATION_ZONE && starts_long_word(b.shaped, at) {
-            e.warnings.add(.Hyphenation, "words are not divided at the ends of lines")
+        let hyphens = cx.model.settings.hyphenation
+        if hyphens.on && ends == .Wrap && !pp.suppress_hyphens && right - pen > hyphens.zone && starts_long_word(b.shaped, at) && b.division_at(cx, at) == .Unknown {
+            e.warnings.add(.Hyphenation, "words are not divided at the ends of lines for want of patterns for their language")
         }
         let shift = align_span(cx, mut b, pp, begin, text_x, right, pen, stretch, ends)
         // The number moves with the text.
@@ -170,8 +172,6 @@ priv fn Engine.fill_line(
     }
     (at, ends)
 }
-/// Word divides words only where a line would stay emptier than this.
-priv const HYPHENATION_ZONE: f64 = 18.0
 /// Whether a word of seven letters or more starts at `at`: one that automatic hyphenation may divide.
 priv fn starts_long_word(s: office.text.Shaped, at: u64) -> bool {
     if at + 7 > s.len() { return false }

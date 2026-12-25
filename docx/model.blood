@@ -295,6 +295,7 @@ pub struct RunProps {
     pub east_asian_hint: bool = false
     /// From the East Asian language of the run.
     pub han: office.font.HanStyle = .Japanese
+    pub division: Division = .Never
     /// `.None` is automatic: black, or white on a dark background.
     pub color: Option<office.base.Color> = .None
     pub caps: office.text.Caps = .AsWritten
@@ -329,6 +330,9 @@ pub struct RunProps {
     /// The character style, numbered as in `PageField.StyleRef`.
     pub style: Option<u32> = .None
 }
+/// By which rules words are divided in files that ask for automatic hyphenation. `Unknown` is a language without patterns here.
+@derive(Copy, Eq, Show)
+pub enum Division { Never, Unknown, By { language: office.text.Hyphens } }
 @derive(Copy, Eq, Show)
 pub enum RunPosition { Baseline, Superscript, Subscript }
 @derive(Copy, Eq, Show)
@@ -579,11 +583,24 @@ pub struct Settings {
     pub latin_hangs: bool = false
     pub not_at_start: str = ""
     pub not_at_end: str = ""
-    pub auto_hyphenation: bool = false
+    pub hyphenation: Hyphenation = Hyphenation {}
     /// The run format that nothing else changes (the default paragraph style), an index in `Model.runs`: the width of a character
     /// for `ParaProps.start_chars` and for the grid.
     pub default_run: u32 = 0
     pub compat: Compat = Compat {}
+}
+/// Whether and how words are divided at the ends of lines.
+@derive(Copy, Eq, Show)
+pub struct Hyphenation {
+    pub on: bool = false
+    /// Words are divided only where a line would stay emptier than this.
+    pub zone: f64 = 18.0
+    /// How many lines in a row may end with a divided word; 0 is any number.
+    pub limit: u32 = 0
+    /// Also words in capitals.
+    pub capitals: bool = true
+    /// Also at the end of a column or page.
+    pub at_column_end: bool = false
 }
 /// Flags of `w:compat`, all off in new documents.
 @derive(Copy, Eq, Show)

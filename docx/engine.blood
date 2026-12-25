@@ -24,6 +24,7 @@ struct PageFacts {
 /// What the layout works with. Paragraph boxes live here and are named by number, so that the parts of a paragraph on several pages can share one.
 struct Engine {
     shaper: office.text.Shaper
+    hyphenator: office.text.Hyphenator
     media: Media
     warnings: office.base.Warnings
     /// The fonts of each entry of `Model.runs`, once needed.
@@ -110,6 +111,7 @@ fn Engine.new(cx: Context, move media: Media) -> Engine {
     let d = cx.model.settings.default_run.to_u64()
     let e = Engine {
         shaper: office.text.Shaper.new(),
+        hyphenator: office.text.Hyphenator.new(),
         media: move media,
         warnings: office.base.Warnings.new(),
         styles: move styles,
