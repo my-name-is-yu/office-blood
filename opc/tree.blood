@@ -45,10 +45,24 @@ pub fn Tree.parse(bytes: [u8], part: str, limits: office.base.Limits) -> Tree fa
     let _ = r.next()?
     r.subtree()?
 }
+/// Parses as much of a part as is well formed: what stands before the first error, and the error.
+pub fn Tree.parse_prefix(bytes: [u8], part: str, limits: office.base.Limits) -> (Tree, Option<office.base.Error>) {
+    let t = TreeBuilder.new()
+    let result: Option<office.base.Error> = try {
+        let r = Reader.open(bytes, part, limits)?
+        let _ = r.next()?
+        r.build(mut t)?
+        .None
+    } catch { e => .Some(e) }
+    while t.open.len() > 0 { t.end() }
+    (t.finish(), result)
+}
 /// A tree without a root, for parts that are missing: everything asked of it is absent.
 pub fn Tree.empty() -> Tree { TreeBuilder.new().finish() }
 
 pub fn Tree.root(t: Tree) -> Node { if t.nodes.len() > 1 { Node { index: 1 } } else { NIL } }
+/// How many elements the tree has room for, at least as many as are reachable: bounds a walk over it.
+pub fn Tree.node_count(t: Tree) -> u64 { t.nodes.len() - 1 }
 pub fn Node.exists(n: Node) -> bool { n.index != 0 }
 
 @inline

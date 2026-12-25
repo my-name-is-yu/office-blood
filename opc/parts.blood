@@ -12,12 +12,14 @@ pub struct Package {
     /// Lower-case extension and lower-case part name to content type.
     priv default_types: Map<str, str>
     priv part_types: Map<str, str>
+    /// The ZIP structure was damaged; parts may be missing. The caller should warn with `MalformedPart`.
+    pub recovered: bool
 }
 
 @derive(Copy, Eq, Show)
 pub enum Format { Pptx, Xlsx, Docx }
 
-/// Reads the directory and the content types. Fails with `Encrypted` for a password-protected file and with
+/// Reads the directory and the content types. A damaged archive is read as far as possible. Fails with `Encrypted` for a password-protected file and with
 /// `Unsupported` for the binary formats of Office 97 to 2003.
 pub fn Package.open(data: [u8], limits: office.base.Limits) -> Package fails { office.base.Error } {
     if data.len() > limits.input_bytes { fail .LimitExceeded(.InputBytes) }
@@ -34,16 +36,31 @@ pub fn Package.open(data: [u8], limits: office.base.Limits) -> Package fails { o
         max_inflated_bytes: limits.inflated_bytes,
         max_inflate_bytes: limits.inflated_bytes,
     }
-    let archive = zip.Archive.from_bytes_with(data, zip_options) catch { e => fail zip_error(e, "") }
+    let recovered = false
+    let archive = zip.Archive.from_bytes_with(data, zip_options) catch { e => {
+        let error = zip_error(e, "")
+        if !(error is .Malformed { .. }) { fail move error }
+        let found = recover_archive(data, limits)?
+        if found.entries().len() == 0 { fail not_a_package(data, move error) }
+        recovered = true
+        found
+    } }
     let p = Package {
         archive: move archive, zip_options, limits, entries: Map.new(), default_types: Map.new(), part_types: Map.new(),
+        recovered,
     }
     for i in 0..p.archive.entries().len() {
         let name = p.archive.entries()[i].path.replace("\\", "/")
         let _ = p.entries.ensure(part_key(name), i)
+        // Some writers store a name the way it stands in references.
+        if name.contains("%") { let _ = p.entries.ensure(part_key(percent_decoded(name)), i) }
     }
-    if !p.has("[Content_Types].xml") { fail .Unsupported("a ZIP file, but not an Office document") }
-    let types = p.tree("[Content_Types].xml")?
+    if !p.has("[Content_Types].xml") && !p.has("_rels/.rels") {
+        if p.has("mimetype") { fail .Unsupported("an OpenDocument file") }
+        fail .Unsupported("a ZIP file, but not an Office document")
+    }
+    // Without types the parts can still be told apart by relationship, name and root element.
+    let types = p.tree("[Content_Types].xml") catch { _ => Tree.empty() }
     for c in types.children(types.root()) {
         let content_type = types.attr(c, "ContentType") ?? continue
         if types.is(c, "ct:Default") {
@@ -60,6 +77,17 @@ priv fn part_key(name: view str) -> str {
     let tail: str = name[i..].clone()
     tail.lower()
 }
+priv fn percent_decoded(s: str) -> str {
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, s)
+    out
+}
+/// A better reason for refusing a file that is no ZIP file at all.
+priv fn not_a_package(data: [u8], move error: office.base.Error) -> office.base.Error {
+    if data.len() == 0 { return office.base.Error.malformed("", "the file is empty") }
+    if data.len() >= 4 && std.slice.eq(data[..4], b"{\\rt") { return .Unsupported("an RTF file") }
+    error
+}
 priv fn zip_error(e: zip.Error, part: str) -> office.base.Error {
     match e {
         .Unsupported { feature: .Encrypted } => .Encrypted,
@@ -73,6 +101,12 @@ priv fn zip_error(e: zip.Error, part: str) -> office.base.Error {
 }
 
 pub fn Package.has(p: Package, part: view str) -> bool { p.entries.contains_str(part_key(part)) }
+/// The names of all parts and relationship lists in the order of the archive, as the file spells them.
+pub fn Package.part_names(p: Package) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in p.archive.entries() { if !e.path.ends_with("/") { out.push(e.path.replace("\\", "/")) } }
+    out
+}
 /// The unpacked bytes of a part. Fails when it is missing or damaged.
 pub fn Package.read(p: Package, part: view str) -> Vec<u8> fails { office.base.Error } {
     let .Some(i) = p.entries.lookup_str(part_key(part)) else { fail zip_error(.Missing, part.to_owned()) }
@@ -85,11 +119,21 @@ pub fn Package.size(p: Package, part: view str) -> u64 {
 }
 /// Parses a part. Fails when it is missing or not well formed.
 pub fn Package.tree(p: Package, part: view str) -> Tree fails { office.base.Error } {
-    Tree.parse(p.read(part)?, part.to_owned(), p.limits)?
+    Tree.parse(p.read_xml(part)?, part.to_owned(), p.limits)?
 }
-/// Parses a part that the conversion can do without: a failure becomes a warning and an empty tree.
+/// Like `read`, with the peculiar VML of Office made well formed.
+pub fn Package.read_xml(p: Package, part: view str) -> Vec<u8> fails { office.base.Error } {
+    let bytes = p.read(part)?
+    if part.ends_with(".vml") { clean_vml(bytes) } else { bytes }
+}
+/// Parses a part that the conversion can do without. A failure becomes a warning; the tree then has what stands
+/// before the error, or nothing.
 pub fn Package.tree_or_empty(p: Package, part: view str, mut warnings: office.base.Warnings) -> Tree {
-    p.tree(part) catch { e => {
+    try {
+        let (tree, problem) = Tree.parse_prefix(p.read_xml(part)?, part.to_owned(), p.limits)
+        if problem is .Some(e) { warnings.add_in(.MalformedPart, part.to_owned(), e.message()) }
+        tree
+    } catch { e => {
         warnings.add_in(if p.has(part) { .MalformedPart } else { .MissingPart }, part.to_owned(), e.message())
         Tree.empty()
     } }
@@ -116,7 +160,8 @@ pub struct Rel {
     pub external: bool
 }
 /// The relationships of one part.
-pub struct Rels { pub items: Vec<Rel> }
+pub struct Rels { pub items: Vec<Rel>, priv index: Map<str, u64> }
+pub fn Rels.empty() -> Rels { Rels { items: [], index: Map.new() } }
 
 /// The relationships of `part`, or of the package for an empty name. A part without any has an empty list;
 /// a damaged relationship part fails.
@@ -125,40 +170,47 @@ pub fn Package.rels(p: Package, part: view str) -> Rels fails { office.base.Erro
     let split = if slash is .Some(i) { i + 1 } else { 0 }
     let (dir, file): (view str, view str) = (part[..split], part[split..])
     let name = "${dir}_rels/${file}.rels"
-    let items: Vec<Rel> = []
-    if !p.has(name) { return .{ items: move items } }
+    let rels = Rels.empty()
+    if !p.has(name) { return rels }
     let t = p.tree(name)?
     for c in t.each(t.root(), "rel:Relationship") {
         let id = t.attr(c, "Id") ?? continue
         let raw = t.attr(c, "Target") ?? ""
-        let external = t.attr(c, "TargetMode") is .Some("External")
+        let external = t.attr(c, "TargetMode") is .Some("External" | "external")
         let kind = t.attr(c, "Type") ?? ""
         let cut = (try kind.to_owned().rfind("/")).ok()
         let kind_at = if cut is .Some(i) { i + 1 } else { 0 }
         let hash = if external { raw.len() } else { raw.to_owned().find("#") ?? raw.len() }
-        items.push(.{
+        let target = if external { raw.to_owned() } else { p.locate(part, raw[..hash]) }
+        let _ = rels.index.ensure(id.to_owned(), rels.items.len())
+        rels.items.push(.{
             id: id.to_owned(),
             kind: kind[kind_at..].clone(),
-            target: if external { raw.to_owned() } else { resolve_target(part, raw[..hash]) },
+            target,
             fragment: if hash < raw.len() { raw[hash + 1..].clone() } else { "" },
             external,
         })
     }
-    .{ items: move items }
+    rels
+}
+/// `resolve_target`, or for a part that is not there the one the target names from the root.
+priv fn Package.locate(p: Package, source: view str, target: view str) -> str {
+    let part = resolve_target(source, target)
+    if part.is_empty() || p.has(part) { return part }
+    let from_root = resolve_target("", target)
+    if p.has(from_root) { from_root } else { part }
 }
 /// The relationships of `part`; a damaged list becomes a warning and an empty one.
 pub fn Package.rels_or_empty(p: Package, part: view str, mut warnings: office.base.Warnings) -> Rels {
     p.rels(part) catch { e => {
         warnings.add_in(.MalformedPart, part.to_owned(), e.message())
-        .{ items: [] }
+        Rels.empty()
     } }
 }
 /// The part a relative or absolute reference in `source` means. `..` past the root stays at the root.
 pub fn resolve_target(source: view str, target: view str) -> str {
     if target.is_empty() { return "" }
-    let decoded = ""
-    std.enc.push_percent_decode_lossy(mut decoded, target.to_owned())
-    let clean = decoded.replace("\\", "/")
+    let clean = percent_decoded(target.to_owned()).replace("\\", "/")
     let segments: Vec<str> = []
     if !clean.starts_with("/") {
         for s in source.to_owned().split("/") { segments.push(s.clone()) }
@@ -171,7 +223,7 @@ pub fn resolve_target(source: view str, target: view str) -> str {
 }
 /// The relationship with this id, as `r:id` and `r:embed` give it.
 pub fn Rels.by_id(r: Rels, id: view str) -> Option<view Rel> {
-    for x in r.items { if x.id == id { return .Some(x) } }
+    if r.index.index_of_str_opt(id) is .Some(i) { return .Some(r.items[r.index.values_view()[i]]) }
     .None
 }
 /// The first internal relationship of a kind, such as `theme`.
@@ -181,15 +233,94 @@ pub fn Rels.by_kind(r: Rels, kind: str) -> Option<view Rel> {
 }
 
 /// The part the package is about, such as `ppt/presentation.xml`, and which of the three formats it is.
+/// Where the relationship or the content type is missing, the usual part names and the root element decide.
 /// Fails with `Unsupported` for any other document.
 pub fn Package.main_part(p: Package) -> (str, Format) fails { office.base.Error } {
-    let rels = p.rels("")?
-    let .Some(rel) = rels.by_kind("officeDocument") else { fail .Unsupported("the package has no main document") }
-    let kind = p.content_type(rel.target)
+    let rels = p.rels("") catch { _ => Rels.empty() }
+    let part = if rels.by_kind("officeDocument") is .Some(rel) { rel.target.clone() } else { "" }
+    if !p.has(part) {
+        let found = ""
+        for x in ["word/document.xml", "xl/workbook.xml", "ppt/presentation.xml"] { if p.has(x) { found = x.clone(); break } }
+        if found.is_empty() {
+            if part.is_empty() { fail .Unsupported("the package has no main document") }
+            fail zip_error(.Missing, part)
+        }
+        part = move found
+    }
+    let kind = p.content_type(part)
+    if kind.contains("sheet.binary") { fail .Unsupported("binary workbook (xlsb)") }
     let format = if kind.contains("presentationml") || kind.contains("ms-powerpoint") { Format.Pptx }
         else if kind.contains("spreadsheetml") || kind.contains("ms-excel") { Format.Xlsx }
         else if kind.contains("wordprocessingml") || kind.contains("ms-word") { Format.Docx }
-        else { fail .Unsupported("content type $kind") }
-    if kind.contains("sheet.binary") { fail .Unsupported("binary workbook (xlsb)") }
-    (rel.target.clone(), format)
+        else { p.format_of_root(part) ?? { fail .Unsupported("content type $kind") } }
+    (part, format)
+}
+priv fn Package.format_of_root(p: Package, part: str) -> Option<Format> {
+    let r = (try Reader.open((try p.read(part)).ok()?, part, p.limits)).ok()?
+    let _ = (try r.next()).ok()?
+    if r.starts("w:document") { return .Some(.Docx) }
+    if r.starts("x:workbook") { return .Some(.Xlsx) }
+    if r.starts("p:presentation") { return .Some(.Pptx) }
+    .None
+}
+
+/// What `docProps` says about the document. Missing entries are empty.
+pub struct Properties {
+    pub title: str = ""
+    pub subject: str = ""
+    pub creator: str = ""
+    pub keywords: str = ""
+    pub description: str = ""
+    pub category: str = ""
+    pub status: str = ""
+    pub last_modified_by: str = ""
+    pub revision: str = ""
+    /// W3C date-times as the file has them.
+    pub created: str = ""
+    pub modified: str = ""
+    pub last_printed: str = ""
+    pub language: str = ""
+    pub application: str = ""
+    pub company: str = ""
+    pub manager: str = ""
+}
+/// Reads the core and extended properties; parts that are missing or damaged give empty entries.
+pub fn Package.properties(p: Package) -> Properties {
+    let out = Properties {}
+    let rels = p.rels("") catch { _ => Rels.empty() }
+    for rel in rels.items {
+        if rel.external || !(rel.kind == "core-properties" || rel.kind == "extended-properties" || rel.kind == "extendedProperties") { continue }
+        let bytes = p.read(rel.target) catch { _ => continue }
+        let (t, _) = Tree.parse_prefix(bytes, rel.target, p.limits)
+        for c in t.children(t.root()) {
+            let text = t.text(c).trim()
+            match t.name(c) {
+                "dc:title" => out.title = move text,
+                "dc:subject" => out.subject = move text,
+                "dc:creator" => out.creator = move text,
+                "cp:keywords" => out.keywords = move text,
+                "dc:description" => out.description = move text,
+                "cp:category" => out.category = move text,
+                "cp:contentStatus" => out.status = move text,
+                "cp:lastModifiedBy" => out.last_modified_by = move text,
+                "cp:revision" => out.revision = move text,
+                "dcterms:created" => out.created = move text,
+                "dcterms:modified" => out.modified = move text,
+                "cp:lastPrinted" => out.last_printed = move text,
+                "dc:language" => out.language = move text,
+                "ep:Application" => out.application = move text,
+                "ep:Company" => out.company = move text,
+                "ep:Manager" => out.manager = move text,
+                _ => {},
+            }
+        }
+    }
+    out
+}
+/// The properties that go into the PDF.
+pub fn Properties.metadata(p: Properties) -> office.scene.Metadata {
+    .{
+        title: p.title.clone(), author: p.creator.clone(), subject: p.subject.clone(), keywords: p.keywords.clone(),
+        creator: p.application.clone(), created: p.created.clone(), modified: p.modified.clone(), language: p.language.clone(),
+    }
 }

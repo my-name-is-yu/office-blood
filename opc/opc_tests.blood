@@ -173,3 +173,98 @@ test "files that are not Office packages are refused" {
     let other = Package.open(sample("text/plain")?, .{})?
     assert (try { let _ = other.main_part()?; "" } catch { e => e.message() }) == "unsupported: content type text/plain"
 }
+
+test "damaged archives give up what is still there" {
+    let good = sample("application/vnd.ms-word.document.macroEnabled.main+xml")?
+    // Without the directory at the end, and with a wrong checksum in it.
+    let cut = good[..std.bytes.find(good, 0, good.len(), b"PK\x01\x02")].to_vec()
+    let p = Package.open(cut, .{})?
+    assert p.recovered && p.main_part()?.1 == .Docx && p.read("word/media/i.png")?.len() == 3
+    let at = std.bytes.find(good, 0, good.len(), b"PK\x01\x02")
+    let wrong = good.clone()
+    wrong[at + 16] = wrong[at + 16] ^ 1
+    wrong[at + 24] = wrong[at + 24] ^ 1
+    assert Package.open(wrong, .{})?.main_part()?.0 == "word/document.xml"
+    let shifted = b"junk in front".to_vec()
+    for b in good { shifted.push(b) }
+    assert Package.open(shifted, .{})?.has("word/document.xml")
+}
+
+test "no change of a byte and no cut makes a package trap" {
+    let good = sample("application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml")?
+    let w = office.base.Warnings.new()
+    for i in 0..good.len() {
+        for change in [0x01u8, 0x80u8, 0xFFu8] {
+            let bad = good.clone()
+            bad[i] = bad[i] ^ change
+            let p = Package.open(bad, .{}) catch { _ => continue }
+            for name in p.part_names() { let _ = p.tree_or_empty(name, mut w) }
+            let _ = p.main_part() catch { _ => ("", Format.Docx) }
+        }
+        if (try Package.open(good[..i], .{})).is_ok() { continue }
+    }
+}
+
+test "encodings other than UTF-8 are read" {
+    let latin = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a b='\xE9'>\x80 \xFF</a>"
+    let t = Tree.parse(latin, "", .{})?
+    assert t.attr(t.root(), "b") is .Some("\u{E9}") && t.text(t.root()) == "\u{20AC} \u{FF}"
+    let broken = Tree.parse(b"<a>x\xFFy</a>", "", .{})?
+    assert broken.text(broken.root()) == "x\u{FFFD}y"
+    for little in [true, false] {
+        let wide: Vec<u8> = []
+        for u in std.utf16.utf8_to_utf16("<a b='\u{1F600}'/>") {
+            let (low, high) = (u.to_u8(), (u >> 8).to_u8())
+            if little { wide.push(low); wide.push(high) } else { wide.push(high); wide.push(low) }
+        }
+        let w = Tree.parse(wide, "", .{})?
+        assert w.attr(w.root(), "b") is .Some("\u{1F600}")
+    }
+}
+
+test "the VML of Office is accepted" {
+    let raw = clean_vml(b"<xml><![if gte mso 9]><i a='1' a='2'/><![endif]><!-- <br> --><f>x<br>y<BR/></f><![CDATA[<br>]]></xml>")
+    let t = Tree.parse(raw, "d.vml", .{})?
+    let f = t.child(t.root(), "f")
+    assert t.text(f) == "x\ny" && t.has(t.root(), "i") && t.text(t.root()) == "<br>"
+    assert clean_vml(b"<").len() == 1 && clean_vml(b"a<![").len() == 1 && clean_vml(b"<!--").len() == 4
+}
+
+test "a damaged part keeps what stands before the error" {
+    let (t, e) = Tree.parse_prefix(b"<a><b>one</b><c><d/></a>", "x.xml", .{})
+    assert e.is_some() && t.text(t.child(t.root(), "b")) == "one" && t.has(t.child(t.root(), "c"), "d")
+    let (none, _) = Tree.parse_prefix(b"no xml", "", .{})
+    assert !none.root().exists()
+}
+
+test "a package without types or relationships is told apart by its parts" {
+    let a = zip.Archive.new()
+    a.put("_rels/.rels", "<x/>", .Stored)?
+    a.put("xl/workbook.xml", "<workbook xmlns='http://purl.oclc.org/ooxml/spreadsheetml/main'/>", .Stored)?
+    let (name, format) = Package.open(zip.Archive.to_bytes(a), .{})?.main_part()?
+    assert name == "xl/workbook.xml" && format == .Xlsx
+    let odf = zip.Archive.new()
+    odf.put("mimetype", "x", .Stored)?
+    assert (try { let _ = Package.open(zip.Archive.to_bytes(odf), .{})?; "" } catch { e => e.message() }) == "unsupported: an OpenDocument file"
+}
+
+test "references find parts under the names writers give them" {
+    let a = zip.Archive.new()
+    a.put("[Content_Types].xml", "<x/>", .Stored)?
+    a.put("word/media/a%20b.png", "1", .Stored)?
+    a.put("media/c.png", "2", .Stored)?
+    a.put("word\\_rels\\document.xml.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='a' Type='x/image' Target='media/a%20b.png'/><Relationship Id='b' Type='x/image' Target='media/c.png'/></Relationships>", .Stored)?
+    let p = Package.open(zip.Archive.to_bytes(a), .{})?
+    let r = p.rels("word/document.xml")?
+    assert p.has(r.items[0].target) && r.items[1].target == "media/c.png"
+}
+
+test "document properties are read from both parts" {
+    let a = zip.Archive.new()
+    a.put("[Content_Types].xml", "<x/>", .Stored)?
+    a.put("_rels/.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='a' Type='http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties' Target='docProps/core.xml'/><Relationship Id='b' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties' Target='docProps/app.xml'/></Relationships>", .Stored)?
+    a.put("docProps/core.xml", "<cp:coreProperties xmlns:cp='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:t='http://purl.org/dc/terms/'><dc:title> 報告 </dc:title><dc:creator>A &amp; B</dc:creator><t:created>2024-05-01T09:30:00Z</t:created></cp:coreProperties>", .Stored)?
+    a.put("docProps/app.xml", "<Properties xmlns='http://schemas.openxmlformats.org/officeDocument/2006/extended-properties'><Application>Writer</Application></Properties>", .Stored)?
+    let m = Package.open(zip.Archive.to_bytes(a), .{})?.properties().metadata()
+    assert m.title == "報告" && m.author == "A & B" && m.created == "2024-05-01T09:30:00Z" && m.creator == "Writer"
+}

@@ -1,0 +1,89 @@
+namespace office.opc
+
+/// Gives `scan` the bytes of a part as valid UTF-8 without a byte order mark: from UTF-16 with or without a mark,
+/// from Latin-1 and Windows-1252 where the XML declaration names them, and with U+FFFD for anything invalid.
+priv fn push_decoded(bytes: [u8], mut s: xml.Scanner) {
+    let n = bytes.len()
+    if n >= 4 {
+        let (a, b, c, d) = (bytes[0], bytes[1], bytes[2], bytes[3])
+        if a == 0xFF && b == 0xFE { return s.push(decode_utf16(bytes[2..], true)) }
+        if a == 0xFE && b == 0xFF { return s.push(decode_utf16(bytes[2..], false)) }
+        if a == '<' && b == 0 && d == 0 { return s.push(decode_utf16(bytes, true)) }
+        if a == 0 && b == '<' && c == 0 { return s.push(decode_utf16(bytes, false)) }
+    }
+    let body = if n >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF { bytes[3..] } else { bytes }
+    if declares_latin(body) {
+        let out = std.bytes.Bytes.with_capacity(body.len() + body.len() / 8)
+        push_latin(body, mut out)
+        return s.push(out)
+    }
+    if (try std.bytes.validate_utf8(body)).is_ok() { return s.push(body) }
+    s.push(std.text.from_utf8_lossy(body))
+}
+priv fn decode_utf16(bytes: [u8], little: bool) -> str {
+    let units: Vec<u16> = Vec.with_capacity(bytes.len() / 2)
+    for i in 0..bytes.len() / 2 {
+        let (a, b) = (bytes[i * 2].to_u16(), bytes[i * 2 + 1].to_u16())
+        units.push(if little { b << 8 | a } else { a << 8 | b })
+    }
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+priv fn declares_latin(body: [u8]) -> bool {
+    if body.len() < 6 || !std.slice.eq(body[..5], b"<?xml") { return false }
+    let end = std.bytes.find(body, 0, std.num.min(body.len(), 200), b"?>")
+    let at = std.bytes.find(body, 0, end, b"encoding")
+    if at + 9 >= end { return false }
+    let from = at + 8
+    while from < end && (body[from] <= ' ' || body[from] == '=' || body[from] == '"' || body[from] == '\'') { from += 1 }
+    let to = from
+    while to < end && body[to] != '"' && body[to] != '\'' { to += 1 }
+    for name in ["iso-8859-1", "windows-1252", "latin1", "us-ascii", "iso-8859-15"] {
+        if std.bytes.eq_ignore_ascii_case(body, from, to, name) { return true }
+    }
+    false
+}
+/// Windows-1252, which is Latin-1 but for the bytes 0x80 to 0x9F.
+priv fn push_latin(bytes: [u8], mut out: std.bytes.Bytes) {
+    for b in bytes {
+        let c: u32 = if b >= 0x80 && b < 0xA0 { WINDOWS_1252[(b - 0x80).to_u64()] } else { b.to_u32() }
+        if c < 0x80 { out.push_byte(c.to_u8()) }
+        else if c < 0x800 { out.push_byte((0xC0 | c >> 6).to_u8()); out.push_byte((0x80 | c & 63).to_u8()) }
+        else {
+            out.push_byte((0xE0 | c >> 12).to_u8())
+            out.push_byte((0x80 | c >> 6 & 63).to_u8())
+            out.push_byte((0x80 | c & 63).to_u8())
+        }
+    }
+}
+priv const WINDOWS_1252: [u32; 32] = [
+    0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178,
+]
+
+/// VML written by Office is not quite XML. This drops conditional marks such as `<![if gte mso 9]>` and turns
+/// `<br>`, which has no end tag, into a line break. Repeated attributes are left for the reader to accept.
+priv fn clean_vml(raw: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let open = std.bytes.find_byte(raw, i, raw.len(), '<')
+        out.push_bytes(raw[i..open])
+        let rest = raw[open..]
+        if vml_starts(rest, "<![CDATA[") || vml_starts(rest, "<!--") {
+            let mark: [u8] = if vml_starts(rest, "<!--") { b"-->" } else { b"]]>" }
+            let end = std.num.min(std.bytes.find(raw, open, raw.len(), mark) + 3, raw.len())
+            out.push_bytes(raw[open..end])
+            i = end
+            continue
+        }
+        let end = std.num.min(std.bytes.find_byte(raw, open, raw.len(), '>') + 1, raw.len())
+        if vml_starts(rest, "<![") { i = end; continue }
+        if vml_starts(rest, "<br>") || vml_starts(rest, "<br ") {
+            if raw[end - 1] == '>' && raw[end - 2] != '/' { out.push_byte('\n'); i = end; continue }
+        }
+        out.push_bytes(raw[open..end])
+        i = end
+    }
+    out.into_vec()
+}
+priv fn vml_starts(rest: [u8], mark: str) -> bool { std.bytes.eq_ignore_ascii_case(rest, 0, std.num.min(mark.len(), rest.len()), mark) }

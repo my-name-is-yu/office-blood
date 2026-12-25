@@ -122,6 +122,7 @@ pub fn convert(
     mut warnings: office.base.Warnings,
 ) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
     let package = office.opc.Package.open(data, options.limits)?
+    if package.recovered { warnings.add(.MalformedPart, "damaged ZIP structure") }
     let (main, format) = package.main_part()?
     match format {
         .Pptx => office.pptx.convert(package, main, mut fonts, options, mut warnings)?,

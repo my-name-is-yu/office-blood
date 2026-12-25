@@ -47,23 +47,11 @@ priv const NO_PREFIX: u32 = 0
 priv const UNKNOWN_PREFIX: u32 = 1
 priv const DEFAULT_NAMESPACE: u64 = 0
 
-/// Takes UTF-8, or UTF-16 with a byte order mark. `part` names the part in errors.
+/// Takes UTF-8 and UTF-16, and Latin-1 where the XML declaration says so. `part` names the part in errors; in
+/// one that ends in `.vml` an element may repeat an attribute.
 pub fn Reader.open(bytes: [u8], part: str, limits: office.base.Limits) -> Reader fails { office.base.Error } {
-    let scanner = xml.Scanner.with_options(.{ max_token_bytes: std.u64.MAX / 4, max_buffer_bytes: std.u64.MAX })
-    let n = bytes.len()
-    if n >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)) {
-        let little = bytes[0] == 0xFF
-        let units: Vec<u16> = Vec.with_capacity(n / 2)
-        for i in 1..n / 2 {
-            let (a, b) = (bytes[i * 2].to_u16(), bytes[i * 2 + 1].to_u16())
-            units.push(if little { b << 8 | a } else { a << 8 | b })
-        }
-        scanner.push(std.utf16.utf16_to_utf8_lossy(units))
-    } else if n >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
-        scanner.push(bytes[3..])
-    } else {
-        scanner.push(bytes)
-    }
+    let scanner = xml.Scanner.with_options(.{ max_token_bytes: std.u64.MAX / 4, max_buffer_bytes: std.u64.MAX, reject_duplicate_attrs: !part.ends_with(".vml") })
+    push_decoded(bytes, mut scanner)
     scanner.finish()
     let prefixes: Vec<Prefix> = []
     for text in ["", "?:", "xml:"] { prefixes.push(new_prefix(text)) }
@@ -266,8 +254,12 @@ pub fn Reader.skip(mut r: Reader) fails { office.base.Error } {
 }
 /// Builds a tree of the current element; the reader is then at its end tag.
 pub fn Reader.subtree(mut r: Reader) -> Tree fails { office.base.Error } {
-    if r.event != .Start { fail r.malformed("expected an element") }
     let t = TreeBuilder.new()
+    r.build(mut t)?
+    t.finish()
+}
+fn Reader.build(mut r: Reader, mut t: TreeBuilder) fails { office.base.Error } {
+    if r.event != .Start { fail r.malformed("expected an element") }
     let depth = r.depth
     loop {
         match r.event {
@@ -281,5 +273,4 @@ pub fn Reader.subtree(mut r: Reader) -> Tree fails { office.base.Error } {
         }
         let _ = r.next()?
     }
-    t.finish()
 }

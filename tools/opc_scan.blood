@@ -1,0 +1,75 @@
+/// Development tool: opens every package named in a list file and parses every XML part in it.
+///
+///     blood build tools/opc_scan.blood -o opc_scan && ./opc_scan LIST [REPORT]
+///
+/// REPORT gets one line for each package or part that failed: path, part, reason, separated by tabs.
+namespace office.tools.opc_scan
+
+struct Totals {
+    packages: u64 = 0
+    refused: u64 = 0
+    parts: u64 = 0
+    failed: u64 = 0
+    bytes: u64 = 0
+    nodes: u64 = 0
+    rels_failed: u64 = 0
+    open_ns: u64 = 0
+    unzip_ns: u64 = 0
+    parse_ns: u64 = 0
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.is_empty() { std.sys.Stdio.eprintln("usage: opc_scan LIST [REPORT]"); return 2 }
+    let list = std.sys.Fs.read_text(args[0]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 2 } }
+    let t = Totals {}
+    let report = std.bytes.Bytes.new()
+    for path in list.lines() {
+        if path.is_empty() { continue }
+        let data = std.sys.Fs.read(path) catch { _ => { report.push_str("$path\t\tcannot be read\n"); continue } }
+        scan_package(path, data, mut t, mut report)
+    }
+    let mb = t.bytes.to_f64() / 1_000_000.0
+    std.sys.Stdio.eprintln("packages ${t.packages}, refused ${t.refused}, XML parts ${t.parts}, failed ${t.failed}, relationship lists failed ${t.rels_failed}")
+    std.sys.Stdio.eprintln("XML bytes ${t.bytes}, elements ${t.nodes}")
+    std.sys.Stdio.eprintln("open ${t.open_ns / 1_000_000} ms, unzip ${t.unzip_ns / 1_000_000} ms, parse ${t.parse_ns / 1_000_000} ms (${(mb * 1e9 / t.parse_ns.to_f64()).to_u64()} MB/s)")
+    if args.len() > 1 {
+        std.sys.Fs.write(args[1], report.into_vec()) catch { _ => { std.sys.Stdio.eprintln("cannot write ${args[1]}"); return 1 } }
+    }
+    0
+}
+
+priv fn scan_package(path: str, data: [u8], mut t: Totals, mut report: std.bytes.Bytes) {
+    t.packages += 1
+    let start = std.perf.now_ns()
+    let p = office.opc.Package.open(data, .{}) catch { e => {
+        t.refused += 1
+        report.push_str("$path\t\t${e.message()}\n")
+        return
+    } }
+    t.open_ns += std.perf.now_ns() - start
+    let _ = p.main_part() catch { e => { report.push_str("$path\t(main)\t${e.message()}\n"); ("", office.opc.Format.Docx) } }
+    for name in p.part_names() {
+        let kind = p.content_type(name)
+        let lower = name.lower()
+        if !(kind.ends_with("xml") || lower.ends_with(".xml") || lower.ends_with(".rels") || lower.ends_with(".vml")) { continue }
+        t.parts += 1
+        let a = std.perf.now_ns()
+        let bytes = p.read_xml(name) catch { e => {
+            t.failed += 1
+            report.push_str("$path\t$name\t${e.message()}\n")
+            continue
+        } }
+        let b = std.perf.now_ns()
+        t.unzip_ns += b - a
+        t.bytes += bytes.len()
+        let tree = office.opc.Tree.parse(bytes, name, p.limits) catch { e => {
+            t.failed += 1
+            report.push_str("$path\t$name\t${e.message()}\n")
+            office.opc.Tree.empty()
+        } }
+        t.nodes += tree.node_count()
+        t.parse_ns += std.perf.now_ns() - b
+        if (try p.rels(name)).is_err() { t.rels_failed += 1 }
+    }
+}

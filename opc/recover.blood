@@ -1,0 +1,115 @@
+namespace office.opc
+
+/// Rebuilds an archive from a damaged ZIP file: from its directory where that can be followed, and otherwise
+/// from the entries themselves. Entries that cannot be unpacked are left out, and wrong checksums are accepted.
+/// The result can be empty. Everything is unpacked once, so this is only for files that `zip` has refused.
+priv fn recover_archive(data: [u8], limits: office.base.Limits) -> zip.Archive fails { office.base.Error } {
+    let r = Recovery { archive: zip.Archive.new(), scratch: std.compress.deflate.InflateScratch.new(), plain: [], total: 0 }
+    recover_directory(data, limits, mut r)?
+    if r.archive.entries().len() == 0 { recover_scan(data, limits, mut r)? }
+    let Recovery { archive, .. } = move r
+    archive
+}
+priv struct Recovery {
+    archive: zip.Archive
+    scratch: std.compress.deflate.InflateScratch
+    plain: Vec<u8>
+    total: u64
+}
+priv const RECOVER_MAX_ENTRIES: u64 = 65_534
+
+priv fn recover_u16(d: [u8], at: u64) -> u64 { d[at].to_u64() | d[at + 1].to_u64() << 8 }
+priv fn recover_u32(d: [u8], at: u64) -> u64 { recover_u16(d, at) | recover_u16(d, at + 2) << 16 }
+priv fn recover_name(raw: [u8]) -> str {
+    if (try std.bytes.validate_utf8(raw)).is_ok() { return std.text.from_utf8_lossy(raw) }
+    // Another code page: the name cannot be known, but it must stay different from the others.
+    let out = std.bytes.Bytes.new()
+    push_latin(raw, mut out)
+    out.into_str_lossy()
+}
+
+priv fn recover_directory(data: [u8], limits: office.base.Limits, mut r: Recovery) fails { office.base.Error } {
+    let .Some(end) = std.bytes.rfind(data, b"PK\x05\x06") else { return }
+    if end + 22 > data.len() { return }
+    let (size, offset) = (recover_u32(data, end + 12), recover_u32(data, end + 16))
+    // What stands before the archive moves every offset by its length.
+    let shift = if end >= size + offset { end - size - offset } else { 0 }
+    let p = offset + shift
+    if p + 4 > data.len() || recover_u32(data, p) != 0x02014B50 {
+        p = offset
+        shift = 0
+    }
+    for _ in 0..RECOVER_MAX_ENTRIES {
+        if p + 46 > data.len() || recover_u32(data, p) != 0x02014B50 { return }
+        let (names, extra, comment) = (recover_u16(data, p + 28), recover_u16(data, p + 30), recover_u16(data, p + 32))
+        if p + 46 + names > data.len() { return }
+        let local = recover_u32(data, p + 42) + shift
+        let next = p + 46 + names + extra + comment
+        if local + 30 <= data.len() && recover_u32(data, local) == 0x04034B50 {
+            let from = local + 30 + recover_u16(data, local + 26) + recover_u16(data, local + 28)
+            let to = from + recover_u32(data, p + 20)
+            let name = recover_name(data[p + 46..p + 46 + names])
+            if from <= data.len() && r.archive.find(name).is_none() {
+                let _ = recover_entry(data, name, recover_u16(data, p + 10), from, .Some(to), limits, mut r)?
+            }
+        }
+        p = next
+    }
+}
+/// Goes from one local header to the next. A later entry of the same name replaces an earlier one.
+priv fn recover_scan(data: [u8], limits: office.base.Limits, mut r: Recovery) fails { office.base.Error } {
+    let at: u64 = 0
+    for _ in 0..RECOVER_MAX_ENTRIES {
+        at = std.bytes.find(data, at, data.len(), b"PK\x03\x04")
+        if at + 30 > data.len() { return }
+        let from = at + 30 + recover_u16(data, at + 26) + recover_u16(data, at + 28)
+        if from > data.len() { at += 4; continue }
+        let name = recover_name(data[at + 30..at + 30 + recover_u16(data, at + 26)])
+        // With this flag the sizes come after the data.
+        let size = recover_u32(data, at + 18)
+        let to: Option<u64> = if recover_u16(data, at + 6) & 8 != 0 && size == 0 { .None } else { .Some(from + size) }
+        at = recover_entry(data, name, recover_u16(data, at + 8), from, to, limits, mut r)? ?? at + 4
+    }
+}
+/// Unpacks `data[from..to]`, or for an unknown end as far as the data goes, and keeps the entry when that works.
+/// Gives where the packed data ends.
+priv fn recover_entry(
+    data: [u8], name: str, method: u64, from: u64, to: Option<u64>, limits: office.base.Limits, mut r: Recovery,
+) -> Option<u64> fails { office.base.Error } {
+    limits.check_time()?
+    if name.is_empty() || name.ends_with("/") || (method != 0 && method != 8) { return .None }
+    let end = std.num.min(to ?? data.len(), data.len())
+    if end < from { return .None }
+    r.plain.clear()
+    let used = end - from
+    if method == 0 {
+        if to.is_none() { return .None }
+        r.plain = data[from..end].to_vec()
+    } else {
+        let options = std.compress.deflate.Options {
+            max_out: limits.inflated_bytes - r.total, max_blocks: std.u64.MAX, size_hint: 0,
+        }
+        let done = std.compress.deflate.inflate_consumed_with_scratch_into(
+            data[from..end], options, std.compress.deflate.WINDOW, mut r.scratch, mut r.plain,
+        ) catch {
+            std.compress.deflate.Error.OutputTooLarge => fail .LimitExceeded(.InflatedBytes),
+            _ => {
+                // The size in the header may be wrong too.
+                if to.is_none() || end == data.len() { return .None }
+                return recover_entry(data, name, method, from, .None, limits, mut r)?
+            },
+        }
+        used = done.consumed
+    }
+    r.total += r.plain.len()
+    if r.total > limits.inflated_bytes { fail .LimitExceeded(.InflatedBytes) }
+    let entry = zip.Entry {
+        path: name.clone(),
+        method: if method == 0 { .Stored } else { .Deflated },
+        crc32: std.hash.crc32(r.plain),
+        uncompressed_size: r.plain.len(),
+        raw_compressed: data[from..from + used].to_vec(),
+    }
+    if (try r.archive.put_entry(move entry)).is_err() { return .None }
+    .Some(from + used)
+}

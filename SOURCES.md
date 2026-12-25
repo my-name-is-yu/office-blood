@@ -10,3 +10,6 @@ LibreOffice files consulted, by module.
 - `oox/source/drawingml/customshapegeometry.cxx`: guide names and formula parsing
 - `oox/source/drawingml/lineproperties.cxx`: sizes and shapes of line ends, preset dashes
 - `svx/source/customshapes/EnhancedCustomShapeFontWork.cxx`: how text is fitted to warp lines
+## opc
+
+- `oox/source/vml/vmlinputstream.cxx`: what Office's VML needs before an XML parser takes it
