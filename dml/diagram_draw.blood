@@ -1,0 +1,194 @@
+namespace office.dml
+
+/// The adjust values of the shape of node `i`.
+fn Diagram.adjust_of(d: Diagram, s: DiagramSource, i: u32) -> Vec<Adjust> {
+    let t = s.layout
+    let n = d.nodes[i.to_u64()]
+    let kind = t.attr(n.shape, "type") ?? ""
+    let out: Vec<Adjust> = []
+    for a in t.each(t.child(n.shape, "dgm:adjLst"), "dgm:adj") {
+        let index = std.num.clamp(t.attr_i64(a, "idx") ?? 1, 1, 8)
+        let v = t.attr_f64(a, "val") ?? 0.0
+        let angle = match kind {
+            "blockArc" => index <= 2, "pie" | "arc" | "chord" => true, "circularArrow" | "leftCircularArrow" | "leftRightCircularArrow" => index >= 2 && index <= 4,
+            _ => false,
+        }
+        let value = v * if angle { 60000.0 } else { 100000.0 }
+        if index == 1 { out.push(.{ name: "adj", value }) }
+        out.push(.{ name: "adj$index", value })
+    }
+    if kind == "trapezoid" {
+        let slant = n.stated("pyramid")
+        if slant.is_none() { slant = d.nodes[n.parent.to_u64()].stated("pyramid") }
+        if slant is .Some(v) { out = [.{ name: "adj", value: v * 100000.0 }] }
+    }
+    out
+}
+
+/// Which colour of a list the shape number `index` of `count` takes.
+priv fn list_color(t: office.opc.Tree, list: office.opc.Node, index: u64, count: u64, palette: Palette) -> Option<office.base.Color> {
+    let colors: Vec<office.base.Color> = []
+    for c in t.children(list) { if color_of(t, c, palette) is .Some(v) { colors.push(v) } }
+    let size = colors.len()
+    if size == 0 { return .None }
+    if size == 1 { return .Some(colors[0]) }
+    let last = (size - 1).to_f64()
+    let at = match t.attr(list, "meth") ?? "span" {
+        "repeat" => return .Some(colors[index % size]),
+        "cycle" => {
+            let way = index.to_f64() / std.num.max(count, 1).to_f64() * 2.0 * last
+            if way > last { 2.0 * last - way } else { way }
+        },
+        _ => if count > 1 { index.to_f64() / (count - 1).to_f64() * last } else { 0.0 },
+    }
+    let low = at.max(0.0).min(last).floor()
+    let i = low.to_u64()
+    .Some(colors[i].lerp(colors[std.num.min(i + 1, size - 1)], at - low))
+}
+priv fn named_style(t: office.opc.Tree, name: str) -> office.opc.Node {
+    for c in t.each(t.root(), "dgm:styleLbl") { if t.attr(c, "name") is .Some(s) && s == name { return c } }
+    office.opc.NIL
+}
+priv fn color_xml(c: office.base.Color) -> str {
+    let rgb = c.to_rgb24().to_u64()
+    let digits = ""
+    for i in 0..6u64 { let v = (rgb >> (20 - 4 * i)) & 15; digits.push("0123456789ABCDEF"[v..v + 1]) }
+    "<a:srgbClr val='$digits'><a:alpha val='${(c.a.to_f64() / 255.0 * 100000.0).round().to_i64()}'/></a:srgbClr>"
+}
+/// The `dsp:style` of node `i`: the entries of the theme that its style label names, in the colours of the diagram.
+priv fn Diagram.style_xml(d: Diagram, s: DiagramSource, i: u32, index: u64, count: u64) -> str {
+    let n = d.nodes[i.to_u64()]
+    let label = if n.style.is_empty() { "node1" } else { n.style.clone() }
+    let (colors, style) = (named_style(s.colors, label), s.styles.child(named_style(s.styles, label), "dgm:style"))
+    let out = "<dsp:style>"
+    for (name, own, usual) in [
+        ("a:lnRef", "dgm:linClrLst", "2"), ("a:fillRef", "dgm:fillClrLst", "1"), ("a:effectRef", "dgm:effectClrLst", "0"), ("a:fontRef", "dgm:txFillClrLst", "minor"),
+    ] {
+        let from = s.styles.child(style, name)
+        let slot = s.styles.attr(from, "idx") ?? usual
+        let color = list_color(s.colors, s.colors.child(colors, own), index, count, s.part.palette)
+        // Text without a colour of its own is the one that the style has for it.
+        if color.is_none() { color = read_color(s.styles, from, s.part.palette) }
+        if color.is_none() && !colors.exists() { color = s.part.palette.scheme(if name == "a:fillRef" { "accent1" } else { "lt1" }) }
+        let inner = if color is .Some(c) { color_xml(c) } else { "" }
+        out.push("<$name idx='$slot'>$inner</$name>")
+    }
+    out.push("</dsp:style>")
+    out
+}
+
+/// The diagram as the drawing part that PowerPoint would have saved.
+fn Diagram.drawing_xml(d: Diagram, s: DiagramSource) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<dsp:drawing $DIAGRAM_NAMESPACES><dsp:spTree>")
+    // Places on the page, and how many shapes share a style.
+    let places: Vec<office.base.Point> = []
+    let counts: Map<str, u64> = Map.new()
+    let drawn: Vec<(i64, u32)> = []
+    for i in 0..d.nodes.len() {
+        let n = d.nodes[i]
+        let above = if i == 0 { office.base.Point {} } else { places[n.parent.to_u64()] }
+        places.push(.{ x: above.x + n.x, y: above.y + n.y })
+        if !d.is_drawn(s, i.to_u32()) { continue }
+        drawn.push((s.layout.attr_i64(n.shape, "zOrderOff") ?? 0, i.to_u32()))
+        counts.insert(n.style.clone(), (counts.lookup_str(n.style) ?? 0) + 1)
+    }
+    let order: Vec<(i64, u32)> = []
+    for k in 0..drawn.len() { order.push((k.to_i64() * 1000 + drawn[k].0 * 1000 + if drawn[k].0 < 0 { -1 } else { 0 }, drawn[k].1)) }
+    order.sort_by { a, b => a.0.cmp(b.0) }
+    let seen: Map<str, u64> = Map.new()
+    let number: Map<u32, u64> = Map.new()
+    for (_, i) in drawn {
+        let style = d.nodes[i.to_u64()].style.clone()
+        let k = seen.lookup_str(style) ?? 0
+        number.insert(i, k)
+        seen.insert(style, k + 1)
+    }
+    for (_, i) in order {
+        let n = d.nodes[i.to_u64()]
+        d.push_shape(s, i, places[i.to_u64()], number.lookup(i) ?? 0, counts.lookup_str(n.style) ?? 1, mut out)
+    }
+    out.push_str("</dsp:spTree></dsp:drawing>")
+    out.into_str_lossy()
+}
+/// Whether node `i` has a shape, a line or text to draw.
+priv fn Diagram.is_drawn(d: Diagram, s: DiagramSource, i: u32) -> bool {
+    let n = d.nodes[i.to_u64()]
+    if !n.route.is_empty() { return true }
+    if n.w <= 0.0 { return false }
+    let kind = s.layout.attr(n.shape, "type") ?? "none"
+    if n.algorithm == "conn" { return kind != "none" && !(s.layout.attr_bool(n.shape, "hideGeom") ?? false) }
+    if d.has_text(s, i) { return true }
+    kind != "none" && !kind.is_empty() && !(s.layout.attr_bool(n.shape, "hideGeom") ?? false)
+}
+priv fn emu_text(v: f64) -> str { "${(v * 12700.0).round().max(-1e12).min(1e12).to_i64()}" }
+priv fn Diagram.push_shape(
+    d: Diagram, s: DiagramSource, i: u32, at: office.base.Point, index: u64, count: u64, mut out: std.bytes.Bytes,
+) {
+    let n = d.nodes[i.to_u64()]
+    let shown = d.model.points[n.shown.to_u64()]
+    let set = s.data.child(shown.node, "dgm:prSet")
+    let own = s.data.child(shown.node, "dgm:spPr")
+    let number = (s.data.attr_i64(set, "presStyleIdx"), s.data.attr_i64(set, "presStyleCnt"))
+    let (index, count) = match number { (.Some(a), .Some(b)) if a >= 0 && b > a => (a.to_u64(), b.to_u64()), _ => (index, count) }
+    let line = !n.route.is_empty() || (n.algorithm == "conn" && n.h == 0.0)
+    out.push_str("<dsp:sp modelId='")
+    push_escaped(shown.id, mut out)
+    out.push_str("'><dsp:spPr>")
+    let (x, y, w, h, turn) = (at.x, at.y, n.w, n.h, n.turn)
+    let (sx, sy) = (share(s.data, set, "custScaleX", 1.0), share(s.data, set, "custScaleY", 1.0))
+    let (dx, dy) = (
+        share(s.data, set, "custLinFactNeighborX", 0.0) + share(s.data, set, "custLinFactX", 0.0),
+        share(s.data, set, "custLinFactNeighborY", 0.0) + share(s.data, set, "custLinFactY", 0.0),
+    )
+    x += w * (1.0 - sx) / 2.0 + w * dx
+    y += h * (1.0 - sy) / 2.0 + h * dy
+    w *= sx
+    h *= sy
+    turn += (s.data.attr_f64(set, "custAng") ?? 0.0) / 60000.0
+    if s.data.has(own, "a:xfrm") && s.data.has(s.data.child(own, "a:xfrm"), "a:ext") {
+        // Moved and sized by hand.
+        push_xml(s.data, s.data.child(own, "a:xfrm"), mut out, 0)
+    } else {
+        let flip = "${if s.data.attr_bool(set, "custFlipHor") ?? false { " flipH='1'" } else { "" }}${if s.data.attr_bool(set, "custFlipVert") ?? false { " flipV='1'" } else { "" }}"
+        out.push_str("<a:xfrm rot='${(turn * 60000.0).round().to_i64()}'$flip><a:off x='${emu_text(x)}' y='${emu_text(y)}'/><a:ext cx='${emu_text(w)}' cy='${emu_text(h)}'/></a:xfrm>")
+    }
+    if !n.route.is_empty() { push_route(n.route, mut out) } else if s.data.has(own, "a:prstGeom") || s.data.has(own, "a:custGeom") {
+        for g in ["a:prstGeom", "a:custGeom"] { push_xml(s.data, s.data.child(own, g), mut out, 0) }
+    } else {
+        let kind = s.layout.attr(n.shape, "type") ?? "rect"
+        if n.algorithm == "conn" { kind = if line { "line" } else { "rightArrow" } }
+        if kind == "none" || kind.is_empty() { kind = "rect" }
+        out.push_str("<a:prstGeom prst='$kind'><a:avLst>")
+        for a in d.adjust_of(s, i) { out.push_str("<a:gd name='${a.name}' fmla='val ${a.value.round().to_i64()}'/>") }
+        out.push_str("</a:avLst></a:prstGeom>")
+    }
+    let hidden = (s.layout.attr_bool(n.shape, "hideGeom") ?? false) || (s.layout.attr(n.shape, "type") ?? "none") == "none" || (s.layout.attr(n.shape, "type") ?? "").is_empty()
+    if line { out.push_str("<a:noFill/>") }
+    if hidden && !line && n.route.is_empty() { out.push_str("<a:noFill/><a:ln><a:noFill/></a:ln></dsp:spPr>") } else {
+        for c in s.data.children(own) {
+            let name = s.data.name(c)
+            if name != "a:xfrm" && name != "a:prstGeom" && name != "a:custGeom" && !(line && name.ends_with("Fill")) { push_xml(s.data, c, mut out, 0) }
+        }
+        let ends = n.param("endSty", "arr") == "arr" && n.route.is_empty()
+        if line && ends && !s.data.has(own, "a:ln") { out.push_str("<a:ln><a:tailEnd type='arrow'/></a:ln>") }
+        out.push_str("</dsp:spPr>")
+        out.push_str(d.style_xml(s, i, index, count))
+    }
+    if hidden && !line { out.push_str(d.style_xml(s, i, index, count)) }
+    if d.has_text(s, i) { out.push_str(d.text_xml(s, i, "dsp:txBody")) }
+    out.push_str("</dsp:sp>")
+}
+priv fn share(t: office.opc.Tree, set: office.opc.Node, name: str, usual: f64) -> f64 {
+    let v = t.attr_f64(set, name) ?? { return usual }
+    (v / 100000.0).max(-100.0).min(100.0)
+}
+/// A line through the points as a custom shape without a size of its own.
+priv fn push_route(route: [office.base.Point], mut out: std.bytes.Bytes) {
+    out.push_str("<a:custGeom><a:avLst/><a:pathLst><a:path fill='none'>")
+    for i in 0..route.len() {
+        let name = if i == 0 { "moveTo" } else { "lnTo" }
+        out.push_str("<a:$name><a:pt x='${emu_text(route[i].x)}' y='${emu_text(route[i].y)}'/></a:$name>")
+    }
+    out.push_str("</a:path></a:pathLst></a:custGeom>")
+}

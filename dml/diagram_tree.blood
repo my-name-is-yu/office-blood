@@ -1,0 +1,243 @@
+namespace office.dml
+
+priv fn is_hierarchy(algorithm: str) -> bool { algorithm == "hierChild" || algorithm == "hierRoot" }
+/// The extent of a subtree and where its root, or the middle of its roots, stands across the direction of growth.
+@derive(Copy)
+priv struct Branch { w: f64 = 0.0, h: f64 = 0.0, anchor: f64 = 0.0 }
+
+/// Places an organisation chart or another tree. `hierRoot` nodes hold a root and the groups under it, `hierChild` nodes
+/// a row of trees. All sizes hang on the width of a box, so the whole is set at its natural size and then made to fit.
+fn Diagram.place_hierarchy(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32) fails { office.base.Error } {
+    let at = i.to_u64()
+    let (w, h) = (d.nodes[at].w, d.nodes[at].h)
+    d.evaluate(i, w, h)
+    let inner: Vec<u32> = []
+    for k in i + 1..d.nodes[at].end { if is_hierarchy(d.nodes[k.to_u64()].algorithm) { inner.push(k) } }
+    for k in inner {
+        for q in 0..d.nodes[k.to_u64()].constraints.len() { d.apply(k, q, false) }
+    }
+    let size = d.branch(s, i, 0)?
+    let k = (w / size.w.max(0.001)).min(h / size.h.max(0.001)).min(1.0)
+    for q in i + 1..d.nodes[at].end {
+        for v in mut d.nodes[q.to_u64()].values { if !v.0.starts_with("alignOff") && !v.0.contains("Font") && !v.0.contains("Marg") { v.1 *= k } }
+    }
+    for v in mut d.nodes[at].values { if v.0 != "alignOff" { v.1 *= k } }
+    size = d.branch(s, i, 0)?
+    let (dx, dy) = ((w - size.w) / 2.0, (h - size.h) / 2.0)
+    for c in d.nodes[at].children.clone() { d.nodes[c.to_u64()].x += dx; d.nodes[c.to_u64()].y += dy }
+    d.nodes[at].w = w
+    d.nodes[at].h = h
+    for q in i + 1..d.nodes[at].end {
+        let n = d.nodes[q.to_u64()]
+        if !is_hierarchy(n.algorithm) && n.algorithm != "conn" && is_hierarchy(d.nodes[n.parent.to_u64()].algorithm) { d.place(mut kit, s, q, 1)? }
+    }
+    for q in i + 1..d.nodes[at].end { if d.nodes[q.to_u64()].algorithm == "conn" { d.connect_branches(q, i) } }
+}
+/// Sets the places of the children of `i` from the corner of its extent.
+priv fn Diagram.branch(mut d: Diagram, s: DiagramSource, i: u32, depth: u64) -> Branch fails { office.base.Error } {
+    s.part.options.limits.check_time()?
+    if depth > 200 { return Branch {} }
+    let at = i.to_u64()
+    let items: Vec<(u32, Branch)> = []
+    for c in d.nodes[at].children.clone() {
+        let k = c.to_u64()
+        if d.nodes[k].algorithm == "conn" || d.nodes[k].algorithm == "sp" { continue }
+        if is_hierarchy(d.nodes[k].algorithm) {
+            let b = d.branch(s, c, depth + 1)?
+            d.nodes[k].w = b.w
+            d.nodes[k].h = b.h
+            items.push((c, b))
+        } else {
+            d.nodes[k].w = (d.value(c, "w") ?? 0.0).max(0.0)
+            d.nodes[k].h = (d.value(c, "h") ?? 0.0).max(0.0)
+            items.push((c, .{ w: d.nodes[k].w, h: d.nodes[k].h }))
+        }
+    }
+    if items.is_empty() { return Branch {} }
+    if d.nodes[at].algorithm == "hierRoot" { d.root_and_groups(i, items) } else { d.row_of_trees(i, items) }
+}
+/// Whether a group holds the assistants of its root, which stand before the others.
+priv fn Diagram.is_assistants(d: Diagram, c: u32) -> bool {
+    for q in d.nodes[c.to_u64()].children {
+        let n = d.nodes[q.to_u64()]
+        if n.algorithm == "hierRoot" { return d.model.points[n.point.to_u64()].kind == .Assistant }
+    }
+    false
+}
+priv fn Diagram.root_and_groups(mut d: Diagram, i: u32, items: [(u32, Branch)]) -> Branch {
+    let at = i.to_u64()
+    let align = d.nodes[at].param("hierAlign", "tCtrCh")
+    let sp = d.nodes[at].stated("sp") ?? 0.0
+    let shift = d.nodes[at].stated("alignOff") ?? 0.0
+    let (root, root_size) = items[0]
+    let sideways = align.starts_with("l") || align.starts_with("r")
+    // Along the growth of the tree, and across it.
+    let (deep, wide) = if sideways { (root_size.w, root_size.h) } else { (root_size.h, root_size.w) }
+    let groups: Vec<(u32, Branch)> = []
+    for pass in [true, false] { for k in 1..items.len() { if items[k].1.w > 0.0 && d.is_assistants(items[k].0) == pass { groups.push(items[k]) } } }
+    let root_at: f64 = 0.0
+    // Offsets of the groups across, with the root at 0.
+    let places: Vec<f64> = []
+    let (low, high): (f64, f64) = (0.0, wide)
+    let first = align[1..].clone()
+    for (c, b) in groups {
+        let size = if sideways { b.h } else { b.w }
+        let place = match first {
+            "L" | "T" => wide * shift,
+            "R" | "B" => wide - wide * shift - size,
+            "CtrDes" => (wide - size) / 2.0,
+            _ => wide / 2.0 - b.anchor,
+        }
+        if d.is_assistants(c) { place = wide / 2.0 - b.anchor }
+        places.push(place)
+        low = low.min(place)
+        high = high.max(place + size)
+    }
+    root_at = -low
+    let end = deep
+    for q in 0..groups.len() {
+        let b = groups[q].1
+        let c = groups[q].0.to_u64()
+        end += sp
+        let long = if sideways { b.w } else { b.h }
+        if sideways { d.nodes[c].x = end; d.nodes[c].y = places[q] - low } else { d.nodes[c].x = places[q] - low; d.nodes[c].y = end }
+        end += long
+    }
+    let r = root.to_u64()
+    if sideways { d.nodes[r].x = 0.0; d.nodes[r].y = root_at } else { d.nodes[r].x = root_at; d.nodes[r].y = 0.0 }
+    // Trees that grow the other way are the same in the mirror.
+    if align.starts_with("r") || align.starts_with("b") {
+        for (c, b) in items {
+            let k = c.to_u64()
+            if sideways { d.nodes[k].x = end - d.nodes[k].x - b.w } else { d.nodes[k].y = end - d.nodes[k].y - b.h }
+        }
+    }
+    let anchor = root_at + wide / 2.0
+    if sideways { .{ w: end, h: high - low, anchor } } else { .{ w: high - low, h: end, anchor } }
+}
+priv fn Diagram.row_of_trees(mut d: Diagram, i: u32, items: [(u32, Branch)]) -> Branch {
+    let at = i.to_u64()
+    let direction = d.nodes[at].param("linDir", "fromL")
+    let gap = d.nodes[at].stated("sibSp") ?? 0.0
+    let level = direction == "fromL" || direction == "fromR"
+    let backwards = direction == "fromR" || direction == "fromB"
+    let second = d.nodes[at].param("secLinDir", "none")
+    if second != "none" && !second.is_empty() { return d.pairs_of_trees(i, items, gap, d.nodes[at].stated("secSibSp") ?? gap) }
+    let cross: f64 = 0.0
+    for (_, b) in items { cross = cross.max(if level { b.h } else { b.w }) }
+    let align = d.nodes[at].param("chAlign", if level { "t" } else { "l" })
+    let pen: f64 = 0.0
+    let (first, last): (f64, f64) = (0.0, 0.0)
+    for q in 0..items.len() {
+        let (c, b) = items[if backwards { items.len() - 1 - q } else { q }]
+        let k = c.to_u64()
+        if q > 0 { pen += gap }
+        let (long, wide) = if level { (b.w, b.h) } else { (b.h, b.w) }
+        let across = match align { "r" | "b" => cross - wide, "ctr" | "mid" => (cross - wide) / 2.0, _ => 0.0 }
+        if level { d.nodes[k].x = pen; d.nodes[k].y = across } else { d.nodes[k].x = across; d.nodes[k].y = pen }
+        if q == 0 { first = pen + b.anchor }
+        last = pen + b.anchor
+        pen += long
+    }
+    if level { .{ w: pen, h: cross, anchor: (first + last) / 2.0 } } else { .{ w: cross, h: pen, anchor: (first + last) / 2.0 } }
+}
+/// Trees hanging on both sides of a stem, two and two.
+priv fn Diagram.pairs_of_trees(mut d: Diagram, i: u32, items: [(u32, Branch)], gap: f64, leading: f64) -> Branch {
+    let (left, right): (f64, f64) = (0.0, 0.0)
+    for q in 0..items.len() { if q % 2 == 0 { left = left.max(items[q].1.w) } else { right = right.max(items[q].1.w) } }
+    let y: f64 = 0.0
+    let row: f64 = 0.0
+    for q in 0..items.len() {
+        let (c, b) = items[q]
+        let k = c.to_u64()
+        if q % 2 == 0 && q > 0 { y += row + leading; row = 0.0 }
+        d.nodes[k].x = if q % 2 == 0 { left - b.w } else { left + gap }
+        d.nodes[k].y = y
+        row = row.max(b.h)
+    }
+    .{ w: left + if right > 0.0 { gap + right } else { 0.0 }, h: y + row, anchor: left + gap / 2.0 }
+}
+
+/// Where a node stands in the coordinates of node `above`.
+fn Diagram.box_within(d: Diagram, i: u32, above: u32) -> office.base.Rect {
+    let r = d.box_of(i)
+    let at = d.nodes[i.to_u64()].parent
+    let from = i
+    while from != above && at != above && from != 0 {
+        r = r.translate(d.nodes[at.to_u64()].x, d.nodes[at.to_u64()].y)
+        from = at
+        at = d.nodes[at.to_u64()].parent
+    }
+    r
+}
+/// Leads connection `c` from the box of the parent to that of the child, in the coordinates of the tree `top`.
+priv fn Diagram.connect_branches(mut d: Diagram, c: u32, top: u32) {
+    let k = c.to_u64()
+    let p = d.model.points[d.nodes[k].point.to_u64()]
+    let child = if p.owner != 0 { p.owner } else { d.nodes[k].point }
+    let parent = d.model.points[child.to_u64()].parent
+    let from = d.end_of(d.nodes[k].param("srcNode", ""), parent, top)
+    let to = d.end_of(d.nodes[k].param("dstNode", ""), child, top)
+    if from == 0 || to == 0 { return }
+    let (a, b) = (d.box_within(from, top), d.box_within(to, top))
+    let best: (f64, office.base.Point, office.base.Point, str, str) = (1e18, a.center(), b.center(), "", "")
+    for one in words_of(.Some(d.nodes[k].param("begPts", "auto"))) {
+        for two in words_of(.Some(d.nodes[k].param("endPts", "auto"))) {
+            let (x, y) = (site_of(a, b, one), site_of(b, a, two))
+            let far = x.distance(y)
+            if far < best.0 { best = (far, x, y, one.clone(), two.clone()) }
+        }
+    }
+    let (_, start, end, leaves, enters) = move best
+    let route: Vec<office.base.Point> = [start]
+    if d.nodes[k].param("connRout", "stra") == "bend" {
+        let upright_start = leaves.starts_with("b") || leaves.starts_with("t")
+        let upright_end = enters.starts_with("b") || enters.starts_with("t")
+        let bend = d.nodes[k].stated("bendDist")
+        if upright_start && upright_end {
+            let reach = bend ?? ((end.y - start.y).abs() / 2.0)
+            let y = if d.nodes[k].param("bendPt", "beg") == "end" { end.y - reach * sign_of(end.y - start.y) } else { start.y + reach * sign_of(end.y - start.y) }
+            route.push(.{ x: start.x, y })
+            route.push(.{ x: end.x, y })
+        } else if !upright_start && !upright_end {
+            let reach = bend ?? ((end.x - start.x).abs() / 2.0)
+            let x = if d.nodes[k].param("bendPt", "beg") == "end" { end.x - reach * sign_of(end.x - start.x) } else { start.x + reach * sign_of(end.x - start.x) }
+            route.push(.{ x, y: start.y })
+            route.push(.{ x, y: end.y })
+        } else if upright_start { route.push(.{ x: start.x, y: end.y }) } else { route.push(.{ x: end.x, y: start.y }) }
+    }
+    route.push(end)
+    // Seen from its own corner, which lies in the group that holds it.
+    let own = office.base.Rect.from_edges(d.nodes[k].x, d.nodes[k].y, d.nodes[k].x, d.nodes[k].y)
+    d.nodes[k].w = 0.0
+    d.nodes[k].h = 0.0
+    let here = d.box_within(c, top)
+    for q in mut route { q = .{ x: q.x - here.x + own.x, y: q.y - here.y + own.y } }
+    d.nodes[k].route = move route
+}
+priv fn sign_of(v: f64) -> f64 { if v < 0.0 { -1.0 } else { 1.0 } }
+/// The node of that name for a point of the data; any node that shows the point when there is none.
+priv fn Diagram.end_of(d: Diagram, name: str, point: u32, top: u32) -> u32 {
+    let other: u32 = 0
+    for q in top + 1..d.nodes[top.to_u64()].end {
+        let n = d.nodes[q.to_u64()]
+        if n.point != point || is_hierarchy(n.algorithm) || n.algorithm == "conn" { continue }
+        if n.name == name { return q }
+        if other == 0 || (n.algorithm == "tx" && d.nodes[other.to_u64()].algorithm != "tx") { other = q }
+    }
+    other
+}
+priv fn site_of(r: office.base.Rect, other: office.base.Rect, name: view str) -> office.base.Point {
+    let c = r.center()
+    match name {
+        "bCtr" => .{ x: c.x, y: r.bottom() }, "tCtr" => .{ x: c.x, y: r.y }, "midL" => .{ x: r.x, y: c.y }, "midR" => .{ x: r.right(), y: c.y },
+        "bL" => .{ x: r.x, y: r.bottom() }, "bR" => .{ x: r.right(), y: r.bottom() }, "tL" => .{ x: r.x, y: r.y }, "tR" => .{ x: r.right(), y: r.y },
+        "ctr" => c,
+        _ => {
+            let to = other.center()
+            let v = to.sub(c)
+            if v.length() < 1e-9 { return c }
+            c.add(v.scale(((r.w / 2.0) / v.x.abs().max(1e-9)).min((r.h / 2.0) / v.y.abs().max(1e-9)).min(1.0)))
+        },
+    }
+}

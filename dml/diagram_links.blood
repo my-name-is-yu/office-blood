@@ -1,0 +1,59 @@
+namespace office.dml
+
+/// Places the connections among the children of node `i`, each between the shapes before and after it.
+fn Diagram.connect_siblings(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, round: bool, depth: u64) fails { office.base.Error } {
+    let children = d.nodes[i.to_u64()].children.clone()
+    let shapes: Vec<u32> = []
+    for c in children { if d.nodes[c.to_u64()].algorithm != "sp" && d.nodes[c.to_u64()].algorithm != "conn" { shapes.push(c) } }
+    let passed: u64 = 0
+    for c in children {
+        if d.nodes[c.to_u64()].algorithm == "sp" { continue }
+        if d.nodes[c.to_u64()].algorithm != "conn" { passed += 1; continue }
+        if passed == 0 || shapes.len() < 2 || (passed >= shapes.len() && !round) { d.nodes[c.to_u64()].w = 0.0; d.nodes[c.to_u64()].h = 0.0; continue }
+        d.connect(c, d.box_of(shapes[passed - 1]), d.box_of(shapes[passed % shapes.len()]))
+        d.place(mut kit, s, c, depth + 1)?
+    }
+}
+fn Diagram.box_of(d: Diagram, i: u32) -> office.base.Rect {
+    let n = d.nodes[i.to_u64()]
+    .{ x: n.x, y: n.y, w: n.w, h: n.h }
+}
+/// The point where the line from the middle of `box` towards `to` leaves it.
+priv fn leaving_point(box: office.base.Rect, to: office.base.Point, round: bool) -> office.base.Point {
+    let c = box.center()
+    let v = to.sub(c)
+    let long = v.length()
+    if long < 1e-9 { return c }
+    let k = if round {
+        let (a, b) = (v.x / (box.w / 2.0).max(1e-6), v.y / (box.h / 2.0).max(1e-6))
+        1.0 / (a * a + b * b).sqrt().max(1e-9)
+    } else {
+        ((box.w / 2.0) / v.x.abs().max(1e-9)).min((box.h / 2.0) / v.y.abs().max(1e-9))
+    }
+    c.add(v.scale(k.min(1.0)))
+}
+/// Makes connection `c` lead from one box to the other, in the coordinates of the two.
+fn Diagram.connect(mut d: Diagram, c: u32, from: office.base.Rect, to: office.base.Rect) {
+    let k = c.to_u64()
+    let round = d.nodes[k].param("begPts", "auto") == "radial"
+    let a = leaving_point(from, to.center(), round)
+    let b = leaving_point(to, from.center(), round)
+    let distance = a.distance(b)
+    d.nodes[k].set("connDist", distance)
+    for q in 0..d.nodes[k].constraints.len() { if d.nodes[k].constraints[q].scope == .Itself { d.apply(c, q, false) } }
+    let (lead, trail) = (d.nodes[k].stated("begPad") ?? 0.0, d.nodes[k].stated("endPad") ?? 0.0)
+    let wanted = d.value(c, "w") ?? distance
+    let padded = lead > 0.0 || trail > 0.0
+    let long = if padded { (distance - lead - trail).max(0.0) } else { wanted.min(distance) }
+    let step = if distance > 0.0 { b.sub(a).scale(1.0 / distance) } else { office.base.Point { x: 1.0, y: 0.0 } }
+    let middle = if padded { a.add(step.scale(lead + long / 2.0)) } else { a.lerp(b, 0.5) }
+    let one_line = d.nodes[k].param("dim", "2D") == "1D"
+    let high = d.value(c, "h") ?? 0.0
+    d.nodes[k].w = long
+    d.nodes[k].h = if one_line { 0.0 } else { high }
+    d.nodes[k].x = middle.x - long / 2.0
+    d.nodes[k].y = middle.y - d.nodes[k].h / 2.0
+    let turn = step.y.atan2(step.x) / office.base.RADIANS
+    d.nodes[k].turn = if turn < 0.0 { turn + 360.0 } else { turn }
+    match d.nodes[k].param("connRout", "stra") { "curve" | "longCurve" => d.nodes[k].rough = true, _ => {} }
+}

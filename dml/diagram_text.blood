@@ -1,0 +1,207 @@
+namespace office.dml
+
+/// The parts that a diagram is made from.
+@derive(Copy)
+struct DiagramSource {
+    part: view DrawingPart
+    data: view office.opc.Tree
+    layout: view office.opc.Tree
+    colors: view office.opc.Tree
+    styles: view office.opc.Tree
+}
+priv const DIAGRAM_NAMESPACES: str = "xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' xmlns:dsp='http://schemas.microsoft.com/office/drawing/2008/diagram' xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'"
+
+/// Writes an element and what is in it. Names of unknown namespaces are left out.
+fn push_xml(t: office.opc.Tree, node: office.opc.Node, mut out: std.bytes.Bytes, depth: u64) {
+    let name = t.name(node)
+    if depth > 100 || !(name.starts_with("a:") || name.starts_with("m:")) { return }
+    out.push_str("<$name")
+    for i in 0..t.attr_count(node) {
+        let (key, value) = t.attr_at(node, i)
+        if key.starts_with("?") || (key.contains(":") && !key.starts_with("r:") && !key.starts_with("m:")) { continue }
+        out.push_str(" $key=\"")
+        push_escaped(value, mut out)
+        out.push_str("\"")
+    }
+    out.push_str(">")
+    push_escaped(t.text(node), mut out)
+    for c in t.children(node) { push_xml(t, c, mut out, depth + 1) }
+    out.push_str("</$name>")
+}
+priv fn push_escaped(s: view str, mut out: std.bytes.Bytes) {
+    let b = std.bytes.of_str(s)
+    for c in b {
+        match c { '<' => out.push_str("&lt;"), '>' => out.push_str("&gt;"), '&' => out.push_str("&amp;"), '"' => out.push_str("&quot;"), _ => out.push_byte(c) }
+    }
+}
+/// Whether a point has something to read.
+priv fn point_has_text(t: office.opc.Tree, point: DiagramPoint) -> bool {
+    for r in t.descendants(t.child(point.node, "dgm:t"), "a:t") { if !t.text(r).is_empty() { return true } }
+    false
+}
+/// Whether node `i` shows text.
+fn Diagram.has_text(d: Diagram, s: DiagramSource, i: u32) -> bool {
+    for p in d.nodes[i.to_u64()].texts { if point_has_text(s.data, d.model.points[p.to_u64()]) { return true } }
+    false
+}
+/// The `a:bodyPr` and paragraphs of node `i` at its font size, in an element `name`.
+fn Diagram.text_xml(d: Diagram, s: DiagramSource, i: u32, name: str) -> str {
+    let n = d.nodes[i.to_u64()]
+    let t = s.data
+    let out = std.bytes.Bytes.new()
+    let shown: Vec<u32> = []
+    for p in n.texts { if point_has_text(t, d.model.points[p.to_u64()]) || n.texts.len() == 1 { shown.push(p) } }
+    let base: i64 = 1000
+    for p in shown { base = std.num.min(base, d.model.depth_of(p)) }
+    let deep = false
+    for p in shown { deep = deep || d.model.depth_of(p) > base }
+    let bullets_from = office.opc.parse_whole(n.param("stBulletLvl", "2")) ?? 2
+    let bulleted = deep || bullets_from == 1
+    let align = match n.param(if bulleted { "shpTxLTRAlignCh" } else { "parTxLTRAlign" }, if bulleted { "l" } else { "ctr" }) { "l" => "l", "r" => "r", _ => "ctr" }
+    let anchor = match n.param(if bulleted { "txAnchorVertCh" } else { "txAnchorVert" }, if bulleted { "t" } else { "mid" }) { "t" => "t", "b" => "b", _ => "ctr" }
+    let turn = (n.turn % 360.0 + 360.0) % 360.0
+    let against = match n.param("autoTxRot", "upr") { "none" => 0.0, "grav" => if turn > 90.0 && turn < 270.0 { 180.0 } else { 0.0 }, _ => -turn }
+    out.push_str("<$name><a:bodyPr spcFirstLastPara='0' wrap='square' rot='${(against * 60000.0).round().to_i64()}'")
+    for (kind, side) in [("lMarg", "lIns"), ("tMarg", "tIns"), ("rMarg", "rIns"), ("bMarg", "bIns")] {
+        out.push_str(" $side='${((n.stated(kind) ?? 0.0) * 12700.0).to_i64()}'")
+    }
+    out.push_str(" anchor='$anchor'><a:noAutofit/></a:bodyPr><a:lstStyle/>")
+    for p in shown {
+        let level = d.model.depth_of(p) - base
+        let size = if level == 0 { n.font } else { n.stated("secondSize") ?? (n.font * 0.78).round() }
+        let bullet = bulleted && level + 1 >= bullets_from && bullets_from > 0
+        let hundredths = (size * 100.0).round().to_i64()
+        // Bullets step in by whole eighths of an inch at common sizes.
+        let step = (size * 0.78 / 4.5).round().max(1.0) * 57150.0
+        let steps = level + 2 - bullets_from
+        for q in t.each(t.child(d.model.points[p.to_u64()].node, "dgm:t"), "a:p") {
+            let own = t.attr(t.child(q, "a:pPr"), "algn") ?? align
+            out.push_str("<a:p><a:pPr lvl='${std.num.clamp(level, 0, 8)}' algn='$own'")
+            let after = if level == 0 && !bullet { "35000" } else { "15000" }
+            if bullet { out.push_str(" marL='${(step * steps.to_f64()).to_i64()}' indent='-${step.to_i64()}'") }
+            out.push_str("><a:lnSpc><a:spcPct val='90000'/></a:lnSpc><a:spcBef><a:spcPct val='0'/></a:spcBef><a:spcAft><a:spcPct val='$after'/></a:spcAft>")
+            if bullet { out.push_str("<a:buChar char='\u{2022}'/>") }
+            out.push_str("<a:defRPr sz='$hundredths' kern='1200'/></a:pPr>")
+            for c in t.children(q) { if !t.is(c, "a:pPr") { push_xml(t, c, mut out, 0) } }
+            out.push_str("</a:p>")
+        }
+    }
+    if shown.is_empty() { out.push_str("<a:p/>") }
+    out.push_str("</$name>")
+    out.into_str_lossy()
+}
+priv const DIAGRAM_TEXT: TextFrame = TextFrame { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+/// The size of the text of node `i` set `w` points wide, margins not counted, and the width of its longest word.
+fn Diagram.text_size(d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, w: f64) -> (f64, f64) fails { office.base.Error } {
+    if !d.has_text(s, i) { return (0.0, 0.0) }
+    let xml = d.text_xml(s, i, "dsp:txBody").replace("<dsp:txBody>", "<dsp:txBody $DIAGRAM_NAMESPACES>")
+    let tree = office.opc.Tree.parse(xml, s.part.name, s.part.options.limits)?
+    let inner = d.inner_part(s, tree)
+    let style = TextStyle { sources: [], size: d.nodes[i.to_u64()].font }
+    let l = layout_text(mut kit, inner, tree.root(), style, DIAGRAM_TEXT.clone(), w.max(1.0), 1.0)?
+    let word = ""
+    for r in tree.descendants(tree.root(), "a:t") {
+        for q in tree.text(r).to_owned().split(" ") { if q.len() > word.len() && q.byte(0) < 128 { word = q.clone() } }
+    }
+    let wide: f64 = 0.0
+    if word.len() > 3 {
+        let one = TextFrame { wrap: false, ..DIAGRAM_TEXT.clone() }
+        wide = layout_string(mut kit, inner, word, style, one, 10000.0, 1.0)?.width
+    }
+    (l.height, wide)
+}
+fn Diagram.inner_part(d: Diagram, s: DiagramSource, tree: office.opc.Tree) -> DrawingPart {
+    DrawingPart {
+        package: s.part.package, tree, rels: s.part.rels, theme: s.part.theme, palette: s.part.palette.clone(), fonts: s.part.fonts,
+        options: s.part.options, name: s.part.name.clone(), above: .Some(s.part),
+    }
+}
+/// The height that the text of node `i` needs at the width `w` of the node.
+fn Diagram.text_height(d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, w: f64) -> f64 fails { office.base.Error } {
+    let n = d.nodes[i.to_u64()]
+    let (high, _) = d.text_size(mut kit, s, i, w - (n.stated("lMarg") ?? 0.0) - (n.stated("rMarg") ?? 0.0))?
+    if high == 0.0 { 0.0 } else { high + (n.stated("tMarg") ?? 0.0) + (n.stated("bMarg") ?? 0.0) }
+}
+/// The room for text in node `i`, margins taken off.
+priv fn Diagram.text_room(d: Diagram, s: DiagramSource, i: u32) -> (f64, f64) {
+    let n = d.nodes[i.to_u64()]
+    let (w, h) = (n.w, n.h)
+    let shape = s.layout.attr(n.shape, "type") ?? ""
+    if preset_geometry(shape, n.w, n.h, d.adjust_of(s, i)) is .Some(g) { w = g.text.w; h = g.text.h }
+    (w - (n.stated("lMarg") ?? 0.0) - (n.stated("rMarg") ?? 0.0), h - (n.stated("tMarg") ?? 0.0) - (n.stated("bMarg") ?? 0.0))
+}
+/// The largest whole font size up to the present one that lets the text of node `i` fit.
+priv fn Diagram.fit_font(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32) -> f64 fails { office.base.Error } {
+    let k = i.to_u64()
+    let most = d.nodes[k].font.floor()
+    let grows = d.grows(s.layout, i)
+    let (low, high): (f64, f64) = (5.0, most)
+    let answer: f64 = 5.0
+    let first = true
+    while low <= high {
+        // The present size fits more often than not.
+        let size = if first { most } else { ((low + high) / 2.0).floor() }
+        first = false
+        d.nodes[k].font = size
+        for q in 0..d.nodes[k].constraints.len() { if d.nodes[k].constraints[q].kind.ends_with("Marg") { d.apply(i, q, false) } }
+        let (w, h) = d.text_room(s, i)
+        let (high_text, word) = d.text_size(mut kit, s, i, w)?
+        if (high_text <= h + 0.5 || grows) && word <= w + 0.5 { answer = size; low = size + 1.0 } else { high = size - 1.0 }
+    }
+    d.nodes[k].font = answer
+    answer
+}
+/// Lays the diagram out in `w` by `h` points, fonts as large as they fit. Nodes that a definition ties together have one size.
+fn Diagram.settle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, w: f64, h: f64) fails { office.base.Error } {
+    if d.nodes.is_empty() { return }
+    d.start_fonts()
+    let groups = d.font_groups()
+    for round in 0..5u64 {
+        for i in 0..d.nodes.len() { d.nodes[i].turn = (s.layout.attr_f64(d.nodes[i].shape, "rot") ?? 0.0) }
+        d.nodes[0].w = w
+        d.nodes[0].h = h
+        d.place(mut kit, s, 0, 0)?
+        let changed = false
+        let sizes: Vec<f64> = Vec.filled(d.nodes.len(), 1000.0)
+        for i in 0..d.nodes.len() {
+            if !d.has_text(s, i.to_u32()) || d.nodes[i].w <= 0.0 { continue }
+            let before = d.nodes[i].font
+            let g = groups[i].to_u64()
+            // What another of the group could not have, this one need not try.
+            if sizes[g] < before { d.nodes[i].font = sizes[g] }
+            let size = d.fit_font(mut kit, s, i.to_u32())?
+            sizes[g] = sizes[g].min(size)
+            d.nodes[i].font = before
+        }
+        for i in 0..d.nodes.len() {
+            let size = sizes[groups[i].to_u64()]
+            if size < d.nodes[i].font { d.nodes[i].font = size; changed = true }
+        }
+        for i in 0..d.nodes.len() {
+            for q in 0..d.nodes[i].constraints.len() { if d.nodes[i].constraints[q].kind.ends_with("Marg") { d.apply(i.to_u32(), q, false) } }
+        }
+        // What grew past the room asks for smaller text.
+        let end: f64 = 0.0
+        for c in d.nodes[0].children { end = end.max(d.nodes[c.to_u64()].y + d.nodes[c.to_u64()].h) }
+        if end > h * 1.01 && round < 4 {
+            for i in 0..d.nodes.len() { d.nodes[i].font = (d.nodes[i].font * (h / end).max(0.5)).floor().max(5.0) }
+            changed = true
+        }
+        if !changed { break }
+    }
+}
+/// For each node the number of the group whose font size it shares.
+priv fn Diagram.font_groups(d: Diagram) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..d.nodes.len() { out.push(i.to_u32()) }
+    for i in 0..d.nodes.len() {
+        for c in d.nodes[i].constraints {
+            if c.kind != "primFontSz" || c.operator != "equ" || c.scope == .Itself { continue }
+            let tied = d.meant(i.to_u32(), c.scope, c.name, c.points, false)
+            if tied.is_empty() { continue }
+            let first = out[tied[0].to_u64()]
+            for q in tied { out[q.to_u64()] = first }
+        }
+    }
+    out
+}

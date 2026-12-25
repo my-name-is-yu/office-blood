@@ -1,0 +1,109 @@
+namespace office.dml
+
+/// Values of constraints are points; `mm` in the file.
+priv const MM: f64 = 72.0 / 25.4
+
+fn DiagramNode.set(mut n: DiagramNode, kind: str, value: f64) {
+    let v = if value.is_finite() { value.max(-1e6).min(1e6) } else { 0.0 }
+    for i in 0..n.values.len() { if n.values[i].0 == kind { n.values[i].1 = v; return } }
+    n.values.push((kind.clone(), v))
+}
+fn DiagramNode.stated(n: DiagramNode, kind: str) -> Option<f64> {
+    for (known, value) in n.values { if known == kind { return .Some(value) } }
+    .None
+}
+/// A value with its bounds, `kind<` and `kind>`, applied.
+fn DiagramNode.bounded(n: DiagramNode, kind: str) -> Option<f64> {
+    let v = n.stated(kind)
+    if n.stated("$kind<") is .Some(most) { v = .Some((v ?? most).min(most)) }
+    if n.stated("$kind>") is .Some(least) { v = .Some((v ?? least).max(least)) }
+    v
+}
+/// What a reference to `kind` of node `i` means, edges and centres worked out from the others.
+fn Diagram.value(d: Diagram, i: u32, kind: str) -> Option<f64> {
+    let n = d.nodes[i.to_u64()]
+    match kind {
+        "primFontSz" => if n.font > 0.0 { return .Some(n.font) },
+        "secFontSz" => if n.font > 0.0 && n.stated("secFontSz").is_none() { return .Some(n.font * 0.78) },
+        _ => {},
+    }
+    if n.bounded(kind) is .Some(v) { return .Some(v) }
+    let above = d.nodes[n.parent.to_u64()]
+    match kind {
+        "w" => .Some(if i == 0 { n.w } else { above.stated("w") ?? above.w }),
+        "h" => .Some(if i == 0 { n.h } else { above.stated("h") ?? above.h }),
+        "l" => .Some(if n.stated("r") is .Some(r) { r - (d.value(i, "w") ?? 0.0) } else if n.stated("ctrX") is .Some(c) { c - (d.value(i, "w") ?? 0.0) / 2.0 } else { 0.0 }),
+        "t" => .Some(if n.stated("b") is .Some(b) { b - (d.value(i, "h") ?? 0.0) } else if n.stated("ctrY") is .Some(c) { c - (d.value(i, "h") ?? 0.0) / 2.0 } else { 0.0 }),
+        "r" => .Some((d.value(i, "l") ?? 0.0) + (d.value(i, "w") ?? 0.0)),
+        "b" => .Some((d.value(i, "t") ?? 0.0) + (d.value(i, "h") ?? 0.0)),
+        "ctrX" => .Some((d.value(i, "l") ?? 0.0) + (d.value(i, "w") ?? 0.0) / 2.0),
+        "ctrY" => .Some((d.value(i, "t") ?? 0.0) + (d.value(i, "h") ?? 0.0) / 2.0),
+        _ => .None,
+    }
+}
+/// The nodes that a constraint of node `i` speaks of.
+fn Diagram.meant(d: Diagram, i: u32, scope: DiagramScope, name: str, points: str, first_only: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if scope == .Itself { return [i] }
+    let n = d.nodes[i.to_u64()]
+    for k in i + 1..n.end {
+        let c = d.nodes[k.to_u64()]
+        if scope == .Children && c.parent != i { continue }
+        if !name.is_empty() && c.name != name { continue }
+        if points != "all" && !d.model.points[c.point.to_u64()].kind.fits(points) { continue }
+        out.push(k)
+        if first_only { break }
+    }
+    out
+}
+priv fn is_font_kind(kind: str) -> bool { kind == "primFontSz" || kind == "secFontSz" }
+
+/// Applies one constraint of node `i`.
+fn Diagram.apply(mut d: Diagram, i: u32, at: u64, fonts: bool) {
+    let c = d.nodes[i.to_u64()].constraints[at].clone()
+    if is_font_kind(c.kind) != fonts { return }
+    let value = c.value
+    if !c.ref_kind.is_empty() {
+        let from = d.meant(i, c.ref_scope, c.ref_name, c.ref_points, true)
+        if from.is_empty() { return }
+        value = (d.value(from[0], c.ref_kind) ?? { return }) * c.factor
+    } else if !fonts && !c.kind.ends_with("Marg") && c.kind != "alignOff" { value *= MM }
+    let key = match c.operator { "lte" => "${c.kind}<", "gte" => "${c.kind}>", _ => c.kind.clone() }
+    // A connection may be as wide as it needs to be: 0 does not take its width away.
+    for k in d.meant(i, c.scope, c.name, c.points, false) { d.nodes[k.to_u64()].set(key, value) }
+}
+/// The largest font of every node, before it is fitted.
+fn Diagram.start_fonts(mut d: Diagram) {
+    for _ in 0..2u64 {
+        for i in 0..d.nodes.len() { for k in 0..d.nodes[i].constraints.len() { d.apply(i.to_u32(), k, true) } }
+    }
+    for i in 0..d.nodes.len() {
+        let size = d.nodes[i].bounded("primFontSz") ?? 65.0
+        d.nodes[i].font = if size >= 1.0 { size.min(65.0) } else { 65.0 }
+    }
+}
+/// Works out the values below node `i` for its size, `w` and `h`; one of them may be replaced to try a smaller scale.
+fn Diagram.evaluate(mut d: Diagram, i: u32, w: f64, h: f64) {
+    let at = i.to_u64()
+    d.nodes[at].set("w", w)
+    d.nodes[at].set("h", h)
+    let children = d.nodes[at].children.clone()
+    for _ in 0..3u64 {
+        for k in 0..d.nodes[at].constraints.len() { d.apply(i, k, false) }
+        for c in children {
+            for k in 0..d.nodes[c.to_u64()].constraints.len() {
+                if d.nodes[c.to_u64()].constraints[k].scope == .Itself { d.apply(c, k, false) }
+            }
+        }
+        // Its own size is not for its constraints to change here.
+        d.nodes[at].set("w", w)
+        d.nodes[at].set("h", h)
+    }
+}
+/// Whether a rule lets the node take the height of its text.
+fn Diagram.grows(d: Diagram, t: office.opc.Tree, i: u32) -> bool {
+    for r in d.nodes[i.to_u64()].rules {
+        if t.attr(r, "type") is .Some("h") && t.attr(r, "val") is .Some("INF") && (t.attr(r, "for") ?? "self") == "self" { return true }
+    }
+    false
+}

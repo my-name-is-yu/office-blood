@@ -9,18 +9,59 @@ pub fn draw_diagram<H: DrawingHost>(
     let t = part.tree
     let ids = if t.is(node, "dgm:relIds") { node } else { t.child(node, "dgm:relIds") }
     let drawing = diagram_drawing(part, ids, mut kit.warnings)
-    if drawing.is_empty() { kit.warnings.add(.SmartArtNotStored, part.name.clone()); return }
-    let tree = part.package.tree_or_empty(drawing, mut kit.warnings)
-    let rels = part.package.rels_or_empty(drawing, mut kit.warnings)
+    if !drawing.is_empty() {
+        let tree = part.package.tree_or_empty(drawing, mut kit.warnings)
+        let shapes = tree.child(tree.root(), "dsp:spTree")
+        // Some programs save a drawing without a shape in it.
+        if tree.has(shapes, "dsp:sp") || tree.has(shapes, "dsp:grpSp") {
+            let rels = part.package.rels_or_empty(drawing, mut kit.warnings)
+            let inner = DrawingPart {
+                package: part.package, tree, rels, theme: part.theme,
+                palette: part.palette.clone(), fonts: part.fonts, options: part.options, name: drawing, above: .Some(part),
+            }
+            page.save()
+            page.translate(box.x, box.y)
+            draw_tree(mut kit, mut host, mut page, inner, shapes)?
+            page.restore()
+            return
+        }
+    }
+    let xml = lay_out_diagram(mut kit, part, ids, box.w, box.h)?
+    if xml.is_empty() { return }
+    let tree = office.opc.Tree.parse(xml, part.name, part.options.limits)?
+    let rels = part.package.rels_or_empty(diagram_part(part, ids, "r:dm"), mut kit.warnings)
     let inner = DrawingPart {
         package: part.package, tree, rels, theme: part.theme,
-        palette: part.palette.clone(), fonts: part.fonts, options: part.options, name: drawing,
-        above: .Some(part),
+        palette: part.palette.clone(), fonts: part.fonts, options: part.options, name: diagram_part(part, ids, "r:dm"), above: .Some(part),
     }
     page.save()
     page.translate(box.x, box.y)
     draw_tree(mut kit, mut host, mut page, inner, tree.child(tree.root(), "dsp:spTree"))?
     page.restore()
+}
+priv fn diagram_part(part: DrawingPart, ids: office.opc.Node, name: str) -> str {
+    let id = part.tree.attr(ids, name) ?? ""
+    if part.rels.by_id(id) is .Some(rel) { rel.target.clone() } else { "" }
+}
+/// Works a diagram out from its data and its layout definition, as the `dsp:drawing` that PowerPoint would save for a
+/// frame of `w` by `h` points. Empty when the file lacks one of the two.
+pub fn lay_out_diagram(
+    mut kit: DrawingKit, part: DrawingPart, ids: office.opc.Node, w: f64, h: f64,
+) -> str fails { office.base.Error } {
+    let (model, definition) = (diagram_part(part, ids, "r:dm"), diagram_part(part, ids, "r:lo"))
+    if model.is_empty() || definition.is_empty() { kit.warnings.add(.SmartArtNotStored, "no layout definition"); return "" }
+    let data = part.package.tree_or_empty(model, mut kit.warnings)
+    let layout = part.package.tree_or_empty(definition, mut kit.warnings)
+    let empty = office.opc.Tree.empty()
+    let (colors_part, styles_part) = (diagram_part(part, ids, "r:cs"), diagram_part(part, ids, "r:qs"))
+    let colors = if colors_part.is_empty() { empty.clone() } else { part.package.tree_or_empty(colors_part, mut kit.warnings) }
+    let styles = if styles_part.is_empty() { move empty } else { part.package.tree_or_empty(styles_part, mut kit.warnings) }
+    let d = Diagram.build(data, layout, part.options.limits)?
+    let source = DiagramSource { part, data, layout, colors, styles }
+    d.settle(mut kit, source, w, h)?
+    if d.nodes.is_empty() { kit.warnings.add(.SmartArtNotStored, "broken data") }
+    for n in d.nodes { if n.rough { kit.warnings.add(.SmartArtNotStored, n.algorithm.clone()) } }
+    d.drawing_xml(source)
 }
 /// The part with the shapes that PowerPoint saved for a diagram; empty when there is none. The data model names its
 /// relationship, and files without that name have one drawing at most.

@@ -1,0 +1,201 @@
+namespace office.dml
+
+/// A node of the layout definition set for one point of the data.
+struct DiagramNode {
+    name: str
+    style: str
+    /// The `dgm:layoutNode` in the definition.
+    source: office.opc.Node
+    point: u32
+    /// The presentation point of the last time the diagram was drawn; it keeps what the user changed by hand.
+    shown: u32
+    parent: u32
+    children: Vec<u32> = []
+    /// One past the last node below it: everything below has the numbers between.
+    end: u32 = 0
+    algorithm: str = ""
+    params: Vec<(str, str)> = []
+    shape: office.opc.Node = office.opc.NIL
+    /// The points whose text it shows.
+    texts: Vec<u32> = []
+    constraints: Vec<DiagramConstraint> = []
+    rules: Vec<office.opc.Node> = []
+    variables: Vec<(str, str)> = []
+    values: Vec<(str, f64)> = []
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    /// Clockwise, in degrees.
+    turn: f64 = 0.0
+    font: f64 = 0.0
+    /// For connectors: the start and the end of the way, drawn as a line instead of a shape.
+    route: Vec<office.base.Point> = []
+    /// Its algorithm is not drawn the way Office does.
+    rough: bool = false
+}
+struct DiagramConstraint {
+    kind: str
+    scope: DiagramScope
+    name: str
+    points: str
+    ref_kind: str
+    ref_scope: DiagramScope
+    ref_name: str
+    ref_points: str
+    operator: str
+    factor: f64
+    value: f64
+}
+@derive(Copy, Eq, Show)
+enum DiagramScope { Itself, Children, Descendants }
+fn DiagramScope.from_name(s: Option<view str>) -> DiagramScope { match s { .Some("ch") => .Children, .Some("des") => .Descendants, _ => .Itself } }
+
+/// A diagram while it is laid out: everything in it by number.
+struct Diagram {
+    model: DiagramModel
+    nodes: Vec<DiagramNode>
+}
+/// More nodes than that come only from broken definitions.
+priv const MAX_DIAGRAM_NODES: u64 = 10_000
+
+/// Sets the definition `layout` for the points of `data`. No nodes when either is broken.
+fn Diagram.build(data: office.opc.Tree, layout: office.opc.Tree, limits: office.base.Limits) -> Diagram fails { office.base.Error } {
+    let d = Diagram { model: DiagramModel.read(data), nodes: [] }
+    let top = layout.child(layout.root(), "dgm:layoutNode")
+    if d.model.root == 0 || !top.exists() { return d }
+    let root = d.model.root
+    let walk = DiagramWalk { data, layout, limits }
+    d.add_node(walk, top, root, .None, 0)?
+    d
+}
+@derive(Copy)
+struct DiagramWalk { data: view office.opc.Tree, layout: view office.opc.Tree, limits: office.base.Limits }
+
+priv fn Diagram.add_node(
+    mut d: Diagram, walk: DiagramWalk, source: office.opc.Node, point: u32, parent: Option<u32>, depth: u64,
+) fails { office.base.Error } {
+    if d.nodes.len() >= MAX_DIAGRAM_NODES { return }
+    let t = walk.layout
+    let name = (t.attr(source, "name") ?? "").to_owned()
+    let shown = d.model.take_shown(name, point)
+    let index = d.nodes.len().to_u32()
+    let node = DiagramNode { name, style: (t.attr(source, "styleLbl") ?? "").to_owned(), source, point, shown, parent: parent ?? 0 }
+    // What the user set for this node goes before what the definition says.
+    let set = walk.data.child(d.model.points[shown.to_u64()].node, "dgm:prSet")
+    if walk.data.attr(set, "presStyleLbl") is .Some(s) { node.style = s.to_owned() }
+    for v in walk.data.children(walk.data.child(set, "dgm:presLayoutVars")) {
+        node.variables.push((walk.data.name(v).to_owned(), (walk.data.attr(v, "val") ?? "norm").to_owned()))
+    }
+    d.nodes.push(move node)
+    if parent is .Some(p) { d.nodes[p.to_u64()].children.push(index) }
+    d.fill_node(walk, index, source, point, depth)?
+    d.nodes[index.to_u64()].end = d.nodes.len().to_u32()
+}
+/// Applies the children of a `layoutNode`, `forEach`, `if` or `else` to node `index`.
+priv fn Diagram.fill_node(
+    mut d: Diagram, walk: DiagramWalk, index: u32, source: office.opc.Node, point: u32, depth: u64,
+) fails { office.base.Error } {
+    walk.limits.check_time()?
+    if depth > 200 { return }
+    let t = walk.layout
+    let i = index.to_u64()
+    for c in t.children(source) {
+        match t.name(c) {
+            "dgm:alg" => {
+                d.nodes[i].algorithm = (t.attr(c, "type") ?? "").to_owned()
+                d.nodes[i].params.clear()
+                for p in t.each(c, "dgm:param") { d.nodes[i].params.push(((t.attr(p, "type") ?? "").to_owned(), (t.attr(p, "val") ?? "").to_owned())) }
+            },
+            "dgm:shape" => d.nodes[i].shape = c,
+            "dgm:presOf" => d.nodes[i].texts = d.model.select(t, c, point),
+            "dgm:constrLst" => for k in t.each(c, "dgm:constr") { d.nodes[i].constraints.push(DiagramConstraint.read(t, k)) },
+            "dgm:ruleLst" => for k in t.each(c, "dgm:rule") { d.nodes[i].rules.push(k) },
+            "dgm:varLst" => for v in t.children(c) { d.nodes[i].variables.push((t.name(v).to_owned(), (t.attr(v, "val") ?? "norm").to_owned())) },
+            "dgm:layoutNode" => d.add_node(walk, c, point, .Some(index), depth + 1)?,
+            "dgm:forEach" => {
+                let body = c
+                if t.attr(c, "ref") is .Some(r) { if !r.is_empty() { body = named_loop(t, r) } }
+                for p in d.model.select(t, body, point) { d.fill_node(walk, index, body, p, depth + 1)? }
+            },
+            "dgm:choose" => {
+                for branch in t.children(c) {
+                    let chosen = if t.is(branch, "dgm:if") { d.decides(t, branch, index, point) } else { t.is(branch, "dgm:else") }
+                    if chosen { d.fill_node(walk, index, branch, point, depth + 1)?; break }
+                }
+            },
+            _ => {},
+        }
+    }
+}
+priv fn named_loop(t: office.opc.Tree, name: view str) -> office.opc.Node {
+    for n in t.descendants(t.root(), "dgm:forEach") { if t.attr(n, "name") is .Some(s) && s == name { return n } }
+    office.opc.NIL
+}
+/// The value of a layout variable at a node: its own or that of the nearest node above that sets it.
+fn Diagram.variable(d: Diagram, index: u32, name: view str) -> str {
+    let at = index.to_u64()
+    loop {
+        for (known, value) in d.nodes[at].variables { if known.len() == name.len() + 4 && known.ends_with(name.to_owned()) { return value.clone() } }
+        if at == 0 { break }
+        at = d.nodes[at].parent.to_u64()
+    }
+    match name { "dir" => "norm", "hierBranch" => "std", "chMax" | "chPref" => "-1", _ => "0" }
+}
+priv fn Diagram.decides(d: Diagram, t: office.opc.Tree, node: office.opc.Node, index: u32, point: u32) -> bool {
+    let wanted = t.attr(node, "val") ?? ""
+    let operator = t.attr(node, "op") ?? "equ"
+    let func = t.attr(node, "func") ?? "cnt"
+    if func == "var" {
+        let have = d.variable(index, t.attr(node, "arg") ?? "")
+        let (a, b) = (truth_word(have), truth_word(wanted))
+        if operator == "equ" { return a == b }
+        if operator == "neq" { return a != b }
+        return compare_whole(office.opc.parse_whole(a) ?? 0, operator, office.opc.parse_whole(b) ?? 0)
+    }
+    let found = d.model.select(t, node, point)
+    let value: i64 = match func {
+        "cnt" => found.len().to_i64(),
+        "maxDepth" => {
+            // As deep as the points on the axis go, seen from here.
+            let deepest: i64 = 0
+            let base = d.model.depth_of(point)
+            for p in found { deepest = std.num.max(deepest, d.model.depth_of(p) - base) }
+            deepest
+        },
+        "depth" => if found.is_empty() { 0 } else { d.model.depth_of(found[0]) },
+        "pos" | "revPos" | "posEven" | "posOdd" => {
+            if found.is_empty() { return false }
+            let p = d.model.points[found[0].to_u64()]
+            let row = d.model.points[p.parent.to_u64()].children.view_of()
+            let place = (place_in(row, found[0]) ?? 0).to_i64() + 1
+            match func { "pos" => place, "revPos" => row.len().to_i64() + 1 - place, "posEven" => one_of(place % 2 == 0), _ => one_of(place % 2 == 1) }
+        },
+        _ => 0,
+    }
+    compare_whole(value, operator, office.opc.parse_whole(truth_word(wanted)) ?? 0)
+}
+priv fn one_of(b: bool) -> i64 { if b { 1 } else { 0 } }
+priv fn truth_word(s: view str) -> str { match s { "true" | "on" => "1", "false" | "off" => "0", _ => s.to_owned() } }
+priv fn compare_whole(a: i64, operator: view str, b: i64) -> bool {
+    match operator { "neq" => a != b, "gt" => a > b, "lt" => a < b, "gte" => a >= b, "lte" => a <= b, _ => a == b }
+}
+fn DiagramNode.param(n: DiagramNode, name: str, usual: str) -> str {
+    for (known, value) in n.params { if known == name { return value.clone() } }
+    usual.clone()
+}
+priv fn DiagramConstraint.read(t: office.opc.Tree, k: office.opc.Node) -> DiagramConstraint {
+    DiagramConstraint {
+        kind: (t.attr(k, "type") ?? "").to_owned(),
+        scope: DiagramScope.from_name(t.attr(k, "for")),
+        name: (t.attr(k, "forName") ?? "").to_owned(),
+        points: (t.attr(k, "ptType") ?? "all").to_owned(),
+        ref_kind: match t.attr(k, "refType") ?? "none" { "none" => "", s => s.to_owned() },
+        ref_scope: DiagramScope.from_name(t.attr(k, "refFor")),
+        ref_name: (t.attr(k, "refForName") ?? "").to_owned(),
+        ref_points: (t.attr(k, "refPtType") ?? "all").to_owned(),
+        operator: (t.attr(k, "op") ?? "none").to_owned(),
+        factor: t.attr_f64(k, "fact") ?? 1.0,
+        value: t.attr_f64(k, "val") ?? 0.0,
+    }
+}

@@ -1,0 +1,305 @@
+namespace office.dml
+
+/// Gives every node below `i` its place, relative to its parent, for the size that node `i` has.
+fn Diagram.place(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, depth: u64) fails { office.base.Error } {
+    s.part.options.limits.check_time()?
+    if depth > 100 { return }
+    match d.nodes[i.to_u64()].algorithm.clone() {
+        "lin" => d.place_line(mut kit, s, i, depth)?,
+        "snake" => d.place_snake(mut kit, s, i, depth)?,
+        "cycle" => d.place_cycle(mut kit, s, i, depth)?,
+        "pyra" => d.place_pyramid(mut kit, s, i, depth)?,
+        "hierChild" | "hierRoot" => d.place_hierarchy(mut kit, s, i)?,
+        "composite" => d.place_composite(mut kit, s, i, depth)?,
+        _ => {
+            // Text, spaces and connections; what little they hold lies over them.
+            let (w, h) = (d.nodes[i.to_u64()].w, d.nodes[i.to_u64()].h)
+            d.evaluate(i, w, h)
+            for c in d.nodes[i.to_u64()].children.clone() {
+                d.take_size(mut kit, s, c, depth)?
+                let k = c.to_u64()
+                d.nodes[k].x = (w - d.nodes[k].w) / 2.0
+                d.nodes[k].y = (h - d.nodes[k].h) / 2.0
+            }
+        },
+    }
+}
+/// Takes the size that the constraints gave a node and places what is in it. Text that may grow makes it higher.
+priv fn Diagram.take_size(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, c: u32, depth: u64) fails { office.base.Error } {
+    let k = c.to_u64()
+    d.nodes[k].w = (d.value(c, "w") ?? 0.0).max(0.0)
+    let h = (d.value(c, "h") ?? 0.0).max(0.0)
+    d.nodes[k].h = h
+    if d.grows(s.layout, c) {
+        if d.nodes[k].algorithm == "tx" {
+            let need = d.text_height(mut kit, s, c, d.nodes[k].w)?
+            d.nodes[k].h = need.max(h).min(d.nodes[k].stated("h<") ?? 1e6)
+            d.nodes[k].set("h", d.nodes[k].h)
+        } else {
+            // As high as what it holds.
+            d.place(mut kit, s, c, depth + 1)?
+            let end: f64 = 0.0
+            for q in d.nodes[k].children { end = end.max(d.nodes[q.to_u64()].y + d.nodes[q.to_u64()].h) }
+            d.nodes[k].h = if d.nodes[k].children.is_empty() { h } else { end }
+            return
+        }
+    }
+    d.place(mut kit, s, c, depth + 1)?
+}
+priv fn Diagram.is_space(d: Diagram, c: u32) -> bool { d.nodes[c.to_u64()].algorithm == "sp" }
+priv fn Diagram.is_connection(d: Diagram, c: u32) -> bool { d.nodes[c.to_u64()].algorithm == "conn" }
+
+priv fn Diagram.place_line(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, depth: u64) fails { office.base.Error } {
+    let at = i.to_u64()
+    let direction = d.nodes[at].param("linDir", "fromL")
+    let across = direction == "fromL" || direction == "fromR"
+    let (w, h) = (d.nodes[at].w, d.nodes[at].h)
+    let children = d.nodes[at].children.clone()
+    if children.is_empty() { return }
+    let room = if across { w } else { h }
+    let side = if across { h } else { w }
+    let (along, beside): (str, str) = if across { ("w", "h") } else { ("h", "w") }
+    // Sizes hang together by constraints: a smaller scale of the line makes everything in it smaller.
+    let scale = room
+    let shrunk: f64 = 1.0
+    for _ in 0..8u64 {
+        if across { d.evaluate(i, scale, h) } else { d.evaluate(i, w, scale) }
+        let (total, widest): (f64, f64) = (0.0, 0.0)
+        for c in children {
+            let long = d.value(c, along) ?? 0.0
+            if d.grows(s.layout, c) && !across && d.nodes[c.to_u64()].algorithm == "tx" {
+                long = d.text_height(mut kit, s, c, d.value(c, "w") ?? w)?
+            }
+            total += long
+            if !d.is_space(c) && !d.is_connection(c) { widest = widest.max(d.value(c, beside) ?? 0.0) }
+        }
+        let fit = (if total > 0.0 { room / total } else { 1.0 }).min(if widest > side && widest > 0.0 { side / widest } else { 1.0 })
+        if fit >= 0.9995 { shrunk = 1.0; break }
+        shrunk = fit
+        scale *= fit
+    }
+    let total: f64 = 0.0
+    for c in children {
+        d.take_size(mut kit, s, c, depth)?
+        if shrunk < 0.9995 {
+            // Sizes that do not follow the length of the line are made smaller one by one.
+            let k = c.to_u64()
+            d.nodes[k].w *= shrunk
+            d.nodes[k].h *= shrunk
+            d.nodes[k].set("w", d.nodes[k].w)
+            d.nodes[k].set("h", d.nodes[k].h)
+            d.place(mut kit, s, c, depth + 1)?
+        }
+        total += if across { d.nodes[c.to_u64()].w } else { d.nodes[c.to_u64()].h }
+    }
+    let n = d.nodes[at].clone()
+    let start = match if across { n.param("horzAlign", "ctr") } else { n.param("vertAlign", "mid") } {
+        "l" | "t" => 0.0, "r" | "b" => room - total, "none" => 0.0, _ => (room - total) / 2.0,
+    }
+    let pen = start
+    let backwards = direction == "fromR" || direction == "fromB"
+    for c in children {
+        let k = c.to_u64()
+        let long = if across { d.nodes[k].w } else { d.nodes[k].h }
+        let wide = if across { d.nodes[k].h } else { d.nodes[k].w }
+        let place = if backwards { room - pen - long } else { pen }
+        let cross = match if across { n.param("nodeVertAlign", "mid") } else { n.param("nodeHorzAlign", "ctr") } {
+            "t" | "l" => 0.0, "b" | "r" => side - wide, _ => (side - wide) / 2.0,
+        }
+        d.nodes[k].x = if across { place } else { cross }
+        d.nodes[k].y = if across { cross } else { place }
+        pen += long
+    }
+}
+
+priv fn Diagram.place_composite(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, depth: u64) fails { office.base.Error } {
+    let at = i.to_u64()
+    let (w, h, left, top): (f64, f64, f64, f64) = (d.nodes[at].w, d.nodes[at].h, 0.0, 0.0)
+    if (try std.num.parse_f64(d.nodes[at].param("ar", ""))).ok() is .Some(ratio) {
+        // Width to height, in the middle of the room there is.
+        if ratio > 0.01 && ratio < 100.0 && h > 0.0 {
+            if w / h > ratio { left = (w - h * ratio) / 2.0; w = h * ratio } else { top = (h - w / ratio) / 2.0; h = w / ratio }
+        }
+    }
+    d.evaluate(i, w, h)
+    for c in d.nodes[at].children.clone() {
+        let k = c.to_u64()
+        // Two edges make a size when none is stated.
+        for (size, start, end) in [("w", "l", "r"), ("h", "t", "b")] {
+            if d.nodes[k].stated(size).is_none() && d.nodes[k].stated(end).is_some() && d.nodes[k].stated(start).is_some() {
+                let v = (d.nodes[k].stated(end) ?? 0.0) - (d.nodes[k].stated(start) ?? 0.0)
+                d.nodes[k].set(size, v)
+            }
+        }
+        d.take_size(mut kit, s, c, depth)?
+        d.nodes[k].x = left + (d.value(c, "l") ?? 0.0)
+        d.nodes[k].y = top + (d.value(c, "t") ?? 0.0)
+    }
+}
+
+priv fn Diagram.place_snake(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, depth: u64) fails { office.base.Error } {
+    let at = i.to_u64()
+    let (w, h) = (d.nodes[at].w, d.nodes[at].h)
+    let children = d.nodes[at].children.clone()
+    let (items, spaces): (Vec<u32>, Vec<u32>) = ([], [])
+    for c in children { if d.is_space(c) || d.is_connection(c) { spaces.push(c) } else { items.push(c) } }
+    if items.is_empty() { return }
+    let n = d.nodes[at].clone()
+    let by_row = n.param("flowDir", "row") == "row"
+    // Everything follows the width in proportion, so one look tells how large it can be.
+    d.evaluate(i, w, h)
+    let (iw, ih): (f64, f64) = (0.0, 0.0)
+    for c in items { iw = iw.max(d.value(c, "w") ?? 0.0); ih = ih.max(d.value(c, "h") ?? 0.0) }
+    let gap = if spaces.is_empty() { 0.0 } else { d.value(spaces[0], if by_row { "w" } else { "h" }) ?? 0.0 }
+    let sp = d.nodes[at].stated("sp") ?? 0.0
+    let count = items.len()
+    let best: (f64, u64) = (0.0, count)
+    let fixed = if n.param("bkpt", "endCnv") == "fixed" { office.opc.parse_whole(n.param("bkPtFixedVal", "0")) ?? 0 } else { 0i64 }
+    for line in 1..=std.num.min(count, 200) {
+        if fixed > 0 && line.to_i64() != std.num.min(fixed, count.to_i64()) { continue }
+        let lines = (count + line - 1) / line
+        let (a, b) = (line.to_f64(), lines.to_f64())
+        let long = if by_row { a * iw + (a - 1.0) * gap } else { a * ih + (a - 1.0) * gap }
+        let deep = if by_row { b * ih + (b - 1.0) * sp } else { b * iw + (b - 1.0) * sp }
+        let k = ((if by_row { w } else { h }) / long.max(0.001)).min((if by_row { h } else { w }) / deep.max(0.001))
+        if k > best.0 * 1.0001 { best = (k, line) }
+    }
+    let (k, line) = (best.0.min(1.0), best.1)
+    d.evaluate(i, w * k, h)
+    let (nw, nh): (f64, f64) = (0.0, 0.0)
+    for c in items {
+        // Heights that come from the room itself did not shrink.
+        if (d.value(c, "h") ?? 0.0) > ih * k * 1.001 { d.nodes[c.to_u64()].set("h", ih * k) }
+        if (d.value(c, "w") ?? 0.0) > iw * k * 1.001 { d.nodes[c.to_u64()].set("w", iw * k) }
+        d.take_size(mut kit, s, c, depth)?
+        nw = nw.max(d.nodes[c.to_u64()].w)
+        nh = nh.max(d.nodes[c.to_u64()].h)
+    }
+    for c in spaces { d.nodes[c.to_u64()].w = 0.0; d.nodes[c.to_u64()].h = 0.0 }
+    let (gap_x, gap_y) = if by_row { (gap * k, sp * k) } else { (sp * k, gap * k) }
+    let lines = (count + line - 1) / line
+    let (columns, rows) = if by_row { (line, lines) } else { (lines, line) }
+    let left = (w - columns.to_f64() * nw - (columns - 1).to_f64() * gap_x) / 2.0
+    let top = (h - rows.to_f64() * nh - (rows - 1).to_f64() * gap_y) / 2.0
+    let grow = n.param("grDir", "tL")
+    let turns = n.param("contDir", "sameDir") == "revDir"
+    let centred = n.param("off", "ctr") == "ctr"
+    for q in 0..count {
+        let (a, b) = (q % line, q / line)
+        let have = std.num.min(line, count - b * line)
+        let place = if turns && b % 2 == 1 { (line - 1 - a).to_f64() } else { a.to_f64() }
+        if centred && !turns { place += (line - have).to_f64() / 2.0 }
+        let (cx, cy) = if by_row { (place, b.to_f64()) } else { (b.to_f64(), place) }
+        if grow.ends_with("R") { cx = (columns - 1).to_f64() - cx }
+        if grow.starts_with("b") { cy = (rows - 1).to_f64() - cy }
+        let c = items[q].to_u64()
+        d.nodes[c].x = left + cx * (nw + gap_x) + (nw - d.nodes[c].w) / 2.0
+        d.nodes[c].y = top + cy * (nh + gap_y) + (nh - d.nodes[c].h) / 2.0
+    }
+    d.connect_siblings(mut kit, s, i, false, depth)?
+}
+
+/// The points of a ring: where item `q` of `count` stands, seen from the middle, for a radius of 1.
+priv fn ring_place(start: f64, span: f64, count: u64, q: u64) -> office.base.Point {
+    // A whole turn ends where it began; a part of one has an item at either end.
+    let steps = if span.abs() >= 360.0 { count } else { std.num.max(count, 2) - 1 }
+    let a = (start + span * q.to_f64() / steps.to_f64()) * office.base.RADIANS
+    .{ x: a.sin(), y: -a.cos() }
+}
+priv fn Diagram.place_cycle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, depth: u64) fails { office.base.Error } {
+    let at = i.to_u64()
+    let (w, h) = (d.nodes[at].w, d.nodes[at].h)
+    let n = d.nodes[at].clone()
+    let start = (try std.num.parse_f64(n.param("stAng", "0"))).ok() ?? 0.0
+    let span = (try std.num.parse_f64(n.param("spanAng", "360"))).ok() ?? 360.0
+    let items: Vec<u32> = []
+    let middle: Option<u32> = .None
+    for c in n.children {
+        if d.is_space(c) || d.is_connection(c) { continue }
+        if middle.is_none() && items.is_empty() && n.param("ctrShpMap", "none") == "fNode" { middle = .Some(c) } else { items.push(c) }
+    }
+    let count = items.len()
+    d.evaluate(i, w, h)
+    let (nw, nh): (f64, f64) = (0.0, 0.0)
+    for c in items { nw = nw.max(d.value(c, "w") ?? 0.0); nh = nh.max(d.value(c, "h") ?? 0.0) }
+    // The ring is as wide as its neighbours ask: their size and the space between them, all in proportion to one scale.
+    let gap = d.nodes[at].stated("sibSp") ?? 0.0
+    let radius = (d.nodes[at].stated("diam") ?? 0.0).abs() / 2.0
+    if count > 1 {
+        let (a, b) = (ring_place(start, span, count, 0), ring_place(start, span, count, 1))
+        let chord = a.distance(b)
+        if chord > 1e-6 {
+            // Boxes meet along the line between them.
+            let (dx, dy) = ((a.x - b.x).abs() / chord, (a.y - b.y).abs() / chord)
+            let reach = (if dx > 1e-6 { nw / dx } else { 1e9 }).min(if dy > 1e-6 { nh / dy } else { 1e9 })
+            let round = (nw - nh).abs() < 0.01 * nw
+            let need = ((if round { nw } else { reach }) + gap) / chord
+            if d.nodes[at].stated("diam").is_none() { radius = need }
+        }
+    }
+    if middle is .Some(c) {
+        // Room for the shape in the middle.
+        let least = ((d.value(c, "w") ?? 0.0) + nw) / 2.0 + (d.nodes[at].stated("sp") ?? 0.0)
+        if count <= 1 || radius < least { radius = least }
+    }
+    let (x0, y0, x1, y1): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    for q in 0..count {
+        let p = ring_place(start, span, count, q)
+        if q == 0 { x0 = p.x * radius; x1 = x0; y0 = p.y * radius; y1 = y0 }
+        x0 = x0.min(p.x * radius); x1 = x1.max(p.x * radius)
+        y0 = y0.min(p.y * radius); y1 = y1.max(p.y * radius)
+    }
+    if middle.is_some() { x0 = x0.min(0.0); y0 = y0.min(0.0); x1 = x1.max(0.0); y1 = y1.max(0.0) }
+    let k = (w / (x1 - x0 + nw).max(0.001)).min(h / (y1 - y0 + nh).max(0.001)).min(1.0)
+    if middle is .Some(c) { if count == 0 { k = (w / (d.value(c, "w") ?? w).max(0.001)).min(h / (d.value(c, "h") ?? h).max(0.001)).min(1.0) } }
+    // Sizes that depend on the height of the room alone are cut to the same scale.
+    let centre = office.base.Point { x: w / 2.0 - (x0 + x1) / 2.0 * k, y: h / 2.0 - (y0 + y1) / 2.0 * k }
+    let along = n.param("rotPath", "none") == "alongPath"
+    let ring = items.clone()
+    if middle is .Some(c) { ring.push(c) }
+    let sizes: Vec<(f64, f64)> = []
+    for c in ring { sizes.push((d.value(c, "w") ?? 0.0, d.value(c, "h") ?? 0.0)) }
+    d.evaluate(i, w * k, h * k)
+    for q in 0..ring.len() {
+        let c = ring[q].to_u64()
+        d.nodes[c].set("w", sizes[q].0 * k)
+        d.nodes[c].set("h", sizes[q].1 * k)
+        d.take_size(mut kit, s, ring[q], depth)?
+        let p = if q < count { ring_place(start, span, count, q) } else { office.base.Point {} }
+        d.nodes[c].x = centre.x + p.x * radius * k - d.nodes[c].w / 2.0
+        d.nodes[c].y = centre.y + p.y * radius * k - d.nodes[c].h / 2.0
+        if along && q < count {
+            let steps = if span.abs() >= 360.0 { count } else { std.num.max(count, 2) - 1 }
+            d.nodes[c].turn += start + span * q.to_f64() / steps.to_f64()
+        }
+    }
+    d.connect_siblings(mut kit, s, i, span.abs() >= 360.0, depth)?
+}
+
+/// Levels of a pyramid, the top one a triangle.
+priv fn Diagram.place_pyramid(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, depth: u64) fails { office.base.Error } {
+    let at = i.to_u64()
+    let (w, h) = (d.nodes[at].w, d.nodes[at].h)
+    let n = d.nodes[at].clone()
+    if n.children.is_empty() { return }
+    d.evaluate(i, w, h)
+    let down = n.param("linDir", "fromT") == "fromT"
+    let count = n.children.len().to_f64()
+    let level = h / count
+    for q in 0..n.children.len() {
+        let c = n.children[q].to_u64()
+        // Counted from the point of the pyramid.
+        let place = if down { q.to_f64() } else { count - 1.0 - q.to_f64() }
+        let wide = w * (place + 1.0) / count
+        d.nodes[c].w = wide
+        d.nodes[c].h = level
+        d.nodes[c].set("w", wide)
+        d.nodes[c].set("h", level)
+        // How far the slanting sides come in, against the shorter side of the level.
+        d.nodes[c].set("pyramid", w / count / 2.0 / wide.min(level).max(0.001))
+        d.nodes[c].set("pyramidTop", if place == 0.0 { 1.0 } else { 0.0 })
+        d.place(mut kit, s, n.children[q], depth + 1)?
+        d.nodes[c].x = (w - wide) / 2.0
+        d.nodes[c].y = q.to_f64() * level
+    }
+}

@@ -1,0 +1,218 @@
+namespace office.dml
+
+/// The points of a SmartArt data model. Number 0 is no point.
+struct DiagramModel {
+    points: Vec<DiagramPoint>
+    ids: Map<str, u32>
+    /// Points of the presentation by layout node name and the point they show, the first not yet taken first.
+    shown: Map<str, Vec<u32>>
+    root: u32
+}
+struct DiagramPoint {
+    id: str
+    kind: PointKind
+    node: office.opc.Node
+    parent: u32 = 0
+    children: Vec<u32> = []
+    /// The transitions between the parent and this point, and between this point and the next one.
+    before: u32 = 0
+    after: u32 = 0
+    /// Of a transition, the point it belongs to.
+    owner: u32 = 0
+}
+@derive(Copy, Eq, Show)
+enum PointKind { Node, Assistant, Document, Parent, Sibling, Presentation }
+/// More points than PowerPoint shows in any diagram.
+priv const MAX_DIAGRAM_POINTS: u64 = 20_000
+
+fn DiagramModel.read(t: office.opc.Tree) -> DiagramModel {
+    let none = DiagramPoint { id: "", kind: .Presentation, node: office.opc.NIL }
+    let m = DiagramModel { points: [move none], ids: Map.new(), shown: Map.new(), root: 0 }
+    for c in t.each(t.child(t.root(), "dgm:ptLst"), "dgm:pt") {
+        if m.points.len() >= MAX_DIAGRAM_POINTS { break }
+        let id = (t.attr(c, "modelId") ?? "").to_owned()
+        let kind: PointKind = match t.attr(c, "type") ?? "node" {
+            "node" => .Node, "asst" => .Assistant, "doc" => .Document, "parTrans" => .Parent, "sibTrans" => .Sibling, _ => .Presentation,
+        }
+        let index = m.points.len().to_u32()
+        if kind == .Document && m.root == 0 { m.root = index }
+        if kind == .Presentation {
+            let set = t.child(c, "dgm:prSet")
+            let key = "${t.attr(set, "presName") ?? ""}|${t.attr(set, "presAssocID") ?? ""}"
+            let had = m.shown.lookup_str(key) ?? []
+            had.push(index)
+            m.shown.insert(key, move had)
+        }
+        m.ids.insert(id.clone(), index)
+        m.points.push(DiagramPoint { id: move id, kind, node: c })
+    }
+    let links: Vec<(i64, u32, u32, u32, u32)> = []
+    for c in t.each(t.child(t.root(), "dgm:cxnLst"), "dgm:cxn") {
+        if links.len() >= MAX_DIAGRAM_POINTS { break }
+        if (t.attr(c, "type") ?? "parOf") != "parOf" { continue }
+        let (from, to) = (m.find(t.attr(c, "srcId")), m.find(t.attr(c, "destId")))
+        if from == 0 || to == 0 { continue }
+        links.push((t.attr_i64(c, "srcOrd") ?? 0, from, to, m.find(t.attr(c, "parTransId")), m.find(t.attr(c, "sibTransId"))))
+    }
+    links.sort_by { a, b => a.0.cmp(b.0) }
+    for (_, from, to, before, after) in links {
+        let i = to.to_u64()
+        // A point has one parent, and no circles.
+        if m.points[i].parent != 0 || to == m.root || m.is_below(from, to) { continue }
+        m.points[i].parent = from
+        m.points[i].before = before
+        m.points[i].after = after
+        if before != 0 { m.points[before.to_u64()].owner = to }
+        if after != 0 { m.points[after.to_u64()].owner = to }
+        m.points[from.to_u64()].children.push(to)
+    }
+    m
+}
+priv fn DiagramModel.find(m: DiagramModel, id: Option<view str>) -> u32 { if id is .Some(s) { m.ids.lookup_str(s) ?? 0 } else { 0 } }
+priv fn DiagramModel.is_below(m: DiagramModel, point: u32, above: u32) -> bool {
+    let at = point
+    while at != 0 {
+        if at == above { return true }
+        at = m.points[at.to_u64()].parent
+    }
+    false
+}
+/// Takes the presentation point that a layout node had when the file was saved, or 0.
+fn DiagramModel.take_shown(mut m: DiagramModel, name: view str, point: u32) -> u32 {
+    let key = "$name|${m.points[point.to_u64()].id}"
+    let had = m.shown.lookup_str(key) ?? { return 0 }
+    if had.is_empty() { return 0 }
+    let first = had[0]
+    let _ = try had.remove(0)
+    m.shown.insert(key, move had)
+    first
+}
+fn PointKind.fits(k: PointKind, wanted: view str) -> bool {
+    match wanted {
+        "all" => k != .Presentation,
+        "node" => k == .Node || k == .Assistant,
+        "norm" | "nonAsst" => k == .Node,
+        "nonNorm" => k != .Node && k != .Presentation,
+        "asst" => k == .Assistant,
+        "doc" => k == .Document,
+        "parTrans" => k == .Parent,
+        "sibTrans" => k == .Sibling,
+        _ => false,
+    }
+}
+/// How many levels lie below a point.
+fn DiagramModel.depth_below(m: DiagramModel, point: u32) -> i64 {
+    // Every child stands on some list once, so this ends.
+    let level: Vec<u32> = [point]
+    let depth: i64 = 0
+    loop {
+        let next: Vec<u32> = []
+        for p in level { for c in m.points[p.to_u64()].children { next.push(c) } }
+        if next.is_empty() { break }
+        depth += 1
+        level = move next
+    }
+    depth
+}
+fn DiagramModel.depth_of(m: DiagramModel, point: u32) -> i64 {
+    let depth: i64 = 0
+    let at = m.points[point.to_u64()].parent
+    while at != 0 { depth += 1; at = m.points[at.to_u64()].parent }
+    depth
+}
+/// The children of a point with the transitions around them.
+priv fn DiagramModel.row(m: DiagramModel, point: u32, last_too: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let children = m.points[point.to_u64()].children
+    for i in 0..children.len() {
+        let c = m.points[children[i].to_u64()]
+        if c.before != 0 { out.push(c.before) }
+        out.push(children[i])
+        if c.after != 0 && (last_too || i + 1 < children.len()) { out.push(c.after) }
+    }
+    out
+}
+priv fn DiagramModel.add_below(m: DiagramModel, point: u32, last_too: bool, depth: u64, mut out: Vec<u32>) {
+    if depth > 100 { return }
+    for p in m.row(point, last_too) {
+        out.push(p)
+        m.add_below(p, last_too, depth + 1, mut out)
+    }
+}
+/// The points that one step along `axis` reaches from `from`, in order.
+priv fn DiagramModel.step(m: DiagramModel, from: u32, axis: view str, last_too: bool) -> Vec<u32> {
+    let p = m.points[from.to_u64()]
+    let out: Vec<u32> = []
+    // Transitions stand beside their point.
+    let parent = if p.owner != 0 { m.points[p.owner.to_u64()].parent } else { p.parent }
+    match axis {
+        "self" => out.push(from),
+        "ch" => out = m.row(from, last_too),
+        "des" => m.add_below(from, last_too, 0, mut out),
+        "desOrSelf" => { out.push(from); m.add_below(from, last_too, 0, mut out) },
+        "par" => if parent != 0 { out.push(parent) },
+        "ancst" | "ancstOrSelf" => {
+            if axis == "ancstOrSelf" { out.push(from) }
+            let at = parent
+            while at != 0 { out.push(at); at = m.points[at.to_u64()].parent }
+        },
+        "root" => out.push(m.root),
+        "followSib" | "precedSib" | "follow" | "preced" => {
+            let row = m.row(parent, last_too)
+            let place = place_in(row, from) ?? { return out }
+            if axis == "followSib" || axis == "follow" { for i in place + 1..row.len() { out.push(row[i]) } } else {
+                let i = place
+                while i > 0 { i -= 1; out.push(row[i]) }
+            }
+        },
+        _ => {},
+    }
+    out
+}
+/// The points that the `axis`, `ptType`, `st`, `cnt`, `step` and `hideLastTrans` of `node` select from `from`. Each may be a
+/// list, for a walk of several steps.
+fn DiagramModel.select(m: DiagramModel, t: office.opc.Tree, node: office.opc.Node, from: u32) -> Vec<u32> {
+    let axes = words_of(t.attr(node, "axis"))
+    let now: Vec<u32> = [from]
+    if axes.is_empty() { return [] }
+    let (kinds, starts, counts, steps, hides) = (
+        words_of(t.attr(node, "ptType")), words_of(t.attr(node, "st")), words_of(t.attr(node, "cnt")), words_of(t.attr(node, "step")),
+        words_of(t.attr(node, "hideLastTrans")),
+    )
+    for i in 0..std.num.min(axes.len(), 8) {
+        let kind = if i < kinds.len() { kinds[i].clone() } else { "all" }
+        let last_too = i < hides.len() && (hides[i] == "0" || hides[i] == "false" || hides[i] == "off")
+        let next: Vec<u32> = []
+        for p in now {
+            let found: Vec<u32> = []
+            for q in m.step(p, axes[i], last_too) { if m.points[q.to_u64()].kind.fits(kind) { found.push(q) } }
+            let start = number_at(starts, i, 1)
+            let count = number_at(counts, i, 0)
+            let step = number_at(steps, i, 1)
+            let size = found.len().to_i64()
+            let at = if start < 0 { size + start } else { start - 1 }
+            let taken: i64 = 0
+            while at >= 0 && at < size && (count <= 0 || taken < count) && step != 0 {
+                next.push(found[at.to_u64()])
+                taken += 1
+                at += step
+            }
+            if next.len() > MAX_DIAGRAM_POINTS { break }
+        }
+        now = move next
+    }
+    now
+}
+fn place_in(row: [u32], point: u32) -> Option<u64> {
+    for i in 0..row.len() { if row[i] == point { return .Some(i) } }
+    .None
+}
+fn words_of(s: Option<view str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if s is .Some(v) { for w in v.to_owned().split(" ") { if !w.is_empty() { out.push(w.clone()) } } }
+    out
+}
+priv fn number_at(list: [str], i: u64, usual: i64) -> i64 {
+    if i >= list.len() { return usual }
+    std.num.clamp(office.opc.parse_whole(list[i]) ?? usual, -100000, 100000)
+}
