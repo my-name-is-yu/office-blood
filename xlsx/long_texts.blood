@@ -36,8 +36,9 @@ fn CellWriter.long_text(w: CellWriter, l: TextLine, at: office.base.Point) -> Op
         let (next, step) = w.shaped.cluster_from(i, l.to, STOP_DISTANCE)
         i = next
         x += step
-        // After a space no letters join, and no kerning is lost.
-        while i < l.to && w.shaped.clusters[i - 1].kind != .Space {
+        // After a space no letters join, and no kerning is lost. It should come soon.
+        let latest = std.num.min(i + 40, l.to)
+        while i < latest && w.shaped.clusters[i - 1].kind != .Space {
             x += w.shaped.width(i, i + 1, .{})
             i += 1
         }
