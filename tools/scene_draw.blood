@@ -17,7 +17,10 @@
 ///     layer OPACITY                                 unlayer
 ///     shadow OPACITY DX DY BLUR COLOR               a layer with a shadow
 ///     image FILE A B C D E F CROPX CROPY CROPW CROPH OPACITY
-///     text SIZE X Y PAINT FAMILY_WITH_UNDERSCORES TEXT..
+///     text SIZE X Y PAINT FAMILY_WITH_UNDERSCORES[:LOOKS] TEXT..
+///
+/// LOOKS are letters: `b` bold, `i` italic, `s` spaced by a tenth of the size, `w` one and a half times as wide,
+/// `v` vertical, `o` with an outline, `g` with gaps as in justified text, `r` from right to left.
 ///
 /// PAINT is `#rrggbbaa`, or one of
 ///
@@ -143,14 +146,23 @@ priv fn read_scene(text: str, fonts: office.font.Db, mut images: office.scene.Im
                 let size = w.number()
                 let at = w.point()
                 let paint = read_paint(mut w, mut b, mut images)?
-                let family = w.word().replace("_", " ")
+                let named = w.word().split(":")
+                let family = named[0].replace("_", " ")
+                let looks = if named.len() > 1 { named[1].clone() } else { "" }
                 let said = std.text.join(w.all.slice(std.num.min(w.next, w.all.len()), w.all.len()), " ")
                 let names = office.text.FontNames { latin: family.clone(), east_asian: move family }
-                let style = office.text.RunStyle.new(fonts, names, .{}, size, mut warnings)
+                let style = office.text.RunStyle.new(fonts, names, .new(looks.contains("b"), looks.contains("i")), size, mut warnings)
                 style.kern = true
+                if looks.contains("s") { style.letter_spacing = size / 10.0 }
+                if looks.contains("w") { style.width_scale = 1.5 }
                 let shaped = office.text.Shaped.new()
-                office.text.shape(fonts, said, [.{ end: said.len(), style: move style }], .{}, mut shaped, mut warnings)
-                shaped.draw(mut b, 0, shaped.len(), at, .{}, [.{ paint }])
+                office.text.shape(fonts, said, [.{ end: said.len(), style: move style }],
+                    .{ vertical: looks.contains("v"), right_to_left: looks.contains("r") }, mut shaped, mut warnings)
+                let outline: Option<office.scene.TextOutline> = if looks.contains("o") {
+                    .Some(.{ style: b.add_stroke(.{ width: size / 20.0 }), paint: .Solid(office.base.Color.rgb(0, 0, 160)) })
+                } else { .None }
+                let gaps = if looks.contains("g") { office.text.Gaps { space: size / 2.0, ideograph: size / 5.0 } } else { office.text.Gaps {} }
+                shaped.draw(mut b, 0, shaped.len(), at, gaps, [.{ paint, outline }])
             },
             _ => {},
         }

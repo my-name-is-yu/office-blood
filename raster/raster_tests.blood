@@ -334,6 +334,33 @@ test "a small effect mask weighs thin lines as they are" {
     }
     fonts.close()
 }
+test "the outline of small letters keeps its width" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts/truetype/liberation"])
+        let document = office.scene.Document.new()
+        let id = fonts.find("Liberation Sans", .{}).id
+        let gid = fonts.face(id).glyph(108)
+        for width in [0.05f64, 1.0] {
+            let b = office.scene.PageBuilder.new(20.0, 20.0)
+            let style = b.add_stroke(.{ width })
+            let run = office.scene.GlyphRun.at(id, 12.0, .{ x: 8.0, y: 15.0 }, .Solid(office.base.WHITE))
+            run.outline = .Some(.{ style, paint: .Solid(office.base.BLACK) })
+            b.glyphs(run, [.{ x: 0.0, y: 0.0, cluster: 0, id: gid }], "l")
+            document.pages.push(b.finish())
+        }
+        let w = office.base.Warnings.new()
+        let ink: Vec<f64> = []
+        for page in 0u64..2 {
+            let p = render(document, page, fonts, 72.0, .{}, mut w) ?? image.Image { w: 0, h: 0, pixels: [] }
+            let sum: f64 = 0.0
+            for i in 0..p.pixels.len() / 4 { sum += 255.0 - p.pixels[i * 4].to_f64() }
+            ink.push(sum)
+        }
+        // Without the font there is no ink at all.
+        if fonts.face_count() > 1 { assert ink[0] > 0.0 && ink[0] * 10.0 < ink[1] }
+        fonts.close()
+    }
+}
 test "a damaged image gives a warning and no picture" {
     let images = office.scene.ImageStore.new()
     // A PNG header with nothing behind it.

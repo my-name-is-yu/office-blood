@@ -121,7 +121,7 @@ fn Plan.add_page(mut p: Plan, page: office.scene.Page, images: office.scene.Imag
         let face = fonts.face(run.font)
         let glyphs = page.glyphs_of(run)
         for g in glyphs { p.faces[index].add_glyph(g.id.to_u64(), face) }
-        if runs_down(glyphs, p.faces[index].glyphs, run.size) { p.faces[index].vertical = true }
+        if is_column(run, glyphs, p.faces[index].glyphs) { p.faces[index].vertical = true }
         else { p.faces[index].horizontal = true }
         p.add_meanings(index, face, glyphs, page.text_of(run))
     }
@@ -205,6 +205,10 @@ fn Plan.spells(p: Plan, face: FacePlan, glyphs: [office.scene.Glyph], text: [u8]
     next_meant(text, mut at, c.text_end).is_none()
 }
 
+/// Whether a run is written in vertical mode. Leaning glyphs are not: their matrix would make the column lean too.
+fn is_column(run: office.scene.GlyphRun, glyphs: [office.scene.Glyph], known: [GlyphPlan]) -> bool {
+    !run.synthetic_italic && runs_down(glyphs, known, run.size)
+}
 /// Whether the run is a column of upright glyphs: each below the one before, all about one centre line.
 fn runs_down(glyphs: [office.scene.Glyph], known: [GlyphPlan], size: f64) -> bool {
     let n = glyphs.len()

@@ -1,0 +1,46 @@
+/// Development tool: writes the points that `office.dml` gives for preset shapes, for `tools/check_shapes.py`.
+///
+///     blood build office.tools.shape_dump.main -o out/shape_dump
+///     ./out/shape_dump INPUT
+///
+/// Each line of INPUT has a preset name, a width, a height and any number of `name=value` adjustments, with spaces
+/// between them. The answer is a line with, for each path, `|`, its fill, whether it is stroked, and its segments as
+/// letters and numbers; then `#` and the text box, and `@` with x, y and angle for each connection site.
+namespace office.tools.shape_dump
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 { std.sys.Stdio.eprintln("usage: shape_dump INPUT"); return 2 }
+    let text = std.sys.Fs.read_text(args[0]) catch { std.sys.IoError { .. } | std.Malformed { .. } => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 1 } }
+    let out = std.bytes.Bytes.new()
+    for line in text.lines() {
+        let words = line.split(" ")
+        if words.len() < 3 { continue }
+        let adjust: Vec<office.dml.Adjust> = []
+        for w in words[3..] {
+            let pair = w.split("=")
+            if pair.len() == 2 { adjust.push(.{ name: pair[0].clone(), value: std.num.parse_f64(pair[1]) ?? 0.0 }) }
+        }
+        let shape = office.dml.preset_geometry(words[0], std.num.parse_f64(words[1]) ?? 0.0, std.num.parse_f64(words[2]) ?? 0.0, adjust)
+        if shape is .Some(g) {
+            for p in g.paths {
+                out.push_str("| ${p.fill} ${p.stroke}")
+                for s in p.path.segs() {
+                    match s {
+                        .Move { p } => out.push_str(" m ${p.x} ${p.y}"),
+                        .Line { p } => out.push_str(" l ${p.x} ${p.y}"),
+                        .Quad { c, p } => out.push_str(" q ${c.x} ${c.y} ${p.x} ${p.y}"),
+                        .Cubic { c1, c2, p } => out.push_str(" c ${c1.x} ${c1.y} ${c2.x} ${c2.y} ${p.x} ${p.y}"),
+                        .Close => out.push_str(" z"),
+                    }
+                }
+                out.push_str(" ")
+            }
+            out.push_str("# ${g.text.x} ${g.text.y} ${g.text.right()} ${g.text.bottom()} @")
+            for s in g.sites { out.push_str(" ${s.at.x} ${s.at.y} ${s.angle}") }
+        }
+        out.push_byte('\n')
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    0
+}

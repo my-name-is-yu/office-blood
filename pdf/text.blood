@@ -83,10 +83,28 @@ fn Canvas.draw_run(mut c: Canvas, shared: Shared, run: office.scene.GlyphRun) {
         slack: (20_000.0 / size.to_f64()).max(1.0),
     }
 
-    set.vertical = face.vertical != 0 && runs_down(glyphs, plan.glyphs, run.size)
+    set.vertical = face.vertical != 0 && is_column(run, glyphs, plan.glyphs)
     if !set.vertical { set.spacing = common_spacing(glyphs, plan.glyphs, set) }
 
     let hidden = run.paint.is_invisible()
+    if !hidden && run.outline.is_some() && face.drawn.is_empty() {
+        if c.sheet_for(shared, run.paint) is .Some(sheet) {
+            // A mask would fade the outline as well. The inside is drawn through a clip and the text is the outline.
+            c.s.save()
+            let shape = office.base.Path.new()
+            let em = office.base.Matrix { a: run.size, c: run.size * slant, d: -run.size }
+            let outlines = shared.fonts.face(run.font)
+            for g in glyphs {
+                let at = m.concat(office.base.Matrix.translation(g.x.to_f64(), g.y.to_f64())).concat(em)
+                let _ = outlines.outline(g.id, at, mut shape)
+            }
+            if shape.is_empty() { shape.move_to(.{}) }
+            put_path(mut c.s.out, shape.segs(), c.flip)
+            c.s.out.push_str("W n\n")
+            c.show_sheet(sheet)
+            hidden = true
+        }
+    }
     let wraps: u64 = 0
     let mode: u8 = 0
     let clips = run.outline.is_none() && !run.synthetic_bold && face.drawn.is_empty()
@@ -98,17 +116,16 @@ fn Canvas.draw_run(mut c: Canvas, shared: Shared, run: office.scene.GlyphRun) {
     } else if hidden && run.outline.is_none() { mode = 3 } else {
         if !hidden { if c.set_paint(shared, run.paint, false) { wraps += 1 } }
         if run.outline is .Some(o) {
-            // The outline of a thickened glyph: its outer edge moves out by half the thickening.
-            let bold = if run.synthetic_bold { run.size * scale * office.scene.SYNTHETIC_BOLD } else { 0.0 }
+            // It covers the thickening, or nearly so: a wider line in its own colour would close the glyph.
             let fill_alpha = c.s.state.fill_alpha
             if c.set_paint(shared, o.paint, true) { wraps += 1 }
             if !hidden { c.s.set_alpha(fill_alpha, c.s.state.stroke_alpha) }
-            c.s.set_style(shared.page.strokes[o.style.index.to_u64()], o.style.index, bold)
+            c.s.set_style(shared.page.strokes[o.style.index.to_u64()], o.style.index)
             mode = if hidden { 1 } else { 2 }
         } else if run.synthetic_bold {
             if c.set_paint(shared, run.paint, true) { wraps += 1 }
             let style = office.scene.StrokeStyle { width: run.size * scale * office.scene.SYNTHETIC_BOLD, join: .Round }
-            c.s.set_style(style, SOLID, 0.0)
+            c.s.set_style(style, SOLID)
             mode = 2
         }
     }

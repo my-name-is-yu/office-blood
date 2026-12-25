@@ -40,6 +40,7 @@ for name, result, args in [
     f.restype, f.argtypes = result, args
     globals()["c_" + name] = f
 
+TEXTS = ["Hamburgefonstiv AVATAR", "日本語の文章、カタカナ。", "Mixed 混在 text 2024年", "(ﾊﾝｶｸ) 「縦書き」ー", "e\u0301x\u0323 office fi", "שלום abc العربية"]
 COLORS = ["#d02020ff", "#2060c0ff", "#30a040ff", "#202020ff", "#f0b000ff", "#8030a080", "#00808060", "#ffffffff"]
 
 
@@ -348,7 +349,7 @@ def sample(im, u, v):
 class Maker:
     """Makes random scenes, one kind of feature in each."""
 
-    KINDS = ["fill", "stroke", "dash", "linear", "radial", "box", "pattern", "tile", "image", "clip", "layer", "mixed", "shadow"]
+    KINDS = ["fill", "stroke", "dash", "linear", "radial", "box", "pattern", "tile", "image", "clip", "layer", "mixed", "shadow", "text"]
 
     def __init__(self, seed, kind, picture):
         self.r, self.kind, self.picture = random.Random(seed), kind, picture
@@ -433,7 +434,13 @@ class Maker:
             out.append("save")
             if r.random() < 0.5:
                 out.append(self.turn())
-            if k in ("stroke", "dash"):
+            if k == "text":
+                family = r.choice(["Liberation_Sans", "Liberation_Serif", "IPAGothic", "IPAPGothic", "Carlito", "Inter", "WenQuanYi_Zen_Hei", "DejaVu_Sans", "Loma"])
+                looks = "".join(c for c in "biswvogr" if r.random() < 0.2)
+                paint = self.paint(r.choice(["solid", "solid", "linear", "radial"]))
+                x, y = (r.uniform(120, 220), 10) if "v" in looks else (r.uniform(5, 60), r.uniform(20, 190))
+                out.append(f"text {self.n(5, 40)} {x:.2f} {y:.2f} {paint} {family}:{looks} {r.choice(TEXTS)}")
+            elif k in ("stroke", "dash"):
                 out += [self.path(r.random() < 0.6), f"stroke {self.style(k == 'dash')} {self.color(True)}"]
             elif k == "image":
                 crop = r.choice(["0 0 1 1", f"{self.n(-.3, .3)} {self.n(-.3, .3)} {self.n(.4, 1.4)} {self.n(.4, 1.4)}"])
@@ -513,9 +520,10 @@ def main():
     failed, worst = 0, {}
     for name in names:
         ours = np.asarray(Image.open(name + ".png").convert("RGB"))
-        want = Reference(open(name).read(), a.dpi).image
         page = pypdfium2.PdfDocument(name + ".pdf")[0].render(scale=a.dpi / 72.0 * 4).to_pil().convert("RGB")
         pdf = np.asarray(page.resize((ours.shape[1], ours.shape[0]), Image.Resampling.BOX))
+        # There is no second reading of text: its PDF, whose glyphs PDFium takes from the embedded fonts, has to do.
+        want = pdf if os.path.basename(name).startswith("text-") else Reference(open(name).read(), a.dpi).image
         d1 = difference(ours, want, 1)
         # PDFium draws the cells of a pattern on whole pixels and drifts away from it.
         coarse = (lambda a: box_mean(a, 4)) if "pattern" in open(name).read() else (lambda a: a)

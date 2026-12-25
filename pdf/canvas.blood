@@ -204,8 +204,8 @@ fn Stream.set_ink(mut s: Stream, ink: Ink, stroke: bool) {
     if stroke { s.state.stroke = ink } else { s.state.fill = ink }
 }
 /// Sets width, caps, joins and dashes. `index` is the place of `style` on the page.
-fn Stream.set_style(mut s: Stream, style: office.scene.StrokeStyle, index: u32, extra_width: f64) {
-    let width = ((style.width + extra_width).max(0.0).min(1.0e6) * 1000.0).round().to_i64()
+fn Stream.set_style(mut s: Stream, style: office.scene.StrokeStyle, index: u32) {
+    let width = (style.width.max(0.0).min(1.0e6) * 1000.0).round().to_i64()
     if width != s.state.width {
         s.paint_path()
         put_fixed(mut s.out, width, 3)
@@ -539,7 +539,7 @@ priv fn Canvas.stroke(mut c: Canvas, shared: Shared, path: office.scene.PathId, 
     if c.s.in_text { c.s.settle() }
     if c.s.open_path == .Fill || c.s.joined >= MOST_JOINED { c.s.paint_path() }
     let wrapped = c.set_paint(shared, paint, true)
-    c.s.set_style(page.strokes[style.index.to_u64()], style.index, 0.0)
+    c.s.set_style(page.strokes[style.index.to_u64()], style.index)
     put_path(mut c.s.out, page.segs(path), c.flip)
     if wrapped {
         c.s.out.push_str("S\n")

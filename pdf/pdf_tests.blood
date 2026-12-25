@@ -470,6 +470,41 @@ test "text is embedded, spaced and searchable" {
     }
 }
 
+test "leaning columns and faded letters with an outline are taken apart" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts/truetype/liberation"])
+        if fonts.face_count() > 1 {
+            let id = fonts.find("Liberation Serif", .{}).id
+            let gid = fonts.face(id).glyph(110)
+            let column: Vec<office.scene.Glyph> = [.{ x: 0.0, y: 0.0, cluster: 0, id: gid }, .{ x: 0.0, y: 10.0, cluster: 1, id: gid }, .{ x: 0.0, y: 20.0, cluster: 2, id: gid }]
+            let run = office.scene.GlyphRun.at(id, 10.0, .{ x: 50.0, y: 20.0 }, red())
+            let d = office.scene.Document.new()
+            for lean in [false, true] {
+                let b = page()
+                b.glyphs(.{ synthetic_italic: lean, ..run }, column, "nnn")
+                d.pages.push(b.finish())
+            }
+            let b = page()
+            let fade = b.add_gradient(.{
+                shape: .Linear { from: .{}, to: .{ x: 200.0, y: 0.0 } },
+                stops: [.{ offset: 0.0, color: office.base.BLACK }, .{ offset: 1.0, color: office.base.TRANSPARENT }],
+            })
+            let style = b.add_stroke(.{ width: 0.5 })
+            b.glyphs(.{ paint: fade, outline: .Some(.{ style, paint: red() }), ..run }, [.{ x: 0.0, y: 0.0, cluster: 0, id: gid }], "n")
+            d.pages.push(b.finish())
+            let w = office.base.Warnings.new()
+            let file = write(d, fonts, .{}, mut w) catch { e => { assert e.message() == ""; [] } }
+            let text = unpacked(file)
+            // Upright, the column is one string of a vertical font. Leaning, every letter has its place.
+            assert text.contains("/Identity-V") && count(text, "Tj\n") == 5
+            assert count(text, "1 0 .33 1 50 ") == 3
+            // The faded inside goes through a clip, and only the outline is text.
+            assert text.contains("W n\n") && text.contains("1 Tr\n") && !text.contains("2 Tr\n")
+        }
+        fonts.close()
+    }
+}
+
 test "colour glyphs become a font of pictures" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let fonts = office.font.Db.scan(["/usr/share/fonts/truetype/noto"])

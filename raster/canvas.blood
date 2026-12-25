@@ -103,7 +103,7 @@ fn Canvas.draw(
             },
             .Stroke { path, style, paint } => if !hidden {
                 let shade = c.shade(source, paint, mut warnings)
-                c.stroke(page.geometry, page.range(path), office.base.Matrix {}, page.strokes[style.index.to_u64()], shade)
+                c.stroke(page.geometry, page.range(path), office.base.Matrix {}, page.strokes[style.index.to_u64()], shade, 1.0)
             },
             .Glyphs { run } => if !hidden { c.draw_glyphs(source, page.runs[run.to_u64()], fonts, mut warnings) },
             .Image { draw } => if !hidden {
@@ -377,7 +377,8 @@ priv fn upright_rect(p: office.base.Path, r: office.base.PathRange) -> Option<of
     if !across && !down { return .None }
     .Some(office.base.Rect.from_corners(q[0].to_point(), q[2].to_point()))
 }
-/// `m` maps the path to the page; the style is in page points.
+/// `m` maps the path to the page; the style is in page points. `thinnest` is the least width in pixels, for a canvas that is
+/// not `exact`.
 priv fn Canvas.stroke(
     mut c: Canvas,
     path: office.base.Path,
@@ -385,9 +386,10 @@ priv fn Canvas.stroke(
     m: office.base.Matrix,
     style: office.scene.StrokeStyle,
     ink: Ink,
+    thinnest: f64,
 ) {
     let scale = c.scale()
-    let pen = Pen.of(style, scale, if c.exact { 0.0 } else { 1.0 })
+    let pen = Pen.of(style, scale, if c.exact { 0.0 } else { thinnest })
     let m = c.device().concat(m)
     let .Some(box) = path.range_bounds(range) else { return }
     let area = Area.around(m.apply_rect(box).outset(pen.margin() + 1.0)).intersect(c.clip().area)
@@ -441,7 +443,9 @@ priv fn Canvas.draw_glyphs(mut c: Canvas, source: Source, run: office.scene.Glyp
                 let line = c.shade(source, o.paint, mut warnings)
                 // The outline is in pixels already.
                 let back = office.base.Matrix.scaling(1.0 / c.scale_x, 1.0 / c.scale_y)
-                c.stroke(path, office.base.PathRange.all(path), back, page.strokes[o.style.index.to_u64()], line)
+                let style = page.strokes[o.style.index.to_u64()]
+                // A whole pixel around the stems of small letters would hide what is inside.
+                c.stroke(path, office.base.PathRange.all(path), back, style, line, if style.width > 0.0 { 0.0 } else { 1.0 })
             }
             c.glyphs.path = move path
         }
