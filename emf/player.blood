@@ -1,0 +1,188 @@
+namespace office.emf
+
+/// What all metafile kinds draw with. It owns the page and, while it works, the caller's images and warnings.
+struct Player {
+    page: office.scene.PageBuilder
+    images: office.scene.ImageStore
+    warnings: office.base.Warnings
+    fonts: view office.font.Db
+    limits: office.base.Limits
+    /// The clip the next operation needs.
+    clip: Region
+    /// How many clips the page has open for `clip`, once `clip_set`.
+    priv open: u64
+    priv clip_set: bool
+    /// Text shaped last.
+    shaped: office.text.Shaped
+    /// Metafiles inside metafiles.
+    depth: u64
+    /// The deadline passed; nothing more is drawn.
+    stopped: bool
+    priv steps: u64
+    /// Where bitmaps went, for pictures that do not say how large they are.
+    seen: Option<office.base.Rect>
+}
+
+fn Player.new(page: (f64, f64), fonts: view office.font.Db, move images: office.scene.ImageStore, limits: office.base.Limits) -> Player {
+    let (w, h) = page
+    Player {
+        page: office.scene.PageBuilder.new(w, h),
+        images: move images,
+        warnings: office.base.Warnings.new(),
+        fonts,
+        limits,
+        clip: Region.all(),
+        open: 0,
+        clip_set: false,
+        shaped: office.text.Shaped.new(),
+        depth: 0,
+        stopped: false,
+        steps: 0,
+        seen: .None,
+    }
+}
+/// Counts a record; false once the conversion has run out of time.
+fn Player.step(mut p: Player) -> bool {
+    p.steps += 1
+    if p.steps % 256 == 0 { if (try p.limits.check_time()).is_err() { p.stopped = true } }
+    !p.stopped
+}
+fn Player.set_clip(mut p: Player, move r: Region) {
+    p.lift_clip()
+    p.clip = move r
+}
+/// Closes the clips on the page; they open again with the next operation.
+fn Player.lift_clip(mut p: Player) {
+    for _ in 0..p.open { p.page.pop_clip() }
+    p.open = 0
+    p.clip_set = false
+}
+/// Call before every drawing operation.
+fn Player.sync(mut p: Player) {
+    if p.clip_set { return }
+    p.open = p.clip.push(mut p.page)
+    p.clip_set = true
+}
+
+fn Player.fill(mut p: Player, path: office.base.Path, rule: office.scene.FillRule, paint: office.scene.Paint) {
+    if path.is_empty() || paint.is_invisible() { return }
+    p.sync()
+    if plain_rect(path) is .Some(r) { p.page.fill_rect(r, paint) } else { p.page.fill(path, rule, paint) }
+}
+fn Player.stroke(mut p: Player, path: office.base.Path, style: office.scene.StrokeStyle, paint: office.scene.Paint) {
+    if path.is_empty() || paint.is_invisible() { return }
+    p.sync()
+    p.page.stroke(path, style, paint)
+}
+/// Draws a bitmap; `m` maps the unit square to the page.
+fn Player.bitmap(mut p: Player, move b: Bitmap, m: office.base.Matrix, opacity: f64) {
+    if b.w == 0 || b.h == 0 { return }
+    p.sync()
+    let box = m.apply_rect(.{ w: 1.0, h: 1.0 })
+    p.seen = .Some(if p.seen is .Some(have) { have.union(box) } else { box })
+    let Bitmap { w, h, pixels, .. } = move b
+    if p.images.add_rgba(w.to_u32(), h.to_u32(), move pixels) is .Some(id) {
+        p.page.image(.{ image: id, matrix: m, opacity })
+    } else { p.warnings.add(.ImageMalformed, "metafile bitmap") }
+}
+/// A paint that repeats a bitmap. `m` maps the unit square to the first tile.
+fn Player.tile(mut p: Player, b: Bitmap, m: office.base.Matrix) -> office.scene.Paint {
+    let .Some(id) = p.images.add_rgba(b.w.to_u32(), b.h.to_u32(), b.pixels.clone()) else { return .None }
+    p.page.add_tile(.{ image: id, matrix: m })
+}
+
+/// Text as both text records need it. Sizes are in points of text space, whose origin is the start of the
+/// baseline, x along the line and y down; `matrix` maps it to the page.
+struct TextSpec {
+    family: str
+    style: office.font.Style
+    size: f64
+    /// Stretches the glyphs along the line.
+    stretch: f64 = 1.0
+    /// Characters stand upright in a column that runs along the line.
+    vertical: bool = false
+    underline: bool = false
+    strikeout: bool = false
+}
+/// The size and lines of a font as the player will use it.
+@derive(Copy)
+struct TextFace { found: office.font.Match, ascent: f64, descent: f64, average: f64 }
+
+fn Player.face(p: Player, family: str, style: office.font.Style) -> TextFace {
+    let found = p.fonts.find(if family.is_empty() { "Arial" } else { family }, style)
+    TextFace {
+        found,
+        ascent: found.line.ascent,
+        descent: found.line.descent,
+        average: p.fonts.face(found.id).metrics().average_width.max(0.05),
+    }
+}
+
+/// Shapes text into `p.shaped` and gives its natural length.
+fn Player.shape(mut p: Player, spec: TextSpec, face: TextFace, text: str) -> f64 {
+    let style = office.text.RunStyle {
+        latin: face.found,
+        east_asian: face.found,
+        complex: face.found,
+        style: spec.style,
+        size: spec.size,
+        width_scale: spec.stretch,
+    }
+    let runs: Vec<office.text.Run> = [.{ end: text.len(), style: move style }]
+    office.text.shape(p.fonts, text, runs, .{ vertical: spec.vertical }, mut p.shaped, mut p.warnings)
+    if face.found.substituted && !spec.family.is_empty() { p.warnings.add(.FontSubstituted, spec.family) }
+    p.shaped.width(0, p.shaped.len(), .{})
+}
+/// Gives every cluster the distance to the next one that the file asks for: `dx[i]` belongs to the character that
+/// starts at byte `i` of the text. Returns the whole length.
+fn Player.space(mut p: Player, dx: [f64]) -> f64 {
+    let n = p.shaped.len()
+    let sum: f64 = 0.0
+    for k in 0..n {
+        let (from, to) = (p.shaped.clusters[k].text.to_u64(), p.shaped.clusters[k + 1].text.to_u64())
+        let d: f64 = 0.0
+        for i in from..std.num.min(to, dx.len()) { d += dx[i] }
+        p.shaped.clusters[k].advance = d.to_f32()
+        sum += d
+    }
+    sum
+}
+/// Draws the shaped text with lines under or through it. `rise[i]`, when given, moves what follows byte `i` up.
+fn Player.draw_text(
+    mut p: Player, spec: TextSpec, face: TextFace, m: office.base.Matrix, paint: office.scene.Paint, length: f64, rise: [f64],
+) {
+    if !m.is_finite() || paint.is_invisible() { return }
+    p.sync()
+    p.page.save()
+    p.page.concat(m)
+    let paints: Vec<office.text.RunPaint> = [.{ paint }]
+    // A column runs down: turn it so that it runs along the line, with its middle where the em box has it.
+    if spec.vertical {
+        p.page.save()
+        p.page.translate(0.0, (face.descent - face.ascent) / 2.0 * spec.size)
+        p.page.concat(office.base.Matrix.rotation(-90.0))
+    }
+    let n = p.shaped.len()
+    if rise.len() == 0 { p.shaped.draw(mut p.page, 0, n, .{}, .{}, paints) } else {
+        let (x, y) = (0.0f64, 0.0f64)
+        for k in 0..n {
+            let at: office.base.Point = if spec.vertical { .{ x: y, y: x } } else { .{ x, y: -y } }
+            p.shaped.draw(mut p.page, k, k + 1, at, .{}, paints)
+            x += p.shaped.clusters[k].advance.to_f64()
+            for i in p.shaped.clusters[k].text.to_u64()..std.num.min(p.shaped.clusters[k + 1].text.to_u64(), rise.len()) { y += rise[i] }
+        }
+    }
+    if spec.vertical { p.page.restore() }
+    if length > 0.0 && (spec.underline || spec.strikeout) {
+        let f = p.fonts.face(face.found.id).metrics()
+        let (under, under_size) = (-f.underline_position * spec.size, f.underline_thickness * spec.size)
+        let (strike, strike_size) = (-f.strikeout_position * spec.size, f.strikeout_thickness * spec.size)
+        if spec.underline { p.page.fill_rect(.{ x: 0.0, y: under - under_size / 2.0, w: length, h: under_size }, paint) }
+        if spec.strikeout { p.page.fill_rect(.{ x: 0.0, y: strike - strike_size / 2.0, w: length, h: strike_size }, paint) }
+    }
+    p.page.restore()
+}
+/// Whether text drawn with a stand-in font needs squeezing to stay inside the room the file measured.
+fn squeeze(face: TextFace, natural: f64, wanted: f64) -> f64 {
+    if face.found.substituted && wanted > 0.0 && natural > wanted * 1.02 { (wanted / natural).max(0.5) } else { 1.0 }
+}

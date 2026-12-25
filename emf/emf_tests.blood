@@ -1,0 +1,267 @@
+namespace office.emf
+
+/// Builds metafiles record by record.
+struct Writer { out: std.bytes.Bytes }
+fn Writer.emf() -> Writer {
+    let w = Writer { out: std.bytes.Bytes.new() }
+    // 100 by 50 pixels on a device of 10 pixels per millimetre: a frame of 10 by 5 mm.
+    w.record(1, [0, 0, 100, 50, 0, 0, 1000, 500, 0x464D4520, 0x10000, 0, 0, 1, 0, 0, 0, 1000, 1000, 100, 100])
+    w
+}
+fn Writer.record(mut w: Writer, kind: u32, values: [i64]) {
+    w.out.push_u32_le(kind)
+    w.out.push_u32_le((values.len() * 4 + 8).to_u32())
+    for v in values { w.out.push_u32_le(v.to_u32()) }
+}
+fn Writer.end(mut w: Writer) -> Vec<u8> { w.record(14, [0, 16, 20]); w.out.view_of().to_vec() }
+fn Writer.plus(mut w: Writer, records: std.bytes.Bytes) {
+    let n = records.len()
+    w.out.push_u32_le(70)
+    w.out.push_u32_le((16 + n).to_u32())
+    w.out.push_u32_le((n + 4).to_u32())
+    w.out.push_u32_le(0x2B464D45)
+    w.out.push_bytes(records.view_of())
+}
+fn plus_record(mut out: std.bytes.Bytes, kind: u16, flags: u16, data: std.bytes.Bytes) {
+    out.push_u16_le(kind)
+    out.push_u16_le(flags)
+    out.push_u32_le((12 + data.len()).to_u32())
+    out.push_u32_le(data.len().to_u32())
+    out.push_bytes(data.view_of())
+}
+fn floats(values: [f64]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for v in values { b.push_u32_le(v.to_f32().to_bits()) }
+    b
+}
+
+/// The page of a metafile at one pixel to a point, with its warnings.
+fn drawn(data: [u8], w: f64, h: f64, mut warnings: office.base.Warnings, mut images: office.scene.ImageStore) -> office.scene.Page {
+    let db = office.font.Db.empty()
+    let page = render(data, w, h, db, mut images, office.base.Limits {}, mut warnings)
+    db.close()
+    page ?? office.scene.PageBuilder.new(1.0, 1.0).finish()
+}
+fn quick(data: [u8]) -> office.scene.Page {
+    let (warnings, images) = (office.base.Warnings.new(), office.scene.ImageStore.new())
+    drawn(data, 100.0, 50.0, mut warnings, mut images)
+}
+fn solid(r: u8, g: u8, b: u8) -> office.scene.Paint { .Solid(office.base.Color.rgb(r, g, b)) }
+
+test "a rectangle takes the selected brush and pen" {
+    let w = Writer.emf()
+    w.record(39, [1, 0, 0x0000FF, 0])
+    w.record(38, [2, 0, 2, 0, 0xFF0000])
+    w.record(37, [1])
+    w.record(37, [2])
+    w.record(43, [10, 10, 60, 40])
+    let data = w.end()
+    let size = metafile_size(data) ?? (0.0, 0.0)
+    assert (size.0 - 28.346).abs() < 0.01 && (size.1 - 14.173).abs() < 0.01
+    let page = quick(data)
+    // Clip, fill, stroke, end of clip.
+    assert page.ops.len() == 4
+    let .FillRect { rect, paint } = page.ops[1] else { assert false; return }
+    assert rect == .{ x: 10.0, y: 10.0, w: 50.0, h: 30.0 } && paint == solid(255, 0, 0)
+    let .Stroke { style, paint: line, .. } = page.ops[2] else { assert false; return }
+    assert line == solid(0, 0, 255) && (page.strokes[style.index.to_u64()].width - 2.0).abs() < 1e-9
+}
+
+test "the anisotropic mode maps the window onto the viewport" {
+    let w = Writer.emf()
+    w.record(17, [8])
+    w.record(9, [1000, 500])
+    w.record(10, [-500, 0])
+    w.record(11, [50, 50])
+    w.record(37, [0x80000008])
+    w.record(37, [0x80000004])
+    w.record(43, [-500, 0, 500, 500])
+    let page = quick(w.end())
+    let .FillRect { rect, .. } = page.ops[1] else { assert false; return }
+    assert rect == .{ x: 0.0, y: 0.0, w: 50.0, h: 50.0 }
+}
+
+test "metric modes count up the page" {
+    let w = Writer.emf()
+    w.record(17, [2])
+    w.record(37, [0x80000008])
+    // Tenths of a millimetre are pixels of this device.
+    w.record(43, [10, -10, 20, -30])
+    let page = quick(w.end())
+    let .FillRect { rect, .. } = page.ops[1] else { assert false; return }
+    assert rect == .{ x: 10.0, y: 10.0, w: 10.0, h: 20.0 }
+}
+
+test "restore goes back to the saved state and clip" {
+    let w = Writer.emf()
+    w.record(37, [0x80000008])
+    w.record(33, [])
+    w.record(37, [0x80000004])
+    w.record(30, [0, 0, 20, 20])
+    w.record(43, [0, 0, 50, 50])
+    w.record(34, [-1])
+    w.record(43, [0, 0, 50, 50])
+    let page = quick(w.end())
+    assert page.ops[1] == .PushClipRect { rect: .{ x: 0.0, y: 0.0, w: 20.0, h: 20.0 } }
+    assert page.ops[3] == .PopClip
+    let .FillRect { paint, .. } = page.ops[4] else { assert false; return }
+    assert paint == solid(255, 255, 255)
+}
+
+test "paths are filled as one and clip what follows" {
+    let w = Writer.emf()
+    w.record(59, [])
+    w.record(43, [0, 0, 40, 40])
+    w.record(43, [10, 10, 30, 30])
+    w.record(60, [])
+    w.record(67, [5])
+    w.record(37, [0x80000008])
+    w.record(43, [0, 0, 100, 50])
+    let page = quick(w.end())
+    let .PushClip { path, rule } = page.ops[1] else { assert false; return }
+    // The inner square is a hole: it winds against the outer one.
+    assert rule == .NonZero && (page.range(path).point_end - page.range(path).point) == 8
+    assert page.ops[2] is .FillRect { .. }
+}
+
+test "a mask and a picture make one picture with holes" {
+    let w = Writer.emf()
+    for pass in 0..2u64 {
+        // 2 by 1 pixels, 24 bits: first a mask that keeps the left pixel, then the picture on black.
+        let rop: i64 = if pass == 0 { 0x8800C6 } else { 0x660046 }
+        let bits: i64 = if pass == 0 { 0x00FFFFFF } else { 0x00000000 }
+        let more: i64 = if pass == 0 { 0 } else { 0x00FF }
+        w.record(81, [0, 0, 0, 0, 10, 10, 0, 0, 2, 1, 80, 40, 120, 8, 0, rop, 40, 20, 40, 2, 1, 1 | 24 << 16, 0, 8, 0, 0, 0, 0, bits, more])
+    }
+    let warnings = office.base.Warnings.new()
+    let images = office.scene.ImageStore.new()
+    let page = drawn(w.end(), 100.0, 50.0, mut warnings, mut images)
+    assert warnings.is_clean()
+    assert page.images.len() == 1 && images.items.len() == 1
+    let px = images.items[0].bytes.clone()
+    assert px[3] == 0 && px[7] == 255 && px[4] == 0 && px[5] == 255
+    let m = page.images[0].matrix
+    assert m.a == 40.0 && m.d == 20.0 && m.e == 10.0
+}
+
+test "XOR drawings around a black shape show inside it" {
+    let w = Writer.emf()
+    w.record(37, [0x80000008])
+    w.record(39, [1, 0, 0x0000FF, 0])
+    for pass in 0..2u64 {
+        w.record(37, [1])
+        w.record(20, [7])
+        w.record(43, [0, 0, 100, 50])
+        if pass == 0 { w.record(20, [13]); w.record(37, [0x80000004]); w.record(42, [10, 10, 40, 40]) }
+    }
+    let warnings = office.base.Warnings.new()
+    let images = office.scene.ImageStore.new()
+    let page = drawn(w.end(), 100.0, 50.0, mut warnings, mut images)
+    assert warnings.is_clean()
+    assert page.ops[1] is .PushClip { .. }
+    let .FillRect { paint, .. } = page.ops[2] else { assert false; return }
+    assert paint == solid(255, 0, 0)
+}
+
+test "text in a code page keeps the distances of its characters" {
+    let used: Vec<u8> = []
+    // Shift-JIS: hiragana A, half-width kana KA, letter a.
+    let text = page_text([0x82, 0xA0, 0xB6, 0x61], charset_page(128), mut used)
+    assert text == "あｶa" && used == [2, 1, 1]
+    assert spread(text, [5.0, 6.0, 7.0, 8.0], used) == [11.0, 0.0, 0.0, 7.0, 0.0, 0.0, 8.0]
+    assert page_text([0xE9, 0x80], 1252, mut used) == "é€"
+    assert page_text([0xB0, 0xA1], 949, mut used) == "가" && page_text([0xD6, 0xD0], 936, mut used) == "中"
+    assert page_text([0xA4, 0xA4], 950, mut used) == "中" && page_text([0xCF], 1251, mut used) == "П"
+    assert page_text([0x82], 932, mut used) == "\u{FFFD}"
+    assert symbol_char(0x61) == 0x3B1 && symbol_char(0xF0B3) == 0x2265 && symbol_char(0x3042) == 0x3042
+}
+
+test "run-length and indexed bitmaps decode" {
+    let b = std.bytes.Bytes.new()
+    for v in [40i64, 3, 2] { b.push_u32_le(v.to_u32()) }
+    b.push_u16_le(1)
+    b.push_u16_le(8)
+    for v in [1i64, 0, 0, 0, 2, 0] { b.push_u32_le(v.to_u32()) }
+    for v in [0i64, 0x112233] { b.push_u32_le(v.to_u32()) }
+    // Bottom row 1 1 1, end of line, then a literal run 0 1 0 with padding.
+    b.push_bytes([3, 1, 0, 0, 0, 3, 0, 1, 0, 0, 0, 1])
+    let .Some(m) = decode_dib(b.view_of(), .None, false, []) else { assert false; return }
+    assert m.w == 3 && m.h == 2
+    assert m.pixels[4] == 0x11 && m.pixels[5] == 0x22 && m.pixels[0] == 0 && m.pixels[12] == 0x11 && m.pixels[20] == 0x11
+    assert decode_dib([1, 2, 3], .None, false, []).is_none()
+}
+
+test "regions combine" {
+    let a = Region.from_rect(.{ x: 0.0, y: 0.0, w: 10.0, h: 10.0 })
+    let b = Region.from_rect(.{ x: 5.0, y: 5.0, w: 10.0, h: 10.0 })
+    assert a.intersect(b).parts[0].rect == .Some(.{ x: 5.0, y: 5.0, w: 5.0, h: 5.0 })
+    assert a.union(b).parts.len() == 1 && a.union(Region.all()).is_all()
+    let hole = a.exclude(b)
+    assert hole.parts.len() == 2 && hole.parts[1].holes.len() == 1
+    assert hole.exclude(Region.from_rect(.{ x: 0.0, y: 0.0, w: 2.0, h: 2.0 })).parts.len() == 2
+    assert Region.nothing().complement().is_all() && Region.all().complement().parts.len() == 1
+}
+
+test "EMF+ records win over the EMF records of a dual file" {
+    let w = Writer.emf()
+    let r = std.bytes.Bytes.new()
+    let head = std.bytes.Bytes.new()
+    for v in [0xDBC01002i64, 0, 96, 96] { head.push_u32_le(v.to_u32()) }
+    plus_record(mut r, 0x4001, 1, head)
+    // Moves everything by 10 and 5, then fills a rectangle with a translucent colour.
+    plus_record(mut r, 0x402D, 0, floats([10.0, 5.0]))
+    let fill = std.bytes.Bytes.new()
+    fill.push_u32_le(0x8000FF00)
+    fill.push_u32_le(1)
+    fill.push_bytes(floats([0.0, 0.0, 20.0, 10.0]).view_of())
+    plus_record(mut r, 0x400A, 0x8000, fill)
+    plus_record(mut r, 0x4002, 0, std.bytes.Bytes.new())
+    w.plus(r)
+    w.record(43, [0, 0, 100, 50])
+    let page = quick(w.end())
+    assert page.ops.len() == 3
+    let .FillRect { rect, paint } = page.ops[1] else { assert false; return }
+    assert rect == .{ x: 10.0, y: 5.0, w: 20.0, h: 10.0 }
+    assert paint == .Solid(.{ r: 0, g: 255, b: 0, a: 128 })
+}
+
+test "a placeable WMF fills its window" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0x9AC6CDD7)
+    for v in [0u16, 0, 0, 1000, 500, 1000, 0, 0, 0] { b.push_u16_le(v) }
+    for v in [1u16, 9, 0x300, 0, 0, 2, 0, 0, 0] { b.push_u16_le(v) }
+    // Black brush, no pen, rectangle with its corners in reverse order, end.
+    for v in [7u16, 0, 0x2FC, 0, 0, 0, 0] { b.push_u16_le(v) }
+    for v in [8u16, 0, 0x2FA, 5, 0, 0, 0, 0] { b.push_u16_le(v) }
+    for v in [4u16, 0, 0x12D, 0, 4, 0, 0x12D, 1] { b.push_u16_le(v) }
+    for v in [7u16, 0, 0x41B, 500, 1000, 250, 0, 3, 0, 0] { b.push_u16_le(v) }
+    let data = b.view_of().to_vec()
+    assert metafile_size(data) == .Some((72.0, 36.0))
+    let page = quick(data)
+    let .FillRect { rect, .. } = page.ops[1] else { assert false; return }
+    assert rect == .{ x: 0.0, y: 25.0, w: 100.0, h: 25.0 }
+}
+
+test "damaged files end early and never trap" {
+    let w = Writer.emf()
+    w.record(38, [2, 1, 2, 0, 0xFF0000])
+    w.record(37, [2])
+    w.record(3, [0, 0, 0, 0, 3, 0, 0, 50, 0, 50, 50])
+    w.record(84, [0, 0, 0, 0, 1, 0, 0, 5, 5, 2, 76, 0, 0, 0, 0, 0, 80, 0x00420041, 9, 9])
+    w.record(81, [0, 0, 0, 0, 10, 10, 0, 0, 2, 1, 80, 40, 120, 8, 0, 0xCC0020, 40, 20, 40, 2, 1, 1 | 24 << 16, 0, 8, 0, 0, 0, 0, 1, 2])
+    w.record(75, [48, 5, 32, 1, 1, 16, 0, 0, 9, 9, 0, 0, 9, 9])
+    w.record(118, [0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 9, 9, -1, -1, 0, 1])
+    let data = w.end()
+    let _ = quick(data)
+    for cut in 0..data.len() { let _ = quick(data[0..cut]) }
+    // Every byte in turn takes a few hostile values.
+    let copy = data.clone()
+    for i in 88..data.len() {
+        for v in [0u8, 1, 0x7F, 0x80, 0xFF] { copy[i] = v; let _ = quick(copy) }
+        copy[i] = data[i]
+    }
+    let warnings = office.base.Warnings.new()
+    let images = office.scene.ImageStore.new()
+    let _ = drawn([1, 2, 3], 10.0, 10.0, mut warnings, mut images)
+    assert warnings.has(.MetafileMalformed) && !is_metafile([1, 2, 3])
+}

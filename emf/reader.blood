@@ -1,0 +1,166 @@
+/// Windows metafiles: EMF, EMF+ and WMF to scene operations.
+namespace office.emf
+
+/// Reads little-endian values. Past the end every read gives 0 and sets `short`.
+struct Bin { data: [u8], at: u64, short: bool }
+
+fn Bin.new(data: [u8]) -> Bin { Bin { data, at: 0, short: false } }
+fn Bin.left(b: Bin) -> u64 { if b.at < b.data.len() { b.data.len() - b.at } else { 0 } }
+fn Bin.skip(mut b: Bin, n: u64) { if n > b.left() { b.at = b.data.len(); b.short = true } else { b.at += n } }
+fn Bin.seek(mut b: Bin, at: u64) { if at > b.data.len() { b.at = b.data.len(); b.short = true } else { b.at = at } }
+@inline
+fn Bin.byte(mut b: Bin) -> u8 {
+    if b.at >= b.data.len() { b.short = true; return 0 }
+    let v = b.data[b.at]
+    b.at += 1
+    v
+}
+@inline
+fn Bin.word(mut b: Bin) -> u16 {
+    if b.left() < 2 { b.at = b.data.len(); b.short = true; return 0 }
+    let v = b.data[b.at].to_u16() | b.data[b.at + 1].to_u16() << 8
+    b.at += 2
+    v
+}
+@inline
+fn Bin.long(mut b: Bin) -> u32 {
+    if b.left() < 4 { b.at = b.data.len(); b.short = true; return 0 }
+    let v = u32_at(b.data, b.at)
+    b.at += 4
+    v
+}
+fn Bin.short_int(mut b: Bin) -> f64 { b.word().to_i16().to_f64() }
+fn Bin.int(mut b: Bin) -> f64 { b.long().to_i32().to_f64() }
+/// A single, or 0 for infinities and NaN.
+fn Bin.float(mut b: Bin) -> f64 {
+    let v = std.f32.from_bits(b.long()).to_f64()
+    if v.is_finite() { v } else { 0.0 }
+}
+fn Bin.point(mut b: Bin) -> office.base.Point { let x = b.int(); .{ x, y: b.int() } }
+fn Bin.short_point(mut b: Bin) -> office.base.Point { let x = b.short_int(); .{ x, y: b.short_int() } }
+/// `eM11 eM12 eM21 eM22 eDx eDy`.
+fn Bin.matrix(mut b: Bin) -> office.base.Matrix {
+    let v: Vec<f64> = []
+    for _ in 0..6 { v.push(b.float()) }
+    .{ a: v[0], b: v[1], c: v[2], d: v[3], e: v[4], f: v[5] }
+}
+/// The next `n` bytes, or as many as there are.
+fn Bin.take(mut b: Bin, n: u64) -> [u8] {
+    let from = b.at
+    b.skip(n)
+    b.data[from..b.at]
+}
+/// `COLORREF`: red in the lowest byte. `Gdi.color` knows about palettes too.
+fn Bin.color(mut b: Bin) -> office.base.Color { color_ref(b.long()) }
+fn color_ref(v: u32) -> office.base.Color {
+    .{ r: (v & 255).to_u8(), g: (v >> 8 & 255).to_u8(), b: (v >> 16 & 255).to_u8(), a: 255 }
+}
+/// EMF+ `ARGB`.
+fn Bin.argb(mut b: Bin) -> office.base.Color {
+    let v = b.long()
+    .{ a: (v >> 24).to_u8(), ..office.base.Color.from_rgb24(v & 0xFFFFFF) }
+}
+
+/// The value at `at`; the caller has checked that four bytes are there.
+@inline
+fn u32_at(d: [u8], at: u64) -> u32 {
+    d[at].to_u32() | d[at + 1].to_u32() << 8 | d[at + 2].to_u32() << 16 | d[at + 3].to_u32() << 24
+}
+fn u16_at(d: [u8], at: u64) -> u32 { d[at].to_u32() | d[at + 1].to_u32() << 8 }
+
+/// UTF-16 to text, up to the first zero when `to_zero`. Unpaired surrogates become U+FFFD.
+fn utf16_text(d: [u8], to_zero: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = d.len() / 2
+    let i: u64 = 0
+    while i < n {
+        let u = u16_at(d, i * 2)
+        i += 1
+        if u == 0 && to_zero { break }
+        if u >= 0xD800 && u < 0xDC00 && i < n {
+            let v = u16_at(d, i * 2)
+            if v >= 0xDC00 && v < 0xE000 {
+                push_char(mut out, 0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00))
+                i += 1
+                continue
+            }
+        }
+        push_char(mut out, if u >= 0xD800 && u < 0xE000 { 0xFFFD } else { u })
+    }
+    out.to_str() ?? ""
+}
+fn push_char(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 { out.push_byte(c.to_u8()) } else if c < 0x800 {
+        out.push_byte((0xC0 | c >> 6).to_u8())
+        out.push_byte((0x80 | c & 63).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xE0 | c >> 12).to_u8())
+        out.push_byte((0x80 | c >> 6 & 63).to_u8())
+        out.push_byte((0x80 | c & 63).to_u8())
+    } else {
+        out.push_byte((0xF0 | c >> 18).to_u8())
+        out.push_byte((0x80 | c >> 12 & 63).to_u8())
+        out.push_byte((0x80 | c >> 6 & 63).to_u8())
+        out.push_byte((0x80 | c & 63).to_u8())
+    }
+}
+
+/// The code page of a GDI character set.
+fn charset_page(charset: u8) -> u32 {
+    match charset {
+        128 => 932, 129 | 130 => 949, 134 => 936, 136 => 950, 161 => 1253, 162 => 1254, 163 => 1258, 177 => 1255,
+        178 => 1256, 186 => 1257, 204 => 1251, 222 => 874, 238 => 1250, 255 => 437, _ => 1252,
+    }
+}
+priv fn push_chars(mut out: Vec<u32>, text: view str) { for c in text.chars() { let v: u32 = c; out.push(v) } }
+/// Text in a code page. `bytes_of` gets the number of bytes of every character. Unknown bytes become U+FFFD.
+fn page_text(d: [u8], page: u32, mut bytes_of: Vec<u8>) -> str {
+    let out = std.bytes.Bytes.new()
+    bytes_of.clear()
+    let high: Vec<u32> = []
+    for p in SINGLE_PAGES { if p.page == page { push_chars(mut high, p.high) } }
+    let double: Option<u64> = .None
+    let pairs: Vec<u32> = []
+    for i in 0..DOUBLE_PAGES.len() { if DOUBLE_PAGES[i].page == page { double = .Some(i) } }
+    let i: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        i += 1
+        if b < 0x80 { push_char(mut out, b.to_u32()); bytes_of.push(1); continue }
+        if double is .Some(k) {
+            let (lead, lead_end) = (DOUBLE_PAGES[k].lead, DOUBLE_PAGES[k].lead_end)
+            let (trail, trail_end) = (DOUBLE_PAGES[k].trail, DOUBLE_PAGES[k].trail_end)
+            // Half-width kana are single bytes in Shift-JIS.
+            if page == 932 && b >= 0xA1 && b <= 0xDF { push_char(mut out, 0xFF61 + (b - 0xA1).to_u32()); bytes_of.push(1); continue }
+            if b < lead || b > lead_end || i >= d.len() || d[i] < trail || d[i] > trail_end {
+                push_char(mut out, 0xFFFD)
+                bytes_of.push(1)
+                continue
+            }
+            if pairs.len() == 0 { push_chars(mut pairs, DOUBLE_PAGES[k].chars) }
+            let at = (b - lead).to_u64() * ((trail_end - trail).to_u64() + 1) + (d[i] - trail).to_u64()
+            i += 1
+            push_char(mut out, if at < pairs.len() { pairs[at] } else { 0xFFFD })
+            bytes_of.push(2)
+            continue
+        }
+        let at = (b - 0x80).to_u64()
+        push_char(mut out, if at < high.len() { high[at] } else { 0xFFFD })
+        bytes_of.push(1)
+    }
+    out.to_str() ?? ""
+}
+
+priv const SYMBOL_LOW: str = " !∀#∃%&∋()∗+,−./0123456789:;<=>?≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_‾αβχδεφγηιϕκλμνοπθρστυϖωξψζ{|}∼"
+priv const SYMBOL_HIGH: str = "€ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…⏐⎯↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√⋅¬∧∨⇔⇐⇑⇒⇓◊⟨®©™∑⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪\u{F8FF}⟩∫⌠⎮⌡⎞⎟⎠⎤⎥⎦⎫⎬⎭"
+/// The Unicode character for a character code of the `Symbol` font, given as a byte or as U+F000 plus the byte.
+pub fn symbol_char(code: u32) -> u32 {
+    let b = if code >= 0xF000 && code < 0xF100 { code - 0xF000 } else { code }
+    let (text, first): (view str, u32) = if b >= 0x20 && b < 0x7F { (SYMBOL_LOW, 0x20) } else if b >= 0xA0 && b < 0xFF { (SYMBOL_HIGH, 0xA0) } else { return code }
+    let k = first
+    for c in text.chars() {
+        if k == b { return c }
+        k += 1
+    }
+    code
+}

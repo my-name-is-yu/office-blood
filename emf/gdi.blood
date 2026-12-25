@@ -1,0 +1,931 @@
+namespace office.emf
+
+/// A pen in logical units.
+@derive(Copy)
+struct Pen {
+    /// `PS_` style bits.
+    style: u32 = 0
+    width: f64 = 0.0
+    color: office.base.Color = office.base.BLACK
+    visible: bool = true
+}
+struct Brush {
+    kind: BrushKind
+    color: office.base.Color = office.base.WHITE
+}
+enum BrushKind { Solid, Null, Hatch { style: u32 }, Bitmap { bitmap: Bitmap } }
+fn Brush.solid(color: office.base.Color) -> Brush { Brush { kind: .Solid, color } }
+
+struct GdiFont {
+    /// Negative for the size of the em, positive for the height of the cell, in logical units.
+    height: f64 = 0.0
+    /// The average character width, or 0 for the font's own.
+    width: f64 = 0.0
+    /// Tenths of a degree, counter-clockwise.
+    escapement: f64 = 0.0
+    weight: u16 = 400
+    italic: bool = false
+    underline: bool = false
+    strikeout: bool = false
+    charset: u8 = 1
+    family: str = ""
+}
+enum GdiObject {
+    Free
+    Pen { pen: Pen, dash: Vec<f64> }
+    Brush { brush: Brush }
+    Font { font: GdiFont }
+    Palette { colors: Vec<office.base.Color> }
+    /// In device units.
+    Region { rects: Vec<office.base.Rect> }
+    /// Something that takes up a handle and nothing else.
+    Other
+}
+
+/// The state that `SaveDC` keeps.
+struct Dc {
+    world: office.base.Matrix = office.base.Matrix {}
+    map_mode: u32 = 1
+    window: office.base.Point = office.base.Point {}
+    window_size: office.base.Point = office.base.Point { x: 1.0, y: 1.0 }
+    viewport: office.base.Point = office.base.Point {}
+    viewport_size: office.base.Point = office.base.Point { x: 1.0, y: 1.0 }
+    pen: Pen = Pen {}
+    dash: Vec<f64> = []
+    brush: Brush = Brush { kind: .Solid, color: office.base.WHITE }
+    font: GdiFont = GdiFont {}
+    text_color: office.base.Color = office.base.BLACK
+    back_color: office.base.Color = office.base.WHITE
+    opaque: bool = true
+    align: u32 = 0
+    winding: bool = false
+    rop: u32 = 13
+    miter: f64 = 10.0
+    clockwise: bool = false
+    pos: office.base.Point = office.base.Point {}
+    brush_origin: office.base.Point = office.base.Point {}
+    char_extra: f64 = 0.0
+    clip: Region = Region { parts: [] }
+}
+
+/// Plays drawing calls; the EMF and WMF readers translate records into these.
+struct Gdi {
+    dc: Dc
+    saved: Vec<Dc>
+    objects: Vec<GdiObject>
+    palette: Vec<office.base.Color>
+    /// Device units to the page.
+    to_page: office.base.Matrix
+    /// The size of a device unit in millimetres in each direction, for the metric mapping modes.
+    unit_mm: office.base.Point
+    /// The whole device in its units.
+    device: office.base.Point
+    /// Where an odd number of inversions has turned the page into its negative: what is drawn there until the next
+    /// one comes out complemented.
+    priv inverted: Option<office.base.Matrix>
+    /// Between `BeginPath` and `EndPath`.
+    recording: bool
+    path: office.base.Path
+    /// Lines drawn one by one with the same pen.
+    priv lines: office.base.Path
+    /// Raster operations that make up a picture only together with the next ones.
+    priv blits: Vec<Blit>
+    priv xor: XorGroup
+}
+/// Programs without clip paths draw something with XOR, then a shape in black, then the same with XOR again: the
+/// result is the drawing inside the shape. This holds the drawing and the shape until it is clear whether that
+/// is what happens.
+priv struct XorGroup {
+    items: Vec<XorItem>
+    /// The black shapes in between, on the page.
+    shape: office.base.Path
+    even_odd: bool
+    /// The shape was drawn with a two-colour pattern: only its black cells count.
+    cells: Option<office.scene.Pattern>
+    /// How many items have come a second time.
+    matched: u64
+}
+priv struct XorItem { path: office.base.Path, color: office.base.Color, bitmap: Option<Bitmap>, m: office.base.Matrix }
+/// The most drawings held back.
+priv const MAX_XOR_ITEMS: u64 = 65536
+
+priv struct Blit { bitmap: Bitmap, m: office.base.Matrix, rop: u32 }
+
+/// The most states and objects kept.
+priv const MAX_SAVED: u64 = 4096
+const MAX_OBJECTS: u64 = 65536
+/// The longest path that is recorded.
+const MAX_PATH_POINTS: u64 = 4_000_000
+
+fn Gdi.new(to_page: office.base.Matrix, unit_mm: office.base.Point) -> Gdi {
+    Gdi {
+        dc: Dc {},
+        saved: [],
+        objects: [],
+        palette: [],
+        to_page,
+        unit_mm,
+        device: .{ x: 1920.0, y: 1080.0 },
+        inverted: .None,
+        recording: false,
+        path: office.base.Path.new(),
+        lines: office.base.Path.new(),
+        blits: [],
+        xor: .{ items: [], shape: office.base.Path.new(), even_odd: false, cells: .None, matched: 0 },
+    }
+}
+
+/// Device units per logical unit of `mm` millimetres in the metric modes, which count up the page.
+priv fn Gdi.metric(g: Gdi, mm: f64) -> office.base.Point { .{ x: mm / g.unit_mm.x, y: -mm / g.unit_mm.y } }
+/// Page space of the metafile (after the world transform) to device units.
+fn Gdi.device_map(g: Gdi) -> office.base.Matrix {
+    let d = g.dc
+    let k: office.base.Point = match d.map_mode {
+        2 => g.metric(0.1),
+        3 => g.metric(0.01),
+        4 => g.metric(0.254),
+        5 => g.metric(0.0254),
+        6 => g.metric(25.4 / 1440.0),
+        7 | 8 => {
+            let x = safe_ratio(d.viewport_size.x, d.window_size.x)
+            let y = safe_ratio(d.viewport_size.y, d.window_size.y)
+            if d.map_mode == 7 {
+                // Both directions take the smaller scale.
+                let (mx, my) = ((x * g.unit_mm.x).abs(), (y * g.unit_mm.y).abs())
+                if mx > my && mx > 0.0 { x *= my / mx } else if my > 0.0 { y *= mx / my }
+            }
+            .{ x, y }
+        },
+        _ => .{ x: 1.0, y: 1.0 },
+    }
+    .{ a: k.x, d: k.y, e: d.viewport.x - d.window.x * k.x, f: d.viewport.y - d.window.y * k.y }
+}
+priv fn safe_ratio(a: f64, b: f64) -> f64 { if b != 0.0 { a / b } else { 1.0 } }
+/// Logical units to the page.
+fn Gdi.map(g: Gdi) -> office.base.Matrix { g.to_page.concat(g.device_map()).concat(g.dc.world) }
+
+fn Gdi.save(mut g: Gdi, mut p: Player) {
+    if g.saved.len() < MAX_SAVED { g.saved.push(g.dc.clone()) } else { p.warnings.add(.LimitReached, "SaveDC") }
+}
+/// Goes back to a saved state: -1 is the last one, positive numbers count from the first.
+fn Gdi.restore(mut g: Gdi, mut p: Player, which: i64) {
+    let n = g.saved.len().to_i64()
+    let to = if which < 0 { n + which } else { which - 1 }
+    if to < 0 || to >= n { return }
+    while g.saved.len().to_i64() > to + 1 { let _ = g.saved.try_pop() }
+    if g.saved.try_pop() is .Some(dc) { g.dc = move dc }
+    p.set_clip(g.dc.clip.clone())
+}
+fn Gdi.set_clip(mut g: Gdi, mut p: Player, move r: Region) {
+    g.dc.clip = r.clone()
+    p.set_clip(move r)
+}
+/// `CombineRgn` modes: and, or, xor, difference, copy.
+fn Region.combine(have: Region, r: Region, mode: u32) -> Region {
+    match mode {
+        1 => have.intersect(r), 2 => have.union(r), 3 => have.xor(r), 4 => have.exclude(r), _ => r.clone(),
+    }
+}
+fn Gdi.clip_rect(mut g: Gdi, mut p: Player, r: office.base.Rect, exclude: bool) {
+    let path = office.base.Path.new()
+    path.rect(r)
+    path.transform(g.map())
+    let r = Region.from_path(path, .NonZero)
+    let next = if exclude { g.dc.clip.exclude(r) } else { g.dc.clip.intersect(r) }
+    g.set_clip(mut p, move next)
+}
+
+// ---- objects ----
+
+/// A `COLORREF`, which may be an index into the selected palette.
+fn Gdi.color(g: Gdi, mut b: Bin) -> office.base.Color {
+    let v = b.long()
+    if v >> 24 == 1 {
+        let i = (v & 0xFFFF).to_u64()
+        return if i < g.palette.len() { g.palette[i] } else { office.base.BLACK }
+    }
+    color_ref(v)
+}
+
+fn Gdi.put(mut g: Gdi, mut p: Player, index: u64, move o: GdiObject) {
+    if index >= MAX_OBJECTS { p.warnings.add(.LimitReached, "metafile objects"); return }
+    while g.objects.len() <= index { g.objects.push(.Free) }
+    g.objects[index] = move o
+}
+/// Puts an object into the first free place, as WMF numbers them.
+fn Gdi.add(mut g: Gdi, mut p: Player, move o: GdiObject) {
+    let i: u64 = 0
+    while i < g.objects.len() && !(g.objects[i] is .Free) { i += 1 }
+    g.put(mut p, i, move o)
+}
+fn Gdi.remove(mut g: Gdi, index: u64) { if index < g.objects.len() { g.objects[index] = .Free } }
+/// False when there is no such object.
+fn Gdi.select(mut g: Gdi, index: u64) -> bool {
+    if index >= g.objects.len() { return false }
+    match g.objects[index] {
+        .Free => return false,
+        .Pen { pen, dash } => { g.dc.pen = pen; g.dc.dash = dash.clone() },
+        .Brush { brush } => g.dc.brush = brush.clone(),
+        .Font { font } => g.dc.font = font.clone(),
+        .Palette { colors } => g.palette = colors.clone(),
+        .Region { .. } | .Other => {},
+    }
+    true
+}
+/// The predefined objects.
+fn Gdi.select_stock(mut g: Gdi, index: u32) {
+    match index {
+        0 => g.dc.brush = Brush.solid(office.base.Color.rgb(255, 255, 255)),
+        1 => g.dc.brush = Brush.solid(office.base.Color.rgb(192, 192, 192)),
+        2 => g.dc.brush = Brush.solid(office.base.Color.rgb(128, 128, 128)),
+        3 => g.dc.brush = Brush.solid(office.base.Color.rgb(64, 64, 64)),
+        4 => g.dc.brush = Brush.solid(office.base.Color.rgb(0, 0, 0)),
+        5 => g.dc.brush = .{ kind: .Null },
+        6 => { g.dc.pen = .{ color: office.base.WHITE }; g.dc.dash = [] },
+        7 => { g.dc.pen = .{}; g.dc.dash = [] },
+        8 => { g.dc.pen = .{ visible: false }; g.dc.dash = [] },
+        10 | 11 | 16 => g.dc.font = .{ height: 12.0, family: "Courier New" },
+        12 | 13 | 14 | 17 => g.dc.font = .{ height: 12.0, family: "Arial" },
+        18 => g.dc.brush = Brush.solid(office.base.Color.rgb(255, 255, 255)),
+        19 => { g.dc.pen = .{}; g.dc.dash = [] },
+        _ => {},
+    }
+}
+/// Reads the fields of `LOGPEN` or `EXTLOGPEN` that matter into a pen.
+fn make_pen(style: u32, width: f64, color: office.base.Color, brush_style: u32) -> Pen {
+    Pen { style, width: width.abs(), color, visible: style & 15 != 5 && brush_style != 1 }
+}
+
+// ---- lines and areas ----
+
+/// A colour as the raster operation leaves it on white paper; `.None` when nothing changes.
+priv fn Gdi.mix(g: Gdi, mut p: Player, c: office.base.Color) -> Option<office.base.Color> {
+    // Under an inversion the complement is drawn, and AND and OR change places.
+    let (c, rop) = if g.inverted.is_some() {
+        (complement(c), match g.dc.rop { 9 => 15u32, 15 => 9, 1 => 16, 16 => 1, other => other })
+    } else { (c, g.dc.rop) }
+    match rop {
+        13 | 0 => .Some(c),
+        11 => .None,
+        1 => .Some(.{ a: c.a, ..office.base.BLACK }),
+        16 => .Some(.{ a: c.a, ..office.base.WHITE }),
+        4 => .Some(complement(c)),
+        9 => .Some(multiply_color(c)),
+        15 => .Some(screen_color(c)),
+        7 => {
+            // Black leaves the page alone; the rest needs the pixels below, see `flush_xor`.
+            if c.r == 0 && c.g == 0 && c.b == 0 { return .None }
+            p.warnings.add_level(.EmfRecord, .Approximate, "XOR drawing")
+            .Some(c)
+        },
+        6 => { p.warnings.add_level(.EmfRecord, .Approximate, "inverting"); .Some(.{ a: c.a, ..office.base.BLACK }) },
+        _ => { p.warnings.add_level(.EmfRecord, .Approximate, "raster operation"); .Some(c) },
+    }
+}
+priv fn complement(c: office.base.Color) -> office.base.Color { .{ r: 255 - c.r, g: 255 - c.g, b: 255 - c.b, a: c.a } }
+/// The translucent colour that looks like `c` on white and keeps dark places dark: AND.
+fn multiply_color(c: office.base.Color) -> office.base.Color {
+    let low = std.num.min(c.r, std.num.min(c.g, c.b))
+    let a = 255 - low
+    if a == 0 { return office.base.TRANSPARENT }
+    .{ r: unmix(c.r, low, a), g: unmix(c.g, low, a), b: unmix(c.b, low, a), a }
+}
+priv fn unmix(v: u8, low: u8, a: u8) -> u8 { ((v - low).to_u64() * 255 / a.to_u64()).to_u8() }
+/// The translucent colour that looks like `c` on black and keeps light places light: OR.
+fn screen_color(c: office.base.Color) -> office.base.Color {
+    let a = std.num.max(c.r, std.num.max(c.g, c.b))
+    if a == 0 { return office.base.TRANSPARENT }
+    .{ r: unmix(c.r, 0, a), g: unmix(c.g, 0, a), b: unmix(c.b, 0, a), a }
+}
+
+fn Gdi.brush_paint(g: Gdi, mut p: Player) -> office.scene.Paint {
+    match g.dc.brush.kind {
+        .Null => .None,
+        .Solid => { let .Some(c) = g.mix(mut p, g.dc.brush.color) else { return .None }; .Solid(c) },
+        .Hatch { style } => {
+            let .Some(c) = g.mix(mut p, g.dc.brush.color) else { return .None }
+            let back = if g.dc.opaque { g.dc.back_color } else { office.base.TRANSPARENT }
+            p.page.add_pattern(.{ bits: hatch_bits(style), foreground: c, background: back })
+        },
+        .Bitmap { bitmap } => {
+            // One pixel of the pattern is one device pixel, but never too small to see.
+            let kx = visible_pixel(g.to_page.a)
+            let ky = visible_pixel(g.to_page.d)
+            let at = g.to_page.apply(g.dc.brush_origin)
+            if bitmap.w == 8 && bitmap.h == 8 && bitmap.mono && (kx - ky).abs() < kx * 0.01 {
+                let bits: u64 = 0
+                for i in 0..64u64 { bits = bits << 1 | (if bitmap.pixels[i * 4] == 0 { 1u64 } else { 0u64 }) }
+                // Clear bits of a two-colour pattern take the text colour.
+                let front = g.mix(mut p, g.dc.text_color) ?? office.base.TRANSPARENT
+                let back = g.mix(mut p, g.dc.back_color) ?? office.base.TRANSPARENT
+                return p.page.add_pattern(.{ bits, foreground: front, background: back, cell: kx, origin: at })
+            }
+            p.tile(bitmap, .{ a: bitmap.w.to_f64() * kx, d: bitmap.h.to_f64() * ky, e: at.x, f: at.y })
+        },
+    }
+}
+priv fn visible_pixel(scale: f64) -> f64 { let k = scale.abs(); if k.is_finite() { k.max(0.375) } else { 0.75 } }
+priv fn hatch_bits(style: u32) -> u64 {
+    match style {
+        0 => 0x000000FF00000000, 1 => 0x0808080808080808, 2 => 0x8040201008040201, 3 => 0x0102040810204080,
+        4 => 0x080808FF08080808, 5 => 0x8142241818244281, _ => std.u64.MAX,
+    }
+}
+
+/// The smallest pen on the page: one device pixel, and no more than a pixel of a screen.
+priv fn Gdi.thinnest(g: Gdi) -> f64 { let k = g.to_page.mean_scale(); if k.is_finite() { k.min(0.75) } else { 0.75 } }
+fn Gdi.stroke_style(g: Gdi) -> office.scene.StrokeStyle {
+    let pen = g.dc.pen
+    let cosmetic = pen.style & 0xF0000 == 0 && pen.width <= 1.0
+    let wide = pen.width * g.map().mean_scale()
+    let width = if wide.is_finite() { wide.max(g.thinnest()) } else { g.thinnest() }
+    let unit = if cosmetic { 0.75 / 3.0 * 1.0 } else { width }
+    let kind = pen.style & 15
+    let units: Vec<f64> = if cosmetic {
+        match kind { 1 => [18.0, 6.0], 2 => [3.0, 3.0], 3 => [9.0, 6.0, 3.0, 6.0], 4 => [9.0, 3.0, 3.0, 3.0, 3.0, 3.0], 8 => [3.0, 3.0], _ => [] }
+    } else {
+        match kind { 1 => [3.0, 1.0], 2 => [1.0, 1.0], 3 => [3.0, 1.0, 1.0, 1.0], 4 => [3.0, 1.0, 1.0, 1.0, 1.0, 1.0], 8 => [1.0, 1.0], _ => [] }
+    }
+    let dash: Vec<f64> = [u * unit for u in units]
+    if kind == 7 && g.dc.dash.len() > 0 {
+        // The lengths of a pen of the program's own are logical units, or pixels in a cosmetic pen.
+        let k = if pen.style & 0xF0000 == 0 { 0.75 } else { g.map().mean_scale() }
+        dash = [d * k for d in g.dc.dash]
+    }
+    .{
+        width,
+        cap: match pen.style >> 8 & 15 { 1 => .Square, 2 => .Butt, _ => if cosmetic { .Butt } else { .Round } },
+        join: match pen.style >> 12 & 15 { 1 => .Bevel, 2 => .Miter, _ => .Round },
+        miter_limit: g.dc.miter,
+        dash: move dash,
+    }
+}
+/// Takes a filled shape into the XOR group when it belongs there.
+priv fn Gdi.xor_fill(mut g: Gdi, mut p: Player, path: office.base.Path) -> bool {
+    let .Solid = g.dc.brush.kind else {
+        if g.dc.rop == 9 && g.xor.items.len() == 1 && g.xor.shape.is_empty() && g.xor.items[0].bitmap.is_none() {
+            if g.two_color_cells() is .Some(cells) {
+                g.xor.shape.append(path, office.base.Matrix.identity())
+                g.xor.even_odd = !g.dc.winding
+                g.xor.cells = .Some(cells)
+                return true
+            }
+        }
+        g.flush_xor(mut p)
+        return false
+    }
+    let c = g.dc.brush.color
+    let black = c.r == 0 && c.g == 0 && c.b == 0
+    if g.dc.rop == 7 {
+        if !black { g.xor_item(mut p, .{ path: path.clone(), color: c, bitmap: .None, m: .{} }) }
+        return true
+    }
+    if g.xor.items.len() == 0 { return false }
+    if g.xor.matched == 0 && ((g.dc.rop == 13 && black) || g.dc.rop == 1 || (g.dc.rop == 9 && black)) {
+        g.xor.shape.append(path, office.base.Matrix.identity())
+        g.xor.even_odd = !g.dc.winding
+        return true
+    }
+    g.flush_xor(mut p)
+    false
+}
+/// The pattern of the selected two-colour brush, black cells as its foreground.
+priv fn Gdi.two_color_cells(g: Gdi) -> Option<office.scene.Pattern> {
+    let .Bitmap { bitmap } = g.dc.brush.kind else { return .None }
+    if bitmap.w != 8 || bitmap.h != 8 { return .None }
+    let bits: u64 = 0
+    for i in 0..64u64 {
+        let dark = bitmap.pixels[i * 4] < 128
+        // Set bits take the background colour and clear ones that of the text.
+        if bitmap.mono { dark = (if dark { g.dc.text_color } else { g.dc.back_color }).luma() < 128.0 }
+        bits = bits << 1 | (if dark { 1u64 } else { 0u64 })
+    }
+    .Some(.{
+        bits, foreground: office.base.BLACK, background: office.base.TRANSPARENT,
+        cell: visible_pixel(g.to_page.a), origin: g.to_page.apply(g.dc.brush_origin),
+    })
+}
+priv fn Gdi.xor_item(mut g: Gdi, mut p: Player, move item: XorItem) {
+    let n = g.xor.items.len()
+    if n > 0 && !g.xor.shape.is_empty() {
+        let k = g.xor.matched
+        if same_xor(g.xor.items[k], item) {
+            g.xor.matched += 1
+            if k + 1 == n { g.finish_xor(mut p) }
+            return
+        }
+        g.flush_xor(mut p)
+    }
+    if n >= MAX_XOR_ITEMS { g.flush_xor(mut p) }
+    g.xor.items.push(move item)
+}
+priv fn same_xor(a: XorItem, b: XorItem) -> bool {
+    if a.color != b.color || !same_place(a.m, b.m) || a.path.points.len() != b.path.points.len() { return false }
+    for i in 0..a.path.points.len() { if a.path.points[i].to_point().distance(b.path.points[i].to_point()) > 0.01 { return false } }
+    if a.bitmap is .Some(x) { if b.bitmap is .Some(y) { return x.w == y.w && x.h == y.h && std.slice.eq(x.pixels.view_of(), y.pixels.view_of()) } }
+    a.bitmap.is_none() && b.bitmap.is_none()
+}
+priv fn Gdi.take_xor(mut g: Gdi) -> XorGroup {
+    std.mem.replace(mut g.xor, XorGroup { items: [], shape: office.base.Path.new(), even_odd: false, cells: .None, matched: 0 })
+}
+/// All of it came twice with a shape in between.
+priv fn Gdi.finish_xor(mut g: Gdi, mut p: Player) {
+    let all = g.take_xor()
+    p.sync()
+    if all.cells is .Some(cells) {
+        let paint = p.page.add_pattern(.{ foreground: all.items[0].color, ..cells })
+        p.fill(all.shape, if all.even_odd { .EvenOdd } else { .NonZero }, paint)
+        return
+    }
+    p.page.push_clip(all.shape, if all.even_odd { .EvenOdd } else { .NonZero })
+    for i in all.items {
+        if i.bitmap is .Some(b) { p.bitmap(b.clone(), i.m, 1.0) } else { p.fill(i.path, .EvenOdd, .Solid(i.color)) }
+    }
+    p.page.pop_clip()
+}
+/// Draws the group as plain drawings. That is what comes out when Office plays such a file, as it starts from
+/// black, where XOR is copying.
+fn Gdi.flush_xor(mut g: Gdi, mut p: Player) {
+    if g.xor.items.len() == 0 { return }
+    let all = g.take_xor()
+    p.warnings.add_level(.EmfRecord, .Approximate, "XOR drawing")
+    for i in all.items {
+        if i.bitmap is .Some(b) { p.bitmap(b.clone(), i.m, 1.0) } else { p.fill(i.path, .EvenOdd, .Solid(i.color)) }
+    }
+    p.fill(all.shape, if all.even_odd { .EvenOdd } else { .NonZero }, .Solid(office.base.BLACK))
+}
+fn Gdi.stroke_path(mut g: Gdi, mut p: Player, path: office.base.Path) {
+    if !g.dc.pen.visible || g.dc.rop == 11 { return }
+    g.flush_xor(mut p)
+    let .Some(color) = g.mix(mut p, g.dc.pen.color) else { return }
+    let style = g.stroke_style()
+    p.stroke(path, style, .Solid(color))
+}
+fn Gdi.fill_path(mut g: Gdi, mut p: Player, path: office.base.Path) {
+    if g.dc.brush.kind is .Null || g.dc.rop == 11 { return }
+    if g.xor_fill(mut p, path) { return }
+    let paint = g.brush_paint(mut p)
+    p.fill(path, if g.dc.winding { .NonZero } else { .EvenOdd }, paint)
+}
+/// Draws a shape that is already on the page, or adds it to the recorded path.
+fn Gdi.shape(mut g: Gdi, mut p: Player, path: office.base.Path, filled: bool) {
+    if g.recording { g.record(path); return }
+    if filled { g.fill_path(mut p, path) }
+    g.stroke_path(mut p, path)
+}
+fn Gdi.record(mut g: Gdi, path: office.base.Path) {
+    if g.path.points.len() + path.points.len() <= MAX_PATH_POINTS { g.path.append(path, office.base.Matrix.identity()) }
+}
+
+fn Gdi.move_to(mut g: Gdi, at: office.base.Point) {
+    g.dc.pos = at
+    if g.recording { g.path.move_to(g.map().apply(at)) }
+}
+/// Starts the recorded path at the current position when it has no open subpath.
+fn Gdi.ensure_start(mut g: Gdi) {
+    let n = g.path.verbs.len()
+    if n == 0 || g.path.verbs[n - 1] == .Close { g.path.move_to(g.map().apply(g.dc.pos)) }
+}
+fn Gdi.line_to(mut g: Gdi, to: office.base.Point) {
+    let m = g.map()
+    if g.recording {
+        g.ensure_start()
+        if g.path.points.len() < MAX_PATH_POINTS { g.path.line_to(m.apply(to)) }
+    } else if g.lines.points.len() < MAX_PATH_POINTS {
+        let from = m.apply(g.dc.pos)
+        let joined = if g.lines.current() is .Some(at) { at.distance(from) < 1e-4 } else { false }
+        if !joined { g.lines.move_to(from) }
+        g.lines.line_to(m.apply(to))
+    }
+    g.dc.pos = to
+}
+/// Draws what `line_to` and the raster operations have put off. The readers call it before every other record.
+fn Gdi.flush_lines(mut g: Gdi, mut p: Player) {
+    if g.lines.is_empty() { return }
+    let lines = std.mem.replace(mut g.lines, office.base.Path.new())
+    g.stroke_path(mut p, lines)
+}
+
+/// Points of one record joined by lines or curves, in logical units.
+fn Gdi.poly(mut g: Gdi, mut p: Player, points: [office.base.Point], curved: bool, from_pos: bool, closed: bool) {
+    let n = points.len()
+    if n == 0 { return }
+    let m = g.map()
+    let path = office.base.Path.new()
+    let i: u64 = 0
+    if from_pos {
+        if g.recording { g.ensure_start() } else { path.move_to(m.apply(g.dc.pos)) }
+    } else { path.move_to(m.apply(points[0])); i = 1 }
+    if g.recording && from_pos {
+        // The recorded subpath goes on.
+        g.poly_segments(points, i, curved, m, .None)
+        g.dc.pos = points[n - 1]
+        return
+    }
+    if curved {
+        while i + 2 < n { path.cubic_to(m.apply(points[i]), m.apply(points[i + 1]), m.apply(points[i + 2])); i += 3 }
+    } else { while i < n { path.line_to(m.apply(points[i])); i += 1 } }
+    if closed { path.close() }
+    if from_pos { g.dc.pos = points[n - 1] }
+    g.shape(mut p, path, closed)
+}
+priv fn Gdi.poly_segments(mut g: Gdi, points: [office.base.Point], from: u64, curved: bool, m: office.base.Matrix, end: Option<u64>) {
+    let n = end ?? points.len()
+    let i = from
+    if g.path.points.len() + n > MAX_PATH_POINTS { return }
+    if curved {
+        while i + 2 < n { g.path.cubic_to(m.apply(points[i]), m.apply(points[i + 1]), m.apply(points[i + 2])); i += 3 }
+    } else { while i < n { g.path.line_to(m.apply(points[i])); i += 1 } }
+}
+/// Several polygons, or polylines when not `closed`: one shape. `counts` are their numbers of points.
+fn Gdi.poly_poly(mut g: Gdi, mut p: Player, points: [office.base.Point], counts: [u64], closed: bool) {
+    let m = g.map()
+    let path = office.base.Path.with_capacity(points.len() + counts.len(), points.len())
+    let at: u64 = 0
+    for c in counts {
+        let end = std.num.min(at + c, points.len())
+        for i in at..end { if i == at { path.move_to(m.apply(points[i])) } else { path.line_to(m.apply(points[i])) } }
+        if closed && end > at { path.close() }
+        at = end
+    }
+    g.shape(mut p, path, closed)
+}
+/// `PolyDraw`: the type of each point says move (6), line (2) or curve (4), plus 1 to close.
+fn Gdi.poly_draw(mut g: Gdi, mut p: Player, points: [office.base.Point], kinds: [u8]) {
+    let m = g.map()
+    let path = office.base.Path.new()
+    path.move_to(m.apply(g.dc.pos))
+    let i: u64 = 0
+    let n = std.num.min(points.len(), kinds.len())
+    while i < n {
+        let k = kinds[i]
+        match k & 6 {
+            6 => path.move_to(m.apply(points[i])),
+            2 => path.line_to(m.apply(points[i])),
+            4 => {
+                if i + 2 >= n { break }
+                path.cubic_to(m.apply(points[i]), m.apply(points[i + 1]), m.apply(points[i + 2]))
+                i += 2
+            },
+            _ => {},
+        }
+        g.dc.pos = points[i]
+        if kinds[i] & 1 == 1 { path.close() }
+        i += 1
+    }
+    g.shape(mut p, path, false)
+}
+
+/// The box of a shape in logical units, made smaller for a pen that draws inside the frame.
+priv fn Gdi.frame(g: Gdi, r: office.base.Rect) -> office.base.Rect {
+    if g.dc.pen.style & 15 != 6 || !g.dc.pen.visible { return r }
+    let d = g.dc.pen.width / 2.0
+    r.inset(d.min(r.w / 2.0), d.min(r.h / 2.0), d.min(r.w / 2.0), d.min(r.h / 2.0))
+}
+fn Gdi.rectangle(mut g: Gdi, mut p: Player, r: office.base.Rect) {
+    let path = office.base.Path.new()
+    path.rect(g.frame(r))
+    path.transform(g.map())
+    g.shape(mut p, path, true)
+}
+fn Gdi.round_rect(mut g: Gdi, mut p: Player, r: office.base.Rect, w: f64, h: f64) {
+    let path = office.base.Path.new()
+    path.round_rect(g.frame(r), w.abs() / 2.0, h.abs() / 2.0)
+    path.transform(g.map())
+    g.shape(mut p, path, true)
+}
+fn Gdi.ellipse(mut g: Gdi, mut p: Player, r: office.base.Rect) {
+    let path = office.base.Path.new()
+    path.ellipse(g.frame(r))
+    path.transform(g.map())
+    g.shape(mut p, path, true)
+}
+@derive(Copy, Eq)
+enum ArcKind { Arc, ArcTo, Chord, Pie }
+/// An arc of the ellipse in `r` between the rays from its centre through `start` and `end`.
+fn Gdi.arc(mut g: Gdi, mut p: Player, r: office.base.Rect, start: office.base.Point, end: office.base.Point, kind: ArcKind) {
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let r = g.frame(r)
+    let c = r.center()
+    let (rx, ry) = (r.w / 2.0, r.h / 2.0)
+    if rx <= 0.0 || ry <= 0.0 { return }
+    let from = ((start.y - c.y) / ry).atan2((start.x - c.x) / rx) / office.base.RADIANS
+    let sweep = ((end.y - c.y) / ry).atan2((end.x - c.x) / rx) / office.base.RADIANS - from
+    let m = g.map()
+    // The direction is the one seen on the page.
+    let clockwise = g.dc.clockwise == (m.determinant() >= 0.0)
+    if clockwise { while sweep <= 0.0 { sweep += 360.0 } } else { while sweep >= 0.0 { sweep -= 360.0 } }
+    g.arc_shape(mut p, c, rx, ry, from, sweep, kind)
+}
+fn Gdi.arc_shape(mut g: Gdi, mut p: Player, c: office.base.Point, rx: f64, ry: f64, from: f64, sweep: f64, kind: ArcKind) {
+    let m = g.map()
+    let path = office.base.Path.new()
+    let (s0, c0) = (from * office.base.RADIANS).sin_cos()
+    let (s1, c1) = ((from + sweep) * office.base.RADIANS).sin_cos()
+    let first = office.base.Point { x: c.x + rx * c0, y: c.y + ry * s0 }
+    let last = office.base.Point { x: c.x + rx * c1, y: c.y + ry * s1 }
+    if kind == .ArcTo {
+        g.line_to(first)
+        path.arc(c, rx, ry, from, sweep)
+        path.transform(m)
+        if g.recording {
+            // Leaves out the move, so that the subpath goes on.
+            let cut = office.base.PathRange { verb: 1, verb_end: path.verbs.len(), point: 1, point_end: path.points.len() }
+            if path.verbs.len() > 1 { g.path.append_range(path, cut, office.base.Matrix.identity()) }
+        } else {
+            g.flush_lines(mut p)
+            g.stroke_path(mut p, path)
+        }
+        g.dc.pos = last
+        return
+    }
+    path.arc(c, rx, ry, from, sweep)
+    if kind == .Pie { path.line_to(c) }
+    if kind != .Arc { path.close() }
+    path.transform(m)
+    g.shape(mut p, path, kind != .Arc)
+}
+
+// ---- regions ----
+
+/// Fills a region given in device units.
+fn Gdi.fill_region(mut g: Gdi, mut p: Player, rects: [office.base.Rect], brush: Option<Brush>) {
+    let path = office.base.Path.new()
+    for r in rects { path.rect(r) }
+    path.transform(g.to_page)
+    let had = std.mem.replace(mut g.dc.brush, .{ kind: .Null })
+    g.dc.brush = if brush is .Some(b) { b.clone() } else { had.clone() }
+    let paint = g.brush_paint(mut p)
+    p.fill(path, .NonZero, paint)
+    g.dc.brush = move had
+}
+
+// ---- bitmaps ----
+
+/// The map from the unit square to a logical rectangle, which may run backwards.
+fn Gdi.square(g: Gdi, x: f64, y: f64, w: f64, h: f64) -> office.base.Matrix {
+    g.map().concat(.{ a: w, d: h, e: x, f: y })
+}
+/// Inverts a rectangle of the page, or ends the inversion that is on.
+priv fn Gdi.invert(mut g: Gdi, mut p: Player, m: office.base.Matrix) {
+    if g.inverted is .Some(on) {
+        g.inverted = .None
+        if same_place(on, m) { return }
+        p.warnings.add_level(.EmfRecord, .Approximate, "inverting")
+    }
+    g.inverted = .Some(m)
+}
+/// Fills the unit square under `m` as a raster operation without a source does.
+fn Gdi.pattern_blit(mut g: Gdi, mut p: Player, m: office.base.Matrix, rop: u32) {
+    if rop >> 16 & 255 == 0xAA { return }
+    let path = office.base.Path.new()
+    path.rect(.{ w: 1.0, h: 1.0 })
+    path.transform(m)
+    if rop >> 16 & 255 == 0x5A && g.dc.brush.kind is .Solid {
+        let c = g.dc.brush.color.to_rgb24()
+        if c == 0 { return }
+        if c != 0xFFFFFF { g.xor_item(mut p, .{ path: move path, color: g.dc.brush.color, bitmap: .None, m: .{} }); return }
+    }
+    g.flush_xor(mut p)
+    let paint: office.scene.Paint = match rop >> 16 & 255 {
+        0x00 => .Solid(office.base.BLACK),
+        0xFF => .Solid(office.base.WHITE),
+        0xF0 => g.brush_paint(mut p),
+        0xAA => return,
+        0x55 => { g.invert(mut p, m); return },
+        0x5A => {
+            if g.dc.brush.kind is .Solid { g.invert(mut p, m) } else { p.warnings.add_level(.EmfRecord, .Approximate, "inverting") }
+            return
+        },
+        0xA0 => match g.brush_paint(mut p) { .Solid(c) => .Solid(multiply_color(c)), other => other },
+        0xFA => match g.brush_paint(mut p) { .Solid(c) => .Solid(screen_color(c)), other => other },
+        0x0F => { let c = g.dc.brush.color; .Solid(.{ r: 255 - c.r, g: 255 - c.g, b: 255 - c.b }) },
+        _ => { p.warnings.add_level(.EmfRecord, .Approximate, "raster operation"); g.brush_paint(mut p) },
+    }
+    p.fill(path, .NonZero, paint)
+}
+/// Draws a bitmap with a ternary raster operation. `m` maps the unit square to the page.
+fn Gdi.blit(mut g: Gdi, mut p: Player, move b: Bitmap, m: office.base.Matrix, rop: u32) {
+    if b.w == 0 || b.h == 0 { return }
+    b.drop_alpha()
+    if rop >> 16 & 255 != 0x66 { g.flush_xor(mut p) }
+    // Masks and pictures come in turns over the same place.
+    if g.blits.len() > 0 && !same_place(g.blits[0].m, m) { g.flush_blits(mut p) }
+    match rop >> 16 & 255 {
+        0xCC => { g.blits.clear(); p.bitmap(move b, m, 1.0) },
+        0x88 | 0xEE | 0x66 | 0x22 | 0xBB | 0x44 => {
+            g.blits.push(.{ bitmap: move b, m, rop: rop >> 16 & 255 })
+            if g.blits.len() >= 3 { g.flush_blits(mut p) }
+        },
+        0x33 => { invert_bitmap(mut b); p.bitmap(move b, m, 1.0) },
+        // Source and pattern; the pattern is white as a rule.
+        0xC0 | 0xFB => p.bitmap(move b, m, 1.0),
+        0xAA => {},
+        // The brush shows where the source is white (E2) or black (B8), the page elsewhere.
+        0xE2 | 0xB8 => {
+            let light = rop >> 16 & 255 == 0xE2
+            let .Solid(c) = g.brush_paint(mut p) else { return }
+            for i in 0..b.w * b.h {
+                let v = b.pixels[i * 4]
+                b.pixels[i * 4] = c.r
+                b.pixels[i * 4 + 1] = c.g
+                b.pixels[i * 4 + 2] = c.b
+                b.pixels[i * 4 + 3] = if light { v } else { 255 - v }
+            }
+            p.bitmap(move b, m, 1.0)
+        },
+        _ => { p.warnings.add_level(.EmfRecord, .Approximate, "raster operation"); p.bitmap(move b, m, 1.0) },
+    }
+}
+priv fn same_place(a: office.base.Matrix, b: office.base.Matrix) -> bool {
+    let d = (a.a - b.a).abs().max((a.b - b.b).abs()).max((a.c - b.c).abs()).max((a.d - b.d).abs())
+    d.max((a.e - b.e).abs()).max((a.f - b.f).abs()) < 0.05
+}
+priv fn invert_bitmap(mut b: Bitmap) {
+    for i in 0..b.w * b.h { for k in 0..3u64 { b.pixels[i * 4 + k] = 255 - b.pixels[i * 4 + k] } }
+}
+/// Draws the raster operations held back: together where they form a masked picture, else one by one.
+fn Gdi.flush_blits(mut g: Gdi, mut p: Player) {
+    let n = g.blits.len()
+    if n == 0 { return }
+    let all = std.mem.take(mut g.blits)
+    let m = all[0].m
+    // AND with a mask, then OR or XOR with the picture on black; or XOR, AND, XOR with the picture itself.
+    let (mask, picture, xor): (Option<u64>, u64, bool) = if n == 2 && all[0].rop == 0x88 && (all[1].rop == 0xEE || all[1].rop == 0x66) { (.Some(0), 1, false) }
+        else if n == 2 && all[0].rop == 0xEE && all[1].rop == 0x88 { (.Some(0), 1, false) }
+        else if n == 3 && all[0].rop == 0x66 && all[1].rop == 0x88 && all[2].rop == 0x66 { (.Some(1), 0, true) } else { (.None, 0, false) }
+    // OR with a white shape and then AND with the picture: the shape shows the picture.
+    let light_mask = all[0].rop == 0xEE
+    if mask is .Some(k) && all[k].bitmap.w * all[picture].bitmap.w > 0 {
+        let out = all[picture].bitmap.clone()
+        let mb = all[k].bitmap
+        for y in 0..out.h {
+            for x in 0..out.w {
+                let from = (y * mb.h / out.h * mb.w + x * mb.w / out.w) * 4
+                let to = (y * out.w + x) * 4
+                let light = std.num.max(mb.pixels[from], std.num.max(mb.pixels[from + 1], mb.pixels[from + 2]))
+                // Where the mask keeps the page, only what the picture adds there shows: nothing when it is black,
+                // or white after a light mask.
+                let a = if light_mask { light } else { 255 - light }
+                if !xor && a == 0 {
+                    let had = office.base.Color { r: out.pixels[to], g: out.pixels[to + 1], b: out.pixels[to + 2] }
+                    let c = if light_mask { multiply_color(had) } else { screen_color(had) }
+                    out.pixels[to] = c.r
+                    out.pixels[to + 1] = c.g
+                    out.pixels[to + 2] = c.b
+                    a = c.a
+                }
+                out.pixels[to + 3] = a
+            }
+        }
+        p.bitmap(move out, m, 1.0)
+        return
+    }
+    for b in move all {
+        let Blit { bitmap, rop, m } = move b
+        if rop == 0x66 { g.xor_item(mut p, .{ path: office.base.Path.new(), color: office.base.BLACK, bitmap: .Some(move bitmap), m }); continue }
+        let out = move bitmap
+        if rop == 0x66 || rop == 0x22 || rop == 0xBB || rop == 0x44 {
+            p.warnings.add_level(.EmfRecord, .Approximate, "raster operation")
+            // On white paper XOR shows the negative and black changes nothing.
+            if rop != 0x22 && rop != 0x44 { invert_bitmap(mut out) }
+        }
+        for i in 0..out.w * out.h {
+            let c = office.base.Color { r: out.pixels[i * 4], g: out.pixels[i * 4 + 1], b: out.pixels[i * 4 + 2] }
+            let c = if rop == 0xEE { screen_color(c) } else { multiply_color(c) }
+            out.pixels[i * 4] = c.r
+            out.pixels[i * 4 + 1] = c.g
+            out.pixels[i * 4 + 2] = c.b
+            out.pixels[i * 4 + 3] = c.a
+        }
+        p.bitmap(move out, m, 1.0)
+    }
+}
+fn Gdi.flush(mut g: Gdi, mut p: Player) { g.flush_lines(mut p); g.flush_blits(mut p); g.flush_xor(mut p) }
+/// Call after the last record.
+fn Gdi.finish(mut g: Gdi, mut p: Player) {
+    g.flush(mut p)
+    if g.inverted.is_some() { p.warnings.add_level(.EmfRecord, .Approximate, "inverting") }
+}
+
+// ---- text ----
+
+/// One run of text as the records give it.
+struct GdiText {
+    text: str
+    at: office.base.Point
+    /// `ETO_` bits.
+    options: u32
+    rect: office.base.Rect
+    /// The distance from the character starting at each byte of `text` to the next, in logical units; empty for
+    /// the font's own widths. `dy` likewise, upwards.
+    dx: Vec<f64>
+    dy: Vec<f64>
+}
+
+/// The font record's name without the mark of vertical fonts, and whether it had it.
+priv fn vertical_family(s: str) -> (str, bool) { if s.starts_with("@") { (s[1..].clone(), true) } else { (s.clone(), false) } }
+
+fn Gdi.text(mut g: Gdi, mut p: Player, t: GdiText) {
+    let m = g.map()
+    if t.options & 2 != 0 && !t.rect.is_empty() {
+        g.flush_xor(mut p)
+        let path = office.base.Path.new()
+        path.rect(t.rect)
+        path.transform(m)
+        p.fill(path, .NonZero, .Solid(g.dc.back_color))
+    }
+    if t.text.is_empty() || !m.is_finite() { return }
+    g.flush_xor(mut p)
+    let f = g.dc.font.clone()
+    let (family, vertical) = vertical_family(f.family)
+    let text = t.text.clone()
+    let dx = t.dx.clone()
+    let style = office.font.Style { weight: f.weight, italic: f.italic }
+    let face = p.face(family, style)
+    if (f.charset == 2 || family == "Symbol") && face.found.substituted { recode_symbol(family, mut text, mut dx) }
+
+    // How logical units come out along and across an unturned line, and which way the line runs on the page.
+    // Text is never mirrored: only the directions of the map count.
+    let across = m.apply_vector(.{ x: 1.0, y: 0.0 })
+    let down = m.apply_vector(.{ x: 0.0, y: 1.0 })
+    let (kx, ky) = (across.length(), down.length())
+    if !(kx > 0.0 && ky > 0.0) { return }
+    let axes = g.device_map()
+    let mirrored = m.determinant() < 0.0 && (axes.a < 0.0 || (axes.d > 0.0 && g.dc.world.a < 0.0))
+    let turn = (if mirrored { (-across.y).atan2(-across.x) } else { across.y.atan2(across.x) }) / office.base.RADIANS - f.escapement / 10.0
+    // Width follows the direction of the line when the two scales differ.
+    let (s, c) = (f.escapement / 10.0 * office.base.RADIANS).sin_cos()
+    let along = (kx * c).hypot(ky * s)
+    let upright = (kx * s).hypot(ky * c)
+
+    let line = (face.ascent + face.descent).max(0.1)
+    let height = if f.height < 0.0 { -f.height } else if f.height > 0.0 { f.height / line } else { 12.0 }
+    let size = height * upright
+    if !(size > 0.0) || !size.is_finite() { return }
+    let stretch = if f.width != 0.0 { (f.width.abs() * along / (face.average * size)).max(0.05).min(20.0) }
+        else { (along / upright).max(0.05).min(20.0) }
+    let spec = TextSpec { family: move family, style, size, stretch, vertical, underline: f.underline, strikeout: f.strikeout }
+    let length = p.shape(spec, face, text)
+    if dx.len() > 0 {
+        let sum: f64 = 0.0
+        for i in 0..dx.len() { dx[i] = dx[i] * along; sum += dx[i] }
+        // The last distance is often padding, so leave some room before squeezing glyphs of another font.
+        let k = squeeze(face, length, sum)
+        if k < 1.0 { spec.stretch *= k; let _ = p.shape(spec, face, text) }
+        length = p.space(dx)
+    } else if g.dc.char_extra != 0.0 {
+        for i in 0..p.shaped.len() { p.shaped.clusters[i].advance += (g.dc.char_extra * along).to_f32() }
+        length = p.shaped.width(0, p.shaped.len(), .{})
+    }
+
+    let at = if g.dc.align & 1 != 0 { g.dc.pos } else { t.at }
+    let origin = m.apply(at)
+    let frame = office.base.Matrix.translation(origin.x, origin.y).concat(office.base.Matrix.rotation(turn))
+    let left: f64 = match g.dc.align & 6 { 2 => -length, 6 => -length / 2.0, _ => 0.0 }
+    let base: f64 = match g.dc.align & 24 { 24 => 0.0, 8 => -face.descent * size, _ => face.ascent * size }
+    if g.dc.align & 1 != 0 {
+        // The position moves along the line, unless the text is centred.
+        let by: f64 = match g.dc.align & 6 { 2 => -length, 6 => 0.0, _ => length }
+        if m.invert() is .Some(back) { g.dc.pos = back.apply(frame.apply(.{ x: by, y: 0.0 })) }
+    }
+    if g.recording { p.warnings.add(.EmfRecord, "text in a path"); return }
+    let clipped = t.options & 4 != 0
+    if clipped {
+        let path = office.base.Path.new()
+        path.rect(t.rect)
+        path.transform(m)
+        p.set_clip(g.dc.clip.intersect(Region.from_path(path, .NonZero)))
+    }
+    if g.dc.opaque {
+        let path = office.base.Path.new()
+        path.rect(.{ x: left, y: base - face.ascent * size, w: length, h: line * size })
+        path.transform(frame)
+        p.fill(path, .NonZero, .Solid(g.dc.back_color))
+    }
+    let rise: Vec<f64> = [d * upright for d in t.dy]
+    // The mix mode does not apply to text, but an inversion does.
+    let color = if g.inverted.is_some() { complement(g.dc.text_color) } else { g.dc.text_color }
+    if color.a > 0 {
+        p.draw_text(spec, face, frame.concat(office.base.Matrix.translation(left, base)), .Solid(color), length, rise)
+    }
+    if clipped { p.set_clip(g.dc.clip.clone()) }
+}
+/// Replaces the codes of a symbol font that is not there by Unicode characters, and moves the distances along.
+priv fn recode_symbol(family: str, mut text: str, mut dx: Vec<f64>) {
+    if family != "Symbol" && family != "Symbol MT" { return }
+    let out = std.bytes.Bytes.new()
+    let moved: Vec<f64> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        let from = out.len()
+        push_char(mut out, symbol_char(d.c))
+        if dx.len() > 0 {
+            for k in from..out.len() { moved.push(if k == from && i < dx.len() { dx[i] } else { 0.0 }) }
+        }
+        i += d.len
+    }
+    text = out.to_str() ?? ""
+    dx = move moved
+}

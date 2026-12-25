@@ -1,0 +1,420 @@
+namespace office.emf
+
+/// Where a WMF file's records start and what its placeable header says.
+struct WmfHeader {
+    start: u64
+    /// The corners of the picture in logical units and its size in points, for placeable files.
+    placed: Option<(office.base.Point, office.base.Point)>
+    per_inch: f64
+}
+fn read_wmf_header(data: [u8]) -> Option<WmfHeader> {
+    let b = Bin.new(data)
+    let placed: Option<(office.base.Point, office.base.Point)> = .None
+    let per_inch: f64 = 96.0
+    if b.long() == 0x9AC6CDD7 {
+        b.skip(2)
+        let from = b.short_point()
+        let to = b.short_point()
+        let inch = b.word().to_f64()
+        if from.x != to.x && from.y != to.y { placed = .Some((from, to)) }
+        if inch > 0.0 { per_inch = inch }
+        // Some writers pad the header to a multiple of four bytes.
+        b.seek(if data.len() >= 26 && u16_at(data, 22) == 0 && u16_at(data, 24) == 1 { 24 } else { 22 })
+    } else { b.seek(0) }
+    let kind = b.word()
+    if (kind != 1 && kind != 2) || b.word() != 9 { return .None }
+    let start = b.at + 14
+    if start > data.len() { return .None }
+    .Some(.{ start, placed, per_inch })
+}
+
+/// The window the records set up first, or `.None`: its origin and size.
+priv fn first_window(data: [u8], start: u64) -> Option<(office.base.Point, office.base.Point)> {
+    let origin = office.base.Point {}
+    let at = start
+    while at + 6 <= data.len() {
+        let size = u32_at(data, at).to_u64() * 2
+        if size < 6 || size > data.len() - at { return .None }
+        if size >= 10 {
+            let v = office.base.Point { x: u16_at(data, at + 8).to_u16().to_i16().to_f64(), y: u16_at(data, at + 6).to_u16().to_i16().to_f64() }
+            let kind = u16_at(data, at + 4)
+            if kind == 0x20B { origin = v }
+            if kind == 0x20C && v.x != 0.0 && v.y != 0.0 { return .Some((origin, v)) }
+        }
+        at += size
+    }
+    .None
+}
+
+/// The window of the picture and its natural size in points.
+fn wmf_frame(data: [u8], h: WmfHeader) -> Option<(office.base.Point, office.base.Point, office.base.Point)> {
+    if h.placed is .Some(corners) {
+        let (from, to) = corners
+        let size = to.sub(from)
+        let k = 72.0 / h.per_inch
+        return .Some((from, size, .{ x: size.x.abs() * k, y: size.y.abs() * k }))
+    }
+    let (origin, size) = first_window(data, h.start)?
+    // Nothing says how large a unit is: take pixels, but no picture wider than 1024 of them.
+    let k = 0.75 * (1024.0 / size.x.abs().max(size.y.abs())).min(1.0)
+    .Some((origin, size, .{ x: size.x.abs() * k, y: size.y.abs() * k }))
+}
+
+/// The size of the picture as EMF+ counts it: in the units of the placeable header.
+fn wmf_units(data: [u8]) -> Option<(f64, f64)> {
+    let h = read_wmf_header(data)?
+    let (_, size, _) = wmf_frame(data, h)?
+    .Some((size.x.abs(), size.y.abs()))
+}
+
+/// Plays the records of a WMF file with its window over `box`.
+fn play_wmf(mut p: Player, data: [u8], start: u64, origin: office.base.Point, size: office.base.Point, box: office.base.Rect) {
+    let mm = 25.4 / 72.0
+    let g = Gdi.new(office.base.Matrix.translation(box.x, box.y), .{ x: mm, y: mm })
+    g.dc.map_mode = 8
+    g.dc.window = origin
+    g.dc.window_size = size
+    g.dc.viewport_size = .{ x: box.w, y: box.h }
+    let w = WmfState { viewport: .None, view_origin: .{}, base: .{ x: box.w, y: box.h } }
+    let at = start
+    while at + 6 <= data.len() {
+        let bytes = u32_at(data, at).to_u64() * 2
+        if bytes < 6 || bytes > data.len() - at { p.warnings.add(.MetafileMalformed, "record size"); break }
+        if !p.step() { return }
+        let kind = u16_at(data, at + 4)
+        if kind == 0 { break }
+        wmf_record(mut g, mut p, mut w, kind, data[at + 6..at + bytes])
+        at += bytes
+    }
+    g.finish(mut p)
+}
+/// Viewport records count pixels, but a file does not say how many the picture has: the first extent is taken
+/// for the whole picture.
+priv struct WmfState { viewport: Option<office.base.Point>, view_origin: office.base.Point, base: office.base.Point }
+
+/// Two parameters stored y first.
+priv fn Bin.yx(mut b: Bin) -> office.base.Point { let y = b.short_int(); .{ x: b.short_int(), y } }
+/// Four stored bottom, right, top, left.
+priv fn Bin.edges_back(mut b: Bin) -> office.base.Rect { let p = b.yx(); office.base.Rect.from_corners(p, b.yx()) }
+
+priv fn wmf_record(mut g: Gdi, mut p: Player, mut w: WmfState, kind: u32, r: [u8]) {
+    let b = Bin.new(r)
+    if kind != 0x213 && kind != 0x214 { g.flush_lines(mut p) }
+    if kind != 0x940 && kind != 0xB41 && kind != 0xF43 && kind != 0x922 && kind != 0xB23 && kind != 0xD33 { g.flush_blits(mut p) }
+    match kind {
+        0x102 => g.dc.opaque = b.word() != 1,
+        // The window already fits the picture; only the isotropic mode changes it.
+        0x103 => g.dc.map_mode = if b.word() == 7 { 7 } else { 8 },
+        0x104 => g.dc.rop = b.word().to_u32(),
+        0x106 => g.dc.winding = b.word() == 2,
+        0x108 => g.dc.char_extra = b.short_int(),
+        0x127 => g.restore(mut p, b.word().to_i16().to_i64()),
+        0x1E => g.save(mut p),
+        0x12A | 0x12B => {
+            let rects = g.region_at(b.word().to_u64())
+            let brush: Option<Brush> = if kind == 0x12A { .Some(Brush.solid(office.base.BLACK)) } else { .None }
+            if kind == 0x12A { p.warnings.add_level(.WmfRecord, .Approximate, "inverting") }
+            g.fill_region(mut p, wmf_region(g, rects), brush)
+        },
+        0x12C => {
+            let i = b.word().to_u64()
+            let r = if i < g.objects.len() && g.objects[i] is .Region { .. } { Region.from_rects(wmf_region(g, g.region_at(i))).transform(g.to_page) } else { Region.all() }
+            g.set_clip(mut p, move r)
+        },
+        0x12D => select_wmf(mut g, mut p, b.word().to_u64()),
+        0x12E => g.dc.align = b.word().to_u32(),
+        0x1F0 => g.remove(b.word().to_u64()),
+        0x201 => g.dc.back_color = g.color(mut b),
+        0x209 => g.dc.text_color = g.color(mut b),
+        0x20B => g.dc.window = b.yx(),
+        0x20C => { let v = b.yx(); if v.x != 0.0 && v.y != 0.0 { g.dc.window_size = v } },
+        0x20D => { w.view_origin = b.yx(); w.place(mut g) },
+        0x20E => {
+            let v = b.yx()
+            if v.x != 0.0 && v.y != 0.0 {
+                if w.viewport.is_none() { w.viewport = .Some(.{ x: v.x.abs(), y: v.y.abs() }) }
+                if w.viewport is .Some(all) { g.dc.viewport_size = .{ x: v.x / all.x * w.base.x, y: v.y / all.y * w.base.y } }
+                w.place(mut g)
+            }
+        },
+        0x20F => { let v = b.yx(); g.dc.window = g.dc.window.add(v) },
+        0x211 => { let v = b.yx(); w.view_origin = w.view_origin.add(v); w.place(mut g) },
+        0x410 | 0x412 => {
+            let (yd, yn, xd, xn) = (b.short_int(), b.short_int(), b.short_int(), b.short_int())
+            if kind == 0x410 { scale_extent(mut g.dc.window_size, .{ x: xn, y: xd }, .{ x: yn, y: yd }) }
+            else { scale_extent(mut g.dc.viewport_size, .{ x: xn, y: xd }, .{ x: yn, y: yd }) }
+        },
+        0x213 => g.line_to(b.yx()),
+        0x214 => g.move_to(b.yx()),
+        0x220 => {
+            let d = g.map().apply_vector(b.yx())
+            let moved = g.dc.clip.transform(office.base.Matrix.translation(d.x, d.y))
+            g.set_clip(mut p, move moved)
+        },
+        0x228 | 0x429 => {
+            let rects = g.region_at(b.word().to_u64())
+            let i = b.word().to_u64()
+            let brush: Option<Brush> = if i < g.objects.len() && g.objects[i] is .Brush { brush } { .Some(brush.clone()) } else { .None }
+            if kind == 0x429 { p.warnings.add_level(.WmfRecord, .Approximate, "FrameRegion") }
+            g.fill_region(mut p, wmf_region(g, rects), brush)
+        },
+        0x234 => { let _ = g.select(b.word().to_u64()) },
+        0x2FA => {
+            let style = b.word().to_u32()
+            let width = b.short_int()
+            b.skip(2)
+            g.add(mut p, .Pen { pen: make_pen(style, width, g.color(mut b), 0), dash: [] })
+        },
+        0x2FB => {
+            let font = GdiFont {}
+            font.height = b.short_int()
+            font.width = b.short_int()
+            font.escapement = b.short_int()
+            b.skip(2)
+            font.weight = font_weight(b.short_int())
+            font.italic = b.byte() != 0
+            font.underline = b.byte() != 0
+            font.strikeout = b.byte() != 0
+            font.charset = b.byte()
+            b.skip(4)
+            let name = b.take(std.num.min(32, b.left()))
+            let end: u64 = 0
+            while end < name.len() && name[end] != 0 { end += 1 }
+            let used: Vec<u8> = []
+            font.family = page_text(name[0..end], charset_page(font.charset), mut used)
+            g.add(mut p, .Font(move font))
+        },
+        0x2FC => {
+            let style = b.word()
+            let color = g.color(mut b)
+            let hatch = b.word().to_u32()
+            if style > 2 { p.warnings.add(.WmfRecord, "brush style $style") }
+            let brush: Brush = match style { 1 => .{ kind: .Null }, 2 => .{ kind: .Hatch(hatch), color }, _ => Brush.solid(color) }
+            g.add(mut p, .Brush(move brush))
+        },
+        0x142 | 0x1F9 | 0x2FD | 0x6FE | 0xF8 => {
+            // A pattern of two colours takes them from the text; other bitmaps bring their own.
+            let pattern = true
+            let bitmap: Option<Bitmap> = if kind == 0x142 {
+                pattern = b.word() == 3
+                let usage = b.word()
+                decode_dib(b.take(b.left()), .None, usage == 1, g.palette)
+            } else if kind == 0x1F9 { device_bitmap(mut b, 32) } else { .None }
+            if bitmap is .Some(m) {
+                let out = m.clone()
+                out.drop_alpha()
+                out.mono = out.mono && pattern
+                g.add(mut p, .Brush(.{ kind: .Bitmap(move out) }))
+            } else { p.warnings.add(.WmfRecord, "unreadable pattern"); g.add(mut p, .Other) }
+        },
+        0xF7 => {
+            b.skip(2)
+            let n = b.word().to_u64()
+            let colors: Vec<office.base.Color> = []
+            for _ in 0..std.num.min(n, b.left() / 4) { colors.push(b.color()) }
+            g.add(mut p, .Palette(move colors))
+        },
+        0x6FF => { let rects = read_wmf_region(mut b); g.add(mut p, .Region(move rects)) },
+        0x324 | 0x325 => {
+            let n = b.word().to_u64()
+            let points: Vec<office.base.Point> = []
+            for _ in 0..std.num.min(n, b.left() / 4) { points.push(b.short_point()) }
+            g.poly(mut p, points, false, false, kind == 0x324)
+        },
+        0x538 => {
+            let n = b.word().to_u64()
+            let counts: Vec<u64> = []
+            for _ in 0..std.num.min(n, b.left() / 2) { counts.push(b.word().to_u64()) }
+            let points: Vec<office.base.Point> = []
+            while b.left() >= 4 { points.push(b.short_point()) }
+            g.poly_poly(mut p, points, counts, true)
+        },
+        0x415 | 0x416 => { let r = b.edges_back(); g.clip_rect(mut p, r, kind == 0x415) },
+        0x418 => { let r = b.edges_back(); g.ellipse(mut p, r) },
+        0x41B => { let r = b.edges_back(); g.rectangle(mut p, r) },
+        0x61C => { let c = b.yx(); let r = b.edges_back(); g.round_rect(mut p, r, c.x, c.y) },
+        0x817 | 0x81A | 0x830 => {
+            let (to, from) = (b.yx(), b.yx())
+            let r = b.edges_back()
+            g.arc(mut p, r, from, to, match kind { 0x817 => .Arc, 0x81A => .Pie, _ => .Chord })
+        },
+        0x41F => {
+            let c = g.color(mut b)
+            let at = b.yx()
+            let path = office.base.Path.new()
+            path.rect(.{ x: at.x, y: at.y, w: 1.0, h: 1.0 })
+            path.transform(g.map())
+            p.fill(path, .NonZero, .Solid(c))
+        },
+        0x521 => {
+            let n = b.word().to_u64()
+            let bytes = b.take(n).to_vec()
+            b.skip(n % 2)
+            let at = b.yx()
+            let used: Vec<u8> = []
+            let text = page_text(bytes, charset_page(g.dc.font.charset), mut used)
+            g.text(mut p, .{ text: move text, at, options: 0, rect: .{}, dx: [], dy: [] })
+        },
+        0xA32 => {
+            let at = b.yx()
+            let n = b.word().to_u64()
+            let options = b.word().to_u32()
+            let rect = if options & 6 != 0 { let q = b.short_point(); office.base.Rect.from_corners(q, b.short_point()) } else { office.base.Rect {} }
+            let bytes = b.take(n).to_vec()
+            b.skip(n % 2)
+            let used: Vec<u8> = []
+            let text = page_text(bytes, charset_page(g.dc.font.charset), mut used)
+            // A distance for every byte, or, when there are fewer, for every character.
+            let dx: Vec<f64> = []
+            let count = b.left() / 2
+            if count >= n || count >= used.len() { for _ in 0..std.num.min(count, n) { dx.push(b.short_int()) } }
+            if dx.len() < n { used = [1 for _ in used] }
+            g.text(mut p, .{ dx: spread(text, dx, used), text, at, options: options & 6, rect, dy: [] })
+        },
+        0x61D => {
+            let rop = b.long()
+            let size = b.yx()
+            let at = b.yx()
+            g.pattern_blit(mut p, g.square(at.x, at.y, size.x, size.y), rop)
+        },
+        // BitBlt and StretchBlt with a DIB (0x940, 0xB41) or a device bitmap.
+        0x940 | 0xB41 | 0x922 | 0xB23 => {
+            let rop = b.long()
+            let stretch = kind == 0xB41 || kind == 0xB23
+            let src = if stretch { b.yx() } else { office.base.Point {} }
+            let from = b.yx()
+            // Without a source there is an unused word here, and the record is no longer than its fields.
+            let bare = r.len() <= (if stretch { 22 } else { 18 })
+            if bare { b.skip(2) }
+            let size = b.yx()
+            let at = b.yx()
+            let m = g.square(at.x, at.y, size.x, size.y)
+            if bare { g.flush_blits(mut p); g.pattern_blit(mut p, m, rop); return }
+            let dib = if kind == 0x940 || kind == 0xB41 { decode_dib(b.take(b.left()), .None, false, g.palette) } else { device_bitmap(mut b, 10) }
+            if dib is .Some(bitmap) { blit_part(mut g, mut p, bitmap.clone(), m, from, if stretch { src } else { size }, rop, false) }
+            else { p.warnings.add(.ImageMalformed, "metafile bitmap") }
+        },
+        0xF43 => {
+            let rop = b.long()
+            let usage = b.word()
+            let src = b.yx()
+            let from = b.yx()
+            let size = b.yx()
+            let at = b.yx()
+            let m = g.square(at.x, at.y, size.x, size.y)
+            if b.left() < 12 { g.pattern_blit(mut p, m, rop); return }
+            if decode_dib(b.take(b.left()), .None, usage == 1, g.palette) is .Some(bitmap) { stretch_dib(mut g, mut p, bitmap.clone(), m, from, src, rop) }
+            else { p.warnings.add(.ImageMalformed, "metafile bitmap") }
+        },
+        0xD33 => {
+            let usage = b.word()
+            let lines = b.short_int()
+            let start = b.short_int()
+            let _ = lines
+            let from = b.yx()
+            let size = b.yx()
+            let at = b.yx()
+            if decode_dib(b.take(b.left()), .None, usage == 1, g.palette) is .Some(bitmap) {
+                let top = bitmap.h.to_f64() - (from.y - start) - size.y
+                blit_part(mut g, mut p, bitmap.clone(), g.square(at.x, at.y, size.x, size.y), .{ x: from.x, y: top }, size, 0xCC0020, false)
+            } else { p.warnings.add(.ImageMalformed, "metafile bitmap") }
+        },
+        // Records without an effect here: relative mode, stretch mode, mapper flags, palettes, driver escapes, and
+        // text justification, which the distances of the text already hold.
+        0x105 | 0x107 | 0x20A | 0x231 | 0x35 | 0x37 | 0x139 | 0x436 | 0x626 | 0x149 => {},
+        _ => p.warnings.add(.WmfRecord, "record ${kind}"),
+    }
+}
+priv fn WmfState.place(w: WmfState, mut g: Gdi) {
+    if w.viewport is .Some(all) { g.dc.viewport = .{ x: w.view_origin.x / all.x * w.base.x, y: w.view_origin.y / all.y * w.base.y } }
+}
+priv fn select_wmf(mut g: Gdi, mut p: Player, i: u64) {
+    if i < g.objects.len() && g.objects[i] is .Region { rects } {
+        let r = Region.from_rects(wmf_region(g, rects)).transform(g.to_page)
+        g.set_clip(mut p, move r)
+        return
+    }
+    let _ = g.select(i)
+}
+priv fn Gdi.region_at(g: Gdi, i: u64) -> Vec<office.base.Rect> {
+    if i >= g.objects.len() { return [] }
+    if g.objects[i] is .Region { rects } { rects.clone() } else { [] }
+}
+/// Region coordinates are device units, which a metafile can only mean as its window.
+priv fn wmf_region(g: Gdi, rects: [office.base.Rect]) -> Vec<office.base.Rect> {
+    let m = g.device_map()
+    [m.apply_rect(r) for r in rects]
+}
+/// The scan lines of a region object.
+priv fn read_wmf_region(mut b: Bin) -> Vec<office.base.Rect> {
+    b.skip(10)
+    let scans = b.word().to_u64()
+    b.skip(2)
+    let q = b.short_point()
+    let bounds = office.base.Rect.from_corners(q, b.short_point())
+    let out: Vec<office.base.Rect> = []
+    for _ in 0..std.num.min(scans, b.left() / 8) {
+        let count = b.word().to_u64()
+        let (top, bottom) = (b.short_int(), b.short_int())
+        for _ in 0..std.num.min(count / 2, b.left() / 4) {
+            let (left, right) = (b.short_int(), b.short_int())
+            out.push(office.base.Rect.from_edges(left, top, right, bottom))
+        }
+        b.skip(2)
+    }
+    if out.len() == 0 { [bounds] } else { out }
+}
+/// A `Bitmap16` with its pixels `gap` bytes after the start.
+priv fn device_bitmap(mut b: Bin, gap: u64) -> Option<Bitmap> {
+    let start = b.at
+    b.skip(2)
+    let (w, h) = (b.word().to_u64(), b.word().to_u64())
+    let stride = b.word().to_u64()
+    b.skip(1)
+    let depth = b.byte().to_u64()
+    if w == 0 || h == 0 || w * h > 40_000_000 { return .None }
+    if depth != 1 && depth != 16 && depth != 24 && depth != 32 { return .None }
+    b.seek(std.num.min(start + gap, b.data.len()))
+    let out = Bitmap { w, h, pixels: Vec.filled(w * h * 4, 255u8), alpha: false, mono: depth == 1 }
+    let bits = b.take(b.left())
+    for y in 0..h {
+        for x in 0..w {
+            let k = y * stride + x * depth / 8
+            if k + (depth + 7) / 8 > bits.len() { continue }
+            let c: office.base.Color = match depth {
+                1 => if bits[k] >> (7 - (x % 8).to_u8()) & 1 == 1 { office.base.WHITE } else { office.base.BLACK },
+                16 => { let v = u16_at(bits, k); .{ r: (v >> 11 << 3).to_u8(), g: (v >> 5 << 2 & 255).to_u8(), b: (v << 3 & 255).to_u8() } },
+                _ => .{ r: bits[k + 2], g: bits[k + 1], b: bits[k] },
+            }
+            let o = (y * w + x) * 4
+            out.pixels[o] = c.r
+            out.pixels[o + 1] = c.g
+            out.pixels[o + 2] = c.b
+        }
+    }
+    .Some(move out)
+}
+
+/// The EMF file that Office hides in the comments of a WMF file, or `.None` unless all of it is there.
+fn embedded_emf(data: [u8], start: u64) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let total: u64 = 0
+    let at = start
+    while at + 6 <= data.len() {
+        let bytes = u32_at(data, at).to_u64() * 2
+        if bytes < 6 || bytes > data.len() - at { break }
+        // Escape MFCOMMENT with the signature `WMFC`, comment type 1.
+        if u16_at(data, at + 4) == 0x626 && bytes >= 44 && u16_at(data, at + 6) == 15 && u32_at(data, at + 10) == 0x43464D57 && u32_at(data, at + 14) == 1 {
+            let size = u32_at(data, at + 32).to_u64()
+            let left = u32_at(data, at + 36).to_u64()
+            let whole = u32_at(data, at + 40).to_u64()
+            if total == 0 { total = whole }
+            if at + 44 + size > data.len() || total == 0 { return .None }
+            out.reserve(size)
+            for v in data[at + 44..at + 44 + size] { out.push(v) }
+            if left == 0 { break }
+        }
+        at += bytes
+    }
+    if total > 0 && out.len() == total { .Some(move out) } else { .None }
+}

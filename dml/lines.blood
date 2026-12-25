@@ -147,6 +147,43 @@ priv fn line_part_out(
     for b in pieces { if b.curved { line.cubic_to(b.b, b.c, b.d) } else { line.line_to(b.d) } }
     if closed { line.close() }
 }
+/// Every open subpath of `path` made shorter by `start` and `end` points at its two ends. Subpaths no longer than
+/// that disappear; closed ones stay as they are.
+pub fn trim_line(path: office.base.Path, start: f64, end: f64) -> office.base.Path {
+    let out = office.base.Path.new()
+    let ranges: Vec<office.base.PathRange> = []
+    let point: u64 = 0
+    for i in 0..path.verbs.len() {
+        if path.verbs[i] == .Move || ranges.len() == 0 { ranges.push(.{ verb: i, verb_end: i, point, point_end: point }) }
+        point += path.verbs[i].point_count()
+        let k = ranges.len() - 1
+        ranges[k].verb_end = i + 1
+        ranges[k].point_end = point
+    }
+    for r in ranges {
+        if path.verbs[r.verb_end - 1] == .Close { out.append_range(path, r, office.base.Matrix.identity()); continue }
+        let pieces: Vec<Bend> = []
+        let from = office.base.Point {}
+        for s in path.segs_in(r) {
+            match s {
+                .Move { p } => from = p,
+                .Line { p } => { pieces.push(Bend.straight(from, p)); from = p },
+                .Quad { c, p } => {
+                    pieces.push(.{ a: from, b: from.lerp(c, 2.0 / 3.0), c: p.lerp(c, 2.0 / 3.0), d: p, curved: true })
+                    from = p
+                },
+                .Cubic { c1, c2, p } => { pieces.push(.{ a: from, b: c1, c: c2, d: p, curved: true }); from = p },
+                .Close => {},
+            }
+        }
+        cut_line(mut pieces, end, true)
+        cut_line(mut pieces, start, false)
+        if pieces.len() == 0 { continue }
+        out.move_to(pieces[0].a)
+        for b in pieces { if b.curved { out.cubic_to(b.b, b.c, b.d) } else { out.line_to(b.d) } }
+    }
+    out
+}
 /// Removes `distance` from one end.
 priv fn cut_line(mut pieces: Vec<Bend>, distance: f64, at_end: bool) {
     let left = distance

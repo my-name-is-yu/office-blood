@@ -1,0 +1,707 @@
+namespace office.emf
+
+/// The first record of an EMF file.
+@derive(Copy)
+struct EmfHeader {
+    /// Device units, edges included.
+    bounds: office.base.Rect
+    /// Hundredths of a millimetre.
+    frame: office.base.Rect
+    /// The reference device in pixels and in millimetres.
+    device: office.base.Point
+    millimeters: office.base.Point
+}
+/// Reads the header, or gives `.None` when the data is not an EMF file.
+fn read_emf_header(data: [u8]) -> Option<EmfHeader> {
+    if data.len() < 88 || u32_at(data, 0) != 1 || u32_at(data, 40) != 0x464D4520 { return .None }
+    let b = Bin.new(data)
+    b.skip(8)
+    let bounds = b.edges()
+    let frame = b.edges()
+    b.seek(72)
+    let device = b.point()
+    let mm = b.point()
+    if device.x <= 0.0 || device.y <= 0.0 || mm.x <= 0.0 || mm.y <= 0.0 {
+        // The common screen: 96 pixels per inch.
+        device = .{ x: 1920.0, y: 1080.0 }
+        mm = .{ x: 508.0, y: 285.75 }
+    }
+    .Some(.{ bounds, frame, device, millimeters: mm })
+}
+/// `RECTL` by its edges.
+fn Bin.edges(mut b: Bin) -> office.base.Rect { let p = b.point(); office.base.Rect.from_corners(p, b.point()) }
+
+/// The size of one device unit in points.
+fn EmfHeader.unit(h: EmfHeader) -> office.base.Point {
+    .{ x: office.base.mm(h.millimeters.x) / h.device.x, y: office.base.mm(h.millimeters.y) / h.device.y }
+}
+/// The picture's own frame in points; from the bounds when the frame is empty.
+fn EmfHeader.frame_points(h: EmfHeader) -> office.base.Rect {
+    let u = h.unit()
+    if h.frame.is_empty() { return .{ x: h.bounds.x * u.x, y: h.bounds.y * u.y, w: (h.bounds.w + 1.0) * u.x, h: (h.bounds.h + 1.0) * u.y } }
+    let k = office.base.mm(0.01)
+    .{ x: h.frame.x * k, y: h.frame.y * k, w: h.frame.w * k, h: h.frame.h * k }
+}
+
+/// Plays the records of an EMF file. `box` is where the picture's frame goes.
+fn play_emf(mut p: Player, data: [u8], header: EmfHeader, box: office.base.Rect) {
+    let u = header.unit()
+    let to_page = office.base.Matrix.rect_to_rect(header.frame_points(), box).concat(office.base.Matrix.scaling(u.x, u.y))
+    if !to_page.is_finite() || to_page.determinant() == 0.0 { return }
+    let g = Gdi.new(to_page, .{ x: header.millimeters.x / header.device.x, y: header.millimeters.y / header.device.y })
+    g.device = header.device
+    // EMF+ comes in comments. In a dual file it says the same as the other records, so only one kind is played.
+    let plan = plus_plan(data)
+    if plan.present && !plan.playable { p.warnings.add_level(.EmfPlusRecord, .Info, "the EMF records of a dual file are drawn instead") }
+    let plus = Plus.new(to_page, header)
+    let at: u64 = 0
+    let warned_end = true
+    while at + 8 <= data.len() {
+        let kind = u32_at(data, at)
+        let size = u32_at(data, at + 4).to_u64()
+        if size < 8 || size % 4 != 0 || size > data.len() - at { p.warnings.add(.MetafileMalformed, "record size"); break }
+        if !p.step() { return }
+        let r = data[at..at + size]
+        at += size
+        if kind == 14 { warned_end = false; break }
+        if kind == 70 {
+            if plan.playable && size >= 16 && u32_at(r, 12) == 0x2B464D45 {
+                let n = std.num.min(u32_at(r, 8).to_u64(), size - 12)
+                if n > 4 { g.flush(mut p); plus.play(mut p, r[16..12 + n]) }
+            }
+            continue
+        }
+        // Other records count only while the EMF+ part has lent out its device context.
+        if plan.playable && plan.present && !plus.lent { continue }
+        emf_record(mut g, mut p, kind, r)
+    }
+    if warned_end && at >= data.len() { p.warnings.add_level(.MetafileMalformed, .Info, "no end record") }
+    g.finish(mut p)
+    if plan.present && plan.playable { plus.finish(mut p) }
+}
+
+/// A `POLY` record's points: 16 or 32 bit.
+priv fn read_points(mut b: Bin, count: u64, wide: bool) -> Vec<office.base.Point> {
+    let n = std.num.min(count, b.left() / (if wide { 8u64 } else { 4u64 }))
+    let out: Vec<office.base.Point> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(if wide { b.point() } else { b.short_point() }) }
+    out
+}
+
+priv fn emf_record(mut g: Gdi, mut p: Player, kind: u32, r: [u8]) {
+    let b = Bin.new(r)
+    b.skip(8)
+    // Lines and raster operations wait for more of their kind.
+    if kind != 27 && kind != 54 { g.flush_lines(mut p) }
+    if kind != 76 && kind != 77 && kind != 81 && kind != 80 { g.flush_blits(mut p) }
+    match kind {
+        // Bezier, polygon, polyline, and those that start at the current position; the same with 16 bits.
+        2 | 3 | 4 | 5 | 6 | 85 | 86 | 87 | 88 | 89 => {
+            let wide = kind < 80
+            let which = if wide { kind } else { kind - 83 }
+            b.skip(16)
+            let points = read_points(mut b, b.long().to_u64(), wide)
+            g.poly(mut p, points, which == 2 || which == 5, which == 5 || which == 6, which == 3)
+        },
+        // Several polylines or polygons.
+        7 | 8 | 90 | 91 => {
+            b.skip(16)
+            let groups = b.long().to_u64()
+            let total = b.long().to_u64()
+            let counts: Vec<u64> = []
+            for _ in 0..std.num.min(groups, b.left() / 4) { counts.push(b.long().to_u64()) }
+            let points = read_points(mut b, total, kind < 80)
+            g.poly_poly(mut p, points, counts, kind == 8 || kind == 91)
+        },
+        9 => { let v = b.point(); if v.x != 0.0 && v.y != 0.0 && g.dc.map_mode >= 7 { g.dc.window_size = v } },
+        10 => g.dc.window = b.point(),
+        11 => { let v = b.point(); if v.x != 0.0 && v.y != 0.0 && g.dc.map_mode >= 7 { g.dc.viewport_size = v } },
+        12 => g.dc.viewport = b.point(),
+        13 => g.dc.brush_origin = b.point(),
+        15 => {
+            let at = b.point()
+            let c = g.color(mut b)
+            let path = office.base.Path.new()
+            path.rect(.{ x: at.x, y: at.y, w: 1.0, h: 1.0 })
+            path.transform(g.map())
+            p.fill(path, .NonZero, .Solid(c))
+        },
+        17 => set_map_mode(mut g, b.long()),
+        18 => g.dc.opaque = b.long() != 1,
+        19 => g.dc.winding = b.long() == 2,
+        20 => g.dc.rop = b.long(),
+        22 => g.dc.align = b.long(),
+        24 => g.dc.text_color = g.color(mut b),
+        25 => g.dc.back_color = g.color(mut b),
+        26 => {
+            let d = g.map().apply_vector(b.point())
+            let moved = g.dc.clip.transform(office.base.Matrix.translation(d.x, d.y))
+            g.set_clip(mut p, move moved)
+        },
+        27 => g.move_to(b.point()),
+        29 | 30 => { let r = b.edges(); g.clip_rect(mut p, r, kind == 29) },
+        31 => { let k = b.point(); let l = b.point(); scale_extent(mut g.dc.viewport_size, k, l) },
+        32 => { let k = b.point(); let l = b.point(); scale_extent(mut g.dc.window_size, k, l) },
+        33 => g.save(mut p),
+        34 => g.restore(mut p, b.long().to_i32().to_i64()),
+        35 => g.dc.world = b.matrix(),
+        36 => {
+            let m = b.matrix()
+            match b.long() {
+                1 => g.dc.world = .{},
+                2 => g.dc.world = g.dc.world.concat(m),
+                3 => g.dc.world = m.concat(g.dc.world),
+                4 => g.dc.world = m,
+                _ => {},
+            }
+        },
+        37 => {
+            let h = b.long()
+            if h & 0x80000000 != 0 { g.select_stock(h & 0x7FFFFFFF) } else { let _ = g.select(h.to_u64()) }
+        },
+        38 => {
+            let h = b.long().to_u64()
+            let style = b.long()
+            let w = b.point().x
+            g.put(mut p, h, .Pen { pen: make_pen(style, w, g.color(mut b), 0), dash: [] })
+        },
+        39 => {
+            let h = b.long().to_u64()
+            let brush = read_brush(g, mut b, mut p)
+            g.put(mut p, h, .Brush(move brush))
+        },
+        40 => g.remove(b.long().to_u64()),
+        41 => {
+            let c = b.point()
+            let radius = b.long().to_f64()
+            let (from, sweep) = (b.float(), b.float())
+            // Angles count counter-clockwise here.
+            if radius > 0.0 { g.arc_shape(mut p, c, radius, radius, -from, -sweep, .ArcTo) }
+        },
+        42 => { let r = b.edges(); g.ellipse(mut p, r) },
+        43 => { let r = b.edges(); g.rectangle(mut p, r) },
+        44 => { let r = b.edges(); let c = b.point(); g.round_rect(mut p, r, c.x, c.y) },
+        45 | 46 | 47 | 55 => {
+            let r = b.edges()
+            let (from, to) = (b.point(), b.point())
+            g.arc(mut p, r, from, to, match kind { 45 => .Arc, 46 => .Chord, 47 => .Pie, _ => .ArcTo })
+        },
+        48 => { let _ = g.select(b.long().to_u64()) },
+        49 => {
+            let h = b.long().to_u64()
+            b.skip(2)
+            let n = b.word().to_u64()
+            let colors: Vec<office.base.Color> = []
+            for _ in 0..std.num.min(n, b.left() / 4) { colors.push(b.color()) }
+            g.put(mut p, h, .Palette(move colors))
+        },
+        50 => {
+            let h = b.long().to_u64()
+            let from = b.long().to_u64()
+            let n = b.long().to_u64()
+            if h < g.objects.len() {
+                if g.objects[h] is .Palette { colors } {
+                    let next = colors.clone()
+                    for i in 0..std.num.min(n, b.left() / 4) { let c = b.color(); if from + i < next.len() { next[from + i] = c } }
+                    g.objects[h] = .Palette(move next)
+                }
+            }
+        },
+        54 => g.line_to(b.point()),
+        56 | 92 => {
+            b.skip(16)
+            let points = read_points(mut b, b.long().to_u64(), kind == 56)
+            let kinds = b.take(std.num.min(points.len(), b.left())).to_vec()
+            g.poly_draw(mut p, points, kinds)
+        },
+        57 => g.dc.clockwise = b.long() == 2,
+        58 => { let v = b.float(); g.dc.miter = if v >= 1.0 { v } else { 10.0 } },
+        59 => { g.recording = true; g.path.clear() },
+        60 => g.recording = false,
+        61 => g.path.close(),
+        62 | 63 | 64 => {
+            g.recording = false
+            let path = std.mem.replace(mut g.path, office.base.Path.new())
+            if kind != 64 { g.fill_path(mut p, path) }
+            if kind != 62 { g.stroke_path(mut p, path) }
+        },
+        65 => {},
+        66 => p.warnings.add_level(.EmfRecord, .Approximate, "WidenPath"),
+        67 => {
+            g.recording = false
+            let mode = b.long()
+            let path = std.mem.replace(mut g.path, office.base.Path.new())
+            let r = Region.from_path(path, if g.dc.winding { .NonZero } else { .EvenOdd })
+            let next = g.dc.clip.combine(r, mode)
+            g.set_clip(mut p, move next)
+        },
+        68 => { g.recording = false; g.path.clear() },
+        71 => {
+            b.skip(20)
+            let brush = g.brush_at(b.long().to_u64())
+            let rects = read_region_data(mut b)
+            g.fill_region(mut p, rects, brush)
+        },
+        72 => {
+            b.skip(20)
+            let brush = g.brush_at(b.long().to_u64())
+            let size = b.point()
+            let rects = read_region_data(mut b)
+            frame_region(mut g, mut p, rects, brush, size)
+        },
+        73 => { p.warnings.add_level(.EmfRecord, .Approximate, "inverting"); b.skip(20); let rects = read_region_data(mut b); g.fill_region(mut p, rects, .Some(Brush.solid(office.base.BLACK))) },
+        74 => { b.skip(20); let rects = read_region_data(mut b); g.fill_region(mut p, rects, .None) },
+        75 => {
+            let n = b.long()
+            let mode = b.long()
+            let r = if n == 0 { Region.all() } else {
+                let rects = read_region_data(mut b)
+                let mapped: Vec<office.base.Rect> = [g.to_page.apply_rect(r) for r in rects]
+                Region.from_rects(mapped)
+            }
+            let next = g.dc.clip.combine(r, mode)
+            g.set_clip(mut p, move next)
+        },
+        76 | 77 => {
+            b.skip(16)
+            let (at, size) = (b.point(), b.point())
+            let rop = b.long()
+            let from = b.point()
+            b.skip(28)
+            let usage = b.long()
+            let m = g.square(at.x, at.y, size.x, size.y)
+            let dib = emf_dib(g, mut b, r, usage)
+            let src = if kind == 77 { b.point() } else { size }
+            match dib {
+                .Some(bitmap) => blit_part(mut g, mut p, move bitmap, m, from, src, rop, false),
+                .None => { g.flush_blits(mut p); g.pattern_blit(mut p, m, rop) },
+            }
+        },
+        78 | 79 => {
+            b.skip(16)
+            let m = if kind == 78 { let (at, size) = (b.point(), b.point()); g.square(at.x, at.y, size.x, size.y) } else {
+                let (o, x, y) = (b.point(), b.point(), b.point())
+                g.map().concat(.{ a: x.x - o.x, b: x.y - o.y, c: y.x - o.x, d: y.y - o.y, e: o.x, f: o.y })
+            }
+            let rop: u32 = if kind == 78 { b.long() } else { 0xCC0020 }
+            let from = b.point()
+            let src: Option<office.base.Point> = if kind == 79 { .Some(b.point()) } else { .None }
+            b.skip(28)
+            let usage = b.long()
+            let dib = emf_dib(g, mut b, r, usage)
+            let mask_at = b.point()
+            let mask_usage = b.long()
+            let mask = emf_dib(g, mut b, r, mask_usage)
+            if kind == 78 { b.seek(32) }
+            let size = src ?? b.point()
+            if dib is .Some(bitmap) {
+                let out = bitmap.clone()
+                out.drop_alpha()
+                if mask is .Some(k) { apply_mask(mut out, k, from, mask_at) }
+                blit_part(mut g, mut p, move out, m, from, size, 0xCC0020, true)
+            } else { g.pattern_blit(mut p, m, rop) }
+        },
+        80 => {
+            b.skip(16)
+            let (at, from, size) = (b.point(), b.point(), b.point())
+            let dib = emf_dib_first(g, mut b, r)
+            let start = b.long().to_f64()
+            let lines = b.long().to_f64()
+            if dib is .Some(bitmap) {
+                // The source counts from the bottom row, and only some rows may be there.
+                let h = bitmap.h.to_f64()
+                let _ = lines
+                let top = h - (from.y - start) - size.y
+                blit_part(mut g, mut p, bitmap.clone(), g.square(at.x, at.y, size.x, size.y), .{ x: from.x, y: top }, size, 0xCC0020, false)
+            }
+        },
+        81 => {
+            b.skip(16)
+            let (at, from, src) = (b.point(), b.point(), b.point())
+            let dib = emf_dib_first(g, mut b, r)
+            let rop = b.long()
+            let size = b.point()
+            let m = g.square(at.x, at.y, size.x, size.y)
+            if dib is .Some(bitmap) { stretch_dib(mut g, mut p, bitmap.clone(), m, from, src, rop) } else { g.pattern_blit(mut p, m, rop) }
+        },
+        82 => {
+            let h = b.long().to_u64()
+            let font = GdiFont {}
+            font.height = b.int()
+            font.width = b.int()
+            font.escapement = b.int()
+            b.skip(4)
+            font.weight = font_weight(b.int())
+            font.italic = b.byte() != 0
+            font.underline = b.byte() != 0
+            font.strikeout = b.byte() != 0
+            font.charset = b.byte()
+            b.skip(4)
+            font.family = utf16_text(b.take(64), true)
+            g.put(mut p, h, .Font(move font))
+        },
+        83 | 84 => { b.skip(28); emf_text(mut g, mut p, mut b, r, kind == 84) },
+        96 | 97 => {
+            b.skip(28)
+            let n = b.long().to_u64()
+            let from = b.at
+            for i in 0..std.num.min(n, b.left() / 40) {
+                let t = Bin.new(r)
+                t.seek(from + i * 40)
+                emf_text(mut g, mut p, mut t, r, kind == 97)
+            }
+        },
+        93 | 94 => {
+            let h = b.long().to_u64()
+            let usage = b.long()
+            let brush: Brush = if emf_dib(g, mut b, r, usage) is .Some(bitmap) {
+                let out = bitmap.clone()
+                out.drop_alpha()
+                // Only the one-colour kind takes its colours from the text.
+                out.mono = kind == 93
+                .{ kind: .Bitmap(move out) }
+            } else { Brush.solid(office.base.BLACK) }
+            g.put(mut p, h, .Brush(move brush))
+        },
+        95 => {
+            let h = b.long().to_u64()
+            b.skip(16)
+            let style = b.long()
+            let width = b.long().to_f64()
+            let brush = b.long()
+            let color = g.color(mut b)
+            b.skip(4)
+            let n = b.long().to_u64()
+            let dash: Vec<f64> = []
+            for _ in 0..std.num.min(n, b.left() / 4) { dash.push(b.long().to_f64()) }
+            if brush > 1 { p.warnings.add(.LineStyle, "pen with a pattern") }
+            g.put(mut p, h, .Pen { pen: make_pen(style, width, color, brush), dash: move dash })
+        },
+        108 => {
+            let at = b.point()
+            let n = b.long().to_u64()
+            let options = b.long()
+            b.skip(12)
+            let rect = if options & 0x100 == 0 { b.edges() } else { office.base.Rect {} }
+            let text = if options & 0x200 != 0 { let used: Vec<u8> = []; page_text(b.take(n), charset_page(g.dc.font.charset), mut used) }
+                else { utf16_text(b.take(n * 2), false) }
+            g.text(mut p, .{ text: move text, at, options: options & 6, rect, dx: [], dy: [] })
+        },
+        114 | 116 => {
+            b.skip(16)
+            let (at, size) = (b.point(), b.point())
+            let blend = b.long()
+            let from = b.point()
+            b.skip(28)
+            let usage = b.long()
+            let dib = emf_dib(g, mut b, r, usage)
+            let src = b.point()
+            if dib is .Some(bitmap) {
+                let out = bitmap.clone()
+                let opacity: f64 = 1.0
+                if kind == 114 {
+                    opacity = (blend >> 16 & 255).to_f64() / 255.0
+                    if blend >> 24 & 1 == 1 { unmultiply(mut out) } else { out.drop_alpha() }
+                } else {
+                    out.drop_alpha()
+                    let key = color_ref(blend)
+                    for i in 0..out.w * out.h {
+                        if out.pixels[i * 4] == key.r && out.pixels[i * 4 + 1] == key.g && out.pixels[i * 4 + 2] == key.b { out.pixels[i * 4 + 3] = 0 }
+                    }
+                }
+                let (part, m) = cut_source(out, g.square(at.x, at.y, size.x, size.y), from, src)
+                p.bitmap(move part, m, opacity)
+            }
+        },
+        118 => gradient_fill(mut g, mut p, mut b),
+        // Records without an effect here: mapper flags, stretch mode, colour adjustment, meta region, palettes that
+        // are only resized or realised, colour management and driver data.
+        1 | 16 | 21 | 23 | 28 | 51 | 52 | 98 | 99 | 100 | 101 | 104 | 105 | 106 | 109 | 110 | 111 | 112 | 113 | 115 | 120 | 121 | 122 => {},
+        _ => p.warnings.add(.EmfRecord, "record $kind"),
+    }
+    if b.short { p.warnings.add_level(.MetafileMalformed, .Approximate, "short record $kind") }
+}
+
+fn set_map_mode(mut g: Gdi, mode: u32) {
+    if mode < 1 || mode > 8 { return }
+    if mode == 7 && g.dc.map_mode != 7 {
+        // Starts out like tenths of a millimetre, up the page.
+        g.dc.window_size = .{ x: g.device.x * g.unit_mm.x * 10.0, y: g.device.y * g.unit_mm.y * 10.0 }
+        g.dc.viewport_size = .{ x: g.device.x, y: -g.device.y }
+        g.dc.map_mode = 7
+        return
+    }
+    // The fixed modes leave the extents they imply behind for the free ones.
+    if mode == 1 || (mode >= 7 && g.dc.map_mode >= 2 && g.dc.map_mode <= 6) {
+        g.dc.map_mode = 1
+        let m = g.device_map()
+        g.dc.window_size = .{ x: 1.0, y: 1.0 }
+        g.dc.viewport_size = .{ x: m.a, y: m.d }
+    }
+    g.dc.map_mode = mode
+}
+fn scale_extent(mut v: office.base.Point, x: office.base.Point, y: office.base.Point) {
+    // The records hold the numerator and denominator of x, then of y.
+    if x.y != 0.0 && x.x != 0.0 { v.x = v.x * x.x / x.y }
+    if y.y != 0.0 && y.x != 0.0 { v.y = v.y * y.x / y.y }
+}
+fn font_weight(w: f64) -> u16 { if w >= 100.0 && w <= 1000.0 { w.to_u16() } else { 400 } }
+/// `LOGBRUSH`.
+priv fn read_brush(g: Gdi, mut b: Bin, mut p: Player) -> Brush {
+    let style = b.long()
+    let color = g.color(mut b)
+    let hatch = b.long()
+    match style {
+        0 => Brush.solid(color),
+        1 => .{ kind: .Null },
+        2 => .{ kind: .Hatch(hatch), color },
+        _ => { p.warnings.add(.EmfRecord, "brush style $style"); Brush.solid(color) },
+    }
+}
+priv fn Gdi.brush_at(g: Gdi, index: u64) -> Option<Brush> {
+    if index >= 0x80000000 {
+        let stock = Gdi.new(.{}, .{ x: 1.0, y: 1.0 })
+        stock.select_stock((index - 0x80000000).to_u32())
+        return .Some(stock.dc.brush.clone())
+    }
+    if index >= g.objects.len() { return .None }
+    if g.objects[index] is .Brush { brush } { .Some(brush.clone()) } else { .None }
+}
+
+/// `RGNDATA`: its rectangles.
+fn read_region_data(mut b: Bin) -> Vec<office.base.Rect> {
+    let size = b.long().to_u64()
+    b.skip(4)
+    let n = b.long().to_u64()
+    b.skip(20)
+    if size > 32 { b.skip(size - 32) }
+    let out: Vec<office.base.Rect> = []
+    for _ in 0..std.num.min(n, b.left() / 16) { out.push(b.edges()) }
+    out
+}
+priv fn frame_region(mut g: Gdi, mut p: Player, rects: [office.base.Rect], brush: Option<Brush>, size: office.base.Point) {
+    // The frame runs inside each edge of the region; rectangles of the region that touch are not joined first.
+    let out: Vec<office.base.Rect> = []
+    let (w, h) = (size.x.abs(), size.y.abs())
+    for r in rects {
+        out.push(.{ h: h.min(r.h), ..r })
+        out.push(.{ y: r.bottom() - h.min(r.h), h: h.min(r.h), ..r })
+        out.push(.{ w: w.min(r.w), ..r })
+        out.push(.{ x: r.right() - w.min(r.w), w: w.min(r.w), ..r })
+    }
+    if rects.len() > 1 { p.warnings.add_level(.EmfRecord, .Approximate, "FrameRgn") }
+    g.fill_region(mut p, out, brush)
+}
+
+/// The bitmap that `offBmi cbBmi offBits cbBits` point at.
+priv fn emf_dib(g: Gdi, mut b: Bin, r: [u8], usage: u32) -> Option<Bitmap> {
+    let (at, n) = (b.long().to_u64(), b.long().to_u64())
+    let (bits, count) = (b.long().to_u64(), b.long().to_u64())
+    if n == 0 || at >= r.len() || bits > r.len() { return .None }
+    let info = r[at..std.num.min(at + n, r.len())]
+    decode_dib(info, .Some(r[bits..std.num.min(bits + count, r.len())]), usage == 1, g.palette)
+}
+/// The same where the usage follows the offsets.
+priv fn emf_dib_first(g: Gdi, mut b: Bin, r: [u8]) -> Option<Bitmap> {
+    let ahead = Bin { data: b.data, at: b.at, short: false }
+    ahead.skip(16)
+    let usage = ahead.long()
+    let out = emf_dib(g, mut b, r, usage)
+    b.skip(4)
+    out
+}
+/// Draws part of a DIB whose source rectangle counts from the bottom, as `StretchDIBits` does.
+fn stretch_dib(mut g: Gdi, mut p: Player, move bitmap: Bitmap, m: office.base.Matrix, from: office.base.Point, src: office.base.Point, rop: u32) {
+    let y = if src.y >= 0.0 { bitmap.h.to_f64() - from.y - src.y } else { bitmap.h.to_f64() - from.y }
+    blit_part(mut g, mut p, move bitmap, m, .{ x: from.x, y }, src, rop, false)
+}
+/// Draws `src` pixels of a bitmap from (`from`), counted from the top left. Negative sizes mirror.
+fn blit_part(
+    mut g: Gdi, mut p: Player, move bitmap: Bitmap, m: office.base.Matrix,
+    from: office.base.Point, src: office.base.Point, rop: u32, keep_alpha: bool,
+) {
+    let (part, place) = cut_source(bitmap, m, from, src)
+    if keep_alpha { p.bitmap(move part, place, 1.0) } else { g.blit(mut p, move part, place, rop) }
+}
+/// The part of a bitmap that a source rectangle covers, and where that part goes when the whole rectangle goes
+/// to the unit square under `m`.
+priv fn cut_source(b: Bitmap, m: office.base.Matrix, from: office.base.Point, src: office.base.Point) -> (Bitmap, office.base.Matrix) {
+    if src.x == 0.0 || src.y == 0.0 { return (b.clone(), m) }
+    let want = office.base.Rect.from_corners(from, .{ x: from.x + src.x, y: from.y + src.y })
+    let all = office.base.Rect { w: b.w.to_f64(), h: b.h.to_f64() }
+    if want == all && src.x > 0.0 && src.y > 0.0 { return (b.clone(), m) }
+    let have = want.intersect(all) ?? { return (b.crop(0, 0, 0, 0), m) }
+    let part = b.crop(have.x.to_u64(), have.y.to_u64(), have.w.to_u64(), have.h.to_u64())
+    // Unit square of the part, in fractions of the source rectangle.
+    let x0 = (have.x - from.x) / src.x
+    let y0 = (have.y - from.y) / src.y
+    (move part, m.concat(.{ a: have.w / src.x, d: have.h / src.y, e: x0, f: y0 }))
+}
+/// Hides the pixels where the mask is 0.
+priv fn apply_mask(mut b: Bitmap, mask: Bitmap, from: office.base.Point, mask_at: office.base.Point) {
+    let (dx, dy) = ((mask_at.x - from.x).to_i64(), (mask_at.y - from.y).to_i64())
+    for y in 0..b.h {
+        for x in 0..b.w {
+            let (mx, my) = (x.to_i64() + dx, y.to_i64() + dy)
+            if mx < 0 || my < 0 || mx.to_u64() >= mask.w || my.to_u64() >= mask.h { continue }
+            if mask.pixels[(my.to_u64() * mask.w + mx.to_u64()) * 4] == 0 { b.pixels[(y * b.w + x) * 4 + 3] = 0 }
+        }
+    }
+}
+/// Turns colours multiplied by their alpha back into plain ones.
+fn unmultiply(mut b: Bitmap) {
+    for i in 0..b.w * b.h {
+        let a = b.pixels[i * 4 + 3].to_u64()
+        if a == 0 || a == 255 { continue }
+        for k in 0..3u64 { b.pixels[i * 4 + k] = std.num.min(b.pixels[i * 4 + k].to_u64() * 255 / a, 255).to_u8() }
+    }
+}
+
+/// `EMRTEXT` at the cursor; offsets count from the start of the record `r`.
+priv fn emf_text(mut g: Gdi, mut p: Player, mut b: Bin, r: [u8], wide: bool) {
+    let at = b.point()
+    let n = b.long().to_u64()
+    let off = b.long().to_u64()
+    let options = b.long()
+    let rect = b.edges()
+    let off_dx = b.long().to_u64()
+    if n == 0 || off >= r.len() {
+        if options & 2 != 0 { g.text(mut p, .{ text: "", at, options, rect, dx: [], dy: [] }) }
+        return
+    }
+    let bytes = r[off..std.num.min(off + n * (if wide { 2 } else { 1 }), r.len())]
+    // One distance for every unit of the string.
+    let units = bytes.len() / (if wide { 2 } else { 1 })
+    let both = options & 0x2000 != 0
+    let step: u64 = if both { 8 } else { 4 }
+    let dx: Vec<f64> = []
+    let dy: Vec<f64> = []
+    if off_dx > 0 && off_dx + units * step <= r.len() {
+        for i in 0..units {
+            dx.push(u32_at(r, off_dx + i * step).to_i32().to_f64())
+            if both { dy.push(u32_at(r, off_dx + i * step + 4).to_i32().to_f64()) }
+        }
+    }
+    if options & 0x10 != 0 { glyph_index_text(mut g, mut p, bytes, at, options, rect, dx); return }
+    let used: Vec<u8> = []
+    let text = if wide { utf16_text(bytes, false) } else { page_text(bytes, charset_page(g.dc.font.charset), mut used) }
+    g.text(mut p, .{ dx: spread(text, dx, used), dy: spread(text, dy, used), text, at, options, rect })
+}
+/// Distances by unit of the file's string to distances by byte of the text. `used` tells how many units each
+/// character had; empty for UTF-16.
+fn spread(text: str, d: [f64], used: [u8]) -> Vec<f64> {
+    if d.len() == 0 { return [] }
+    let out: Vec<f64> = Vec.filled(text.len(), 0.0)
+    let (at, unit, i): (u64, u64, u64) = (0, 0, 0)
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        let v: u32 = c.c
+        let n: u64 = if i < used.len() { used[i].to_u64() } else if v >= 0x10000 { 2 } else { 1 }
+        for k in unit..unit + n { if k < d.len() { out[at] += d[k] } }
+        unit += n
+        at += c.len
+        i += 1
+    }
+    out
+}
+/// Text given as glyph numbers, which only mean something in the very font.
+priv fn glyph_index_text(mut g: Gdi, mut p: Player, bytes: [u8], at: office.base.Point, options: u32, rect: office.base.Rect, dx: [f64]) {
+    let f = g.dc.font.clone()
+    let face = p.face(f.family, .{ weight: f.weight, italic: f.italic })
+    if face.found.substituted { p.warnings.add(.EmfRecord, "text as glyph numbers of a missing font"); return }
+    let m = g.map()
+    let (kx, ky) = (m.apply_vector(.{ x: 1.0 }).length(), m.apply_vector(.{ y: 1.0 }).length())
+    let height = if f.height < 0.0 { -f.height } else if f.height > 0.0 { f.height / (face.ascent + face.descent).max(0.1) } else { 12.0 }
+    let size = height * ky
+    let _ = options
+    let _ = rect
+    let glyphs: Vec<office.scene.Glyph> = []
+    let x: f64 = 0.0
+    for i in 0..bytes.len() / 2 {
+        let id = u16_at(bytes, i * 2).to_u16()
+        glyphs.push(.{ x: x.to_f32(), y: 0.0, cluster: 0, id })
+        x += if i < dx.len() { dx[i] * kx } else { p.fonts.face(face.found.id).advance(id) * size }
+    }
+    let origin = m.apply(if g.dc.align & 1 != 0 { g.dc.pos } else { at })
+    let left: f64 = match g.dc.align & 6 { 2 => -x, 6 => -x / 2.0, _ => 0.0 }
+    let base: f64 = match g.dc.align & 24 { 24 => 0.0, 8 => -face.descent * size, _ => face.ascent * size }
+    let place = office.base.Matrix.translation(origin.x, origin.y).concat(office.base.Matrix.rotation(-f.escapement / 10.0)).concat(.{ e: left, f: base })
+    p.sync()
+    p.page.glyphs(.{ matrix: place, ..office.scene.GlyphRun.at(face.found.id, size, .{}, .Solid(g.dc.text_color)) }, glyphs, "")
+}
+
+/// `GRADIENTFILL`: rectangles with two colours, or triangles with three.
+priv fn gradient_fill(mut g: Gdi, mut p: Player, mut b: Bin) {
+    b.skip(16)
+    let vertices = b.long().to_u64()
+    let meshes = b.long().to_u64()
+    let mode = b.long()
+    let m = g.map()
+    let at: Vec<office.base.Point> = []
+    let colors: Vec<office.base.Color> = []
+    for _ in 0..std.num.min(vertices, b.left() / 16) {
+        at.push(b.point())
+        let (r, gr, bl) = (b.word(), b.word(), b.word())
+        b.skip(2)
+        colors.push(.{ r: (r >> 8).to_u8(), g: (gr >> 8).to_u8(), b: (bl >> 8).to_u8() })
+    }
+    let corner: u64 = if mode == 2 { 3 } else { 2 }
+    for _ in 0..std.num.min(meshes, b.left() / (4 * corner)) {
+        let k: Vec<u64> = []
+        for _ in 0..corner { k.push(b.long().to_u64()) }
+        let known = true
+        for i in k { if i >= at.len() { known = false } }
+        if !known || !p.step() { continue }
+        let path = office.base.Path.new()
+        if corner == 2 {
+            let (from, to) = (at[k[0]], at[k[1]])
+            path.rect(office.base.Rect.from_corners(from, to))
+            path.transform(m)
+            let end = if mode == 0 { office.base.Point { x: to.x, y: from.y } } else { office.base.Point { x: from.x, y: to.y } }
+            let paint = p.page.add_gradient(.{
+                shape: .Linear { from, to: end },
+                matrix: m,
+                stops: [.{ offset: 0.0, color: colors[k[0]] }, .{ offset: 1.0, color: colors[k[1]] }],
+            })
+            p.fill(path, .NonZero, paint)
+        } else {
+            let corners = [m.apply(at[k[0]]), m.apply(at[k[1]]), m.apply(at[k[2]])]
+            shade_triangle(mut p, corners, [colors[k[0]], colors[k[1]], colors[k[2]]])
+        }
+    }
+}
+/// A triangle with a colour in each corner, drawn as a small bitmap inside its outline.
+fn shade_triangle(mut p: Player, at: [office.base.Point; 3], colors: [office.base.Color; 3]) {
+    let path = office.base.Path.new()
+    path.move_to(at[0])
+    path.line_to(at[1])
+    path.line_to(at[2])
+    path.close()
+    let .Some(box) = path.bounds() else { return }
+    let area = (at[1].x - at[0].x) * (at[2].y - at[0].y) - (at[2].x - at[0].x) * (at[1].y - at[0].y)
+    if area == 0.0 || !area.is_finite() || box.is_empty() { return }
+    let (w, h) = (raster_side(box.w), raster_side(box.h))
+    let out = Bitmap { w, h, pixels: Vec.with_capacity(w * h * 4), alpha: false, mono: false }
+    for y in 0..h {
+        for x in 0..w {
+            let q = office.base.Point { x: box.x + (x.to_f64() + 0.5) / w.to_f64() * box.w, y: box.y + (y.to_f64() + 0.5) / h.to_f64() * box.h }
+            let u = ((q.x - at[0].x) * (at[2].y - at[0].y) - (at[2].x - at[0].x) * (q.y - at[0].y)) / area
+            let v = ((at[1].x - at[0].x) * (q.y - at[0].y) - (q.x - at[0].x) * (at[1].y - at[0].y)) / area
+            let (u, v) = (u.max(0.0).min(1.0), v.max(0.0).min(1.0))
+            let t = (1.0 - u - v).max(0.0)
+            let k = [t, u, v]
+            for channel in 0..3u64 {
+                let sum: f64 = 0.5
+                for i in 0..3u64 { sum += k[i] * (match channel { 0 => colors[i].r, 1 => colors[i].g, _ => colors[i].b }).to_f64() }
+                out.pixels.push(sum.to_u8())
+            }
+            out.pixels.push(255)
+        }
+    }
+    p.sync()
+    p.page.push_clip(path, .NonZero)
+    p.bitmap(move out, .{ a: box.w, d: box.h, e: box.x, f: box.y }, 1.0)
+    p.page.pop_clip()
+}
+/// Pixels for a shaded side of `points`: two to a point, between 2 and 256.
+fn raster_side(points: f64) -> u64 { (points * 2.0).ceil().max(2.0).min(256.0).to_u64() }

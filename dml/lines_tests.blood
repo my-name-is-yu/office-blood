@@ -110,3 +110,11 @@ test "text on an arch stands on it" {
     let up = w.place(0, w.length(0, 10.0) / 2.0, 10.0)
     assert (up.f + 10.0).abs() < 0.05 && w.length(0, 10.0) > w.length(0, 0.0)
 }
+
+test "trimming shortens open lines only" {
+    let two = line_path([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)])
+    two.rect(.{ x: 0.0, y: 0.0, w: 5.0, h: 5.0 })
+    let t = trim_line(two, 2.0, 12.0)
+    assert t.points[0].x == 2.0 && t.points[1].x == 8.0 && t.verbs.len() == 7
+    assert trim_line(line_path([(0.0, 0.0), (1.0, 0.0)]), 2.0, 0.0).is_empty()
+}

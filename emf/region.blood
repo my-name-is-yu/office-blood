@@ -1,0 +1,260 @@
+namespace office.emf
+
+/// A set of points on the page, for clipping: what lies inside every one of its parts. Without parts it is the
+/// whole page. The scene can only narrow a clip, so unions and differences are worked out here: each part keeps
+/// contours that wind positively round what is inside, and joining two such parts is adding their contours.
+struct Region { parts: Vec<RegionPart> }
+priv struct RegionPart {
+    path: office.base.Path
+    /// What the part covers when it is a plain rectangle.
+    rect: Option<office.base.Rect>
+    /// The rectangles left out, when the part is everything but these. They do not overlap.
+    holes: Vec<office.base.Rect> = []
+}
+
+/// Parts and contours beyond these are left out.
+priv const MAX_REGION_PARTS: u64 = 256
+/// Stands for the edge of the plane, in points.
+priv const REGION_FAR: f64 = 1e6
+
+fn Region.all() -> Region { Region { parts: [] } }
+fn Region.from_rect(r: office.base.Rect) -> Region { Region { parts: [RegionPart.of_rect(r)] } }
+fn Region.nothing() -> Region { Region.from_rect(office.base.Rect {}) }
+fn Region.is_all(r: Region) -> bool { r.parts.len() == 0 }
+/// The inside of `path`.
+fn Region.from_path(path: office.base.Path, rule: office.scene.FillRule) -> Region {
+    if plain_rect(path) is .Some(r) { return Region.from_rect(r) }
+    Region { parts: [.{ path: wind_positive(path, rule), rect: .None }] }
+}
+/// The union of rectangles that do not overlap, as region records store them.
+fn Region.from_rects(rects: [office.base.Rect]) -> Region {
+    if rects.len() == 1 { return Region.from_rect(rects[0]) }
+    let path = office.base.Path.new()
+    for r in rects { if !r.is_empty() { path.rect(r) } }
+    Region { parts: [.{ path: move path, rect: .None }] }
+}
+priv fn RegionPart.of_rect(r: office.base.Rect) -> RegionPart {
+    let path = office.base.Path.new()
+    if !r.is_empty() { path.rect(r) }
+    RegionPart { path: move path, rect: .Some(r) }
+}
+fn Region.intersect(a: Region, b: Region) -> Region {
+    let parts = a.parts.clone()
+    for p in b.parts {
+        // Rectangles shrink one part instead of adding more.
+        if p.rect is .Some(r) {
+            let done = false
+            for i in 0..parts.len() {
+                if parts[i].rect is .Some(have) {
+                    parts[i] = RegionPart.of_rect(have.intersect(r) ?? office.base.Rect {})
+                    done = true
+                    break
+                }
+            }
+            if done { continue }
+        }
+        // Programs cut shapes out of a clip in hundreds of thin rectangles: collect them in one part.
+        if p.holes.len() == 1 {
+            let done = false
+            for i in 0..parts.len() {
+                let n = parts[i].holes.len()
+                if n == 0 || n >= 65536 { continue }
+                let apart = true
+                for h in parts[i].holes { if h.intersect(p.holes[0]).is_some() { apart = false; break } }
+                if !apart { continue }
+                parts[i].holes.push(p.holes[0])
+                let r = p.holes[0]
+                let one = office.base.Path.new()
+                one.rect(r)
+                append_reversed(mut parts[i].path, one)
+                done = true
+                break
+            }
+            if done { continue }
+        }
+        if parts.len() < MAX_REGION_PARTS { parts.push(p.clone()) }
+    }
+    Region { parts: move parts }
+}
+fn Region.union(a: Region, b: Region) -> Region {
+    if a.is_all() || b.is_all() { return Region.all() }
+    // (p and q) or (r and s) = (p or r) and (p or s) and (q or r) and (q or s)
+    let parts: Vec<RegionPart> = []
+    for p in a.parts {
+        for q in b.parts {
+            if parts.len() >= MAX_REGION_PARTS { break }
+            if p.path.is_empty() { parts.push(q.clone()); continue }
+            if q.path.is_empty() { parts.push(p.clone()); continue }
+            let path = p.path.clone()
+            path.append(q.path, office.base.Matrix.identity())
+            parts.push(.{ path: move path, rect: .None })
+        }
+    }
+    Region { parts: move parts }
+}
+fn Region.complement(a: Region) -> Region {
+    if a.is_all() { return Region.nothing() }
+    if a.parts.len() == 1 {
+        if a.parts[0].rect is .Some(r) { return if r.is_empty() { Region.all() } else { .{ parts: [RegionPart.of_holes([r])] } } }
+    }
+    // not (p and q) = not p or not q
+    let out: Option<Region> = .None
+    for p in a.parts {
+        let path = office.base.Path.new()
+        path.rect(.{ x: -REGION_FAR, y: -REGION_FAR, w: 2.0 * REGION_FAR, h: 2.0 * REGION_FAR })
+        append_reversed(mut path, p.path)
+        let one = Region { parts: [.{ path: move path, rect: .None }] }
+        out = .Some(if out is .Some(have) { have.union(one) } else { move one })
+    }
+    out ?? Region.all()
+}
+priv fn RegionPart.of_holes(move holes: Vec<office.base.Rect>) -> RegionPart {
+    let path = office.base.Path.new()
+    path.rect(.{ x: -REGION_FAR, y: -REGION_FAR, w: 2.0 * REGION_FAR, h: 2.0 * REGION_FAR })
+    let inner = office.base.Path.new()
+    for r in holes { inner.rect(r) }
+    append_reversed(mut path, inner)
+    RegionPart { path: move path, rect: .None, holes: move holes }
+}
+/// What is in `a` and not in `b`.
+fn Region.exclude(a: Region, b: Region) -> Region { a.intersect(b.complement()) }
+fn Region.xor(a: Region, b: Region) -> Region { a.exclude(b).union(b.exclude(a)) }
+fn Region.transform(a: Region, m: office.base.Matrix) -> Region {
+    let parts: Vec<RegionPart> = []
+    for p in a.parts {
+        let rect: Option<office.base.Rect> = if p.rect is .Some(r) && m.keeps_rects() { .Some(m.apply_rect(r)) } else { .None }
+        if rect is .Some(r) { parts.push(RegionPart.of_rect(r)); continue }
+        let path = office.base.Path.new()
+        if m.determinant() < 0.0 {
+            let flipped = p.path.clone()
+            flipped.transform(m)
+            append_reversed(mut path, flipped)
+        } else { path.append(p.path, m) }
+        parts.push(.{ path: move path, rect: .None })
+    }
+    Region { parts: move parts }
+}
+/// The paths to clip with, one inside the other, all with the non-zero rule.
+fn Region.push(r: Region, mut page: office.scene.PageBuilder) -> u64 {
+    for p in r.parts {
+        if p.rect is .Some(box) { page.push_clip_rect(box) } else { page.push_clip(p.path, .NonZero) }
+    }
+    r.parts.len()
+}
+/// The region as one path when it has a single part.
+fn Region.single_path(r: Region) -> Option<office.base.Path> {
+    if r.parts.len() == 1 { .Some(r.parts[0].path.clone()) } else { .None }
+}
+
+/// The rectangle a path draws when it is one closed upright rectangle.
+fn plain_rect(path: office.base.Path) -> Option<office.base.Rect> {
+    let n = path.points.len()
+    if n < 4 || n > 5 { return .None }
+    for i in 0..path.verbs.len() {
+        let v = path.verbs[i]
+        if !((i == 0 && v == .Move) || (i > 0 && i < n && v == .Line) || (i >= n && v == .Close)) { return .None }
+    }
+    let p: Vec<office.base.Point> = [q.to_point() for q in path.points]
+    if n == 5 && p[4] != p[0] { return .None }
+    let across = p[0].y == p[1].y && p[1].x == p[2].x && p[2].y == p[3].y && p[3].x == p[0].x
+    let down = p[0].x == p[1].x && p[1].y == p[2].y && p[2].x == p[3].x && p[3].y == p[0].y
+    if across || down { .Some(office.base.Rect.from_corners(p[0], p[2])) } else { .None }
+}
+
+/// Appends every subpath run backwards, closed.
+priv fn append_reversed(mut out: office.base.Path, path: office.base.Path) {
+    for c in contours_of(path) { push_contour(mut out, c, true) }
+}
+/// One closed contour: a start and the segments after it.
+priv struct Contour { start: office.base.Point, segs: Vec<office.base.Seg> }
+priv fn contours_of(path: office.base.Path) -> Vec<Contour> {
+    let out: Vec<Contour> = []
+    let last = office.base.Point {}
+    let open = false
+    for s in path.segs() {
+        match s {
+            .Move { p } => { out.push(.{ start: p, segs: [] }); last = p; open = true },
+            .Close => open = false,
+            _ => {
+                if !open { out.push(.{ start: last, segs: [] }); open = true }
+                let k = out.len() - 1
+                out[k].segs.push(s)
+            },
+        }
+    }
+    out.retain { c => c.segs.len() > 0 }
+    out
+}
+priv fn seg_end(s: office.base.Seg) -> office.base.Point {
+    match s { .Move { p } => p, .Line { p } => p, .Quad { p, .. } => p, .Cubic { p, .. } => p, .Close => .{} }
+}
+priv fn push_contour(mut out: office.base.Path, c: Contour, reversed: bool) {
+    let n = c.segs.len()
+    if !reversed {
+        out.move_to(c.start)
+        for s in c.segs {
+            match s {
+                .Line { p } => out.line_to(p), .Quad { c, p } => out.quad_to(c, p),
+                .Cubic { c1, c2, p } => out.cubic_to(c1, c2, p), _ => {},
+            }
+        }
+        out.close()
+        return
+    }
+    out.move_to(seg_end(c.segs[n - 1]))
+    for k in 0..n {
+        let i = n - 1 - k
+        let to = if i > 0 { seg_end(c.segs[i - 1]) } else { c.start }
+        match c.segs[i] {
+            .Line { .. } => out.line_to(to), .Quad { c, .. } => out.quad_to(c, to),
+            .Cubic { c1, c2, .. } => out.cubic_to(c2, c1, to), _ => {},
+        }
+    }
+    out.close()
+}
+/// Turns contours so that the non-zero rule gives what `rule` gave, with no negative winding, as long as
+/// contours do not cross each other.
+priv fn wind_positive(path: office.base.Path, rule: office.scene.FillRule) -> office.base.Path {
+    let all = contours_of(path)
+    let out = office.base.Path.new()
+    let areas: Vec<f64> = [c.area() for c in all]
+    for i in 0..all.len() {
+        // How deep it lies inside the others, which matters only for a moderate number of them.
+        let deep = false
+        if rule == .EvenOdd && all.len() > 1 && all.len() <= 512 {
+            for k in 0..all.len() { if k != i && all[k].holds(all[i].start) { deep = !deep } }
+        }
+        let hole = if rule == .EvenOdd { deep } else {
+            // With the non-zero rule only a contour against the direction of the one around it cuts a hole.
+            let inside_other = false
+            if all.len() > 1 && all.len() <= 512 {
+                for k in 0..all.len() {
+                    if k != i && areas[k].abs() > areas[i].abs() && areas[k] * areas[i] < 0.0 && all[k].holds(all[i].start) { inside_other = true }
+                }
+            }
+            inside_other
+        }
+        push_contour(mut out, all[i], (areas[i] < 0.0) != hole)
+    }
+    out
+}
+/// Twice the signed area of the polygon through the end points; positive when clockwise on the page.
+priv fn Contour.area(c: Contour) -> f64 {
+    let sum: f64 = 0.0
+    let a = c.start
+    for s in c.segs { let b = seg_end(s); sum += a.x * b.y - b.x * a.y; a = b }
+    sum + a.x * c.start.y - c.start.x * a.y
+}
+priv fn Contour.holds(c: Contour, p: office.base.Point) -> bool {
+    let inside = false
+    let a = seg_end(c.segs[c.segs.len() - 1])
+    // The closing edge first, then the others.
+    let b = c.start
+    if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { inside = !inside }
+    for s in c.segs {
+        a = b
+        b = seg_end(s)
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { inside = !inside }
+    }
+    inside
+}

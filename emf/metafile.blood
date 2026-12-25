@@ -1,0 +1,147 @@
+namespace office.emf
+
+/// The most bytes a compressed metafile may unpack to.
+priv const MAX_METAFILE_BYTES: u64 = 256_000_000
+/// How deep metafiles may sit inside each other.
+priv const MAX_NESTING: u64 = 4
+
+/// Whether the bytes look like an EMF or WMF file, compressed (`.emz`, `.wmz`) or not.
+pub fn is_metafile(data: [u8]) -> bool {
+    if data.len() >= 18 && data[0] == 0x1F && data[1] == 0x8B { return is_metafile(unpacked(data)) }
+    read_emf_header(data).is_some() || read_wmf_header(data).is_some()
+}
+/// The size the picture gives itself, in points, or `.None` when `render` cannot draw it.
+pub fn metafile_size(data: [u8]) -> Option<(f64, f64)> {
+    let open = unpacked(data)
+    if read_emf_header(open) is .Some(h) { let f = h.frame_points(); return .Some((f.w, f.h)) }
+    let h = read_wmf_header(open) ?? {
+        let size = image.probe(open, .{ max_pixels: office.scene.MAX_IMAGE_PIXELS, max_chunks: 1_000_000 })?
+        return .Some((size.w.to_f64() * 0.75, size.h.to_f64() * 0.75))
+    }
+    let (_, _, size) = wmf_frame(open, h) ?? { return .Some((288.0, 288.0)) }
+    .Some((size.x, size.y))
+}
+priv fn unpacked(data: [u8]) -> Vec<u8> {
+    if data.len() < 18 || data[0] != 0x1F || data[1] != 0x8B { return data.to_vec() }
+    (try std.compress.gzip.decompress(data, MAX_METAFILE_BYTES)).ok() ?? []
+}
+
+/// Draws a metafile on a page of `w` by `h` points: its frame fills the page and what reaches beyond is cut off.
+/// A picture of another kind that only bears the name of a metafile is drawn as well.
+/// Put it in place with `PageBuilder.append` under the transform of the picture; crop with a clip round it.
+///
+/// Bitmaps go into `images`, the store of the document that the page belongs to. Fonts are looked up in `fonts`.
+/// Records that are not drawn, or only nearly right, add warnings; damaged files give what comes before the
+/// damage. `.None`, with a warning, when the data is not a metafile at all. When `limits.deadline_ns` passes the
+/// drawing stops, and the caller finds out with `check_time`.
+pub fn render(
+    data: [u8],
+    w: f64,
+    h: f64,
+    fonts: office.font.Db,
+    mut images: office.scene.ImageStore,
+    limits: office.base.Limits,
+    mut warnings: office.base.Warnings,
+) -> Option<office.scene.Page> {
+    let bytes = unpacked(data)
+    // Pictures of other kinds also go by these names.
+    if w > 0.0 && h > 0.0 && !is_metafile(bytes) {
+        if images.add(trim_picture(bytes).to_vec()) is .Some(id) {
+            let page = office.scene.PageBuilder.new(w, h)
+            page.image_in(id, .{ w, h })
+            return .Some(page.finish())
+        }
+    }
+    if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) || !is_metafile(bytes) {
+        warnings.add(.MetafileMalformed, "not a metafile")
+        return .None
+    }
+    let p = Player.new((w, h), fonts, std.mem.replace(mut images, office.scene.ImageStore.new()), limits)
+    let box = office.base.Rect { w, h }
+    p.page.push_clip_rect(box)
+    play(mut p, bytes, box)
+    p.lift_clip()
+    p.page.pop_clip()
+    let Player { page, images: store, warnings: found, .. } = move p
+    images = move store
+    merge_warnings(mut warnings, found)
+    .Some(page.finish())
+}
+/// Adds what the player found at the caller's current location.
+priv fn merge_warnings(mut warnings: office.base.Warnings, found: office.base.Warnings) {
+    for x in found.items { warnings.add_level(x.kind, x.level, x.detail) }
+}
+
+/// Plays a metafile of any kind with its frame over `box`.
+priv fn play(mut p: Player, data: [u8], box: office.base.Rect) {
+    if read_emf_header(data) is .Some(h) { play_emf(mut p, data, h, box); return }
+    let .Some(h) = read_wmf_header(data) else { p.warnings.add(.MetafileMalformed, "not a metafile"); return }
+    // The EMF file inside, if any, is the original and the WMF records only a copy for old programs.
+    if embedded_emf(data, h.start) is .Some(inner) {
+        if read_emf_header(inner) is .Some(eh) { play_emf(mut p, inner, eh, box); return }
+    }
+    if wmf_frame(data, h) is .Some(f) {
+        let (origin, size, _) = f
+        play_wmf(mut p, data, h.start, origin, size, box)
+        return
+    }
+    // Nothing says where the picture is: draw it at one unit to a point, and fit what comes out.
+    let trial = Player.new((1.0, 1.0), p.fonts, office.scene.ImageStore.new(), p.limits)
+    play_wmf(mut trial, data, h.start, .{}, .{ x: 1.0, y: 1.0 }, .{ w: 1.0, h: 1.0 })
+    let seen = trial.seen
+    let Player { page, .. } = move trial
+    let drawn = page.finish()
+    let bounds = seen ?? drawn.geometry.bounds() ?? { return }
+    if drawn.geometry.bounds() is .Some(more) { bounds = bounds.union(more) }
+    if bounds.w <= 0.0 || bounds.h <= 0.0 { return }
+    play_wmf(mut p, data, h.start, bounds.origin(), .{ x: bounds.w, y: bounds.h }, box)
+}
+
+/// The size of a metafile in the pixels of its own device, as EMF+ counts the source of an image.
+fn metafile_pixels(data: [u8]) -> (f64, f64) {
+    if read_emf_header(data) is .Some(h) { let f = h.frame_points(); let u = h.unit(); return (f.w / u.x, f.h / u.y) }
+    if metafile_size(data) is .Some(size) { let (w, h) = size; return (w / 0.75, h / 0.75) }
+    (0.0, 0.0)
+}
+/// The bytes of a PNG file without anything after its last chunk, which decoders may refuse.
+fn trim_picture(d: [u8]) -> [u8] {
+    if d.len() < 20 || d[0] != 0x89 || d[1] != 'P' { return d }
+    let at: u64 = 8
+    while at + 12 <= d.len() {
+        let n = d[at].to_u64() << 24 | d[at + 1].to_u64() << 16 | d[at + 2].to_u64() << 8 | d[at + 3].to_u64()
+        if n > d.len() - at - 12 { return d }
+        let last = d[at + 4] == 'I' && d[at + 5] == 'E' && d[at + 6] == 'N' && d[at + 7] == 'D'
+        at += n + 12
+        if last { return d[0..at] }
+    }
+    d
+}
+/// Draws the part `src` (in pixels of its device) of a metafile onto the unit square under `m`.
+fn nested_metafile(mut p: Player, data: [u8], src: office.base.Rect, m: office.base.Matrix) {
+    if p.depth >= MAX_NESTING { p.warnings.add(.LimitReached, "nested metafiles"); return }
+    if m.invert().is_none() || src.is_empty() { return }
+    let (w, h) = metafile_pixels(data)
+    // Writers count the source of a WMF picture in pixels or in the units of its header.
+    if wmf_units(data) is .Some(units) { if (src.w - units.0).abs() < (src.w - w).abs() { w = units.0; h = units.1 } }
+    let at = office.base.Point {}
+    if read_emf_header(data) is .Some(head) { let f = head.frame_points(); let u = head.unit(); at = .{ x: f.x / u.x, y: f.y / u.y } }
+    p.sync()
+    p.page.save()
+    // Work in the size it has on the page, so that thin lines come out thin.
+    let (pw, ph) = (m.apply_vector(.{ x: 1.0 }).length(), m.apply_vector(.{ y: 1.0 }).length())
+    p.page.concat(m.concat(office.base.Matrix.scaling(1.0 / pw, 1.0 / ph)))
+    p.page.push_clip_rect(.{ w: pw, h: ph })
+    let outer = std.mem.replace(mut p.clip, Region.all())
+    let open = std.mem.replace(mut p.open, 0)
+    p.clip_set = false
+    p.depth += 1
+    let (kx, ky) = (pw / src.w, ph / src.h)
+    play(mut p, data, .{ x: (at.x - src.x) * kx, y: (at.y - src.y) * ky, w: w * kx, h: h * ky })
+    p.depth -= 1
+    p.lift_clip()
+    p.open = open
+    p.clip_set = true
+    p.clip = move outer
+    p.page.pop_clip()
+    p.page.restore()
+}

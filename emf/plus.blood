@@ -1,0 +1,808 @@
+namespace office.emf
+
+/// What EMF+ comments of a file hold.
+@derive(Copy)
+struct PlusPlan {
+    present: bool
+    /// Play the EMF+ records. False for a dual file with drawing records that are not known here: the ordinary
+    /// records then draw everything.
+    playable: bool
+}
+fn plus_plan(data: [u8]) -> PlusPlan {
+    let present = false
+    let dual = false
+    let known = true
+    let at: u64 = 0
+    while at + 8 <= data.len() {
+        let size = u32_at(data, at + 4).to_u64()
+        if size < 8 || size > data.len() - at { break }
+        if u32_at(data, at) == 70 && size >= 28 && u32_at(data, at + 12) == 0x2B464D45 {
+            let end = at + 12 + std.num.min(u32_at(data, at + 8).to_u64(), size - 12)
+            let k = at + 16
+            while k + 12 <= end {
+                let kind = u16_at(data, k)
+                let n = u32_at(data, k + 4).to_u64()
+                if kind == 0x4001 { present = true; dual = u16_at(data, k + 2) & 1 == 1 }
+                if kind < 0x4001 || kind > 0x403A || kind == 0x4037 || kind == 0x4038 { known = false }
+                if n < 12 { break }
+                k += n
+            }
+        }
+        at += size
+    }
+    PlusPlan { present, playable: present && (known || !dual) }
+}
+
+/// The state that `Save` keeps.
+struct PlusState {
+    world: office.base.Matrix = office.base.Matrix {}
+    /// Page units to device units.
+    scale: office.base.Point = office.base.Point { x: 1.0, y: 1.0 }
+    /// The height of the page unit alone in device units, which font sizes are converted with.
+    unit: f64 = 1.0
+    clip: Region = Region { parts: [] }
+}
+struct Plus {
+    now: PlusState
+    priv objects: Vec<PlusObject>
+    /// States by their number in the file, for `Save` and for containers.
+    priv saved: Vec<(u32, PlusState)>
+    priv containers: Vec<(u32, PlusState)>
+    /// Device units to the page.
+    priv to_page: office.base.Matrix
+    priv bounds: office.base.Rect
+    priv dpi: office.base.Point
+    /// The records before the next EMF+ comment draw on the same surface.
+    lent: bool
+    /// An object that comes in several records: its flags and what has arrived.
+    priv partial: Vec<u8>
+    priv partial_flags: u32
+    priv partial_size: u64
+    priv ended: bool
+}
+fn Plus.new(to_page: office.base.Matrix, h: EmfHeader) -> Plus {
+    let objects: Vec<PlusObject> = []
+    for _ in 0..256u64 { objects.push(.None) }
+    Plus {
+        now: .{},
+        objects: move objects,
+        saved: [],
+        containers: [],
+        to_page,
+        bounds: h.bounds,
+        dpi: .{ x: h.device.x / h.millimeters.x * 25.4, y: h.device.y / h.millimeters.y * 25.4 },
+        lent: false,
+        partial: [],
+        partial_flags: 0,
+        partial_size: 0,
+        ended: false,
+    }
+}
+fn Plus.finish(mut s: Plus, mut p: Player) { if !s.ended { p.warnings.add_level(.EmfPlusRecord, .Info, "no EMF+ end record") } }
+
+/// World coordinates to the page.
+fn Plus.map(s: Plus) -> office.base.Matrix { s.to_page.concat(office.base.Matrix.scaling(s.now.scale.x, s.now.scale.y)).concat(s.now.world) }
+
+/// Units: world, display, pixel, point, inch, document (1/300 inch), millimetre, to device units.
+priv fn Plus.device_units(s: Plus, v: f64, unit: u32, dpi: f64) -> f64 {
+    match unit { 3 => v * dpi / 72.0, 4 => v * dpi, 5 => v * dpi / 300.0, 6 => v * dpi / 25.4, _ => v }
+}
+
+/// Plays the records of one comment.
+fn Plus.play(mut s: Plus, mut p: Player, data: [u8]) {
+    s.lent = false
+    p.set_clip(s.now.clip.clone())
+    let at: u64 = 0
+    while at + 12 <= data.len() {
+        let kind = u16_at(data, at)
+        let flags = u16_at(data, at + 2)
+        let size = u32_at(data, at + 4).to_u64()
+        let n = u32_at(data, at + 8).to_u64()
+        if size < 12 || size > data.len() - at { p.warnings.add(.MetafileMalformed, "EMF+ record size"); return }
+        if !p.step() { return }
+        let r = data[at + 12..at + 12 + std.num.min(n, size - 12)]
+        at += size
+        if kind == 0x4008 { s.object(mut p, flags, r) } else { s.record(mut p, kind, flags, r) }
+    }
+}
+
+priv fn Plus.object(mut s: Plus, mut p: Player, flags: u32, r: [u8]) {
+    if flags & 0x8000 != 0 {
+        // Each part repeats the size of the whole.
+        if r.len() < 4 { return }
+        if s.partial_flags != flags { s.partial.clear(); s.partial_flags = flags; s.partial_size = u32_at(r, 0).to_u64() }
+        s.partial.reserve(r.len())
+        for v in r[4..] { s.partial.push(v) }
+        if s.partial.len() < s.partial_size { return }
+        let all = std.mem.take(mut s.partial)
+        s.partial_flags = 0
+        s.objects[(flags & 255).to_u64()] = read_plus_object(mut p, flags >> 8 & 127, all)
+        return
+    }
+    if s.partial_flags != 0 && s.partial.len() > 0 && s.partial_flags & 0x7FFF == flags {
+        // The last part may come without the mark.
+        for v in r { s.partial.push(v) }
+        let all = std.mem.take(mut s.partial)
+        s.partial_flags = 0
+        s.objects[(flags & 255).to_u64()] = read_plus_object(mut p, flags >> 8 & 127, all)
+        return
+    }
+    s.objects[(flags & 255).to_u64()] = read_plus_object(mut p, flags >> 8 & 127, r)
+}
+
+/// `x y width height`, as 16 bit integers when bit 0x4000 is set.
+priv fn plus_rect(mut b: Bin, flags: u32) -> office.base.Rect {
+    if flags & 0x4000 == 0 { return b.rect() }
+    let q = b.short_point()
+    let d = b.short_point()
+    office.base.Rect.from_edges(q.x, q.y, q.x + d.x, q.y + d.y)
+}
+
+priv fn Plus.record(mut s: Plus, mut p: Player, kind: u32, flags: u32, r: [u8]) {
+    let b = Bin.new(r)
+    let index = (flags & 255).to_u64()
+    match kind {
+        0x4001 => {
+            b.skip(8)
+            let (x, y) = (b.long().to_f64(), b.long().to_f64())
+            if x >= 1.0 && y >= 1.0 && x < 100000.0 && y < 100000.0 { s.dpi = .{ x, y } }
+        },
+        0x4002 => s.ended = true,
+        0x4004 => s.lent = true,
+        // Comments and hints about quality.
+        0x4003 | 0x401D | 0x401E | 0x401F | 0x4020 | 0x4021 | 0x4022 | 0x4023 | 0x4024 | 0x4039 | 0x403A => {},
+        0x4009 => {
+            let c = b.argb()
+            let path = office.base.Path.new()
+            path.rect(.{ w: s.bounds.w + 1.0, h: s.bounds.h + 1.0, ..s.bounds })
+            path.transform(s.to_page)
+            p.fill(path, .NonZero, .Solid(c))
+        },
+        0x400A => {
+            let brush = b.long()
+            let n = b.long().to_u64()
+            // Rectangles that overlap still fill alike, so each is its own.
+            for _ in 0..std.num.min(n, b.left() / (if flags & 0x4000 != 0 { 8 } else { 16 })) {
+                let path = office.base.Path.new()
+                path.rect(plus_rect(mut b, flags))
+                s.fill(mut p, path, .NonZero, flags, brush)
+                if !p.step() { return }
+            }
+        },
+        0x400B => {
+            let n = b.long().to_u64()
+            let path = office.base.Path.new()
+            for _ in 0..std.num.min(n, b.left() / (if flags & 0x4000 != 0 { 8 } else { 16 })) { path.rect(plus_rect(mut b, flags)) }
+            s.draw(mut p, path, index)
+        },
+        0x400C => {
+            let brush = b.long()
+            let n = b.long().to_u64()
+            let path = plus_line(read_plus_points(mut b, n, flags), true)
+            s.fill(mut p, path, .EvenOdd, flags, brush)
+        },
+        0x400D => {
+            let n = b.long().to_u64()
+            let path = plus_line(read_plus_points(mut b, n, flags), flags & 0x2000 != 0)
+            s.draw(mut p, path, index)
+        },
+        0x400E | 0x400F => {
+            let brush = if kind == 0x400E { b.long() } else { 0 }
+            let path = office.base.Path.new()
+            path.ellipse(plus_rect(mut b, flags))
+            if kind == 0x400E { s.fill(mut p, path, .NonZero, flags, brush) } else { s.draw(mut p, path, index) }
+        },
+        0x4010 | 0x4011 | 0x4012 => {
+            let brush = if kind == 0x4010 { b.long() } else { 0 }
+            let (start, sweep) = (b.float(), b.float())
+            let box = plus_rect(mut b, flags)
+            let path = plus_arc(box, start, sweep, kind != 0x4012)
+            if kind == 0x4010 { s.fill(mut p, path, .NonZero, flags, brush) } else { s.draw(mut p, path, index) }
+        },
+        0x4013 => {
+            let brush = b.long()
+            if s.objects[index] is .Region { area } {
+                let area = area.transform(s.map())
+                // Fills everything through the region as a clip.
+                p.set_clip(s.now.clip.intersect(area))
+                let path = office.base.Path.new()
+                path.rect(.{ w: p.page.width(), h: p.page.height() })
+                if s.map().invert() is .Some(back) {
+                    path.transform(back)
+                    s.fill(mut p, path, .NonZero, flags, brush)
+                }
+                p.set_clip(s.now.clip.clone())
+            }
+        },
+        0x4014 => {
+            let brush = b.long()
+            if s.objects[index] is .Path { path } {
+                let copy = path.path.clone()
+                s.fill(mut p, copy, if path.winding { .NonZero } else { .EvenOdd }, flags, brush)
+            }
+        },
+        0x4015 => {
+            let pen = (b.long() & 255).to_u64()
+            if s.objects[index] is .Path { path } { let copy = path.path.clone(); s.draw(mut p, copy, pen) }
+        },
+        0x4016 => {
+            let brush = b.long()
+            let tension = b.float()
+            let n = b.long().to_u64()
+            let points = read_plus_points(mut b, n, flags)
+            s.fill(mut p, plus_curve(points, tension, true, 0, points.len()), if flags & 0x2000 != 0 { .NonZero } else { .EvenOdd }, flags, brush)
+        },
+        0x4017 => {
+            let tension = b.float()
+            let n = b.long().to_u64()
+            let points = read_plus_points(mut b, n, flags)
+            s.draw(mut p, plus_curve(points, tension, true, 0, points.len()), index)
+        },
+        0x4018 => {
+            let tension = b.float()
+            let (from, segments, n) = (b.long().to_u64(), b.long().to_u64(), b.long().to_u64())
+            let points = read_plus_points(mut b, n, flags)
+            s.draw(mut p, plus_curve(points, tension, false, from, segments), index)
+        },
+        0x4019 => {
+            let n = b.long().to_u64()
+            let points = read_plus_points(mut b, n, flags)
+            let path = office.base.Path.new()
+            if points.len() > 0 { path.move_to(points[0]) }
+            let i: u64 = 1
+            while i + 2 < points.len() { path.cubic_to(points[i], points[i + 1], points[i + 2]); i += 3 }
+            s.draw(mut p, path, index)
+        },
+        0x401A | 0x401B => {
+            b.skip(4)
+            let unit = b.long()
+            let src = b.rect()
+            let m = if kind == 0x401A { let d = plus_rect(mut b, flags); office.base.Matrix { a: d.w, d: d.h, e: d.x, f: d.y } } else {
+                let n = b.long().to_u64()
+                let q = read_plus_points(mut b, n, flags)
+                if q.len() < 3 { p.warnings.add(.MetafileMalformed, "EMF+ image points"); return }
+                office.base.Matrix { a: q[1].x - q[0].x, b: q[1].y - q[0].y, c: q[2].x - q[0].x, d: q[2].y - q[0].y, e: q[0].x, f: q[0].y }
+            }
+            let _ = unit
+            if s.objects[index] is .Image { image } {
+                let copy = image.clone()
+                s.image(mut p, copy, src, m)
+            } else { p.warnings.add(.ImageMissing, "picture in a metafile") }
+        },
+        0x401C => s.string(mut p, mut b, index, flags),
+        0x4025 => { let k = b.long(); push_state(mut s.saved, k, s.now) },
+        0x4026 => { let k = b.long(); if pop_state(mut s.saved, k) is .Some(state) { s.now = state.clone(); p.set_clip(s.now.clip.clone()) } },
+        0x4027 => {
+            let (to, from) = (b.rect(), b.rect())
+            let k = b.long()
+            push_state(mut s.containers, k, s.now)
+            let m = office.base.Matrix.rect_to_rect(from, to)
+            if from.w > 0.0 && from.h > 0.0 { s.now.world = s.now.world.concat(m) }
+        },
+        0x4028 => { let k = b.long(); push_state(mut s.containers, k, s.now) },
+        0x4029 => { let k = b.long(); if pop_state(mut s.containers, k) is .Some(state) { s.now = state.clone(); p.set_clip(s.now.clip.clone()) } },
+        0x402A => s.now.world = b.matrix(),
+        0x402B => s.now.world = .{},
+        0x402C => { let m = b.matrix(); s.multiply(m, flags) },
+        0x402D => { let (x, y) = (b.float(), b.float()); s.multiply(office.base.Matrix.translation(x, y), flags) },
+        0x402E => { let (x, y) = (b.float(), b.float()); s.multiply(office.base.Matrix.scaling(x, y), flags) },
+        0x402F => { let a = b.float(); s.multiply(office.base.Matrix.rotation(a), flags) },
+        0x4030 => {
+            // Some writers leave the scale out.
+            if r.len() < 4 { return }
+            let k = b.float()
+            let unit = flags & 255
+            if k > 0.0 {
+                s.now.unit = s.device_units(1.0, unit, s.dpi.y)
+                s.now.scale = .{ x: s.device_units(k, unit, s.dpi.x), y: s.device_units(k, unit, s.dpi.y) }
+            }
+        },
+        0x4031 => { s.now.clip = Region.all(); p.set_clip(Region.all()) },
+        0x4032 | 0x4033 | 0x4034 => {
+            let r: Region = if kind == 0x4032 { Region.from_rect(plus_rect(mut b, flags)) } else {
+                match s.objects[index] {
+                    .Path { path } => Region.from_path(path.path, if path.winding { .NonZero } else { .EvenOdd }),
+                    .Region { area } => area.clone(),
+                    _ => return,
+                }
+            }
+            s.now.clip = combine_plus(s.now.clip, r.transform(s.map()), flags >> 8 & 15)
+            p.set_clip(s.now.clip.clone())
+        },
+        0x4035 => {
+            let (x, y) = (b.float(), b.float())
+            let d = s.map().apply_vector(.{ x, y })
+            s.now.clip = s.now.clip.transform(office.base.Matrix.translation(d.x, d.y))
+            p.set_clip(s.now.clip.clone())
+        },
+        0x4036 => s.driver_string(mut p, mut b, index, flags),
+        _ => p.warnings.add(.EmfPlusRecord, "record $kind"),
+    }
+    if b.short { p.warnings.add_level(.MetafileMalformed, .Approximate, "short EMF+ record $kind") }
+}
+/// A set order bit applies `m` after the transform so far, else before it.
+priv fn Plus.multiply(mut s: Plus, m: office.base.Matrix, flags: u32) {
+    s.now.world = if flags & 0x2000 != 0 { m.concat(s.now.world) } else { s.now.world.concat(m) }
+}
+priv fn push_state(mut list: Vec<(u32, PlusState)>, key: u32, now: PlusState) { if list.len() < 4096 { list.push((key, now.clone())) } }
+/// Takes the state with that number, and those saved after it, off the list.
+priv fn pop_state(mut list: Vec<(u32, PlusState)>, key: u32) -> Option<PlusState> {
+    let i = list.len()
+    while i > 0 {
+        i -= 1
+        if list[i].0 == key { let state = list[i].1.clone(); list.truncate(i); return .Some(move state) }
+    }
+    .None
+}
+
+// ---- shapes ----
+
+priv fn plus_line(points: [office.base.Point], closed: bool) -> office.base.Path {
+    let path = office.base.Path.with_capacity(points.len() + 1, points.len())
+    for i in 0..points.len() { if i == 0 { path.move_to(points[i]) } else { path.line_to(points[i]) } }
+    if closed { path.close() }
+    path
+}
+/// The angles are those seen from the centre.
+priv fn plus_arc(r: office.base.Rect, start: f64, sweep: f64, pie: bool) -> office.base.Path {
+    let path = office.base.Path.new()
+    if r.is_empty() { return path }
+    let c = r.center()
+    let sweep = sweep.max(-360.0).min(360.0)
+    let from = plus_angle(r, start)
+    let whole = sweep.abs() >= 360.0
+    path.arc(c, r.w / 2.0, r.h / 2.0, from, if whole { sweep } else { plus_angle(r, start + sweep) - from })
+    if pie { if !whole { path.line_to(c) }; path.close() }
+    path
+}
+priv fn plus_angle(r: office.base.Rect, angle: f64) -> f64 {
+    let (s, c) = (angle * office.base.RADIANS).sin_cos()
+    let t = (r.w * s).atan2(r.h * c) / office.base.RADIANS
+    t + ((angle - t) / 360.0).round() * 360.0
+}
+/// The cardinal spline through the points: `segments` of them from point `from`.
+priv fn plus_curve(q: [office.base.Point], tension: f64, closed: bool, from: u64, segments: u64) -> office.base.Path {
+    let path = office.base.Path.new()
+    let n = q.len()
+    if n < 2 || from >= n { return path }
+    let k = tension / 3.0
+    path.move_to(q[from])
+    let last = if closed { n } else { std.num.min(from + std.num.min(segments, n), n - 1) }
+    for i in from..last {
+        let (a, b) = (q[i], q[(i + 1) % n])
+        let before = if i > 0 { q[i - 1] } else if closed { q[n - 1] } else { a }
+        let after = if i + 2 < n { q[i + 2] } else if closed { q[(i + 2) % n] } else { b }
+        path.cubic_to(a.add(b.sub(before).scale(k)), b.sub(after.sub(a).scale(k)), b)
+    }
+    if closed { path.close() }
+    path
+}
+
+/// Fills a path in world coordinates with the brush or colour that `flags` and `id` name.
+priv fn Plus.fill(mut s: Plus, mut p: Player, path: office.base.Path, rule: office.scene.FillRule, flags: u32, id: u32) {
+    let m = s.map()
+    let page = path.clone()
+    page.transform(m)
+    if flags & 0x8000 != 0 {
+        p.fill(page, rule, .Solid(.{ a: (id >> 24).to_u8(), ..office.base.Color.from_rgb24(id & 0xFFFFFF) }))
+        return
+    }
+    if s.objects[(id & 255).to_u64()] is .Brush { brush } {
+        if brush.kind is .Radial { .. } { p.fill_radial(page, rule, brush, m); return }
+        let paint = p.brush_paint(brush, m, path)
+        p.fill(page, rule, paint)
+    }
+}
+/// The paint of any brush but a path gradient, whose average colour it gives. `path` is what it will fill.
+priv fn Player.brush_paint(mut p: Player, brush: PlusBrush, m: office.base.Matrix, path: office.base.Path) -> office.scene.Paint {
+    match brush.kind {
+        .Solid | .Radial { .. } => .Solid(brush.color),
+        .Hatch { style, back } => {
+            let bits = plus_hatch(style)
+            p.page.add_pattern(.{ bits, foreground: brush.color, background: back })
+        },
+        .Linear { space, stops, wrap } => {
+            // The gradient repeats outside its box; padding avoids a hair line where the shape ends with it.
+            let inside = false
+            if space.invert() is .Some(back) {
+                let copy = path.clone()
+                copy.transform(back)
+                if copy.tight_bounds() is .Some(r) { inside = r.x > -0.01 && r.right() < 1.01 }
+            }
+            p.page.add_gradient(.{
+                shape: .Linear { from: .{ x: 0.0, y: 0.0 }, to: .{ x: 1.0, y: 0.0 } },
+                spread: if inside || wrap == 4 { .Pad } else if wrap & 1 == 1 { .Reflect } else { .Repeat },
+                matrix: m.concat(space),
+                stops: stops.clone(),
+            })
+        },
+        .Texture { space, image, wrap } => {
+            let id: Option<office.base.ImageId> = match image.kind {
+                .Pixels { bitmap } => p.images.add_rgba(bitmap.w.to_u32(), bitmap.h.to_u32(), bitmap.pixels.clone()),
+                .File { bytes } => p.images.add(bytes.clone()),
+                .Metafile { .. } => { p.warnings.add(.EmfPlusRecord, "metafile as a pattern"); .None },
+            }
+            if id is .Some(id) {
+                let place = m.concat(space).concat(office.base.Matrix.scaling(image.w, image.h))
+                p.page.add_tile(.{ image: id, matrix: place, mirror_x: wrap == 1 || wrap == 3, mirror_y: wrap == 2 || wrap == 3 })
+            } else { .Solid(brush.color) }
+        },
+    }
+}
+/// The hatch styles of GDI+ are the DrawingML patterns in another order.
+priv fn plus_hatch(style: u32) -> u64 {
+    let i = style.to_u64()
+    if i >= HATCH_NAMES.len() { return std.u64.MAX }
+    office.dml.pattern_bits(HATCH_NAMES[i]) ?? hatch_bits(style)
+}
+priv const HATCH_NAMES: [str; 53] = [
+    "horz", "vert", "dnDiag", "upDiag", "cross", "diagCross", "pct5", "pct10", "pct20", "pct25", "pct30", "pct40", "pct50",
+    "pct60", "pct70", "pct75", "pct80", "pct90", "ltDnDiag", "ltUpDiag", "dkDnDiag", "dkUpDiag", "wdDnDiag", "wdUpDiag",
+    "ltVert", "ltHorz", "narVert", "narHorz", "dkVert", "dkHorz", "dashDnDiag", "dashUpDiag", "dashHorz", "dashVert",
+    "smConfetti", "lgConfetti", "zigZag", "wave", "diagBrick", "horzBrick", "weave", "plaid", "divot", "dotGrid", "dotDmnd",
+    "shingle", "trellis", "sphere", "smGrid", "smCheck", "lgCheck", "openDmnd", "solidDmnd",
+]
+
+/// Fills `page` with a path gradient, drawn as a bitmap inside the path. What lies outside the gradient's
+/// own edge takes the colour of the edge.
+priv fn Player.fill_radial(mut p: Player, page: office.base.Path, rule: office.scene.FillRule, brush: PlusBrush, m: office.base.Matrix) {
+    let .Radial { space, center, edge, colors, stops } = brush.kind else { return }
+    let .Some(back) = m.concat(space).invert() else { return }
+    let .Some(box) = page.tight_bounds() else { return }
+    let n = edge.len()
+    if n < 3 || n > 4096 || box.is_empty() { p.fill(page, rule, .Solid(brush.color)); return }
+    let limit = if n > 256 { 64.0 } else { 256.0 }
+    let (w, h) = (raster_side(box.w).to_f64().min(limit).to_u64(), raster_side(box.h).to_f64().min(limit).to_u64())
+    let out = Bitmap { w, h, pixels: Vec.with_capacity(w * h * 4), alpha: true, mono: false }
+    for y in 0..h {
+        for x in 0..w {
+            let q = back.apply(.{ x: box.x + (x.to_f64() + 0.5) / w.to_f64() * box.w, y: box.y + (y.to_f64() + 0.5) / h.to_f64() * box.h })
+            let d = q.sub(center)
+            // Where the ray from the centre through the point leaves the edge: at `far` times its length.
+            let far: f64 = 0.0
+            let side: f64 = 0.0
+            for i in 0..n {
+                let (a, b) = (edge[i].sub(center), edge[(i + 1) % n].sub(center))
+                let e = b.sub(a)
+                let det = d.x * e.y - d.y * e.x
+                if det == 0.0 { continue }
+                let t = (a.x * e.y - a.y * e.x) / det
+                let u = (a.x * d.y - a.y * d.x) / det
+                if t > far && u >= -1e-9 && u <= 1.000000001 { far = t; side = i.to_f64() + u }
+            }
+            let c: office.base.Color = if d.x == 0.0 && d.y == 0.0 { stops.color(1.0, colors[0]) }
+                else { stops.color(if far > 1.0 { 1.0 - 1.0 / far } else { 0.0 }, edge_color(colors, side, n)) }
+            out.pixels.push(c.r)
+            out.pixels.push(c.g)
+            out.pixels.push(c.b)
+            out.pixels.push(c.a)
+        }
+        if !p.step() { return }
+    }
+    p.sync()
+    p.page.push_clip(page, rule)
+    p.bitmap(move out, .{ a: box.w, d: box.h, e: box.x, f: box.y }, 1.0)
+    p.page.pop_clip()
+}
+/// The colour of the edge `side` corners from its start.
+priv fn edge_color(colors: [office.base.Color], side: f64, n: u64) -> office.base.Color {
+    if colors.len() == 1 { return colors[0] }
+    let i = side.to_u64() % n
+    let last = colors.len() - 1
+    let next = (i + 1) % n
+    colors[std.num.min(i, last)].lerp(colors[std.num.min(next, last)], side - side.floor())
+}
+/// The colour `at` of the way from the edge to the centre.
+priv fn PlusStops.color(s: PlusStops, at: f64, edge: office.base.Color) -> office.base.Color {
+    match s {
+        .Factors { at: list, center } => {
+            let n = list.len()
+            for i in 0..n {
+                let (x, f) = list[i]
+                if at <= x || i + 1 == n {
+                    if i == 0 || at >= x { return edge.lerp(center, f) }
+                    let (x0, f0) = list[i - 1]
+                    return edge.lerp(center, f0 + (f - f0) * (at - x0) / (x - x0).max(1e-9))
+                }
+            }
+            center
+        },
+        .Colors { at: list } => {
+            let n = list.len()
+            for i in 0..n {
+                if at <= list[i].offset || i + 1 == n {
+                    if i == 0 || at >= list[i].offset { return list[i].color }
+                    let (a, b) = (list[i - 1], list[i])
+                    return a.color.lerp(b.color, (at - a.offset) / (b.offset - a.offset).max(1e-9))
+                }
+            }
+            edge
+        },
+    }
+}
+
+/// Strokes a path in world coordinates with pen `index`.
+priv fn Plus.draw(mut s: Plus, mut p: Player, path: office.base.Path, index: u64) {
+    let m = s.map()
+    let .Pen { pen } = s.objects[index] else { return }
+    let page = path.clone()
+    page.transform(m)
+    let device = s.to_page.mean_scale()
+    let raw = if pen.unit == 0 { pen.width * m.mean_scale() } else { s.device_units(pen.width, pen.unit, s.dpi.x) * device }
+    let width = raw.max(device.min(0.75) * 0.5)
+    if !width.is_finite() { return }
+    let paint = p.brush_paint(pen.brush, m, path)
+    let dash: Vec<f64> = []
+    let sum: f64 = 0.0
+    for d in pen.dash { dash.push(d * width); sum += d }
+    if !(sum > 0.0) { dash.clear() }
+    // Caps at the ends of the line that are not plain ones become shapes of their own.
+    let same = pen.start_cap == pen.end_cap && pen.start_cap <= 2 && pen.start_custom.is_none() && pen.end_custom.is_none()
+    let own = same && dash.is_empty()
+    let cap = if own { pen.start_cap } else if dash.len() > 0 { pen.dash_cap } else { 0 }
+    let style = office.scene.StrokeStyle {
+        width,
+        cap: match cap { 1 => .Square, 2 | 3 => .Round, _ => .Butt },
+        join: match pen.join { 1 => .Bevel, 2 => .Round, _ => .Miter },
+        miter_limit: pen.miter,
+        dash: move dash,
+        dash_phase: pen.dash_offset * width,
+    }
+    if own || (pen.start_cap == 0 && pen.end_cap == 0 && pen.start_custom.is_none() && pen.end_custom.is_none()) {
+        stroke_compound(mut p, page, style, pen.compound, paint)
+        return
+    }
+    let start = cap_shape(pen.start_cap, pen.start_custom)
+    let end = cap_shape(pen.end_cap, pen.end_custom)
+    let line = office.dml.trim_line(page, start.inset * width, end.inset * width)
+    stroke_compound(mut p, line, style, pen.compound, paint)
+    let fills = office.base.Path.new()
+    let lines = office.base.Path.new()
+    for e in line_ends_of(page) {
+        for at_end in [false, true] {
+            let c = if at_end { end } else { start }
+            let (tip, d) = if at_end { (e.to, e.to_direction) } else { (e.from, e.from_direction) }
+            // Cap space has y out along the line.
+            let place = office.base.Matrix { a: d.y * width, b: -d.x * width, c: d.x * width, d: d.y * width, e: tip.x, f: tip.y }
+            if c.filled { fills.append(c.path, place) } else { lines.append(c.path, place) }
+        }
+    }
+    p.fill(fills, .NonZero, paint)
+    p.stroke(lines, .{ width, join: .Miter }, paint)
+}
+priv fn stroke_compound(mut p: Player, path: office.base.Path, style: office.scene.StrokeStyle, compound: [f64], paint: office.scene.Paint) {
+    if compound.len() < 4 { p.stroke(path, style, paint); return }
+    let i: u64 = 0
+    while i + 1 < compound.len() {
+        let (a, b) = (compound[i], compound[i + 1])
+        let part = office.dml.offset_path(path, ((a + b) / 2.0 - 0.5) * style.width)
+        p.stroke(part, .{ width: (b - a).max(0.0) * style.width, ..style.clone() }, paint)
+        i += 2
+    }
+}
+/// The shape of a line cap; flat caps are empty.
+priv fn cap_shape(kind: u32, custom: Option<PlusCap>) -> PlusCap {
+    if custom is .Some(c) { return c.clone() }
+    let path = office.base.Path.new()
+    let inset: f64 = 0.0
+    match kind {
+        1 => path.rect(.{ x: -0.5, y: 0.0, w: 1.0, h: 0.5 }),
+        2 => path.ellipse(.{ x: -0.5, y: -0.5, w: 1.0, h: 1.0 }),
+        3 => path = plus_line([.{ x: -0.5, y: 0.0 }, .{ x: 0.0, y: 0.5 }, .{ x: 0.5, y: 0.0 }], true),
+        0x11 => path.rect(.{ x: -0.75, y: -0.75, w: 1.5, h: 1.5 }),
+        0x12 => path.ellipse(.{ x: -1.0, y: -1.0, w: 2.0, h: 2.0 }),
+        0x13 => path = plus_line([.{ x: 0.0, y: -1.0 }, .{ x: 1.0, y: 0.0 }, .{ x: 0.0, y: 1.0 }, .{ x: -1.0, y: 0.0 }], true),
+        0x14 => { path = plus_line([.{ x: -1.0, y: -1.0 }, .{ x: 0.0, y: 1.0 }, .{ x: 1.0, y: -1.0 }], true) },
+        _ => {},
+    }
+    PlusCap { path: move path, filled: true, inset }
+}
+priv struct LineEnds {
+    from: office.base.Point
+    to: office.base.Point
+    /// Unit vectors out of the line.
+    from_direction: office.base.Point
+    to_direction: office.base.Point
+}
+/// The two ends of every open subpath that has a length.
+priv fn line_ends_of(path: office.base.Path) -> Vec<LineEnds> {
+    let out: Vec<LineEnds> = []
+    let now: Vec<office.base.Point> = []
+    for s in path.segs() {
+        match s {
+            .Move { p } => { push_ends(mut out, now); now.clear(); now.push(p) },
+            .Line { p } => now.push(p),
+            .Quad { c, p } => { now.push(c); now.push(p) },
+            .Cubic { c1, c2, p } => { now.push(c1); now.push(c2); now.push(p) },
+            .Close => now.clear(),
+        }
+    }
+    push_ends(mut out, now)
+    out
+}
+priv fn push_ends(mut out: Vec<LineEnds>, q: [office.base.Point]) {
+    let n = q.len()
+    if n < 2 { return }
+    let i: u64 = 1
+    while i < n && q[i].distance(q[0]) < 1e-6 { i += 1 }
+    if i == n { return }
+    let k = n - 2
+    while k > 0 && q[k].distance(q[n - 1]) < 1e-6 { k -= 1 }
+    let (a, b) = (q[0].sub(q[i]), q[n - 1].sub(q[k]))
+    if b.length() == 0.0 { return }
+    out.push(.{ from: q[0], to: q[n - 1], from_direction: a.scale(1.0 / a.length()), to_direction: b.scale(1.0 / b.length()) })
+}
+
+// ---- pictures and text ----
+
+/// Draws the part `src` of an image, in its pixels, onto the unit square under `m` in world coordinates.
+priv fn Plus.image(mut s: Plus, mut p: Player, image: PlusImage, src: office.base.Rect, m: office.base.Matrix) {
+    let place = s.map().concat(m)
+    if src.is_empty() || image.w <= 0.0 || image.h <= 0.0 { return }
+    let crop = office.base.Rect { x: src.x / image.w, y: src.y / image.h, w: src.w / image.w, h: src.h / image.h }
+    let id: Option<office.base.ImageId> = match image.kind {
+        .Pixels { bitmap } => p.images.add_rgba(bitmap.w.to_u32(), bitmap.h.to_u32(), bitmap.pixels.clone()),
+        .File { bytes } => p.images.add(bytes.clone()),
+        .Metafile { bytes } => {
+            nested_metafile(mut p, bytes, src, place)
+            p.set_clip(s.now.clip.clone())
+            return
+        },
+    }
+    if id is .Some(id) { p.sync(); p.page.image(.{ image: id, matrix: place, crop }) }
+    else { p.warnings.add(.ImageMalformed, "picture in a metafile") }
+}
+
+priv fn Plus.brush_color(s: Plus, flags: u32, id: u32) -> office.base.Color {
+    if flags & 0x8000 != 0 { return .{ a: (id >> 24).to_u8(), ..office.base.Color.from_rgb24(id & 0xFFFFFF) } }
+    if s.objects[(id & 255).to_u64()] is .Brush { brush } { brush.color } else { office.base.BLACK }
+}
+/// The size of a font in world units.
+priv fn Plus.font_size(s: Plus, f: PlusFont) -> f64 {
+    if f.unit == 0 { return f.size.abs() }
+    s.device_units(f.size.abs(), f.unit, s.dpi.y) / s.now.unit
+}
+
+priv fn Plus.string(mut s: Plus, mut p: Player, mut b: Bin, index: u64, flags: u32) {
+    let brush = b.long()
+    let format_id = (b.long() & 255).to_u64()
+    let n = b.long().to_u64()
+    let box = b.rect()
+    let text = utf16_text(b.take(std.num.min(n, b.left() / 2) * 2), false).replace("\r\n", "\n").replace("\r", "\n")
+    let .Font { font } = s.objects[index] else { p.warnings.add(.MetafileMalformed, "EMF+ text without a font"); return }
+    let font = font.clone()
+    let f = if s.objects[format_id] is .Format { format } { format.clone() } else { PlusFormat { leading: 1.0 / 6.0, trailing: 1.0 / 6.0 } }
+    if f.hotkey != 0 { text = text.replace("&", "") }
+    let m = s.map()
+    let k = m.mean_scale()
+    if !(k > 0.0) || !k.is_finite() { return }
+    let em = s.font_size(font)
+    let size = em * k
+    if !(size > 0.0) || !size.is_finite() || text.is_empty() { return }
+    let vertical = f.flags & 2 != 0
+    let spec = TextSpec {
+        family: font.family.clone(), style: office.font.Style.new(font.style & 1 != 0, font.style & 2 != 0), size, vertical,
+        underline: font.style & 4 != 0, strikeout: font.style & 8 != 0,
+    }
+    let face = p.face(font.family, spec.style)
+    let paint = office.scene.Paint.Solid(s.brush_color(flags, brush))
+    if f.flags & 1 != 0 { p.warnings.add(.RightToLeftText, "metafile text") }
+    // Text space: points on a page that the world transform has only scaled, x along the lines.
+    let frame = m.concat(.{ a: 1.0 / k, d: 1.0 / k, e: box.x, f: box.y })
+    let (along, across) = if vertical { (box.h * k, box.w * k) } else { (box.w * k, box.h * k) }
+    if vertical { frame = frame.concat(.{ a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: box.w * k, f: 0.0 }) }
+    let room = along - (f.leading + f.trailing) * size
+    let wrap = f.flags & 0x1000 == 0 && along > 0.0
+    let line = (face.ascent + face.descent) * size
+    let lines: Vec<str> = []
+    for part in text.split("\n") {
+        if !wrap { lines.push(part.clone()); continue }
+        let _ = p.shape(spec, face, part)
+        if f.tracking != 1.0 { p.track(f.tracking) }
+        let at: u64 = 0
+        let all = p.shaped.len()
+        if all == 0 { lines.push(""); continue }
+        while at < all && lines.len() < 10000 {
+            // A hair of room, since the writer measured with its own rounding.
+            let fit = p.shaped.fit(at, room.max(size * 0.5) * 1.01, true)
+            if fit.end <= at { break }
+            lines.push(part[p.shaped.clusters[at].text.to_u64()..p.shaped.clusters[fit.visible_end].text.to_u64()].clone())
+            at = fit.end
+        }
+    }
+    let height = line * lines.len().to_f64()
+    let top: f64 = match f.line_align { 1 => (across - height) / 2.0, 2 => across - height, _ => 0.0 }
+    for i in 0..lines.len() {
+        if lines[i].is_empty() { continue }
+        let length = p.shape(spec, face, lines[i])
+        if f.tracking != 1.0 { p.track(f.tracking); length = p.shaped.width(0, p.shaped.len(), .{}) }
+        let x: f64 = match f.align {
+            1 => (along - length) / 2.0 + (f.leading - f.trailing) / 2.0 * size,
+            2 => along - f.trailing * size - length,
+            _ => f.leading * size,
+        }
+        let y = top + line * i.to_f64() + face.ascent * size
+        p.draw_text(spec, face, frame.concat(office.base.Matrix.translation(x, y)), paint, length, [])
+        if !p.step() { return }
+    }
+}
+/// Multiplies every advance.
+priv fn Player.track(mut p: Player, k: f64) {
+    if !(k > 0.0) { return }
+    for i in 0..p.shaped.len() { p.shaped.clusters[i].advance = (p.shaped.clusters[i].advance.to_f64() * k).to_f32() }
+}
+
+/// Characters or glyph numbers with a position each.
+priv fn Plus.driver_string(mut s: Plus, mut p: Player, mut b: Bin, index: u64, flags: u32) {
+    let brush = b.long()
+    let options = b.long()
+    let has_matrix = b.long() != 0
+    let n = b.long().to_u64()
+    let codes = b.take(std.num.min(n, b.left() / 2) * 2).to_vec()
+    let count = codes.len() / 2
+    // With realised advances only the first position counts.
+    let points = read_plus_points(mut b, if options & 4 != 0 { 1 } else { count }, 0)
+    let own = if has_matrix { b.matrix() } else { office.base.Matrix {} }
+    let .Font { font } = s.objects[index] else { p.warnings.add(.MetafileMalformed, "EMF+ text without a font"); return }
+    let font = font.clone()
+    let m = s.map()
+    let k = m.mean_scale()
+    let size = s.font_size(font) * k
+    if points.len() == 0 || !(size > 0.0) || !size.is_finite() { return }
+    let spec = TextSpec {
+        family: font.family.clone(), style: office.font.Style.new(font.style & 1 != 0, font.style & 2 != 0), size,
+        vertical: options & 2 != 0,
+    }
+    let face = p.face(font.family, spec.style)
+    let paint = office.scene.Paint.Solid(s.brush_color(flags, brush))
+    let unit = office.base.Matrix.scaling(1.0 / k, 1.0 / k)
+    if options & 1 == 0 {
+        if face.found.substituted { p.warnings.add(.EmfPlusRecord, "text as glyph numbers of a missing font"); return }
+        let pen = points[0]
+        for i in 0..count {
+            let id = u16_at(codes, i * 2).to_u16()
+            let at = if i < points.len() { points[i] } else { pen }
+            let place = m.concat(office.base.Matrix.translation(at.x, at.y)).concat(own).concat(unit)
+            p.sync()
+            let glyph = [office.scene.Glyph { x: 0.0, y: 0.0, cluster: 0, id }]
+            p.page.glyphs(.{ matrix: place, ..office.scene.GlyphRun.at(face.found.id, size, .{}, paint) }, glyph, "")
+            pen = .{ x: at.x + p.fonts.face(face.found.id).advance(id) * size / k, y: at.y }
+        }
+        return
+    }
+    let text = utf16_text(codes, false)
+    let level = !has_matrix && !spec.vertical
+    for q in points { if (q.y - points[0].y).abs() * k > 0.01 { level = false } }
+    if level {
+        // One line: keep it together as text.
+        let dx: Vec<f64> = []
+        if points.len() == count {
+            for i in 0..count { dx.push(if i + 1 < count { (points[i + 1].x - points[i].x) * k } else { 0.0 }) }
+        }
+        let natural = p.shape(spec, face, text)
+        if dx.len() > 1 {
+            let last = p.shaped.clusters[std.num.max(p.shaped.len(), 1) - 1].advance.to_f64()
+            let wanted = (points[count - 1].x - points[0].x) * k + last
+            let q = squeeze(face, natural, wanted)
+            if q < 1.0 { spec.stretch = q; let _ = p.shape(spec, face, text) }
+            dx[count - 1] = last * q
+            let _ = p.space(spread(text, dx, []))
+        }
+        let place = m.concat(office.base.Matrix.translation(points[0].x, points[0].y)).concat(unit)
+        p.draw_text(spec, face, place, paint, 0.0, [])
+        return
+    }
+    let i: u64 = 0
+    let from: u64 = 0
+    while from < text.len() {
+        let c = std.text.decode_char(text, from)
+        let v: u32 = c.c
+        if i < points.len() {
+            let _ = p.shape(spec, face, text[from..from + c.len])
+            let place = m.concat(office.base.Matrix.translation(points[i].x, points[i].y)).concat(own).concat(unit)
+            p.draw_text(spec, face, place, paint, 0.0, [])
+        }
+        i += if v >= 0x10000 { 2 } else { 1 }
+        from += c.len
+    }
+}

@@ -38,3 +38,9 @@ LibreOffice files consulted, by module.
 
 - `drawinglayer/source/primitive2d/{GlowSoftEgdeShadowTools,glowprimitive2d,softedgeprimitive2d}.cxx`: how fine the masks
   of shadows, glows and soft edges have to be
+## emf
+
+- `emfio/source/reader/emfreader.cxx`, `mtftools.cxx`, `wmfreader.cxx`: mapping modes, when EMF+ replaces EMF records,
+  metafiles hidden in WMF comments, headers that writers get wrong
+- `drawinglayer/source/tools/emfphelperdata.cxx` and the `emfp*.cxx` files beside it: layouts of EMF+ objects, line caps,
+  text placement, sources of images

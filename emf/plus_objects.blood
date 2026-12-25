@@ -1,0 +1,453 @@
+namespace office.emf
+
+/// An entry of the EMF+ object table.
+enum PlusObject {
+    None
+    Brush { brush: PlusBrush }
+    Pen { pen: PlusPen }
+    Path { path: PlusPath }
+    Region { area: Region }
+    Image { image: PlusImage }
+    Font { font: PlusFont }
+    Format { format: PlusFormat }
+}
+
+struct PlusPath { path: office.base.Path, winding: bool }
+
+struct PlusBrush {
+    kind: PlusBrushKind
+    /// The colour that stands for the whole brush, for text and lines.
+    color: office.base.Color
+}
+enum PlusBrushKind {
+    Solid
+    Hatch { style: u32, back: office.base.Color }
+    /// `space` maps the brush to the world; the gradient runs from 0 to 1 along x of its unit square.
+    Linear { space: office.base.Matrix, stops: Vec<office.scene.Stop>, wrap: u32 }
+    /// From the edge (0) to the centre (1).
+    Radial { space: office.base.Matrix, center: office.base.Point, edge: Vec<office.base.Point>, colors: Vec<office.base.Color>, stops: PlusStops }
+    Texture { space: office.base.Matrix, image: PlusImage, wrap: u32 }
+}
+/// How a path gradient goes from its edge to its centre: by factors between the two colours, or by colours that
+/// take the place of both.
+enum PlusStops { Factors { at: Vec<(f64, f64)>, center: office.base.Color }, Colors { at: Vec<office.scene.Stop> } }
+
+struct PlusPen {
+    width: f64
+    unit: u32
+    brush: PlusBrush
+    start_cap: u32
+    end_cap: u32
+    join: u32
+    miter: f64
+    dash: Vec<f64>
+    dash_cap: u32
+    dash_offset: f64
+    start_custom: Option<PlusCap>
+    end_custom: Option<PlusCap>
+    /// Pairs of start and end of the parallel lines, as parts of the width; empty for one line.
+    compound: Vec<f64>
+}
+/// A cap of the program's own, in pen widths: y points out along the line, whose end is the origin.
+struct PlusCap { path: office.base.Path, filled: bool, inset: f64 }
+
+struct PlusImage { kind: PlusImageKind, w: f64, h: f64 }
+enum PlusImageKind {
+    Pixels { bitmap: Bitmap }
+    /// A PNG, JPEG, GIF or BMP file.
+    File { bytes: Vec<u8> }
+    /// `kind` as in `MetafileDataType`.
+    Metafile { bytes: Vec<u8> }
+}
+struct PlusFont { size: f64, unit: u32, style: u32, family: str }
+struct PlusFormat {
+    flags: u32 = 0
+    /// 0 near, 1 centre, 2 far.
+    align: u32 = 0
+    line_align: u32 = 0
+    leading: f64 = 0.0
+    trailing: f64 = 0.0
+    tracking: f64 = 1.0
+    hotkey: u32 = 0
+}
+
+/// Reads one object; `kind` is the object type. `.None` for types that change nothing here.
+fn read_plus_object(mut p: Player, kind: u32, data: [u8]) -> PlusObject {
+    let b = Bin.new(data)
+    match kind {
+        1 => { let brush = read_plus_brush(mut p, mut b); .Brush(move brush) },
+        2 => { let pen = read_plus_pen(mut p, mut b); .Pen(move pen) },
+        3 => { let path = read_plus_path(mut b); .Path(move path) },
+        4 => { b.skip(8); let r = read_plus_region(mut b, 0); .Region(move r) },
+        5 => { let i = read_plus_image(mut p, mut b); if i is .Some(image) { .Image(image.clone()) } else { .None } },
+        6 => {
+            b.skip(4)
+            let size = b.float()
+            let unit = b.long()
+            let style = b.long()
+            b.skip(4)
+            let n = b.long().to_u64()
+            .Font(.{ size, unit, style, family: utf16_text(b.take(std.num.min(n, 1024) * 2), true) })
+        },
+        7 => {
+            b.skip(4)
+            let f = PlusFormat { flags: b.long() }
+            b.skip(4)
+            f.align = b.long()
+            f.line_align = b.long()
+            b.skip(12)
+            f.hotkey = b.long()
+            f.leading = b.float()
+            f.trailing = b.float()
+            f.tracking = b.float()
+            .Format(move f)
+        },
+        // Image attributes only say what lies beyond an image's edge; custom caps come inside pens.
+        8 | 9 => .None,
+        _ => { p.warnings.add(.EmfPlusRecord, "object type $kind"); .None },
+    }
+}
+
+/// Points as floats, 16 bit integers (0x4000) or steps from the point before (0x800).
+fn read_plus_points(mut b: Bin, count: u64, flags: u32) -> Vec<office.base.Point> {
+    let step: u64 = if flags & 0x800 != 0 { 2 } else if flags & 0x4000 != 0 { 4 } else { 8 }
+    let n = std.num.min(count, b.left() / step)
+    let out: Vec<office.base.Point> = Vec.with_capacity(n)
+    let last = office.base.Point {}
+    for _ in 0..n {
+        if step == 2 {
+            let x = plus_integer(mut b)
+            last = .{ x: last.x + x, y: last.y + plus_integer(mut b) }
+            out.push(last)
+        } else if step == 4 { out.push(b.short_point()) } else { let x = b.float(); out.push(.{ x, y: b.float() }) }
+    }
+    out
+}
+/// 7 bits, or 15 in two bytes when the top bit is set.
+priv fn plus_integer(mut b: Bin) -> f64 {
+    let a = b.byte().to_i64()
+    if a < 128 { return (if a >= 64 { a - 128 } else { a }).to_f64() }
+    let v = (a - 128) * 256 + b.byte().to_i64()
+    (if v >= 16384 { v - 32768 } else { v }).to_f64()
+}
+fn read_plus_path(mut b: Bin) -> PlusPath {
+    b.skip(4)
+    let n = b.long().to_u64()
+    let flags = b.long()
+    let points = read_plus_points(mut b, n, flags)
+    let kinds: Vec<u8> = []
+    while kinds.len() < points.len() && b.left() > 0 {
+        let k = b.byte()
+        if flags & 0x1000 != 0 {
+            // A run length and a type.
+            let run = std.num.min((k & 63).to_u64(), points.len() - kinds.len())
+            let v = b.byte()
+            for _ in 0..run { kinds.push(v) }
+        } else { kinds.push(k) }
+    }
+    PlusPath { path: plus_path(points, kinds), winding: flags & 0x2000 != 0 }
+}
+/// Types: 0 start, 1 line, 3 curve in the low bits; 0x80 closes the figure.
+priv fn plus_path(points: [office.base.Point], kinds: [u8]) -> office.base.Path {
+    let out = office.base.Path.with_capacity(points.len(), points.len())
+    let i: u64 = 0
+    let n = std.num.min(points.len(), kinds.len())
+    while i < n {
+        match kinds[i] & 7 {
+            0 => out.move_to(points[i]),
+            3 => {
+                if i + 2 >= n { break }
+                out.cubic_to(points[i], points[i + 1], points[i + 2])
+                i += 2
+            },
+            _ => out.line_to(points[i]),
+        }
+        if kinds[i] & 0x80 != 0 { out.close() }
+        i += 1
+    }
+    out
+}
+priv fn read_plus_region(mut b: Bin, depth: u64) -> Region {
+    if depth > 64 || b.left() < 4 { return Region.nothing() }
+    let kind = b.long()
+    match kind {
+        1 | 2 | 3 | 4 | 5 => {
+            let left = read_plus_region(mut b, depth + 1)
+            let right = read_plus_region(mut b, depth + 1)
+            combine_plus(left, right, kind)
+        },
+        0x10000000 => { let r = b.rect(); Region.from_rect(r) },
+        0x10000001 => {
+            let n = b.long().to_u64()
+            let part = Bin.new(b.take(n))
+            let path = read_plus_path(mut part)
+            Region.from_path(path.path, if path.winding { .NonZero } else { .EvenOdd })
+        },
+        0x10000003 => Region.all(),
+        _ => Region.nothing(),
+    }
+}
+/// Combine modes: replace, intersect, union, xor, exclude, complement.
+fn combine_plus(have: Region, r: Region, mode: u32) -> Region {
+    match mode {
+        1 => have.intersect(r), 2 => have.union(r), 3 => have.xor(r), 4 => have.exclude(r), 5 => r.exclude(have), _ => r.clone(),
+    }
+}
+/// `x y width height` as floats.
+fn Bin.rect(mut b: Bin) -> office.base.Rect {
+    let (x, y) = (b.float(), b.float())
+    let (w, h) = (b.float(), b.float())
+    office.base.Rect.from_edges(x, y, x + w, y + h)
+}
+
+fn read_plus_brush(mut p: Player, mut b: Bin) -> PlusBrush {
+    b.skip(4)
+    let kind = b.long()
+    match kind {
+        0 => .{ kind: .Solid, color: b.argb() },
+        1 => {
+            let style = b.long()
+            let color = b.argb()
+            .{ kind: .Hatch { style, back: b.argb() }, color }
+        },
+        2 => {
+            let flags = b.long()
+            let wrap = b.long()
+            let space = if flags & 2 != 0 { b.matrix() } else { office.base.Matrix {} }
+            let grey = office.base.Color.rgb(128, 128, 128)
+            if read_plus_image(mut p, mut b) is .Some(image) { .{ kind: .Texture { space, image: image.clone(), wrap }, color: grey } }
+            else { .{ kind: .Solid, color: grey } }
+        },
+        3 => {
+            let flags = b.long()
+            b.skip(4)
+            let center_color = b.argb()
+            let center = office.base.Point { x: b.float(), y: b.float() }
+            let n = b.long().to_u64()
+            let colors: Vec<office.base.Color> = []
+            for _ in 0..std.num.min(n, b.left() / 4) { colors.push(b.argb()) }
+            let edge: Vec<office.base.Point> = if flags & 1 != 0 {
+                let size = b.long().to_u64()
+                let part = Bin.new(b.take(size))
+                flat_points(read_plus_path(mut part).path)
+            } else { let count = b.long().to_u64(); read_plus_points(mut b, count, 0) }
+            let space = if flags & 2 != 0 { b.matrix() } else { office.base.Matrix {} }
+            let stops: PlusStops = if flags & 4 != 0 { .Colors(read_plus_colors(mut b)) } else {
+                .Factors { at: if flags & 8 != 0 { read_plus_factors(mut b) } else { [(0.0, 0.0), (1.0, 1.0)] }, center: center_color }
+            }
+            let outer = if colors.len() > 0 { colors[0] } else { center_color }
+            if colors.len() == 0 { colors.push(center_color) }
+            .{ kind: .Radial { space, center, edge, colors, stops }, color: center_color.lerp(outer, 0.5) }
+        },
+        4 => {
+            let flags = b.long()
+            let wrap = b.long()
+            let r = b.rect()
+            let (from, to) = (b.argb(), b.argb())
+            b.skip(8)
+            let space = if flags & 2 != 0 { b.matrix() } else { office.base.Matrix {} }
+            let stops: Vec<office.scene.Stop> = if flags & 4 != 0 { read_plus_colors(mut b) } else if flags & 8 != 0 {
+                [office.scene.Stop { offset: f.0, color: from.lerp(to, f.1) } for f in read_plus_factors(mut b)]
+            } else { [.{ offset: 0.0, color: from }, .{ offset: 1.0, color: to }] }
+            .{
+                kind: .Linear { space: space.concat(.{ a: r.w, d: r.h, e: r.x, f: r.y }), stops, wrap },
+                color: from.lerp(to, 0.5),
+            }
+        },
+        _ => { p.warnings.add(.EmfPlusRecord, "brush type $kind"); .{ kind: .Solid, color: office.base.TRANSPARENT } },
+    }
+}
+priv fn read_plus_factors(mut b: Bin) -> Vec<(f64, f64)> {
+    let count = b.long().to_u64()
+    let n = std.num.min(count, b.left() / 8)
+    let at: Vec<f64> = []
+    for _ in 0..n { at.push(b.float()) }
+    let out: Vec<(f64, f64)> = []
+    for i in 0..n { out.push((at[i], b.float())) }
+    if out.len() == 0 { out.push((0.0, 0.0)) }
+    out
+}
+priv fn read_plus_colors(mut b: Bin) -> Vec<office.scene.Stop> {
+    let count = b.long().to_u64()
+    let n = std.num.min(count, b.left() / 8)
+    let at: Vec<f64> = []
+    for _ in 0..n { at.push(b.float()) }
+    let out: Vec<office.scene.Stop> = []
+    for i in 0..n { out.push(.{ offset: at[i], color: b.argb() }) }
+    if out.len() == 0 { out.push(.{ offset: 0.0, color: office.base.TRANSPARENT }) }
+    out
+}
+/// The end points and curve points of a path, all subpaths in a row.
+fn flat_points(path: office.base.Path) -> Vec<office.base.Point> {
+    let out: Vec<office.base.Point> = []
+    let from = office.base.Point {}
+    for s in path.segs() {
+        match s {
+            .Move { p } => { out.push(p); from = p },
+            .Line { p } => { out.push(p); from = p },
+            .Quad { c, p } => { for i in 1..=8u64 { let t = i.to_f64() / 8.0; out.push(from.lerp(c, t).lerp(c.lerp(p, t), t)) }; from = p },
+            .Cubic { c1, c2, p } => {
+                for i in 1..=8u64 {
+                    let t = i.to_f64() / 8.0
+                    let (a, b, c) = (from.lerp(c1, t), c1.lerp(c2, t), c2.lerp(p, t))
+                    out.push(a.lerp(b, t).lerp(b.lerp(c, t), t))
+                }
+                from = p
+            },
+            .Close => {},
+        }
+    }
+    out
+}
+
+fn read_plus_pen(mut p: Player, mut b: Bin) -> PlusPen {
+    b.skip(8)
+    let flags = b.long()
+    let unit = b.long()
+    let width = b.float()
+    if flags & 1 != 0 { b.skip(24) }
+    let pen = PlusPen {
+        width, unit,
+        brush: .{ kind: .Solid, color: office.base.BLACK },
+        start_cap: 0, end_cap: 0, join: 0, miter: 10.0, dash: [], dash_cap: 0, dash_offset: 0.0,
+        start_custom: .None, end_custom: .None, compound: [],
+    }
+    if flags & 2 != 0 { pen.start_cap = b.long() }
+    if flags & 4 != 0 { pen.end_cap = b.long() }
+    if flags & 8 != 0 { pen.join = b.long() }
+    if flags & 0x10 != 0 { let v = b.float(); if v >= 1.0 { pen.miter = v } }
+    if flags & 0x20 != 0 {
+        pen.dash = match b.long() { 1 => [3.0, 1.0], 2 => [1.0, 1.0], 3 => [3.0, 1.0, 1.0, 1.0], 4 => [3.0, 1.0, 1.0, 1.0, 1.0, 1.0], _ => [] }
+    }
+    if flags & 0x40 != 0 { pen.dash_cap = b.long() }
+    if flags & 0x80 != 0 { pen.dash_offset = b.float() }
+    if flags & 0x100 != 0 {
+        let n = b.long().to_u64()
+        let dash: Vec<f64> = []
+        for _ in 0..std.num.min(n, b.left() / 4) { dash.push(b.float().max(0.0)) }
+        pen.dash = move dash
+    }
+    if flags & 0x200 != 0 { b.skip(4) }
+    if flags & 0x400 != 0 {
+        let n = b.long().to_u64()
+        for _ in 0..std.num.min(n, b.left() / 4) { pen.compound.push(b.float()) }
+    }
+    if flags & 0x800 != 0 { let n = b.long().to_u64(); pen.start_custom = read_plus_cap(mut p, b.take(n)) }
+    if flags & 0x1000 != 0 { let n = b.long().to_u64(); pen.end_custom = read_plus_cap(mut p, b.take(n)) }
+    pen.brush = read_plus_brush(mut p, mut b)
+    pen
+}
+priv fn read_plus_cap(mut p: Player, data: [u8]) -> Option<PlusCap> {
+    let b = Bin.new(data)
+    b.skip(4)
+    let kind = b.long()
+    if kind == 1 {
+        let (w, h, inset) = (b.float(), b.float(), b.float())
+        let filled = b.long() != 0
+        b.skip(16)
+        let scale = b.float()
+        let k = if scale > 0.0 { scale } else { 1.0 }
+        let path = office.base.Path.new()
+        path.move_to(.{ x: -w / 2.0 * k, y: -h * k })
+        path.line_to(.{})
+        path.line_to(.{ x: w / 2.0 * k, y: -h * k })
+        if filled { path.line_to(.{ x: 0.0, y: (inset - h) * k }); path.close() }
+        return .Some(.{ path, filled, inset: if filled { (h - inset).max(0.0) * k } else { 0.0 } })
+    }
+    if kind != 0 { return .None }
+    let flags = b.long()
+    b.skip(4)
+    let inset = b.float()
+    b.skip(16)
+    let scale = b.float()
+    let k = if scale > 0.0 { scale } else { 1.0 }
+    b.skip(16)
+    if flags & 3 == 0 { return .None }
+    let n = b.long().to_u64()
+    let part = Bin.new(b.take(n))
+    let path = read_plus_path(mut part).path
+    path.transform(office.base.Matrix.scaling(k, k))
+    if flags & 3 == 3 { p.warnings.add_level(.EmfPlusRecord, .Approximate, "line cap with fill and outline") }
+    .Some(.{ path, filled: flags & 1 != 0, inset: inset * k })
+}
+
+fn read_plus_image(mut p: Player, mut b: Bin) -> Option<PlusImage> {
+    b.skip(4)
+    let kind = b.long()
+    if kind == 2 {
+        b.skip(8)
+        let bytes = b.take(b.left())
+        let (w, h) = metafile_pixels(bytes)
+        return .Some(.{ kind: .Metafile(bytes.to_vec()), w, h })
+    }
+    if kind != 1 { p.warnings.add(.EmfPlusRecord, "image type $kind"); return .None }
+    let (w, h) = (b.int(), b.int())
+    let stride = b.int()
+    let format = b.long()
+    let packed = b.long() == 1
+    if packed {
+        let bytes = trim_picture(b.take(b.left()))
+        let .Some(size) = image.probe(bytes, .{ max_pixels: office.scene.MAX_IMAGE_PIXELS, max_chunks: 1_000_000 }) else {
+            p.warnings.add(.ImageFormat, "picture in a metafile")
+            return .None
+        }
+        return .Some(.{ kind: .File(bytes.to_vec()), w: size.w.to_f64(), h: size.h.to_f64() })
+    }
+    if w < 1.0 || h < 1.0 || w * h > 40e6 || stride.abs() < 1.0 { return .None }
+    let bitmap = plus_pixels(mut b, w.to_u64(), h.to_u64(), stride.abs().to_u64(), format) ?? {
+        p.warnings.add(.ImageFormat, "pixel format $format")
+        return .None
+    }
+    .Some(.{ kind: .Pixels(move bitmap), w, h })
+}
+priv fn plus_pixels(mut b: Bin, w: u64, h: u64, stride: u64, format: u32) -> Option<Bitmap> {
+    let colors: Vec<office.base.Color> = []
+    if format & 0x10000 != 0 {
+        b.skip(4)
+        let n = b.long().to_u64()
+        for _ in 0..std.num.min(n, b.left() / 4) { colors.push(b.argb()) }
+    }
+    let depth = (format >> 8 & 255).to_u64()
+    let data = b.take(b.left())
+    let out = Bitmap { w, h, pixels: Vec.filled(w * h * 4, 0u8), alpha: false, mono: false }
+    for y in 0..h {
+        for x in 0..w {
+            let k = y * stride + x * depth / 8
+            let o = (y * w + x) * 4
+            if k + std.num.max(depth / 8, 1) > data.len() { continue }
+            let c: office.base.Color = match format {
+                0x30101 | 0x30402 | 0x30803 => {
+                    let i = data[k].to_u64() >> (8 - depth - x * depth % 8) & (1u64 << depth) - 1
+                    if i < colors.len() { colors[i] } else { office.base.BLACK }
+                },
+                0x21005 | 0x61007 | 0x21006 => {
+                    let v = u16_at(data, k)
+                    if format == 0x21006 { .{ r: ((v >> 11 & 31) * 255 / 31).to_u8(), g: ((v >> 5 & 63) * 255 / 63).to_u8(), b: ((v & 31) * 255 / 31).to_u8() } }
+                    else {
+                        .{
+                            r: ((v >> 10 & 31) * 255 / 31).to_u8(), g: ((v >> 5 & 31) * 255 / 31).to_u8(), b: ((v & 31) * 255 / 31).to_u8(),
+                            a: if format == 0x61007 && v >> 15 == 0 { 0 } else { 255 },
+                        }
+                    }
+                },
+                0x21808 | 0x22009 => .{ r: data[k + 2], g: data[k + 1], b: data[k] },
+                0x26200A | 0xE200B => .{ r: data[k + 2], g: data[k + 1], b: data[k], a: data[k + 3] },
+                // 13 bits a channel; the light is linear, which is near enough to a square.
+                0x10300C | 0x34400D | 0x1A400E => {
+                    .{
+                        r: wide_channel(data, k + 4), g: wide_channel(data, k + 2), b: wide_channel(data, k),
+                        a: if depth == 64 { (std.num.min(u16_at(data, k + 6), 8192) * 255 / 8192).to_u8() } else { 255 },
+                    }
+                },
+                _ => return .None,
+            }
+            out.pixels[o] = c.r
+            out.pixels[o + 1] = c.g
+            out.pixels[o + 2] = c.b
+            out.pixels[o + 3] = c.a
+        }
+    }
+    if format == 0xE200B || format == 0x1A400E { unmultiply(mut out) }
+    .Some(move out)
+}
+priv fn wide_channel(d: [u8], at: u64) -> u8 { office.base.unit_to_byte((u16_at(d, at).to_f64() / 8192.0).min(1.0).pow(1.0 / 2.2)) }
