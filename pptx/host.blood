@@ -9,6 +9,11 @@ impl office.dml.DrawingHost for SlideHost {
         mut h: Self, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: view office.dml.DrawingPart, node: office.opc.Node,
         box: office.base.Rect,
     ) fails { office.base.Error } { draw_frame(mut h, mut kit, mut page, part, node, box)? }
+    /// Text in a placeholder for a picture is only its prompt, even when someone has typed over it.
+    fn text(
+        mut h: Self, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: view office.dml.DrawingPart, node: office.opc.Node,
+        frame: office.dml.TextFrame, box: office.base.Rect,
+    ) -> bool fails { office.base.Error } { part.tree.attr(placeholder_node(part.tree, node), "type") is .Some("pic") }
 }
 
 /// Draws the table, chart, diagram or embedded object of a `p:graphicFrame`.

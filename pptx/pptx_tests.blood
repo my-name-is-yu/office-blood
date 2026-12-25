@@ -42,7 +42,7 @@ priv fn tiny_deck() -> Vec<u8> fails { zip.Error } {
     a.put("ppt/l.xml", "<p:sldLayout $NAMESPACES><p:cSld><p:spTree>${title_box("", "layout prompt", "")}</p:spTree></p:cSld></p:sldLayout>", .Deflated)?
     a.put("ppt/_rels/l.xml.rels", relations([("m", "slideMaster", "m.xml")]), .Deflated)?
     for (name, show) in [("s1", "1"), ("s2", "0"), ("s3", "1")] {
-        a.put("ppt/slides/$name.xml", "<p:sld $NAMESPACES show='$show'><p:cSld><p:spTree>${title_box("", "Title $name", "")}</p:spTree></p:cSld></p:sld>", .Deflated)?
+        a.put("ppt/slides/$name.xml", "<p:sld $NAMESPACES show='$show'><p:cSld><p:spTree>${title_box("", "Title $name", "")}<p:sp><p:nvSpPr><p:cNvPr id='3' name='p'/><p:cNvSpPr/><p:nvPr><p:ph type='pic' idx='9'/></p:nvPr></p:nvSpPr><p:spPr>$place</p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>typed</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>", .Deflated)?
         a.put("ppt/slides/_rels/$name.xml.rels", relations([("l", "slideLayout", "../l.xml")]), .Deflated)?
     }
     zip.Archive.to_bytes(a)
@@ -70,5 +70,5 @@ test "slides follow their layout and master" {
         }
     }
     assert red
-    assert !d.pages[0].text.contains("prompt")
+    assert !d.pages[0].text.contains("prompt") && !d.pages[0].text.contains("typed")
 }

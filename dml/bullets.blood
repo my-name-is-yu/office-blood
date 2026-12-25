@@ -14,7 +14,7 @@ fn make_bullet(
     let full = match p.look.bullet_size { .Part(part) => size * part, .Points(points) => points }
     let label: str = match p.look.bullet {
         .None => return .None,
-        .Char(text) => text.clone(),
+        .Char(text) => { let d = std.text.decode_char(text, 0); text[0..std.num.min(d.len, text.len())].clone() },
         .Number { scheme, .. } => {
             if !is_number_scheme(scheme) { kit.warnings.add(.NumberingFormat, scheme) }
             p.label.clone()

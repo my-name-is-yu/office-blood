@@ -88,13 +88,15 @@ pub fn layout_string(
     set_paragraphs(mut kit, part, paragraphs, frame, w, h, [])?
 }
 
-/// How much text shrinks: its sizes, and its line and paragraph spacing.
+/// How much text shrinks: its sizes, and the space of its lines by `cut`, a part of a full line. Pictures of what PowerPoint
+/// draws show that the cut is taken off the line spacing, so that 90% less 20% is 70%, and that the space between
+/// paragraphs loses half as large a part.
 @derive(Copy)
-priv struct TextScale { size: f64 = 1.0, spacing: f64 = 1.0 }
+priv struct TextScale { size: f64 = 1.0, cut: f64 = 0.0 }
 /// The steps that PowerPoint goes through until the text fits; the first is full size.
 priv const SHRINK_STEPS: [(f64, f64); 13] = [
-    (1.0, 1.0), (1.0, 0.9), (0.925, 0.9), (0.85, 0.9), (0.85, 0.8), (0.775, 0.8), (0.7, 0.8), (0.625, 0.8), (0.55, 0.8), (0.475, 0.8),
-    (0.4, 0.8), (0.325, 0.8), (0.25, 0.8),
+    (1.0, 0.0), (1.0, 0.1), (0.925, 0.1), (0.85, 0.1), (0.85, 0.2), (0.775, 0.2), (0.7, 0.2), (0.625, 0.2), (0.55, 0.2), (0.475, 0.2),
+    (0.4, 0.2), (0.325, 0.2), (0.25, 0.2),
 ]
 /// The size of shrunk text, which is a whole number of points.
 priv fn TextScale.apply(s: TextScale, size: f64) -> f64 { if s.size == 1.0 { size } else { ((size + 0.5).floor() * s.size + 0.5).floor().max(1.0) } }
@@ -111,19 +113,19 @@ fn set_paragraphs(
     }
     match frame.autofit {
         .Shrink { scale: .Some(size), cut } => {
-            out.set(mut kit, part, paragraphs, .{ size, spacing: 1.0 - cut })?
+            out.set(mut kit, part, paragraphs, .{ size, cut })?
             // The file knows what fits in its own fonts; wider ones that stand in for them may need more.
-            for (less, spacing) in SHRINK_STEPS {
+            for (less, more) in SHRINK_STEPS {
                 if across <= 0.0 || out.fitted_depth(paragraphs) <= across + 1.0 { break }
-                if less > size || less == size && spacing >= 1.0 - cut { continue }
+                if less > size || less == size && more <= cut { continue }
                 part.options.limits.check_time()?
-                out.set(mut kit, part, paragraphs, .{ size: less, spacing })?
+                out.set(mut kit, part, paragraphs, .{ size: less, cut: more })?
             }
         },
         .Shrink { .. } if across > 0.0 => {
-            for (size, spacing) in SHRINK_STEPS {
+            for (size, cut) in SHRINK_STEPS {
                 part.options.limits.check_time()?
-                out.set(mut kit, part, paragraphs, .{ size, spacing })?
+                out.set(mut kit, part, paragraphs, .{ size, cut })?
                 if out.fitted_depth(paragraphs) <= across + 0.01 { break }
             }
         },
@@ -182,9 +184,9 @@ priv fn TextLayout.set(
         if i % 16 == 0 { part.options.limits.check_time()? }
         let p = paragraphs[i]
         let size = scale.apply(if p.runs.is_empty() { p.look.run.size } else { p.largest_size() })
-        if i > 0 || l.frame.outer_space { s.y += spacing_points(p.look.before, size) * scale.spacing }
+        if i > 0 || l.frame.outer_space { s.y += spacing_points(p.look.before, size) * (1.0 - scale.cut / 2.0) }
         l.set_paragraph(mut kit, part, p, i, mut s)?
-        if i + 1 < paragraphs.len() || l.frame.outer_space { s.y += spacing_points(p.look.after, size) * scale.spacing }
+        if i + 1 < paragraphs.len() || l.frame.outer_space { s.y += spacing_points(p.look.after, size) * (1.0 - scale.cut / 2.0) }
         if l.frame.outer_space { l.depth = l.depth.max(s.y) }
     }
     l.from_edge = std.f64.INFINITY
@@ -398,12 +400,12 @@ priv fn TextLayout.settle_lines(mut l: TextLayout, mut s: TextSetter, look: Para
     let height = natural
     match look.line {
         .Lines(part) => {
-            let part = part * s.scale.spacing
+            let part = (part - s.scale.cut).max(0.1)
             height = natural * part
             if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
         },
         .Points(points) => {
-            height = points * s.scale.spacing
+            height = points * (1.0 - s.scale.cut)
             ascent += height - natural
         },
     }

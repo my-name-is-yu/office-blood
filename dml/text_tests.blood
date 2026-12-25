@@ -98,6 +98,12 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     // A default tab that leads out of the area starts the next line.
     let last = set.lines[set.lines.len() - 1]
     assert last.top > set.lines[1].top && (last.x - 80.0).abs() < 1e-6
+    // The file takes 20 hundredths off lines of 90.
+    let close = TestPart.new("<p:txBody><a:p><a:pPr><a:lnSpc><a:spcPct val='90000'/></a:lnSpc></a:pPr><a:r><a:t>one</a:t></a:r></a:p></p:txBody>")
+    let part = DrawingPart { tree: close.tree, ..part }
+    let shrunk = TextFrame { autofit: .Shrink { scale: .Some(1.0), cut: 0.2 }, ..plain.clone() }
+    let cut = layout_text(mut kit, part, close.tree.first_child(close.tree.root()), TextStyle.empty(), shrunk, 200.0, 50.0)?
+    assert (cut.height - 21.6 * 0.7).abs() < 1e-6
     true
 }
 test "text stands around the middle of insets that cross" {
