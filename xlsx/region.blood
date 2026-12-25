@@ -26,14 +26,18 @@ struct RegionDrawer {
     merged: Vec<CellRange>
     /// Rows, first columns and columns after the last one, as places of the block, that text spills over.
     spills: Vec<(u64, u64, u64)>
+    /// Texts of the sheet that go on over many pages.
+    long: LongTexts
 }
 /// What a place of the block shows. `cell` is its index in `Cells.cells` plus one, or 0; `merge` that in `merged`.
 @derive(Copy)
 struct RegionSlot { paint: CellPaint, cell: u32, merge: u32 }
 
 fn RegionDrawer.new() -> RegionDrawer {
-    RegionDrawer { writer: .new(), net: .new(), columns: [], rows: [], xs: [], ys: [], slots: [], merged: [], spills: [] }
+    RegionDrawer { writer: .new(), net: .new(), columns: [], rows: [], xs: [], ys: [], slots: [], merged: [], spills: [], long: .new() }
 }
+/// Forgets what belongs to the sheet before; `dot` is for `FontShelf.begin_sheet`.
+fn RegionDrawer.begin_sheet(mut d: RegionDrawer, dot: f64) { d.writer.shelf.begin_sheet(dot); d.long = .new() }
 
 /// Draws a block of cells with its top left corner at the origin of `page`. Text of cells beside the block reaches into it.
 fn RegionDrawer.draw(
@@ -335,6 +339,17 @@ priv fn RegionDrawer.draw_beside(
     if cell.kind != .Shared && cell.kind != .Inline { return }
     let column = cell.column.to_u32()
     if v.grid.width(column) <= 0.0 || v.merges.at(row, column).is_some() { return }
+    if d.long.items.get_view((row, column)) is .Some(t) {
+        let block = v.grid.area(range)
+        let (from, to) = (t.at.x.max(t.clip.x), (t.at.x + t.width).min(t.clip.right()))
+        if from >= block.right() || to <= block.x { return }
+        if v.setup.gridlines {
+            let (first, last) = (d.place_at(from), d.place_at(to))
+            d.spills.push((place_from(d.rows, row), std.num.min(first, last), std.num.max(first, last) + 1))
+        }
+        d.writer.draw_long(mut kit, mut page, fonts, t, from.max(block.x), to.min(block.right()))
+        return
+    }
     // Far away it would take thousands of letters.
     let gap = if column < range.left { v.grid.x(range.left) - v.grid.x(column + 1) } else { v.grid.x(column) - v.grid.x(range.right + 1) }
     let strings = v.all[v.index].strings_of(cell, v.workbook)
@@ -382,6 +397,7 @@ priv fn RegionDrawer.draw_text(
         }
     }
     d.writer.place(mut kit, mut page, fonts, v.grid, look, area, reach)
+    if !merged && !c.is_phonetic() { d.long.keep(range.top, range.left, std.mem.take(mut d.writer.long)) }
     if c.is_phonetic() && look.align.rotation == 0 && (c.kind == .Shared || c.kind == .Inline) {
         d.writer.draw_reading(mut kit, mut page, fonts, v.all[v.index].strings_of(c, v.workbook), c.text_id())
     }

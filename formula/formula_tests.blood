@@ -112,6 +112,8 @@ test "counting equal values in a large area gives the same as walking through it
     check_all([
         ("COUNTIF(A1:J20,5)", "3"), ("COUNTIF(A1:J20,\"5\")", "3"), ("COUNTIF(A1:J20,12)", "1"), ("COUNTIF(A1:J20,\"APPLE\")", "1"), ("COUNTIF(A1:J20,\"app*\")", "2"),
         ("COUNTIF(A1:J20,\"zzz\")", "0"), ("COUNTIF(A1:J20,B2)+COUNTIF(A1:J20,5)", "4"),
+        ("SUMIF(C1:C120,5,A1:A120)=SUMIF(C1:C6,5,A1:A6)", "TRUE"), ("SUMIF(C1:C120,5,A1)>0", "TRUE"), ("COUNTIFS(A1:A120,\">2\",C1:C120,5)", "1"), ("COUNTIFS(C1:C120,5,A1:A120,\"<>2\")", "1"),
+        ("SUMIFS(A1:A120,B1:B120,\"apple\",C1:C120,\"<>99\")=SUMIFS(A1:A6,B1:B6,\"apple\",C1:C6,\"<>99\")", "TRUE"), ("AVERAGEIF(B1:B120,\"none\",A1:A120)", "#DIV/0!"),
     ])
 }
 test "looking up" {

@@ -36,6 +36,8 @@ struct CellWriter {
     start: Option<office.base.Point>
     /// The part of the sheet from left to right that is being drawn: of long lines nothing else is put out.
     window: Option<(f64, f64)>
+    /// The text that was drawn last, when it is so long that further pages can use it.
+    long: Option<LongText>
 }
 /// `width` and `height` are along and across the line. `end` is where the next line starts.
 @derive(Copy)
@@ -225,6 +227,7 @@ fn CellWriter.place(
     if how == .Distributed { across = (across - indent).max(0.0) }
     let along = if a.stacked || upright { down } else { across }
     let wraps = a.wraps() && (turn == 0 || upright)
+    w.long = .None
     w.break_lines(if wraps { .Some(along) } else { .None })
     if w.is_number && turn == 0 && !a.stacked && !a.shrink && w.fill.is_none() && w.lines[0].width > area.w - 1.0 {
         w.load_hashes(mut kit, fonts, across + PAD_RIGHT)
@@ -249,6 +252,9 @@ fn CellWriter.place(
         w.draw_lines(mut page, fonts, a, how, left, y, across, spread, scale)
     }
     if clipped { page.pop_clip() }
+    let .Some(t) = std.mem.take(mut w.long) else { return }
+    t.clip = if clipped { clip_box } else { office.base.Rect.from_edges(clip_box.x, area.y - height, clip_box.right(), area.bottom() + height) }
+    w.long = .Some(move t)
 }
 /// Draws the reading of a text in small letters above the line that was just placed, each part over its own stretch.
 fn CellWriter.draw_reading(w: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db, strings: Strings, id: u32) {
@@ -317,6 +323,7 @@ fn CellWriter.draw_lines(
         if l.width > LONG_LINE && scale == 1.0 && a.rotation == 0 && w.fill.is_none() && w.shaped.level == 0 {
             if w.window is .Some((left, right)) {
                 w.draw_part(mut page, fonts, l, at, left, right)
+                if w.lines.len() == 1 { w.long = w.long_text(l, at) }
                 top += l.height + spread
                 continue
             }
@@ -335,18 +342,12 @@ priv const LONG_LINE: f64 = 3000.0
 /// Draws the stretch of a line that can be seen between two places.
 priv fn CellWriter.draw_part(w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, l: TextLine, at: office.base.Point, left: f64, right: f64) {
     let size = w.shelf.fonts[w.font].runs[0].style.size
-    // The first cluster that starts after a place.
-    let bounds = [left - 4.0 * size, right + size]
-    let ends = [l.from, l.to]
-    for i in 0..2u64 {
-        let (low, high) = (l.from, l.to)
-        while low < high { let mid = (low + high) / 2; if at.x + w.shaped.offset(l.from, l.to, mid, .{}) < bounds[i] { low = mid + 1 } else { high = mid } }
-        ends[i] = low
-    }
-    if ends[0] >= ends[1] { return }
-    let from = office.base.Point { x: at.x + w.shaped.offset(l.from, l.to, ends[0], .{}), y: at.y }
-    w.shaped.draw(mut page, ends[0], ends[1], from, .{}, w.paints)
-    w.shaped.draw_lines(mut page, fonts, ends[0], ends[1], from, .{}, w.marks)
+    let (first, start) = w.shaped.cluster_from(l.from, l.to, left - 4.0 * size - at.x)
+    let (end, _) = w.shaped.cluster_from(first, l.to, right + size - at.x - start)
+    if first >= end { return }
+    let from = office.base.Point { x: at.x + start, y: at.y }
+    w.shaped.draw(mut page, first, end, from, .{}, w.paints)
+    w.shaped.draw_lines(mut page, fonts, first, end, from, .{}, w.marks)
 }
 /// Draws a line with one character repeated in its middle: `a` at the left, `b` at the right.
 priv fn CellWriter.draw_filled(

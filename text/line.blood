@@ -131,6 +131,14 @@ pub fn Shaped.offset(s: Shaped, from: u64, to: u64, at: u64, gaps: Gaps) -> f64 
     for i in from..std.num.max(std.num.min(at, end), from) { sum += s.step(i, end, gaps) }
     sum
 }
+/// The first cluster of the line `from..to` that starts at `x` or beyond it, and where that one starts; `to` and the whole
+/// width when all start before it.
+pub fn Shaped.cluster_from(s: Shaped, from: u64, to: u64, x: f64) -> (u64, f64) {
+    let end = std.num.min(to, s.len())
+    let sum: f64 = 0.0
+    for i in from..std.num.max(end, from) { if sum >= x { return (i, sum) }; sum += s.step(i, end, .{}) }
+    (end, sum)
+}
 /// How far cluster `i` moves the pen in a line that ends at `end`.
 @inline
 fn Shaped.step(s: Shaped, i: u64, end: u64, gaps: Gaps) -> f64 {

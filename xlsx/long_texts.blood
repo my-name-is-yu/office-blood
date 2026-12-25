@@ -1,0 +1,79 @@
+namespace office.xlsx
+
+/// Texts that reach over many pages, as they were set when the first of these pages was drawn, so that every further page
+/// sets only the part that it shows.
+struct LongTexts { items: Map<(u32, u32), LongText>, size: u64 = 0 }
+struct LongText {
+    text: str
+    /// Where the baseline starts on the sheet.
+    at: office.base.Point
+    width: f64
+    /// Places where the text may be taken up: the byte and the distance from the start.
+    stops: Vec<(u32, f32)>
+    font: u64
+    color: office.base.Color
+    /// The part of the sheet where it may show.
+    clip: office.base.Rect
+}
+/// How many bytes of text are kept at most for a sheet.
+priv const KEPT_TEXT: u64 = 50_000_000
+priv const STOP_DISTANCE: f64 = 100.0
+
+fn LongTexts.new() -> LongTexts { LongTexts { items: Map.new() } }
+fn LongTexts.keep(mut l: LongTexts, row: u32, column: u32, move t: Option<LongText>) {
+    let .Some(t) = move t else { return }
+    if l.size + t.text.len() > KEPT_TEXT || l.items.contains((row, column)) { return }
+    l.size += t.text.len()
+    l.items.insert((row, column), move t)
+}
+
+/// The loaded text for `LongTexts`, when it is one line in one font. `at` is where its baseline starts.
+fn CellWriter.long_text(w: CellWriter, l: TextLine, at: office.base.Point) -> Option<LongText> {
+    if w.marks.len() != 1 || w.shaped.mixed || w.stacked { return .None }
+    let stops: Vec<(u32, f32)> = [(0, 0.0)]
+    let (i, x) = (l.from, 0.0f64)
+    while i < l.to {
+        let (next, step) = w.shaped.cluster_from(i, l.to, STOP_DISTANCE)
+        i = next
+        x += step
+        // After a space no letters join, and no kerning is lost.
+        while i < l.to && w.shaped.clusters[i - 1].kind != .Space {
+            x += w.shaped.width(i, i + 1, .{})
+            i += 1
+        }
+        if i < l.to { stops.push((w.shaped.clusters[i].text, x.to_f32())) }
+    }
+    .Some(.{ text: w.shaped.text.clone(), at, width: l.width, stops: move stops, font: w.font, color: w.color, clip: .{} })
+}
+/// The first and the last byte, and where the first one starts, of the part that shows between two places on the sheet.
+fn LongText.part(t: LongText, left: f64, right: f64) -> (u64, u64, f64) {
+    let (from, to) = (t.stop_before(left - t.at.x), t.stop_before(right - t.at.x) + 1)
+    let end = if to < t.stops.len() { t.stops[to].0.to_u64() } else { t.text.len() }
+    (t.stops[from].0.to_u64(), end, t.at.x + t.stops[from].1.to_f64())
+}
+/// The last stop at or before a distance, or the first one.
+priv fn LongText.stop_before(t: LongText, x: f64) -> u64 {
+    let (low, high) = (0u64, t.stops.len())
+    while low < high { let mid = (low + high) / 2; if t.stops[mid].1.to_f64() <= x { low = mid + 1 } else { high = mid } }
+    std.num.max(low, 1) - 1
+}
+/// Draws the part of a long text that shows between two places.
+fn CellWriter.draw_long(
+    mut w: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db, t: LongText, left: f64, right: f64,
+) {
+    let f = w.shelf.fonts[t.font]
+    let size = f.runs[0].style.size
+    let (from, end, x) = t.part(left - size, right + size)
+    if from >= end { return }
+    w.paints.clear()
+    w.marks.clear()
+    w.paints.push(f.paint(t.color))
+    w.marks.push(f.marks(t.color))
+    kit.shaper.shape(fonts, t.text[from..end], f.runs, .{}, mut w.shaped, mut kit.warnings)
+    let at = office.base.Point { x, y: t.at.y }
+    let n = w.shaped.len()
+    page.push_clip_rect(t.clip)
+    w.shaped.draw(mut page, 0, n, at, .{}, w.paints)
+    w.shaped.draw_lines(mut page, fonts, 0, n, at, .{}, w.marks)
+    page.pop_clip()
+}

@@ -86,7 +86,7 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     formats.add_parts(s.package, sheet.part, s.workbook, mut p.kit.warnings)
     formats.prepare(s.workbook, s.all.view_of(), index, s.options, mut p.kit.warnings)?
 
-    p.drawer.writer.shelf.begin_sheet(0.0)
+    p.drawer.begin_sheet(0.0)
     let usual = default_row_height(sheet, s.workbook, s.fonts, p.measures.pixel)
     let merges = Merges.new(sheet.merges)
     let grid = Grid.new(sheet, usual, p.measures)
@@ -218,7 +218,7 @@ fn Printer.print(mut p: Printer, s: Source, mut job: SheetJob, mut document: off
     let limits = s.options.limits
     let sheet = s.sheets[job.index]
     p.kit.warnings.set_location(sheet.part)
-    p.drawer.writer.shelf.begin_sheet(DOT / job.scale)
+    p.drawer.begin_sheet(DOT / job.scale)
     if job.setup.first_page is .Some(n) { p.next = n }
     let first = document.pages.len()
     let body = job.setup.body()
