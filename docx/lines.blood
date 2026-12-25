@@ -1,0 +1,450 @@
+/// Cutting a shaped paragraph into lines.
+namespace office.docx
+
+
+/// What `break_lines` has to go around, and where the first line of the paragraph stands.
+struct Room {
+    left: f64
+    top: f64
+    width: f64
+    outs: [Exclusion]
+}
+
+/// Makes the lines of `b` from line `keep` on; the ones before stay. `room.top` is the top of line `keep`.
+fn Engine.break_lines(mut e: Engine, cx: Context, mut b: ParaBox, keep: u64, room: Room) fails { office.base.Error } {
+    let pp = cx.para(b.props)
+    let from: u64 = 0
+    let top: f64 = 0.0
+    if keep > 0 && keep <= b.lines.len() {
+        let last = b.lines[keep - 1]
+        from = last.to.to_u64()
+        top = last.top + last.height
+        b.segs.truncate(last.seg_end.to_u64())
+        b.lines.truncate(keep)
+    } else {
+        b.lines.clear()
+        b.segs.clear()
+    }
+    b.width = room.width
+    b.wrapped = false
+    let base = room.top - top
+    let n = b.shaped.len()
+    let grid = if e.grid.kind != .None && e.grid.pitch > 0.0 && pp.snap_to_grid { e.grid.pitch } else { 0.0 }
+    loop {
+        if b.lines.len() % 64 == 63 { cx.options.limits.check_time()? }
+        let guess = if b.lines.len() > 0 { b.lines[b.lines.len() - 1].height } else { b.mark_line.height() }
+        let line = e.make_line(cx, mut b, pp, from, top, base, guess, room, grid)
+        b.lines.push(line)
+        top = line.top + line.height
+        from = line.to.to_u64()
+        if line.ends == .Last { break }
+        // A break at the very end leaves an empty line behind it, but a page break does not.
+        if from >= n {
+            if line.ends == .PageBreak || line.ends == .ColumnBreak { break }
+            if line.ends != .Break && line.ends != .Clear { break }
+        }
+    }
+}
+
+/// Lays out one line, moving it down while something stands in its way.
+priv fn Engine.make_line(
+    mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaProps, from: u64, top: f64, base: f64, guess: f64, room: Room, grid: f64,
+) -> Line {
+    let first = b.lines.is_empty()
+    let left = b.indent_start + (if first { b.first_line } else { 0.0 })
+    let right = room.width - b.indent_end
+    // Negative room for text gives one character on each line.
+    if right < left + 1.0 { right = left + 1.0 }
+    let at = top
+    let height = guess
+    let segs = b.segs.len()
+    let spans: Vec<(f64, f64)> = []
+    for attempt in 0..64u64 {
+        b.segs.truncate(segs)
+        spans.clear()
+        let next = if room.outs.is_empty() { spans.push((left, right)); 0.0 } else {
+            free_spans(room, b.right_to_left, left, right, base + at, height, mut spans)
+        }
+        let narrow = spans.len() != 1 || spans[0].0 > left + 0.01 || spans[0].1 < right - 0.01
+        if narrow { b.wrapped = true }
+        if spans.is_empty() { at = std.num.max(next - base, at + 0.5); continue }
+        let (to, ends) = e.fill_line(cx, mut b, pp, from, spans, first, narrow && attempt < 60)
+        if to == from && ends == .Wrap {
+            // Nothing fits beside the object.
+            if narrow { at = std.num.max(next - base, at + 0.5); continue }
+        }
+        let line = e.size_line(cx, b, pp, from, to, segs, ends, at, grid)
+        if !room.outs.is_empty() && line.height > height + 0.01 && attempt < 60 && (narrow || is_blocked(room, base + at, line.height, left, right)) {
+            height = line.height
+            continue
+        }
+        return line
+    }
+    let end = std.num.max(b.shaped.fit(from, right - left, true).end, std.num.min(from + 1, b.shaped.len()))
+    b.segs.truncate(segs)
+    b.segs.push(.{ from: from.to_u32(), to: end.to_u32(), x: left, width: right - left, gaps: .{}, tab: false, leader: .None })
+    e.size_line(cx, b, pp, from, end, segs, if end >= b.shaped.len() { .Last } else { .Wrap }, at, grid)
+}
+
+/// Fills the free stretches of one line. Returns where the next line starts.
+priv fn Engine.fill_line(
+    mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaProps, from: u64, spans: [(f64, f64)], first: bool, narrow: bool,
+) -> (u64, LineEnding) {
+    let n = b.shaped.len()
+    let at = from
+    let ends: LineEnding = .Wrap
+    for k in 0..spans.len() {
+        let (start, right) = spans[k]
+        let begin = b.segs.len()
+        let pen = start
+        if first && k == 0 { pen = e.place_label(cx, mut b, pp, start, right) }
+        // The last text that may be stretched, and whether it is.
+        let stretch: Option<office.text.Fit> = .None
+        let text_from = at
+        let text_x = pen
+        let tabs = false
+        loop {
+            let room = right - pen
+            let force = !narrow && at == from && pen <= start + 0.01 || !narrow && at == from && first && b.label.is_some()
+            let fit = if !tabs && pp.align == .Both && cx.model.settings.mode >= 15 { fit_shrunk(b.shaped, at, room, force) } else { b.shaped.fit(at, room, force) }
+            text_from = at
+            text_x = pen
+            stretch = .Some(fit)
+            if fit.visible_end > at || fit.end > at {
+                let gaps = office.text.Gaps { squeeze: fit.squeeze }
+                b.segs.push(.{ from: at.to_u32(), to: std.num.max(fit.visible_end, at).to_u32(), x: pen, width: fit.width, gaps, tab: false, leader: .None })
+                pen += fit.width - fit.hanging
+                at = fit.end
+            }
+            if fit.reason != .Tab { break }
+            // Spaces before a tab do not hang.
+            if fit.end > fit.visible_end {
+                let whole = b.shaped.width(text_from, fit.end, .{ squeeze: fit.squeeze })
+                let last = b.segs.len() - 1
+                b.segs[last].to = fit.end.to_u32()
+                b.segs[last].width = whole
+                pen = text_x + whole
+            }
+            let (stop, leader) = e.next_stop(cx, b, pp, pen, right, at, first)
+            if stop > right + 0.01 && at > from {
+                // A default stop beyond the edge goes to the next line.
+                ends = .Wrap
+                stretch = .None
+                break
+            }
+            stop = stop.min(right).max(pen)
+            b.segs.push(.{ from: at.to_u32(), to: (at + 1).to_u32(), x: pen, width: stop - pen, gaps: .{}, tab: true, leader })
+            pen = stop
+            at += 1
+            tabs = true
+            if at >= n { stretch = .None; break }
+        }
+        let reason: office.text.FitReason = if stretch is .Some(f) { f.reason } else if at >= n { .End } else { .Full }
+        ends = match reason { .Newline => e.break_kind(b, at - 1), .End => .Last, _ => .Wrap }
+        if at >= n && reason == .Full { ends = .Last }
+        align_span(cx, mut b, pp, begin, text_x, right, pen, stretch, ends)
+        if ends != .Wrap { break }
+    }
+    (at, ends)
+}
+priv fn Engine.break_kind(e: Engine, b: ParaBox, at: u64) -> LineEnding {
+    if b.shaped.pieces.is_empty() { return .Break }
+    let run = b.shaped.pieces[b.shaped.clusters[at].piece.to_u64()].run.to_u64()
+    if run >= b.runs.len() { return .Break }
+    match b.runs[run].kind { .PageBreak => .PageBreak, .ColumnBreak => .ColumnBreak, .ClearBreak { .. } => .Clear, _ => .Break }
+}
+
+/// Moves and stretches what a free stretch of a line holds. The segments from `begin` on are its own.
+priv fn align_span(
+    cx: Context, mut b: ParaBox, pp: ParaProps, begin: u64, text_x: f64, right: f64, pen: f64, fit: Option<office.text.Fit>, ends: LineEnding,
+) {
+    if b.segs.len() == begin { return }
+    let slack = right - pen
+    let last = b.segs.len() - 1
+    let stretched: Option<office.text.Justify> = match pp.align {
+        .Both => match ends { .Wrap => .Some(.Full), .Break if !cx.model.settings.compat.do_not_expand_shift_return => .Some(.Full), _ => .None },
+        .Distribute => .Some(.Distributed),
+        .ThaiDistribute => if ends == .Wrap { .Some(.Distributed) } else { .None },
+        _ => .None,
+    }
+    if stretched is .Some(how) {
+        let .Some(f) = fit else { return }
+        if b.segs[last].tab { return }
+        let own = b.segs[last]
+        let gaps = b.shaped.justify(own.from.to_u64(), f, right - text_x, how)
+        if slack < -0.01 && how == .Full {
+            // Narrower spaces took one more word in.
+            let (spaces, _) = b.shaped.count_gaps(own.from.to_u64(), f.visible_end)
+            if spaces > 0 { gaps.space = slack / spaces.to_f64() }
+        }
+        b.segs[last].gaps = gaps
+        b.segs[last].width = right - text_x + f.hanging
+        if gaps.space == 0.0 && gaps.ideograph == 0.0 && gaps.letter == 0.0 { b.segs[last].width = f.width }
+        return
+    }
+    let shift = match pp.align { .Center => slack / 2.0, .End => slack, _ => return }
+    if shift <= 0.0 { return }
+    for i in begin..b.segs.len() { b.segs[i].x += shift }
+}
+
+/// Word takes one more word into a justified line when narrowing the spaces changes them less than widening them would.
+priv fn fit_shrunk(s: office.text.Shaped, from: u64, room: f64, force: bool) -> office.text.Fit {
+    let plain = s.fit(from, room, force)
+    if plain.reason != .Full || plain.visible_end <= from + 1 { return plain }
+    let (spaces, wide) = s.count_gaps(from, plain.visible_end)
+    if spaces == 0 || wide > 0 || plain.squeeze > 0.0 { return plain }
+    let space = 0.0
+    for i in from..plain.visible_end { if s.clusters[i].kind == .Space { space = s.clusters[i].advance.to_f64(); break } }
+    if space <= 0.0 { return plain }
+    let more = s.fit(from, room + 0.25 * space * (spaces + 1).to_f64(), force)
+    if more.visible_end <= plain.visible_end || more.squeeze > 0.0 { return plain }
+    let (many, _) = s.count_gaps(from, more.visible_end)
+    if many == 0 { return plain }
+    let narrow = space - (more.width - room) / many.to_f64()
+    if narrow < 0.75 * space - 0.001 { return plain }
+    let loose = space + (room - plain.width) / spaces.to_f64()
+    if loose / space > 1.5 || 1.0 + (loose / space - 1.0) / 1.7 >= space / narrow { more } else { plain }
+}
+
+/// Puts the number of a list item before the first line. Returns where the text starts.
+priv fn Engine.place_label(mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaProps, start: f64, right: f64) -> f64 {
+    let (x, width, suffix, legacy) = if b.label is .Some(l) { (l.x, l.width, l.suffix, l.legacy) } else { return start }
+    let from = start + x
+    let end = from + width
+    if b.label is .Some(l) { let _ = l }
+    let shifted = match suffix { _ => end }
+    let pen = match suffix {
+        .Nothing => shifted,
+        .Space => shifted + e.space_width(cx, b),
+        .Tab => {
+            if legacy is .Some(old) { (start + old.indent).max(end + old.space) } else {
+                let (stop, _) = e.next_stop(cx, b, pp, end, right, b.shaped.len(), true)
+                stop
+            }
+        },
+    }
+    b.label_x = from
+    pen
+}
+priv fn Engine.space_width(mut e: Engine, cx: Context, b: ParaBox) -> f64 {
+    let .Some(l) = b.label else { return 0.0 }
+    let s = e.style(cx, l.props)
+    let face = cx.fonts.face(s.latin.id)
+    face.advance(face.glyph(0x20)) * s.latin.width_scale * s.size
+}
+
+/// The next tab stop after `pen` and what fills the way there. Stops count from the edge of the container. The text after the
+/// tab at cluster `tab` decides where centred and right-aligned stops leave the pen.
+priv fn Engine.next_stop(mut e: Engine, cx: Context, b: ParaBox, pp: ParaProps, pen: f64, right: f64, tab: u64, first: bool) -> (f64, TabLeader) {
+    let after = tab + 1
+    if tab < b.shaped.len() {
+        let run = b.shaped.pieces[b.shaped.clusters[tab].piece.to_u64()].run.to_u64()
+        if run < b.runs.len() && b.runs[run].kind is .PlacedTab { align, to_indent, leader } {
+            let lo = if to_indent { b.indent_start } else { 0.0 }
+            let hi = if to_indent { right } else { b.width }
+            let at = match align { .Center => (lo + hi) / 2.0, .End | .Decimal => hi, _ => lo }
+            return (aligned_stop(b.shaped, after, pen, at, hi, align), leader)
+        }
+    }
+    let found: Option<TabStop> = .None
+    for t in pp.tabs {
+        if t.kind != .Bar && t.at > pen + 0.05 { found = .Some(t); break }
+    }
+    // The text of a hanging paragraph starts at an implied stop.
+    let hang = first && b.first_line < 0.0 && pen < b.indent_start - 0.05 && !cx.model.settings.compat.no_tab_hanging_indent
+    if hang && (found is .Some(t) && t.at > b.indent_start || found.is_none()) { return (b.indent_start, .None) }
+    if found is .Some(t) {
+        if t.kind == .Start { return (if t.at > right && t.at <= b.width.max(right) + 0.05 { right } else { t.at }, t.leader) }
+        // Beyond the edge every other kind works as a right-aligned one at the edge.
+        if t.at > right + 0.05 { return (aligned_stop(b.shaped, after, pen, right, right, .End), t.leader) }
+        return (aligned_stop(b.shaped, after, pen, t.at, right, t.kind), t.leader)
+    }
+    let step = if cx.model.settings.default_tab > 0.05 { cx.model.settings.default_tab } else { 36.0 }
+    let k = ((pen + 0.05) / step).floor() + 1.0
+    (k * step, .None)
+}
+/// Where the text after a tab starts, so that it stands about `at` without going back or over `right`.
+priv fn aligned_stop(s: office.text.Shaped, from: u64, pen: f64, at: f64, right: f64, kind: TabKind) -> f64 {
+    if from >= s.len() { return at.max(pen) }
+    match kind {
+        .End => (at - s.fit(from, at - pen, false).width).max(pen),
+        .Center => {
+            let w = s.fit(from, right - pen, false).width
+            // As much to the right as there is room.
+            (at - w / 2.0).min(right - w).max(pen)
+        },
+        .Decimal => {
+            let fit = s.fit(from, right - pen, false)
+            let point = fit.visible_end
+            let digit = false
+            for i in from..fit.visible_end {
+                let c = std.text.decode_char(s.text, s.clusters[i].text.to_u64()).c
+                if c >= '0' && c <= '9' { digit = true; continue }
+                if c == '.' || c == ',' && !has_point(s, i + 1, fit.visible_end) {
+                    point = i
+                    break
+                }
+                if digit && c != ',' { point = i; break }
+            }
+            (at - s.width(from, point, .{})).max(pen)
+        },
+        _ => at,
+    }
+}
+priv fn has_point(s: office.text.Shaped, from: u64, to: u64) -> bool {
+    for i in from..to { if s.text.byte(s.clusters[i].text.to_u64()) == '.' { return true } }
+    false
+}
+
+/// The height of a line and the place of its baseline.
+priv fn Engine.size_line(
+    e: Engine, cx: Context, b: ParaBox, pp: ParaProps, from: u64, to: u64, seg: u64, ends: LineEnding, top: f64, grid: f64,
+) -> Line {
+    let s = b.shaped
+    let (ascent, descent): (f64, f64) = (0.0, 0.0)
+    // Of text alone, which proportional spacing multiplies.
+    let (text_ascent, text_descent): (f64, f64) = (0.0, 0.0)
+    let any = false
+    if s.pieces.len() > 0 && to > from {
+        let first = std.num.min(s.clusters[std.num.min(from, s.len())].piece.to_u64(), s.pieces.len() - 1)
+        for k in first..s.pieces.len() {
+            let p = s.pieces[k]
+            if k > first && p.cluster.to_u64() >= to { break }
+            let run = std.num.min(p.run.to_u64(), b.runs.len() - 1)
+            let r = b.runs[run]
+            match r.kind {
+                .Object { index } => {
+                    let o = b.objects[index.to_u64()]
+                    ascent = ascent.max(o.height - o.descent + r.lift)
+                    descent = descent.max(o.descent - r.lift)
+                    any = true
+                },
+                .Mini { index } => {
+                    let m = b.minis[index.to_u64()]
+                    text_ascent = text_ascent.max(m.ascent + r.lift)
+                    text_descent = text_descent.max(m.descent - r.lift)
+                    any = true
+                },
+                _ => {
+                    // A break stands on a line only by itself.
+                    if s.clusters[p.cluster.to_u64()].kind == .Newline && any { continue }
+                    // Raised and lowered letters are smaller, but the line is as high as for full ones.
+                    let script = cx.run(r.props).vertical_align != .Baseline
+                    let k = if script { 1.5 } else { 1.0 }
+                    let lift = if script { cx.run(r.props).raise } else { r.lift }
+                    text_ascent = text_ascent.max((p.line.ascent + p.line.line_gap) * k + lift)
+                    text_descent = text_descent.max(p.line.descent * k - lift)
+                    any = true
+                },
+            }
+        }
+    }
+    if b.lines.is_empty() {
+        if b.label is .Some(l) {
+            let m = l.shaped.line_metrics(0, l.shaped.len())
+            if l.picture.is_none() {
+                text_ascent = text_ascent.max(m.ascent + m.line_gap)
+                text_descent = text_descent.max(m.descent)
+                any = any || l.shaped.len() > 0 && from < to
+            }
+        }
+    }
+    if ends == .Last || !any {
+        text_ascent = text_ascent.max(b.mark_line.ascent + b.mark_line.line_gap)
+        text_descent = text_descent.max(b.mark_line.descent)
+    }
+    ascent = ascent.max(text_ascent)
+    descent = descent.max(text_descent)
+    let natural = ascent + descent
+    let (height, baseline) = (natural, ascent)
+    match pp.line {
+        .Exact { height: h } => { height = h; baseline = h * 0.8 },
+        .AtLeast { height: h } => {
+            if grid > 0.0 && h > 0.0 {
+                height = grid_height(natural, grid)
+                baseline = ascent + (height - natural) / 2.0
+            }
+            if height < h { baseline += if grid > 0.0 { (h - height) / 2.0 } else { h - height }; height = h }
+        },
+        .Multiple { of } => {
+            if grid > 0.0 {
+                height = grid_height(natural, grid)
+                baseline = ascent + (height - natural) / 2.0
+                if of > 1.0 { height *= of }
+            } else if of < 1.0 && of > 0.0 {
+                height = natural * of
+                baseline = if descent > text_descent || ascent > text_ascent { ascent - (natural - height) } else { height * 0.8 }
+            } else if of > 1.0 {
+                height = natural + (text_ascent + text_descent) * (of - 1.0)
+            }
+        },
+    }
+    Line {
+        from: from.to_u32(), to: to.to_u32(), seg: seg.to_u32(), seg_end: b.segs.len().to_u32(), top, height: height.max(0.01), baseline,
+        ascent: text_ascent, descent: text_descent, ends,
+    }
+}
+/// The least number of grid lines that hold `natural`.
+priv fn grid_height(natural: f64, grid: f64) -> f64 { ((natural - 0.05) / grid).ceil().max(1.0) * grid }
+
+/// The stretches of `left..right` that are free from `y` to `y + height`, in the direction of the text and counted from the left edge of
+/// the paragraph. Returns where to look next when there are none.
+priv fn free_spans(room: Room, mirrored: bool, left: f64, right: f64, y: f64, height: f64, mut out: Vec<(f64, f64)>) -> f64 {
+    out.clear()
+    out.push((left, right))
+    let next: f64 = y + 1000000.0
+    for x in room.outs {
+        if x.rect.bottom() <= y + 0.01 || x.rect.y >= y + height - 0.01 { continue }
+        let (lo, hi) = x.reach(y, y + height)
+        if hi <= lo { continue }
+        lo -= room.left
+        hi -= room.left
+        if mirrored { let a = room.width - hi; hi = room.width - lo; lo = a }
+        // What is wholly beside the text does not matter.
+        if hi <= left && !x.full || lo >= right && !x.full { continue }
+        next = next.min(x.rect.bottom())
+        if x.full { out.clear(); break }
+        let (side_left, side_right) = match x.side {
+            .Both => (true, true), .Left => (!mirrored, mirrored), .Right => (mirrored, !mirrored),
+            .Largest => if lo - left >= right - hi { (true, false) } else { (false, true) },
+        }
+        let before = out.len()
+        for i in 0..before {
+            let (a, z) = out[i]
+            if hi <= a || lo >= z { continue }
+            out[i] = (a, if side_left && lo - a >= MIN_TEXT_WIDTH { lo } else { a })
+            if side_right && z - hi >= MIN_TEXT_WIDTH { out.push((hi, z)) }
+        }
+        out.retain { s => s.1 > s.0 }
+    }
+    out.sort_by { (a: (f64, f64), b: (f64, f64)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    next
+}
+/// Word leaves a gap free that is narrower than this.
+const MIN_TEXT_WIDTH: f64 = 18.0
+priv fn is_blocked(room: Room, y: f64, height: f64, left: f64, right: f64) -> bool {
+    for x in room.outs {
+        if x.rect.bottom() > y + 0.01 && x.rect.y < y + height - 0.01 && x.rect.right() > room.left + left && x.rect.x < room.left + right { return true }
+    }
+    false
+}
+/// How far the object reaches to the left and right between two heights.
+priv fn Exclusion.reach(x: Exclusion, top: f64, bottom: f64) -> (f64, f64) {
+    if x.polygon.len() < 3 { return (x.rect.x, x.rect.right()) }
+    let (lo, hi): (f64, f64) = (1.0e9, -1.0e9)
+    let n = x.polygon.len()
+    for i in 0..n {
+        let a = x.polygon[i]
+        let b = x.polygon[(i + 1) % n]
+        let (y0, y1) = (a.y.min(b.y), a.y.max(b.y))
+        if y1 < top || y0 > bottom { continue }
+        for y in [top.max(y0), bottom.min(y1)] {
+            let at = if (b.y - a.y).abs() < 1.0e-9 { a.x } else { a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y) }
+            lo = lo.min(at)
+            hi = hi.max(at)
+        }
+        if (b.y - a.y).abs() < 1.0e-9 { lo = lo.min(b.x); hi = hi.max(b.x) }
+    }
+    if hi < lo { return (0.0, 0.0) }
+    (lo - x.gap_left, hi + x.gap_right)
+}

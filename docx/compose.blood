@@ -1,0 +1,325 @@
+/// From a paragraph to a shaped box: the text with its fields, numbers and objects, but no lines yet.
+namespace office.docx
+
+/// How a container looks to the paragraphs in it.
+@derive(Copy)
+struct Within {
+    /// Of the lines, which run down in vertical text.
+    width: f64
+    /// The height that objects may take, for sizes given in parts and text boxes that turn.
+    height: f64
+    in_table: bool = false
+}
+
+/// Shapes `p`. The lines follow with `Engine.break_lines`.
+fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> ParaBox fails { office.base.Error } {
+    let b = e.fresh()
+    let pp = cx.para(p.props)
+    b.props = p.props
+    b.mark = p.mark
+    b.outline = p.outline
+    b.right_to_left = pp.right_to_left
+    let shaped = std.mem.replace(mut b.shaped, office.text.Shaped.new())
+    // Most paragraphs are plain text, which is shaped where it lies.
+    let plain = p.bookmarks.is_empty()
+    for r in p.runs { if r.kind is .Text {} else { plain = false; break } }
+    let text = std.mem.take(mut e.scratch.text)
+    text.clear()
+    let runs = std.mem.take(mut e.scratch.runs)
+    runs.clear()
+    if plain {
+        for r in p.runs {
+            let props = cx.run(r.props)
+            b.runs.push(.{ end: r.end, props: r.props, link: r.link, kind: .Text, lift: props.lift() })
+            let style = e.style(cx, r.props)
+            if e.grid.kind == .LinesAndChars && pp.snap_to_grid && props.snap_to_grid { style.letter_spacing += e.grid.char_space }
+            runs.push(.{ end: r.end.to_u64(), combined: props.upright, style: move style })
+        }
+    } else { e.compose_runs(cx, p, within, mut b, mut text, mut runs)? }
+    e.fit_texts(cx, p, b, if plain { p.text } else { text }, mut runs)
+    let options = shape_options(cx, pp, e.vertical)
+    e.shaper.shape(cx.fonts, if plain { p.text } else { text }, runs, options, mut shaped, mut e.warnings)
+    b.shaped = move shaped
+    // Places were noted as bytes.
+    for a in mut b.anchors { a.cluster = b.shaped.cluster_at(a.cluster.to_u64()).to_u32() }
+    for n in mut b.notes { n.cluster = b.shaped.cluster_at(n.cluster.to_u64()).to_u32() }
+    for k in mut b.bookmarks { k.cluster = b.shaped.cluster_at(k.cluster.to_u64()).to_u32() }
+    e.scratch.text = move text
+    e.scratch.runs = move runs
+    e.measure_indents(cx, pp, mut b)
+    let mark = e.style(cx, p.mark)
+    b.mark_line = mark_metrics(mark, e.grid.kind != .None && pp.snap_to_grid)
+    if p.label is .Some(l) { e.compose_label(cx, l, mut b) }
+    b
+}
+/// The height that a paragraph mark asks for.
+priv fn mark_metrics(s: office.text.RunStyle, grid: bool) -> office.font.LineMetrics {
+    let m = if s.east_asian_hint { s.east_asian } else if s.all_complex { s.complex } else { s.latin }
+    let l = m.line
+    .{ ascent: l.ascent * s.size, descent: l.descent * s.size, line_gap: l.line_gap * s.size }
+}
+priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool) -> office.text.ShapeOptions {
+    let s = cx.model.settings
+    let kinsoku = office.text.Kinsoku {
+        enabled: pp.kinsoku,
+        strict: s.strict_kinsoku,
+        not_at_start: s.not_at_start.clone(),
+        not_at_end: s.not_at_end.clone(),
+        break_words: !pp.word_wrap,
+        break_hangul: !pp.word_wrap,
+    }
+    office.text.ShapeOptions {
+        vertical,
+        right_to_left: pp.right_to_left,
+        kinsoku: move kinsoku,
+        space_latin: pp.space_latin,
+        space_digits: pp.space_digits,
+        compress_punctuation: s.compress_punctuation,
+        hanging_punctuation: pp.overflow_punctuation,
+    }
+}
+
+/// The text of a paragraph with everything that is more than plain text put in.
+priv fn Engine.compose_runs(
+    mut e: Engine, cx: Context, p: Paragraph, within: Within, mut b: ParaBox, mut text: str, mut runs: Vec<office.text.Run>,
+) fails { office.base.Error } {
+    let marks = 0u64
+    let from = 0u64
+    for i in 0..p.runs.len() {
+        let r = p.runs[i]
+        let end = std.num.min(r.end.to_u64(), p.text.len())
+        if end < from { continue }
+        while marks < p.bookmarks.len() && p.bookmarks[marks].at.to_u64() < std.num.max(end, 1) {
+            let k = p.bookmarks[marks]
+            let at = text.len() + (if k.at.to_u64() > from { k.at.to_u64() - from } else { 0 })
+            b.bookmarks.push(.{ cluster: at.to_u32(), name: k.name.clone() })
+            marks += 1
+        }
+        let own = p.text[from..end]
+        from = end
+        let props = cx.run(r.props)
+        let start = text.len()
+        let kind: BoxKind = .Text
+        let width: Option<f64> = .None
+        let lift = props.lift()
+        match r.kind {
+            .Text => text.push(own),
+            .PageBreak => { text.push("\u{2028}"); kind = .PageBreak },
+            .ColumnBreak => { text.push("\u{2028}"); kind = .ColumnBreak },
+            .ClearBreak { side } => { text.push("\u{2028}"); kind = .ClearBreak { side } },
+            .PlacedTab { align, to_indent, leader } => { text.push("\t"); kind = .PlacedTab { align, to_indent, leader } },
+            .Drawing { index } => {
+                if index.to_u64() < cx.model.drawings.len() {
+                    let d = cx.model.drawings[index.to_u64()]
+                    if d.anchor.is_some() { b.anchors.push(.{ cluster: start.to_u32(), drawing: index }); continue }
+                    let o = e.inline_object(cx, d, index, within)?
+                    width = .Some(o.width)
+                    kind = .Object(b.objects.len().to_u32())
+                    b.objects.push(move o)
+                    text.push("\u{FFFC}")
+                }
+            },
+            .Field { field } => e.push_field(cx, field, own, mut text),
+            .Footnote { index, custom } => {
+                b.notes.push(.{ cluster: start.to_u32(), index, end: false })
+                if custom { text.push(own) } else { text.push(e.note_number(cx, index, false)) }
+            },
+            .Endnote { index, custom } => {
+                b.notes.push(.{ cluster: start.to_u32(), index, end: true })
+                e.endnotes_seen = true
+                if custom { text.push(own) } else { text.push(e.note_number(cx, index, true)) }
+            },
+            .NoteMark => text.push(e.note_mark),
+            .Ruby { ruby } => {
+                let m = e.ruby_box(cx, own, r.props, ruby)
+                width = .Some(m.width)
+                kind = .Mini(b.minis.len().to_u32())
+                b.minis.push(move m)
+                text.push("\u{FFFC}")
+            },
+        }
+        if kind is .Text && props.combine is .Some(c) && !own.is_empty() {
+            let m = e.combined_box(cx, text[start..].clone(), r.props, c)
+            width = .Some(m.width)
+            kind = .Mini(b.minis.len().to_u32())
+            b.minis.push(move m)
+            let kept = text[..start].clone()
+            text = move kept
+            text.push("\u{FFFC}")
+        }
+        if text.len() == start { continue }
+        let style = e.style(cx, r.props)
+        if e.grid.kind == .LinesAndChars && cx.para(p.props).snap_to_grid && props.snap_to_grid && width.is_none() { style.letter_spacing += e.grid.char_space }
+        b.runs.push(.{ end: text.len().to_u32(), props: r.props, link: r.link, kind, lift: if width.is_some() { props.raise } else { lift } })
+        runs.push(.{ end: text.len(), object: width, combined: props.upright && width.is_none(), style: move style })
+    }
+    while marks < p.bookmarks.len() {
+        b.bookmarks.push(.{ cluster: text.len().to_u32(), name: p.bookmarks[marks].name.clone() })
+        marks += 1
+    }
+}
+
+/// Writes the value of a field, or its saved text where the layout has nothing better.
+priv fn Engine.push_field(mut e: Engine, cx: Context, f: PageField, saved: str, mut text: str) {
+    match f {
+        .Page { format } => text.push(e.page_number(format ?? e.page.format, format.is_none())),
+        .PageCount { format } => match cx.facts.pages {
+            .Some(n) => text.push(number_text(format ?? .Decimal, n.to_i64())),
+            .None => { e.guessed = true; text.push(saved) },
+        },
+        .SectionPages { format } => {
+            let how = format ?? .Decimal
+            if e.page.section < cx.facts.section_pages.len() { text.push(number_text(how, cx.facts.section_pages[e.page.section].to_i64())) }
+            else { e.guessed = true; text.push(saved) }
+        },
+        .Section { format } => text.push(number_text(format ?? .Decimal, e.page.section.to_i64() + 1)),
+        .PageRef { bookmark, .. } => {
+            // The saved number is the one Word printed; tables of contents rarely change.
+            if !saved.is_empty() { text.push(saved) }
+            else if cx.facts.bookmarks.get_view(bookmark) is .Some(n) { text.push(n) }
+            else { e.guessed = true }
+        },
+        .StyleRef { .. } => text.push(saved),
+    }
+}
+fn Engine.page_number(e: Engine, format: NumberFormat, own: bool) -> str { number_text(format, e.page.number) }
+
+/// The number of the next note and its text.
+fn Engine.note_number(mut e: Engine, cx: Context, index: u32, end: bool) -> str {
+    let s = cx.model.sections[std.num.min(e.page.section, cx.model.sections.len() - 1)]
+    let how = if end { s.endnotes } else { s.footnotes }
+    number_text(how.format, note_ordinal(cx, index, end) + how.start.to_i64() - 1)
+}
+/// Which of the numbered notes this is, counted from 1.
+fn note_ordinal(cx: Context, index: u32, end: bool) -> i64 { index.to_i64() + 1 }
+
+/// Two lines in the room of one.
+priv fn Engine.combined_box(mut e: Engine, cx: Context, text: str, props: u32, how: Combine) -> MiniBox {
+    let (open, close) = match how.brackets {
+        .None => ("", ""), .Round => ("(", ")"), .Square => ("[", "]"), .Angle => ("<", ">"), .Curly => ("{", "}"),
+    }
+    let r = cx.run(props)
+    // Halves of about the same width.
+    let count = 0u64
+    for _ in text.chars() { count += 1 }
+    let half = (count + 1) / 2
+    let (at, seen) = (0u64, 0u64)
+    while seen < half && at < text.len() { at += std.text.decode_char(text, at).len; seen += 1 }
+    let first = e.mini_part(cx, text[..at].clone(), props, 0.5)
+    let second = e.mini_part(cx, text[at..].clone(), props, 0.5)
+    let left = e.mini_part(cx, open.clone(), props, 1.0)
+    let right = e.mini_part(cx, close.clone(), props, 1.0)
+    let inner = first.width.max(second.width)
+    first.x = left.width
+    first.y = -0.45 * r.size
+    second.x = left.width
+    second.y = 0.05 * r.size
+    right.x = left.width + inner
+    let width = left.width + inner + right.width
+    let parts: Vec<MiniPart> = []
+    if !open.is_empty() { parts.push(move left); parts.push(move right) }
+    parts.push(move first)
+    parts.push(move second)
+    MiniBox { parts: move parts, width, ascent: 0.88 * r.size, descent: 0.2 * r.size }
+}
+fn Engine.mini_part(mut e: Engine, cx: Context, text: str, props: u32, scale: f64) -> MiniPart {
+    let s = office.text.Shaped.new()
+    let style = e.style(cx, props)
+    style.size *= scale
+    let runs: Vec<office.text.Run> = [.{ end: text.len(), style: move style }]
+    e.shaper.shape(cx.fonts, text, runs, .{}, mut s, mut e.warnings)
+    let width = s.width(0, s.len(), .{})
+    MiniPart { shaped: move s, props, x: 0.0, y: 0.0, width, letter: 0.0 }
+}
+/// A word with its reading above it.
+priv fn Engine.ruby_box(mut e: Engine, cx: Context, base: str, props: u32, ruby: Ruby) -> MiniBox {
+    let below = e.mini_part(cx, base, props, 1.0)
+    let above = e.mini_part(cx, ruby.text, ruby.props, 1.0)
+    let width = below.width.max(above.width)
+    for p in [0u64, 1u64] {
+        let part_width = if p == 0 { below.width } else { above.width }
+        let count = if p == 0 { below.shaped.len() } else { above.shaped.len() }
+        let missing = width - part_width
+        let (x, letter) = if missing <= 0.0 || count == 0 { (0.0f64, 0.0f64) } else {
+            let none: f64 = 0.0
+            match if p == 0 { RubyAlign.DistributeSpace } else { ruby.align } {
+                .Center => (missing / 2.0, none),
+                .Left => (none, none),
+                .Right => (missing, none),
+                .DistributeLetter => if count > 1 { (none, missing / (count - 1).to_f64()) } else { (missing / 2.0, none) },
+                .DistributeSpace => { let gap = missing / count.to_f64(); (gap / 2.0, gap) },
+            }
+        }
+        if p == 0 { below.x = x; below.letter = letter } else { above.x = x; above.letter = letter }
+    }
+    let line = below.shaped.line_metrics(0, below.shaped.len())
+    let small = above.shaped.line_metrics(0, above.shaped.len())
+    above.y = -ruby.raise
+    let top = (line.ascent + line.line_gap).max(ruby.raise + small.ascent)
+    let parts: Vec<MiniPart> = []
+    parts.push(move below)
+    parts.push(move above)
+    MiniBox { parts: move parts, width, ascent: top, descent: line.descent }
+}
+
+/// Spreads or squeezes the letters of runs that must fill a given width.
+priv fn Engine.fit_texts(mut e: Engine, cx: Context, p: Paragraph, b: ParaBox, text: str, mut runs: Vec<office.text.Run>) {
+    let i: u64 = 0
+    while i < b.runs.len() {
+        let .Some(fit) = cx.run(b.runs[i].props).fit_text else { i += 1; continue }
+        let j = i + 1
+        while j < b.runs.len() && (cx.run(b.runs[j].props).fit_text ?? FitText { width: -1.0, id: 0 }) == fit { j += 1 }
+        let (from, to) = (if i == 0 { 0u64 } else { b.runs[i - 1].end.to_u64() }, b.runs[j - 1].end.to_u64())
+        let own: Vec<office.text.Run> = []
+        for k in i..j {
+            let r = runs[k].clone()
+            r.end -= from
+            own.push(move r)
+        }
+        let s = office.text.Shaped.new()
+        e.shaper.shape(cx.fonts, text[from..to].clone(), own, .{}, mut s, mut e.warnings)
+        let natural = s.width(0, s.len(), .{})
+        if s.len() > 0 && natural > 0.0 {
+            let add = (fit.width - natural) / s.len().to_f64()
+            for k in i..j {
+                // Letters move closer first and then become narrower.
+                if add >= -0.1 * runs[k].style.size { runs[k].style.letter_spacing += add }
+                else { runs[k].style.width_scale *= fit.width / natural }
+            }
+        }
+        i = j
+    }
+}
+
+/// Indents and spacing in points.
+priv fn Engine.measure_indents(mut e: Engine, cx: Context, pp: ParaProps, mut b: ParaBox) {
+    let char_width = e.char_size + (if e.grid.kind == .LinesAndChars || e.grid.kind == .SnapToChars { e.grid.char_space } else { 0.0 })
+    b.indent_start = if pp.start_chars is .Some(n) { n * char_width } else { pp.indent_start }
+    b.indent_end = if pp.end_chars is .Some(n) { n * char_width } else { pp.indent_end }
+    // The first line counts in characters of its own size.
+    b.first_line = if pp.first_line_chars is .Some(n) {
+        let size = if b.runs.len() > 0 { cx.run(b.runs[0].props).size } else { cx.run(b.mark).size }
+        n * (size + char_width - e.char_size)
+    } else { pp.first_line }
+    if pp.first_line_chars is .Some(n) && n < 0.0 && pp.start_chars.is_none() { b.first_line = pp.first_line }
+    if pp.mirror_indents && e.page.index % 2 == 1 { let s = b.indent_start; b.indent_start = b.indent_end; b.indent_end = s }
+    let line: f64 = if e.grid.kind == .None || e.grid.pitch <= 0.0 { 12.0 } else { e.grid.pitch }
+    let auto: f64 = if cx.model.settings.compat.do_not_use_html_paragraph_auto_spacing { 5.0 } else { 14.0 }
+    b.before = if pp.before_auto { auto } else if pp.before_lines is .Some(n) { n * line } else { pp.space_before }
+    b.after = if pp.after_auto { auto } else if pp.after_lines is .Some(n) { n * line } else { pp.space_after }
+}
+
+priv fn Engine.compose_label(mut e: Engine, cx: Context, l: Label, mut b: ParaBox) {
+    let part = e.mini_part(cx, l.text, l.props, 1.0)
+    let size: (f64, f64) = (0.0, 0.0)
+    if l.picture is .Some(i) {
+        if i.to_u64() < cx.model.drawings.len() {
+            let d = cx.model.drawings[i.to_u64()]
+            size = (d.width, d.height)
+        }
+    }
+    let width = if l.picture.is_some() { size.0 } else { part.width }
+    let MiniPart { shaped, .. } = move part
+    let x = match l.align { .Start => 0.0, .Center => -width / 2.0, .End => -width }
+    b.label = .Some(.{ shaped: move shaped, props: l.props, x, width, picture: l.picture, picture_size: size, suffix: l.suffix, legacy: l.legacy })
+}

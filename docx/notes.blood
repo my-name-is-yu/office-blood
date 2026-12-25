@@ -1,0 +1,64 @@
+/// Footnotes and endnotes.
+namespace office.docx
+
+/// A note that a line of text asks for. `rest` is what has to go to the next page.
+struct LineNote { line: u64, height: f64, story: Story, rest: Option<Story> }
+
+/// Lays out a note with its number.
+fn Engine.note_story(mut e: Engine, cx: Context, index: u32, end: bool, width: f64) -> Story fails { office.base.Error } {
+    let list = if end { cx.model.endnotes } else { cx.model.footnotes }
+    if index.to_u64() >= list.len() { return Story.empty() }
+    let was = std.mem.replace(mut e.note_mark, e.note_number(cx, index, end))
+    let table = e.in_table
+    let story = e.lay_story(cx, list[index.to_u64()].blocks, .{ width, height: 700.0 })?
+    e.in_table = table
+    e.note_mark = move was
+    story
+}
+/// The height of the line between the text and the notes.
+fn Engine.rule_height(mut e: Engine, cx: Context) -> f64 {
+    let s = e.style(cx, cx.model.settings.default_run)
+    s.latin.line.height() * s.size
+}
+
+/// Lays out the notes of line `k` and says how much room they take at the foot of the column, or `.None` when the line has to
+/// go to the next page with them. `room` is what is left under the line. `force` takes them in any case.
+fn Engine.notes_of_line(
+    mut e: Engine, cx: Context, f: Flow, b: ParaBox, k: u64, room: f64, force: bool, mut out: Vec<LineNote>,
+) -> Option<f64> fails { office.base.Error } {
+    if b.notes.is_empty() { return .Some(0.0) }
+    let line = b.lines[k]
+    let sum: f64 = 0.0
+    for n in b.notes {
+        if n.end || n.cluster < line.from || n.cluster >= line.to && line.ends != .Last { continue }
+        let head = if f.notes.is_empty() && out.is_empty() { e.rule_height(cx) } else { 0.0 }
+        let story = e.note_story(cx, n.index, false, f.width)?
+        let rest: Option<Story> = .None
+        if sum + head + story.height > room + 0.1 {
+            rest = e.split_story(cx, mut story, room - sum - head)
+            if story.items.is_empty() && !force {
+                if rest is .Some(r) { e.release_story(r) }
+                return .None
+            }
+        }
+        let h = story.height + head
+        sum += h
+        out.push(.{ line: k, height: h, story: move story, rest: move rest })
+    }
+    .Some(sum)
+}
+/// The notes that lines in the cells of a row ask for, in their order.
+fn Engine.notes_in(e: Engine, items: [Item], mut out: Vec<u32>) {
+    for i in items {
+        match i.kind {
+            .Lines { para, from, to } => {
+                let b = e.boxes[para.to_u64()]
+                if b.notes.is_empty() { continue }
+                let (a, z) = (b.lines[from.to_u64()].from, b.lines[to.to_u64() - 1])
+                for n in b.notes { if !n.end && n.cluster >= a && (n.cluster < z.to || z.ends == .Last) { out.push(n.index) } }
+            },
+            .Row(r) => for c in r.cells { e.notes_in(c.story.items, mut out) },
+            .Rule { .. } => {},
+        }
+    }
+}

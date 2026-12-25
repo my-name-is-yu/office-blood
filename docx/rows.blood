@@ -1,0 +1,535 @@
+/// Tables: laying out rows, cutting them at the end of a page, and drawing them.
+namespace office.docx
+
+/// A table on its way through the columns of the text.
+struct TableRun {
+    grid: TableGrid
+    /// The left edge, in the container.
+    x: f64
+    /// The next row of the table to lay out.
+    next: u64 = 0
+    /// Rows that are laid out and wait for their place, the next one last.
+    ready: Vec<RowBox> = []
+    /// Rows at the top that repeat on every page.
+    headers: u64 = 0
+    /// Rows of this table in the current column, repeated ones left out.
+    placed: u64 = 0
+}
+
+fn Engine.start_table(mut e: Engine, cx: Context, t: Table, left: f64, width: f64) -> TableRun fails { office.base.Error } {
+    let grid = e.table_grid(cx, t, width)?
+    let headers: u64 = 0
+    while headers < t.rows.len() && t.rows[headers].header { headers += 1 }
+    if headers >= t.rows.len() { headers = 0 }
+    let own = grid.width()
+    // Up to Word 2010 the text of the first column lines up with the margin, later the border does.
+    let shift = if cx.model.settings.mode < 15 && e.depth_of_tables() == 0 { t.margins.left } else { 0.0 }
+    let align = if t.right_to_left { match t.align { .Start => Align.End, .End => Align.Start, a => a } } else { t.align }
+    let x = left + match align {
+        .Center => (width - own) / 2.0,
+        .End => width - own - (if t.right_to_left { t.indent } else { 0.0 }),
+        _ => t.indent - shift,
+    }
+    TableRun { grid: move grid, x, headers }
+}
+priv fn Engine.depth_of_tables(e: Engine) -> u64 { if e.in_table { 1 } else { 0 } }
+
+/// The next row, with those that vertical merges tie to it already waiting.
+priv fn Engine.next_row(mut e: Engine, cx: Context, t: Table, mut run: TableRun) -> Option<RowBox> fails { office.base.Error } {
+    if run.ready.is_empty() {
+        if run.next >= t.rows.len() { return .None }
+        let from = run.next
+        let to = from + 1
+        while to < t.rows.len() && has_continue(t.rows[to]) { to += 1 }
+        let rows = e.lay_rows(cx, t, run.grid, from, to)?
+        run.next = to
+        while rows.len() > 0 { run.ready.push(rows.pop() ?? { break }) }
+    }
+    let r = run.ready.pop() ?? { return .None }
+    .Some(r)
+}
+priv fn has_continue(r: Row) -> bool {
+    for c in r.cells { if c.merge == .Continue { return true } }
+    false
+}
+
+/// Lays out the rows `from..to`, which no vertical merge leaves.
+priv fn Engine.lay_rows(mut e: Engine, cx: Context, t: Table, grid: TableGrid, from: u64, to: u64) -> Vec<RowBox> fails { office.base.Error } {
+    let rows: Vec<RowBox> = Vec.with_capacity(to - from)
+    let was = e.depth
+    e.depth += 1
+    if e.depth > MAX_NESTING { e.depth = was; e.warnings.add(.LimitReached, "nested tables"); return rows }
+    for i in from..to {
+        cx.options.limits.check_time()?
+        rows.push(e.lay_row(cx, t, grid, i)?)
+    }
+    e.depth = was
+    // Merged cells need the rows they cover.
+    for i in 0..rows.len() {
+        for k in 0..rows[i].cells.len() {
+            if rows[i].cells[k].merge != .Start { continue }
+            let column = rows[i].cells[k].column
+            let last = i
+            let sum = rows[i].height
+            while last + 1 < rows.len() && continues(rows[last + 1], column) { last += 1; sum += rows[last].height }
+            let c = rows[i].cells[k]
+            let need = c.story.height + c.margins.top + c.margins.bottom + rows[i].line_above
+            if last > i && need > sum && !t.rows[from + last].exact_height { rows[last].height += need - sum; sum = need }
+            let left = sum
+            for j in i..last + 1 {
+                for m in 0..rows[j].cells.len() {
+                    if rows[j].cells[m].column == column { rows[j].cells[m].full_height = left }
+                }
+                left -= rows[j].height
+            }
+        }
+    }
+    for r in mut rows {
+        let h = r.height
+        let above = r.line_above
+        for c in mut r.cells {
+            if c.merge == .None { c.full_height = h }
+            c.height = h
+            c.offset = above + c.margins.top
+            place_cell_text(mut c, above)
+        }
+    }
+    rows
+}
+priv fn continues(r: RowBox, column: u32) -> bool {
+    for c in r.cells { if c.column == column { return c.merge == .Continue } }
+    false
+}
+/// Moves the text of a cell to the middle or the bottom.
+priv fn place_cell_text(mut c: CellBox, above: f64) {
+    if c.direction != .Horizontal { return }
+    let free = c.full_height - above - c.margins.top - c.margins.bottom - c.story.height
+    c.offset = above + c.margins.top + match c.align { .Center if free > 0.0 => free / 2.0, .Bottom if free > 0.0 => free, _ => 0.0 }
+}
+
+priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, index: u64) -> RowBox fails { office.base.Error } {
+    let r = t.rows[index]
+    let columns = grid.count()
+    let cells: Vec<CellBox> = Vec.with_capacity(r.cells.len())
+    let at = r.before.to_u64()
+    let gap = t.spacing
+    let above = edge_lines(t, grid, index)
+    let below = edge_lines(t, grid, index + 1)
+    let line_above: f64 = 0.0
+    if gap <= 0.0 { for x in above { line_above = line_above.max(x.border.extent()) } } else { above.clear(); below.clear() }
+    let line_below: f64 = 0.0
+    if index + 1 == t.rows.len() { for x in below { line_below = line_below.max(x.border.extent()) } }
+    let height: f64 = 0.0
+    let turned = false
+    let keep = false
+    for k in 0..r.cells.len() {
+        let c = r.cells[k]
+        if at >= columns { break }
+        let (x, w) = grid.span(at, c.span.to_u64())
+        // `w:gridBefore` cells and rows of another alignment keep to the grid.
+        if gap > 0.0 { x += gap; w = (w - gap).max(1.0); if at + c.span.to_u64() >= columns { w = (w - gap).max(1.0) } }
+        let m = c.margins
+        let box = CellBox {
+            x, width: w, margins: m, story: Story.empty(), shade: c.shade, merge: c.merge, align: c.align, direction: c.direction,
+            down: visible(c.borders.down), up: visible(c.borders.up), column: at.to_u32(), span: c.span,
+        }
+        if gap > 0.0 {
+            box.left = visible(c.borders.left)
+            box.right = visible(c.borders.right)
+            box.top = visible(c.borders.top)
+            box.bottom = visible(c.borders.bottom)
+        } else {
+            let left = if k == 0 { c.borders.left } else { stronger(r.cells[k - 1].borders.right, c.borders.left) }
+            box.left = visible(left)
+            if k + 1 == r.cells.len() || at + c.span.to_u64() >= columns { box.right = visible(c.borders.right) }
+        }
+        at += c.span.to_u64()
+        if c.merge != .Continue {
+            if c.direction == .Horizontal {
+                let within = Within { width: (w - m.left - m.right).max(1.0), height: 700.0, in_table: true }
+                box.story = e.lay_story(cx, c.blocks, within)?
+                if c.hide_mark && is_blank(c.blocks) { box.story.height = 0.0 }
+                if c.merge == .None { height = height.max(box.story.height + m.top + m.bottom) }
+            } else { turned = true }
+            if k == 0 && c.blocks.len() > 0 && c.blocks[0] is .Paragraph(p) { keep = cx.para(p.props).keep_next }
+        }
+        cells.push(move box)
+    }
+    let least = r.height ?? 0.0
+    if turned {
+        // Lines that run down are as long as the row is high, or as the text without a break.
+        for k in 0..cells.len() {
+            let c = r.cells[k]
+            if c.direction == .Horizontal || c.merge == .Continue { continue }
+            let m = c.margins
+            let room = height.max(least)
+            let inner = cells[k].width - m.left - m.right
+            if least <= 0.0 {
+                let (word, line) = e.block_widths(cx, c.blocks, 400.0)?
+                room = room.max(line.min(400.0).max(word) + m.top + m.bottom + 0.1)
+            }
+            let within = Within { width: (room - m.top - m.bottom).max(1.0), height: inner.max(1.0), in_table: true }
+            let table = e.in_table
+            e.in_table = true
+            cells[k].story = e.turned_story(cx, c.blocks, within, c.direction)?
+            e.in_table = table
+            if c.merge == .None { height = height.max(room) }
+        }
+    }
+    height = if r.exact_height && least > 0.0 { least } else { height.max(least) }
+    let outer: Option<OuterBox> = if gap > 0.0 { .Some(.{ x: 0.0, width: grid.width(), borders: shown(t.borders), shade: t.shade }) } else { .None }
+    height += line_above + line_below
+    if gap > 0.0 {
+        for c in mut cells { c.y = gap; c.margins.top += gap }
+        height += gap
+        if index + 1 == t.rows.len() { height += gap }
+    }
+    if t.right_to_left { for c in mut cells { c.x = grid.width() - c.x - c.width; let l = c.left; c.left = c.right; c.right = l } }
+    RowBox {
+        cells: move cells, height, index: index.to_u32(), above: move above, below: move below, line_above, line_below, outer,
+        cant_split: r.cant_split || r.exact_height, keep_next: keep, first: index == 0, last: index + 1 == t.rows.len(), right_to_left: t.right_to_left,
+    }
+}
+priv fn is_blank(blocks: [Block]) -> bool { blocks.len() == 1 && blocks[0] is .Paragraph(p) && p.text.is_empty() }
+/// Borders that ask for no line are gone once they have been compared.
+priv fn visible(b: Option<Border>) -> Option<Border> { if b is .Some(x) && x.style != .None { b } else { .None } }
+priv fn shown(b: CellBorders) -> CellBorders {
+    .{ top: visible(b.top), bottom: visible(b.bottom), left: visible(b.left), right: visible(b.right), down: visible(b.down), up: visible(b.up) }
+}
+
+/// The lines between row `index - 1` and row `index`, as long as neighbouring columns agree.
+priv fn edge_lines(t: Table, grid: TableGrid, index: u64) -> Vec<EdgeLine> {
+    let n = grid.count()
+    let edges: Vec<Option<Border>> = Vec.with_capacity(n)
+    for _ in 0..n { edges.push(.None) }
+    if index > 0 { gather_edges(t.rows[index - 1], true, mut edges) }
+    if index < t.rows.len() { gather_edges(t.rows[index], false, mut edges) }
+    let out: Vec<EdgeLine> = []
+    for i in 0..n {
+        let .Some(b) = visible(edges[i]) else { continue }
+        let (x, w) = (if t.right_to_left { grid.width() - grid.edges[i + 1] } else { grid.edges[i] }, grid.edges[i + 1] - grid.edges[i])
+        let last = out.len()
+        if last > 0 && out[last - 1].border == b {
+            let o = out[last - 1]
+            if (o.x + o.width - x).abs() < 0.01 { out[last - 1].width += w; continue }
+            if (x + w - o.x).abs() < 0.01 { out[last - 1].x = x; out[last - 1].width += w; continue }
+        }
+        out.push(.{ x, width: w, border: b })
+    }
+    out
+}
+priv fn gather_edges(r: Row, below: bool, mut edges: Vec<Option<Border>>) {
+    let at = r.before.to_u64()
+    for c in r.cells {
+        for k in at..std.num.min(at + c.span.to_u64(), edges.len()) {
+            edges[k] = if below { c.borders.bottom } else if c.merge == .Continue { .None } else { stronger(edges[k], c.borders.top) }
+        }
+        at += c.span.to_u64()
+    }
+}
+
+// Placing
+
+/// Places rows from where the table stands. Returns why the column ends, if it does.
+fn Engine.place_table(
+    mut e: Engine, cx: Context, mut f: Flow, t: Table, blocks: [Block], mut pos: Pos,
+) -> Option<Stop> fails { office.base.Error } {
+    if t.rows.is_empty() { pos = .{ block: pos.block + 1 }; return .None }
+    let run = if std.mem.take(mut f.table) is .Some(r) { r } else { e.start_table(cx, t, f.left, f.width)? }
+    let start = f.items.len()
+    if f.prev is .Some(p) { f.y += p.after; f.prev = .None }
+    let begins = run.next == 0 && run.ready.is_empty()
+    run.placed = 0
+    if !begins && run.headers > 0 && f.body {
+        let rows = e.lay_rows(cx, t, run.grid, 0, run.headers)?
+        let sum: f64 = 0.0
+        for r in rows { sum += r.height }
+        if sum < (f.bottom - f.top) * 0.75 {
+            for r in move rows { e.push_row(mut f, run.x, move r) }
+        } else { for r in rows { for c in r.cells { e.release_story(c.story) } } }
+    }
+    let repeated = f.items.len() - start
+    let count: u64 = 0
+    loop {
+        count += 1
+        if count % 16 == 0 { cx.options.limits.check_time()? }
+        let .Some(row) = e.next_row(cx, t, mut run)? else { break }
+        let room = f.bottom - f.notes_height - f.y
+        let force = f.at_top || f.items.len() == start + repeated && repeated > 0
+        let extra: f64 = 0.0
+        let notes: Vec<LineNote> = []
+        if f.body {
+            let ids: Vec<u32> = []
+            for c in row.cells { e.notes_in(c.story.items, mut ids) }
+            for i in ids {
+                let story = e.note_story(cx, i, false, f.width)?
+                let h = story.height + (if f.notes.is_empty() && notes.is_empty() { e.rule_height(cx) } else { 0.0 })
+                extra += h
+                notes.push(.{ line: 0, height: h, story: move story, rest: .None })
+            }
+        }
+        if row.height + extra <= room + 0.1 || !f.body {
+            for n in move notes { f.notes_height += n.height; let LineNote { story, .. } = n; f.notes.push(move story) }
+            e.push_row(mut f, run.x, move row)
+            run.placed += 1
+            continue
+        }
+        // Only a row that is too high for any page is cut against its will.
+        let may = !row.cant_split || force && !t.rows[row.index.to_u64()].exact_height
+        let rest: Option<RowBox> = if may && room > 0.0 { e.split_row(cx, mut row, room - extra) } else { .None }
+        if move rest is .Some(tail) {
+            for n in move notes { f.notes_height += n.height; let LineNote { story, .. } = n; f.notes.push(move story) }
+            run.ready.push(move tail)
+            e.push_row(mut f, run.x, move row)
+            run.placed += 1
+        } else if force {
+            for n in move notes { f.notes_height += n.height; let LineNote { story, .. } = n; f.notes.push(move story) }
+            e.push_row(mut f, run.x, move row)
+            run.placed += 1
+            if run.ready.is_empty() && run.next >= t.rows.len() { break }
+        } else {
+            for n in notes { e.release_story(n.story) }
+            if run.placed == 0 && begins {
+                run.ready.push(move row)
+                for r in run.ready { for c in r.cells { e.release_story(c.story) } }
+                e.pull_back(cx, mut f, blocks, mut pos)
+                return .Some(.Full)
+            }
+            e.split_merges(cx, mut f, start, mut row)
+            run.ready.push(move row)
+            // Rows that must stay with the next one go with it.
+            while f.items.len() > start + repeated + 1 {
+                let last = f.items.len() - 1
+                let keeps = f.items[last].kind is .Row(r) && r.keep_next && !has_merge(r)
+                let kept = if last > start + repeated && last > 0 { f.items[last - 1].kind is .Row(_) } else { false }
+                if !keeps || !kept { break }
+                let it = f.items.pop() ?? { break }
+                f.y = it.y
+                if it.take_row() is .Some(r) { run.ready.push(move r) }
+            }
+        }
+        f.table = .Some(move run)
+        return .Some(.Full)
+    }
+    pos = .{ block: pos.block + 1 }
+    f.prev = .Some(.{ props: .None, after: 0.0 })
+    .None
+}
+priv fn has_merge(r: RowBox) -> bool {
+    for c in r.cells { if c.merge != .None { return true } }
+    false
+}
+priv fn Engine.push_row(mut e: Engine, mut f: Flow, x: f64, move row: RowBox) {
+    let h = row.height
+    f.items.push(.{ kind: .Row(move row), x, y: f.y, height: h })
+    f.y += h
+    f.at_top = false
+}
+
+/// Cuts a row at `height`. What does not fit is in the result, a row of its own. `.None` when some cell cannot begin above the cut.
+fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64) -> Option<RowBox> {
+    let above = row.line_above
+    // First see whether every cell has something to show above the cut.
+    for c in row.cells {
+        if c.direction != .Horizontal { if c.full_height > height && c.story.items.len() > 0 { return .None }; continue }
+        if c.story.items.is_empty() { continue }
+        if !e.can_begin(cx, c.story, height - above - c.margins.top) { return .None }
+    }
+    let cells: Vec<CellBox> = []
+    let rest: f64 = 0.0
+    for c in mut row.cells {
+        let room = height - above - c.margins.top - c.margins.bottom
+        let tail: Option<Story> = if c.direction == .Horizontal && c.story.height > room { e.split_story(cx, mut c.story, room) } else { .None }
+        let story = tail ?? Story.empty()
+        rest = rest.max(story.height + c.margins.top + c.margins.bottom)
+        cells.push(CellBox { story: move story, offset: c.margins.top, align: .Top, ..c.clone_frame() })
+    }
+    let whole = row.height
+    let head = height.min(whole)
+    let left = (whole - head).max(0.0)
+    let tail_height = rest.max(0.0)
+    row.height = head
+    for c in mut row.cells { c.height = head; c.full_height = head; if c.align != .Top { c.align = .Top; c.offset = above + c.margins.top } }
+    for c in mut cells {
+        c.height = tail_height
+        c.full_height = if c.merge == .None { tail_height } else { (c.full_height - left).max(tail_height) }
+    }
+    .Some(.{
+        cells: move cells, height: tail_height, index: row.index, above: row.above.clone(), below: row.below.clone(), line_above: 0.0,
+        line_below: row.line_below, outer: row.outer, cant_split: row.cant_split, keep_next: row.keep_next, first: false, last: row.last,
+        right_to_left: row.right_to_left,
+    })
+}
+priv fn CellBox.clone_frame(c: CellBox) -> CellBox {
+    CellBox {
+        x: c.x, width: c.width, y: c.y, margins: c.margins, story: Story.empty(), left: c.left, right: c.right, top: c.top, bottom: c.bottom, down: .None, up: .None,
+        shade: c.shade, merge: c.merge, full_height: c.full_height, align: c.align, direction: c.direction, column: c.column, span: c.span,
+    }
+}
+/// Whether the first line or row of a story ends above `height`.
+priv fn Engine.can_begin(e: Engine, cx: Context, s: Story, height: f64) -> bool {
+    let it = s.items[0]
+    match it.kind {
+        .Lines { para, from, to } => {
+            let b = e.boxes[para.to_u64()]
+            let pp = cx.para(b.props)
+            let (a, z) = (from.to_u64(), to.to_u64())
+            let least = if pp.keep_lines && a == 0 { z } else if pp.widow_control && a == 0 { if z - a <= 3 { if z - a == 3 { a + 3 } else { z } } else { a + 2 } } else { a + 1 }
+            it.y + b.span(a, std.num.min(least, z)) <= height + 0.1
+        },
+        .Row(r) => if r.height <= height - it.y + 0.1 { true } else if r.cant_split { false } else {
+            for c in r.cells { if c.story.items.len() > 0 && !e.can_begin(cx, c.story, height - it.y - r.line_above - c.margins.top) { return false } }
+            true
+        },
+        .Rule { .. } => true,
+    }
+}
+/// The text of merged cells that go on below the cut moves to the row that comes next.
+priv fn Engine.split_merges(mut e: Engine, cx: Context, mut f: Flow, start: u64, mut row: RowBox) {
+    for k in 0..row.cells.len() {
+        if row.cells[k].merge != .Continue || row.cells[k].story.items.len() > 0 { continue }
+        let column = row.cells[k].column
+        // The row where the cell has its text in this column.
+        let i = f.items.len()
+        let done = false
+        while i > start && !done {
+            i -= 1
+            let y = f.items[i].y
+            let room = f.y - y
+            if f.items[i].take_row() is .Some(r) {
+                for c in mut r.cells {
+                    if c.column != column { continue }
+                    if c.merge == .Start || c.story.items.len() > 0 {
+                        done = true
+                        c.full_height = room
+                        let above = r.line_above
+                        c.offset = above + c.margins.top
+                        if c.story.height + above + c.margins.top + c.margins.bottom > room + 0.1 {
+                            if e.split_story(cx, mut c.story, room - above - c.margins.top - c.margins.bottom) is .Some(rest) {
+                                row.cells[k].story = move rest
+                            }
+                        }
+                    }
+                }
+                f.items[i].kind = .Row(move r)
+            } else { break }
+        }
+        let c = row.cells[k]
+        let need = c.story.height + c.margins.top + c.margins.bottom + row.line_above
+        if c.story.items.len() > 0 && need > c.full_height { row.height += need - c.full_height }
+        row.cells[k].offset = row.line_above + c.margins.top
+        row.cells[k].align = .Top
+    }
+    let h = row.height
+    for c in mut row.cells { c.height = h; if c.merge == .None { c.full_height = h } else { c.full_height = c.full_height.max(h) } }
+}
+
+/// Lays a floating table out and puts it beside the text.
+fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, block: u64) fails { office.base.Error } {
+    let .Some(p) = t.float else { return }
+    let run = e.start_table(cx, t, 0.0, f.width)?
+    run.x = 0.0
+    let own = Flow.box(f.width, f.margin.h)
+    loop {
+        let .Some(row) = e.next_row(cx, t, mut run)? else { break }
+        e.push_row(mut own, 0.0, move row)
+    }
+    let w = run.grid.width()
+    let story = Story { items: std.mem.take(mut own.items), width: w, height: own.y }
+    let after = if f.prev is .Some(q) { q.after } else { 0.0 }
+    let frames = f.frames(f.y + after)
+    let rect = office.base.Rect.new(frames.place_x(p.horizontal, w), frames.place_y(p.vertical, story.height), w, story.height)
+    // The text of the first column lines up with the place, not its border.
+    if cx.model.settings.mode < 15 && p.horizontal.at is .Offset { .. } { rect.x -= t.margins.left }
+    let source = 0x80000000u32 | block.to_u32()
+    if f.body && rect.bottom() > f.bottom + 0.1 {
+        let room = f.bottom - rect.y
+        let rest: Option<Story> = if room > 0.0 && !cx.model.settings.compat.do_not_break_wrapped_tables { e.split_story(cx, mut story, room) } else { .None }
+        if move rest is .Some(tail) {
+            if story.items.len() > 0 {
+                rect.h = story.height
+                let left = office.base.Rect { x: rect.x, y: f.top, w, h: tail.height }
+                f.late_floats.push(.{ kind: .Table, rect: left, behind: false, order: 0, stories: [move tail], source })
+            } else { story = move tail; if story.height <= f.bottom - f.top { rect.y = f.bottom - story.height } }
+        } else {
+            if story.height <= f.bottom - f.top { rect.y = f.bottom - story.height }
+        }
+    }
+    let d = p.distance
+    let out = rect.inset(-d.left, -d.top, -d.right, -d.bottom)
+    f.outs.push(.{ rect: out, side: .Both, full: false, source })
+    f.floats.push(.{ kind: .Table, rect, behind: false, order: 0, stories: [move story], source })
+}
+
+// Drawing
+
+/// Draws rows of one table that follow each other: fills first, then the text, then the lines.
+fn Engine.draw_rows(mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, items: [Item]) fails { office.base.Error } {
+    let n = items.len()
+    if items[0].kind is .Row(r) && r.outer is .Some(o) {
+        let end = items[n - 1].y + items[n - 1].height
+        let box = office.base.Rect.new(items[0].x + o.x, items[0].y, o.width, end - items[0].y)
+        if o.shade is .Some(c) { page.fill_rect(box, .Solid(c)) }
+        draw_box(mut page, box, o.borders, e.backdrop)
+    }
+    for i in items {
+        let .Row(r) = i.kind else { continue }
+        for c in r.cells {
+            let .Some(s) = c.shade else { continue }
+            if s.a == 0 { continue }
+            page.fill_rect(.{ x: i.x + c.x, y: i.y + c.y, w: c.width, h: (c.height - c.y).max(0.0) }, .Solid(s))
+        }
+    }
+    for i in items {
+        let .Row(r) = i.kind else { continue }
+        for c in r.cells {
+            if c.story.items.is_empty() && c.story.floats.is_empty() { continue }
+            cx.options.limits.check_time()?
+            let backdrop = e.backdrop
+            if c.shade.is_some() { e.backdrop = c.shade }
+            page.save()
+            let m = c.margins
+            let clip = c.offset + c.story.height > c.full_height + 1.0 && r.cant_split
+            if clip { page.push_clip_rect(.{ x: i.x + c.x - 2.0, y: i.y, w: c.width + 4.0, h: c.full_height }) }
+            if c.direction == .Horizontal {
+                page.translate(i.x + c.x + m.left, i.y + c.offset)
+                e.draw_story(cx, mut page, c.story)?
+            } else {
+                let box = office.base.Rect.new(i.x + c.x + m.left, i.y + r.line_above + m.top, c.width - m.left - m.right, c.full_height - r.line_above - m.top - m.bottom)
+                e.draw_turned(cx, mut page, c.story, box, c.direction, c.align)?
+            }
+            if clip { page.pop_clip() }
+            page.restore()
+            e.backdrop = backdrop
+        }
+    }
+    for k in 0..n {
+        let i = items[k]
+        let .Row(r) = i.kind else { continue }
+        let dark = e.backdrop
+        let bottom = i.y + r.height
+        for c in r.cells {
+            let box = office.base.Rect.new(i.x + c.x, i.y + c.y, c.width, r.height - c.y)
+            if r.outer.is_some() { draw_box(mut page, box, .{ left: c.left, right: c.right, top: c.top, bottom: c.bottom }, dark) } else {
+                // Side lines are centred on the edge of the column and reach over the line above.
+                if c.left is .Some(b) { draw_border(mut page, .{ x: box.x, y: i.y }, .{ x: box.x, y: bottom }, b, dark) }
+                if c.right is .Some(b) { draw_border(mut page, .{ x: box.right(), y: i.y }, .{ x: box.right(), y: bottom }, mirrored_border(b), dark) }
+            }
+            if c.merge != .Continue {
+                let full = office.base.Rect { h: c.full_height, ..box }
+                if c.down is .Some(b) { draw_border(mut page, .{ x: full.x, y: full.y }, .{ x: full.right(), y: full.bottom() }, b, dark) }
+                if c.up is .Some(b) { draw_border(mut page, .{ x: full.x, y: full.bottom() }, .{ x: full.right(), y: full.y }, b, dark) }
+            }
+        }
+        for l in r.above {
+            let y = i.y + l.border.extent() / 2.0
+            draw_border(mut page, .{ x: i.x + l.x - 0.25, y }, .{ x: i.x + l.x + l.width + 0.25, y }, l.border, dark)
+        }
+        if k + 1 == n {
+            for l in r.below {
+                let y = if r.last { bottom - r.line_below + l.border.extent() / 2.0 } else { bottom + l.border.extent() / 2.0 }
+                draw_border(mut page, .{ x: i.x + l.x - 0.25, y }, .{ x: i.x + l.x + l.width + 0.25, y }, l.border, dark)
+            }
+        }
+    }
+}

@@ -1,0 +1,371 @@
+/// Drawing laid out blocks.
+namespace office.docx
+
+/// Draws a story with its corner at the origin of the current transform.
+fn Engine.draw_story(mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, s: Story) fails { office.base.Error } {
+    e.draw_floats(cx, mut page, s.floats, true)?
+    e.draw_items(cx, mut page, s.items, s.width)?
+    e.draw_floats(cx, mut page, s.floats, false)?
+}
+
+/// Draws the floating objects behind the text or in front of it, the lowest first.
+fn Engine.draw_floats(mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, floats: [PlacedFloat], behind: bool) fails { office.base.Error } {
+    if floats.is_empty() { return }
+    let order: Vec<u64> = []
+    for i in 0..floats.len() { if floats[i].behind == behind { order.push(i) } }
+    // Few enough for a simple sort that keeps equal ones in place.
+    order.sort_by { (a: u64, b: u64) -> std.Ordering => match floats[a].order.cmp(floats[b].order) { .Equal => a.cmp(b), o => o } }
+    for i in order {
+        cx.options.limits.check_time()?
+        let f = floats[i]
+        page.save()
+        page.translate(f.rect.x, f.rect.y)
+        match f.kind {
+            .Drawing { index } => e.draw_object(cx, mut page, cx.model.drawings[index.to_u64()], (f.rect.w, f.rect.h), f.stories)?,
+            .Frame | .Table => for s in f.stories { e.draw_items(cx, mut page, s.items, s.width)?; e.draw_floats(cx, mut page, s.floats, false)? },
+        }
+        page.restore()
+    }
+}
+
+/// Draws lines and rows. Neighbouring paragraphs with the same borders share a box.
+fn Engine.draw_items(mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, items: [Item], width: f64) fails { office.base.Error } {
+    let i: u64 = 0
+    while i < items.len() {
+        let it = items[i]
+        match it.kind {
+            .Lines { para, from, .. } => {
+                let pp = cx.para(e.boxes[para.to_u64()].props)
+                if pp.borders.is_none() && pp.shade.is_none() {
+                    e.draw_lines(cx, mut page, it, false)?
+                    i += 1
+                    continue
+                }
+                let j = i + 1
+                while j < items.len() && e.shares_box(cx, items[i], items[j]) { j += 1 }
+                let backdrop = e.backdrop
+                e.draw_para_box(cx, mut page, items[i..j], from == 0, pp)
+                if pp.shade.is_some() { e.backdrop = pp.shade }
+                for k in i..j { e.draw_lines(cx, mut page, items[k], true)? }
+                e.backdrop = backdrop
+                i = j
+                continue
+            },
+            .Row(_) => {
+                let j = i + 1
+                while j < items.len() && items[j].kind is .Row(r) && !r.first { j += 1 }
+                e.draw_rows(cx, mut page, items[i..j])?
+                i = j
+                continue
+            },
+            .Rule { width: long } => page.fill_rect(.{ x: it.x, y: it.y, w: long, h: 0.5 }, .Solid(office.base.BLACK)),
+        }
+        i += 1
+    }
+}
+/// Whether two items stand in one box of borders and shading.
+priv fn Engine.shares_box(e: Engine, cx: Context, a: Item, b: Item) -> bool {
+    let .Lines { para: p, .. } = a.kind else { return false }
+    let .Lines { para: q, .. } = b.kind else { return false }
+    let x = e.boxes[p.to_u64()]
+    let y = e.boxes[q.to_u64()]
+    if p == q { return a.x == b.x }
+    joins(cx.para(x.props), cx.para(y.props)) && a.x == b.x && x.width == y.width && (x.indent_start - y.indent_start).abs() < 0.01 && (x.indent_end - y.indent_end).abs() < 0.01
+        && (x.first_line.min(0.0) - y.first_line.min(0.0)).abs() < 0.01
+}
+/// Whether neighbours share their borders and their shading has no gap.
+fn joins(a: ParaProps, b: ParaProps) -> bool {
+    if a.frame != b.frame { return false }
+    match (a.borders, b.borders) { (.None, .None) => a.shade == b.shade, (.Some(x), .Some(y)) => x == y, _ => false }
+}
+
+/// The border and the fill around the lines `items` of paragraphs that share them.
+priv fn Engine.draw_para_box(mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, items: [Item], starts: bool, pp: ParaProps) {
+    let .Lines { para, .. } = items[0].kind else { return }
+    let b = e.boxes[para.to_u64()]
+    let last = items[items.len() - 1]
+    let start = b.indent_start + b.first_line.min(0.0)
+    let (left, right) = if b.right_to_left { (items[0].x + b.indent_end, items[0].x + b.width - start) } else { (items[0].x + start, items[0].x + b.width - b.indent_end) }
+    let (top, bottom) = (items[0].y, last.y + last.height)
+    let none = ParaBorders {}
+    let lines = pp.borders ?? none
+    let r = office.base.Rect.from_edges(left - border_room(lines.left), top - border_room(lines.top), right + border_room(lines.right), bottom + border_room(lines.bottom))
+    if pp.shade is .Some(c) {
+        // Neighbours of another colour begin where this one ends.
+        page.fill_rect(r, .Solid(c))
+    }
+    if pp.borders.is_none() { return }
+    let dark = e.backdrop
+    draw_box(mut page, r, .{ top: lines.top, bottom: lines.bottom, left: lines.left, right: lines.right }, dark)
+    if lines.bar is .Some(x) {
+        let at = if b.right_to_left { right + 4.0 } else { left - 4.0 }
+        draw_border(mut page, .{ x: at, y: top }, .{ x: at, y: bottom }, x, dark)
+    }
+    if lines.between is .Some(x) {
+        for k in 1..items.len() {
+            if items[k].kind is .Lines { from, .. } && from == 0 {
+                let y = (items[k - 1].y + items[k - 1].height + items[k].y) / 2.0
+                draw_border(mut page, .{ x: r.x, y }, .{ x: r.right(), y }, x, dark)
+            }
+        }
+    }
+}
+
+priv fn border_room(o: Option<Border>) -> f64 { if o is .Some(x) { x.space + x.extent() } else { 0.0 } }
+
+/// Draws the text of some lines of a paragraph.
+priv fn Engine.draw_lines(mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, it: Item, boxed: bool) fails { office.base.Error } {
+    let .Lines { para, from, to } = it.kind else { return }
+    let b = std.mem.replace(mut e.boxes[para.to_u64()], ParaBox.new())
+    let done = try e.draw_box_lines(cx, mut page, b, it.x, it.y, from.to_u64(), to.to_u64())
+    e.boxes[para.to_u64()] = move b
+    if done is .Err(x) { fail x }
+}
+
+priv fn Engine.draw_box_lines(
+    mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, x: f64, y: f64, from: u64, to: u64,
+) fails { office.base.Error } {
+    if from >= b.lines.len() { return }
+    let paints: Vec<office.text.RunPaint> = Vec.with_capacity(b.runs.len())
+    let marks: Vec<office.text.RunMarks> = Vec.with_capacity(b.runs.len())
+    let marked = false
+    let linked = false
+    let special = false
+    for r in b.runs {
+        let p = cx.run(r.props)
+        let m = e.run_marks(p, r.lift)
+        marked = marked || m.underline.is_some() || m.strike != .None || !m.highlight.is_invisible()
+        linked = linked || r.link.is_some()
+        special = special || p.border.is_some() || p.emphasis != .None || p.shadow || p.emboss || p.imprint || !(r.kind is .Text)
+        let paint = office.scene.Paint.Solid(e.text_color(p))
+        let outline: Option<office.scene.TextOutline> = if p.outline {
+            .Some(.{ style: page.add_stroke(.{ width: (p.size / 40.0).max(0.25) }), paint })
+        } else if p.outline_line is .Some(l) { .Some(.{ style: page.add_stroke(.{ width: l.width }), paint: .Solid(l.color) }) } else { .None }
+        paints.push(.{ paint: if p.outline { .Solid(office.base.WHITE) } else { paint }, outline, raise: r.lift })
+        marks.push(m)
+    }
+    let first = b.lines[from].top
+    if e.recording { e.record(cx, page, b, x, y, from, to) }
+    if from == 0 && b.label.is_some() { e.draw_label(cx, mut page, b, x, y + b.lines[0].baseline)? }
+    for k in from..std.num.min(to, b.lines.len()) {
+        if k % 32 == 31 { cx.options.limits.check_time()? }
+        let line = b.lines[k]
+        let baseline = y + line.top - first + line.baseline
+        for i in line.seg.to_u64()..line.seg_end.to_u64() {
+            let s = b.segs[i]
+            let left = x + (if b.right_to_left { b.width - s.x - s.width } else { s.x })
+            if s.tab { e.draw_tab(cx, mut page, b, s, left, baseline, line, marks); continue }
+            // Where the middle of a column is, for upright letters.
+            let at = office.base.Point.new(left, baseline)
+            let (s_from, s_to) = (s.from.to_u64(), s.to.to_u64())
+            if e.vertical { e.draw_column(cx, mut page, b, s, at, line, paints, marks); if special { e.draw_specials(cx, mut page, b, s, at, line)? } }
+            else {
+                if marked { b.shaped.draw_highlights(mut page, s_from, s_to, at, s.gaps, marks, line.ascent, line.descent) }
+                if special { e.draw_specials(cx, mut page, b, s, at, line)? }
+                b.shaped.draw(mut page, s_from, s_to, at, s.gaps, paints)
+                if marked { b.shaped.draw_lines(mut page, cx.fonts, s_from, s_to, at, s.gaps, marks) }
+            }
+            if linked { add_links(cx, mut page, b, s, at, line) }
+        }
+    }
+}
+/// A piece of a line of vertical text. The page is turned so that lines run to the right, but `office.text` turns by itself.
+priv fn Engine.draw_column(
+    mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, s: Seg, at: office.base.Point, line: Line,
+    paints: [office.text.RunPaint], marks: [office.text.RunMarks],
+) {
+    // The centre line of the letters, counted from the baseline of horizontal text.
+    let middle = (line.ascent - line.descent) / 2.0
+    page.save()
+    page.concat(.{ a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: at.x, f: at.y - middle })
+    let half = (line.ascent + line.descent) / 2.0
+    let origin = office.base.Point {}
+    b.shaped.draw_highlights(mut page, s.from.to_u64(), s.to.to_u64(), origin, s.gaps, marks, half, half)
+    b.shaped.draw(mut page, s.from.to_u64(), s.to.to_u64(), origin, s.gaps, paints)
+    b.shaped.draw_lines(mut page, cx.fonts, s.from.to_u64(), s.to.to_u64(), origin, s.gaps, marks)
+    page.restore()
+}
+
+/// The colour of a run. An automatic one is black, or white on a dark background.
+fn Engine.text_color(e: Engine, p: RunProps) -> office.base.Color {
+    if p.emboss || p.imprint { return if p.color is .Some(c) { c } else { office.base.Color.rgb(128, 128, 128) } }
+    if p.color is .Some(c) { return c }
+    let behind = if p.shade.is_some() { p.shade } else { e.backdrop }
+    if behind is .Some(c) && is_dark(c) { office.base.WHITE } else { office.base.BLACK }
+}
+/// Word turns automatic text white on colours darker than about a quarter.
+fn is_dark(c: office.base.Color) -> bool { c.a > 0 && c.luma() < 62.0 }
+priv fn Engine.run_marks(e: Engine, p: RunProps, raise: f64) -> office.text.RunMarks {
+    let color = e.text_color(p)
+    let behind = if p.highlight.is_some() { p.highlight } else { p.shade }
+    .{
+        highlight: if behind is .Some(c) { .Solid(c) } else { .None },
+        underline: p.underline,
+        underline_paint: .Solid(p.underline_color ?? color),
+        strike: p.strike,
+        strike_paint: .Solid(color),
+        raise: if p.vertical_align == .Baseline { raise } else { 0.0 },
+    }
+}
+
+priv fn Engine.draw_label(mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, x: f64, baseline: f64) fails { office.base.Error } {
+    let .Some(l) = b.label else { return }
+    let left = x + (if b.right_to_left { b.width - b.label_x - l.width } else { b.label_x })
+    if l.picture is .Some(i) {
+        if i.to_u64() < cx.model.drawings.len() {
+            page.save()
+            page.translate(left, baseline - l.picture_size.1)
+            e.draw_object(cx, mut page, cx.model.drawings[i.to_u64()], l.picture_size, [])?
+            page.restore()
+        }
+        return
+    }
+    let p = cx.run(l.props)
+    let marks: Vec<office.text.RunMarks> = [e.run_marks(p, p.lift())]
+    let paints: Vec<office.text.RunPaint> = [.{ paint: .Solid(e.text_color(p)), raise: p.lift() }]
+    let at = office.base.Point.new(left, baseline)
+    let n = l.shaped.len()
+    let m = l.shaped.line_metrics(0, n)
+    l.shaped.draw_highlights(mut page, 0, n, at, .{}, marks, m.ascent, m.descent)
+    l.shaped.draw(mut page, 0, n, at, .{}, paints)
+    l.shaped.draw_lines(mut page, cx.fonts, 0, n, at, .{}, marks)
+}
+
+/// What fills a tab: its leader, and the underline or highlight of its run.
+priv fn Engine.draw_tab(
+    mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, s: Seg, left: f64, baseline: f64, line: Line, marks: [office.text.RunMarks],
+) {
+    if s.width <= 0.0 { return }
+    let c = b.shaped.clusters[s.from.to_u64()]
+    let run = b.shaped.pieces[c.piece.to_u64()].run.to_u64()
+    if run >= b.runs.len() { return }
+    let m = marks[run]
+    let p = cx.run(b.runs[run].props)
+    if !m.highlight.is_invisible() { page.fill_rect(.{ x: left, y: baseline - line.ascent, w: s.width, h: line.ascent + line.descent }, m.highlight) }
+    let thick = (p.size * 0.05).max(0.4)
+    if m.underline is .Some(u) && !u.words {
+        let t = if u.heavy { thick * 2.0 } else { thick }
+        page.fill_rect(.{ x: left, y: baseline + p.size * 0.12 - t / 2.0, w: s.width, h: t }, m.underline_paint)
+        if u.double { page.fill_rect(.{ x: left, y: baseline + p.size * 0.12 + t * 1.5, w: s.width, h: t }, m.underline_paint) }
+    }
+    if m.strike != .None { page.fill_rect(.{ x: left, y: baseline - p.size * 0.26, w: s.width, h: thick }, m.strike_paint) }
+    let letter = match s.leader { .None => return, .Dot => ".", .MiddleDot => "\u{B7}", .Hyphen => "-", .Underscore | .Heavy => "_" }
+    let style = e.style(cx, b.runs[run].props)
+    let unit = office.text.Shaped.new()
+    let one: Vec<office.text.Run> = [.{ end: letter.len(), style: style.clone() }]
+    e.shaper.shape(cx.fonts, letter, one, .{}, mut unit, mut e.warnings)
+    let w = unit.width(0, unit.len(), .{})
+    if w <= 0.01 { return }
+    // Leaders of all lines stand under each other: they are placed from the edge of the text.
+    let first = ((left - 0.01) / w).ceil()
+    let count = std.num.clamp((s.width / w).floor().to_i64(), 0, 2000)
+    if letter == "_" { first = left / w; count = std.num.clamp((s.width / w).ceil().to_i64(), 0, 2000) }
+    if (first + count.to_f64()) * w > left + s.width + 0.01 && letter != "_" { count -= 1 }
+    if count <= 0 { return }
+    let text = ""
+    for _ in 0..count { text.push(letter) }
+    let all = office.text.Shaped.new()
+    let runs: Vec<office.text.Run> = [.{ end: text.len(), style: move style }]
+    e.shaper.shape(cx.fonts, text, runs, .{}, mut all, mut e.warnings)
+    let paints: Vec<office.text.RunPaint> = [.{ paint: .Solid(e.text_color(p)) }]
+    if letter == "_" { page.push_clip_rect(.{ x: left, y: baseline - line.ascent, w: s.width, h: line.ascent + line.descent + p.size }) }
+    all.draw(mut page, 0, all.len(), .{ x: first * w, y: baseline }, .{}, paints)
+    if letter == "_" { page.pop_clip() }
+}
+
+/// Inline objects, ruby, borders of runs, emphasis marks and shadows: everything `office.text` does not draw.
+priv fn Engine.draw_specials(
+    mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, s: Seg, at: office.base.Point, line: Line,
+) fails { office.base.Error } {
+    let spans: Vec<office.text.Span> = []
+    b.shaped.spans(s.from.to_u64(), s.to.to_u64(), s.gaps, mut spans)
+    let i: u64 = 0
+    while i < spans.len() {
+        let span = spans[i]
+        let r = b.runs[std.num.min(span.run.to_u64(), b.runs.len() - 1)]
+        let p = cx.run(r.props)
+        let left = at.x + span.at
+        match r.kind {
+            .Object { index } => {
+                let o = b.objects[index.to_u64()]
+                page.save()
+                page.translate(left + o.inset.0, at.y - r.lift - o.height + o.descent + o.inset.1)
+                e.draw_object(cx, mut page, cx.model.drawings[o.drawing.to_u64()], o.size, o.stories)?
+                page.restore()
+            },
+            .Mini { index } => {
+                for m in b.minis[index.to_u64()].parts {
+                    let q = cx.run(m.props)
+                    let paints: Vec<office.text.RunPaint> = [.{ paint: .Solid(e.text_color(q)) }]
+                    let marks: Vec<office.text.RunMarks> = [e.run_marks(q, 0.0)]
+                    let gaps = office.text.Gaps { letter: m.letter }
+                    let start = office.base.Point.new(left + m.x, at.y - r.lift + m.y)
+                    m.shaped.draw_highlights(mut page, 0, m.shaped.len(), start, gaps, marks, p.size * 0.88, p.size * 0.2)
+                    m.shaped.draw(mut page, 0, m.shaped.len(), start, gaps, paints)
+                    m.shaped.draw_lines(mut page, cx.fonts, 0, m.shaped.len(), start, gaps, marks)
+                }
+            },
+            _ => {},
+        }
+        if p.border is .Some(line_style) {
+            // Neighbours with the same border share it.
+            let j = i + 1
+            while j < spans.len() && cx.run(b.runs[std.num.min(spans[j].run.to_u64(), b.runs.len() - 1)].props).border == p.border { j += 1 }
+            let end = at.x + spans[j - 1].at + spans[j - 1].width
+            let edge: Option<Border> = .Some(line_style)
+            draw_box(mut page, .{ x: left, y: at.y - line.ascent, w: end - left, h: line.ascent + line.descent }, .{ top: edge, bottom: edge, left: edge, right: edge }, e.backdrop)
+            i = j
+            continue
+        }
+        if p.emphasis != .None { e.draw_emphasis(cx, mut page, b, s, span, at, p) }
+        if p.shadow || p.emboss || p.imprint {
+            let d = p.size / 24.0 * (if p.imprint { -1.0 } else { 1.0 })
+            let paints: Vec<office.text.RunPaint> = []
+            for k in 0..b.runs.len() {
+                paints.push(.{ paint: if k.to_u32() == span.run { .Solid(office.base.Color.rgb(192, 192, 192)) } else { .None } })
+            }
+            b.shaped.draw(mut page, span.from, span.to, .{ x: left + d, y: at.y - r.lift + d }, s.gaps, paints)
+        }
+        i += 1
+    }
+}
+priv fn Engine.draw_emphasis(
+    mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, s: Seg, span: office.text.Span, at: office.base.Point, p: RunProps,
+) {
+    let path = office.base.Path.new()
+    let ring = p.emphasis == .Circle
+    let pen = at.x + span.at
+    for k in span.from..span.to {
+        let c = b.shaped.clusters[k]
+        let step = b.shaped.offset(s.from.to_u64(), s.to.to_u64(), k + 1, s.gaps) - b.shaped.offset(s.from.to_u64(), s.to.to_u64(), k, s.gaps)
+        let blank = match c.kind { .Letter | .Ideograph => false, _ => true }
+        if !blank {
+            let r = p.size * (if ring { 0.09 } else { 0.07 })
+            let middle = pen + c.advance.to_f64() / 2.0
+            let y = if p.emphasis == .UnderDot { at.y + p.size * 0.24 } else { at.y - p.size * 0.98 }
+            if p.emphasis == .Comma {
+                path.move_to(.{ x: middle - r * 0.8, y: y - r })
+                path.quad_to(.{ x: middle + r, y: y - r * 0.6 }, .{ x: middle + r, y: y + r * 1.2 })
+                path.quad_to(.{ x: middle, y: y + r }, .{ x: middle - r * 0.8, y: y - r })
+                path.close()
+            } else { path.ellipse(.{ x: middle - r, y: y - r, w: 2.0 * r, h: 2.0 * r }) }
+        }
+        pen += step
+    }
+    let paint = office.scene.Paint.Solid(e.text_color(p))
+    if ring { page.stroke(path, .{ width: p.size * 0.035 }, paint) } else { page.fill(path, .NonZero, paint) }
+}
+priv fn add_links(cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, s: Seg, at: office.base.Point, line: Line) {
+    let spans: Vec<office.text.Span> = []
+    b.shaped.spans(s.from.to_u64(), s.to.to_u64(), s.gaps, mut spans)
+    let i: u64 = 0
+    while i < spans.len() {
+        let link = b.runs[std.num.min(spans[i].run.to_u64(), b.runs.len() - 1)].link
+        let j = i + 1
+        let .Some(l) = link else { i = j; continue }
+        while j < spans.len() && b.runs[std.num.min(spans[j].run.to_u64(), b.runs.len() - 1)].link == link { j += 1 }
+        let end = spans[j - 1].at + spans[j - 1].width
+        add_link(cx, mut page, l, .{ x: at.x + spans[i].at, y: at.y - line.ascent, w: end - spans[i].at, h: line.ascent + line.descent })
+        i = j
+    }
+}

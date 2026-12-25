@@ -1,0 +1,123 @@
+/// Lines around pages, paragraphs, runs and cells.
+namespace office.docx
+
+/// The parts of a border across its width, in turn a line and a gap, in points.
+priv fn Border.parts(b: Border) -> [f64; 5] {
+    let w = b.width.max(0.05)
+    let small: f64 = 0.75
+    match b.style {
+        .Double => [w, w, w, 0.0, 0.0],
+        .DoubleWave => [w * 3.0, 0.0, 0.0, 0.0, 0.0],
+        .Triple => [w, w, w, w, w],
+        .Thick => [w, 0.0, 0.0, 0.0, 0.0],
+        .ThinThickSmall => [w, small, small, 0.0, 0.0],
+        .ThickThinSmall => [small, small, w, 0.0, 0.0],
+        .ThinThickThinSmall => [small, small, w, small, small],
+        .ThinThickMedium => [w, w / 2.0, w / 2.0, 0.0, 0.0],
+        .ThickThinMedium => [w / 2.0, w / 2.0, w, 0.0, 0.0],
+        .ThinThickThinMedium => [w / 2.0, w / 2.0, w, w / 2.0, w / 2.0],
+        .ThinThickLarge => [1.5, w, small, 0.0, 0.0],
+        .ThickThinLarge => [small, w, 1.5, 0.0, 0.0],
+        .ThinThickThinLarge => [small, w, 1.5, w, small],
+        .Emboss3d | .Engrave3d => [small, w, small, 0.0, 0.0],
+        _ => [w, 0.0, 0.0, 0.0, 0.0],
+    }
+}
+/// How wide the whole border is.
+fn Border.extent(b: Border) -> f64 {
+    if b.style == .None { return 0.0 }
+    let p = b.parts()
+    p[0] + p[1] + p[2] + p[3] + p[4]
+}
+/// Draws a straight border centred on the line from `a` to `z`, which runs right or down. The first part is on the upper or left side.
+fn draw_border(mut page: office.scene.PageBuilder, a: office.base.Point, z: office.base.Point, b: Border, behind: Option<office.base.Color>) {
+    if b.style == .None { return }
+    let length = a.distance(z)
+    if !(length > 0.0) { return }
+    let color = b.color ?? (if behind is .Some(c) && is_dark(c) { office.base.WHITE } else { office.base.BLACK })
+    let paint = office.scene.Paint.Solid(color)
+    let flat = (z.y - a.y).abs() < 0.001
+    let upright = (z.x - a.x).abs() < 0.001
+    let w = b.width.max(0.05)
+    let dash: Vec<f64> = match b.style {
+        .Dotted => [w, w],
+        .Dashed => [w * 4.0, w * 4.0],
+        .DashSmall => [w * 3.0, w * 2.0],
+        .DotDash | .DashDotStroked => [w * 4.0, w * 2.0, w, w * 2.0],
+        .DotDotDash => [w * 4.0, w * 2.0, w, w * 2.0, w, w * 2.0],
+        _ => [],
+    }
+    if !dash.is_empty() || !flat && !upright {
+        page.line(a, z, .{ width: w, dash: move dash }, paint)
+        return
+    }
+    if b.style == .Wave || b.style == .DoubleWave {
+        for k in 0..(if b.style == .Wave { 1u64 } else { 2u64 }) {
+            let shift = if b.style == .Wave { 0.0 } else { (k.to_f64() - 0.5) * 2.5 }
+            page.stroke(wave(a, z, flat, shift), .{ width: w }, paint)
+        }
+        return
+    }
+    let parts = b.parts()
+    let at = -b.extent() / 2.0
+    for k in 0..5u64 {
+        if k % 2 == 0 && parts[k] > 0.0 {
+            page.fill_rect(if flat { .{ x: a.x, y: a.y + at, w: z.x - a.x, h: parts[k] } } else { .{ x: a.x + at, y: a.y, w: parts[k], h: z.y - a.y } }, paint)
+        }
+        at += parts[k]
+    }
+}
+priv fn wave(a: office.base.Point, z: office.base.Point, flat: bool, shift: f64) -> office.base.Path {
+    let path = office.base.Path.new()
+    let length = if flat { z.x - a.x } else { z.y - a.y }
+    let step: f64 = 3.0
+    let count = std.num.clamp((length / step).ceil().to_i64(), 1, 4000)
+    path.move_to(wave_point(a, flat, shift, 0.0, 0.0))
+    for k in 0..count {
+        let t = k.to_f64() * step
+        path.quad_to(wave_point(a, flat, shift, t + step / 2.0, if k % 2 == 0 { 2.0 } else { -2.0 }), wave_point(a, flat, shift, (t + step).min(length), 0.0))
+    }
+    path
+}
+priv fn wave_point(a: office.base.Point, flat: bool, shift: f64, t: f64, d: f64) -> office.base.Point {
+    if flat { .{ x: a.x + t, y: a.y + d + shift } } else { .{ x: a.x + d + shift, y: a.y + t } }
+}
+/// Draws the borders of a box just inside `r`, corners filled.
+fn draw_box(mut page: office.scene.PageBuilder, r: office.base.Rect, b: CellBorders, behind: Option<office.base.Color>) {
+    if b.top is .Some(x) { let y = r.y + x.extent() / 2.0; draw_border(mut page, .{ x: r.x, y }, .{ x: r.right(), y }, x, behind) }
+    if b.bottom is .Some(x) { let y = r.bottom() - x.extent() / 2.0; draw_border(mut page, .{ x: r.x, y }, .{ x: r.right(), y }, mirrored_border(x), behind) }
+    if b.left is .Some(x) { let at = r.x + x.extent() / 2.0; draw_border(mut page, .{ x: at, y: r.y }, .{ x: at, y: r.bottom() }, x, behind) }
+    if b.right is .Some(x) { let at = r.right() - x.extent() / 2.0; draw_border(mut page, .{ x: at, y: r.y }, .{ x: at, y: r.bottom() }, mirrored_border(x), behind) }
+}
+/// The same border seen from the other side: thin and thick lines change places.
+fn mirrored_border(b: Border) -> Border {
+    let style: BorderStyle = match b.style {
+        .ThinThickSmall => .ThickThinSmall, .ThickThinSmall => .ThinThickSmall,
+        .ThinThickMedium => .ThickThinMedium, .ThickThinMedium => .ThinThickMedium,
+        .ThinThickLarge => .ThickThinLarge, .ThickThinLarge => .ThinThickLarge,
+        s => s,
+    }
+    Border { style, ..b }
+}
+
+/// Which of two borders of neighbouring cells is drawn: the heavier, then the darker one. A border that asks for no line loses to one
+/// that has a line.
+fn stronger(a: Option<Border>, b: Option<Border>) -> Option<Border> {
+    let .Some(x) = a else { return b }
+    let .Some(y) = b else { return a }
+    let (p, q) = (x.weight(), y.weight())
+    if p != q { return if p > q { a } else { b } }
+    let (c, d) = ((x.color ?? office.base.BLACK).luma(), (y.color ?? office.base.BLACK).luma())
+    if c <= d { a } else { b }
+}
+priv fn Border.weight(b: Border) -> f64 {
+    let (lines, rank): (f64, f64) = match b.style {
+        .None => return 0.0,
+        .Single => (1.0, 1.0), .Thick => (1.0, 2.0), .Double => (2.0, 3.0), .Dotted => (1.0, 4.0), .Dashed => (1.0, 5.0),
+        .DotDash => (1.0, 6.0), .DotDotDash => (1.0, 7.0), .Triple => (3.0, 8.0),
+        .ThinThickSmall | .ThickThinSmall | .ThinThickMedium | .ThickThinMedium | .ThinThickLarge | .ThickThinLarge => (2.0, 9.0),
+        .ThinThickThinSmall | .ThinThickThinMedium | .ThinThickThinLarge => (3.0, 11.0),
+        .Wave => (1.0, 18.0), .DoubleWave => (2.0, 19.0), _ => (1.0, 20.0),
+    }
+    lines * b.width * 1000.0 + rank
+}

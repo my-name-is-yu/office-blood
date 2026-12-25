@@ -1,0 +1,178 @@
+namespace office.docx
+
+/// What the layout reads and never changes.
+struct Context {
+    model: view Model
+    fonts: view office.font.Db
+    options: view office.base.Options
+    /// What earlier passes found out about the pages.
+    facts: view PageFacts
+}
+/// Counts that fields show before the layout can know them. A pass that finds other values than it assumed asks for another one.
+struct PageFacts {
+    pages: Option<u64> = .None
+    /// By section.
+    section_pages: Vec<u64> = []
+    /// The page numbers of bookmarks, written in the format of their section.
+    bookmarks: Map<str, str>
+}
+
+/// What the layout works with. Paragraph boxes live here and are named by number, so that the parts of a paragraph on several pages can share one.
+struct Engine {
+    shaper: office.text.Shaper
+    media: Media
+    warnings: office.base.Warnings
+    /// The fonts of each entry of `Model.runs`, once needed.
+    styles: Vec<Option<office.text.RunStyle>>
+    boxes: Vec<ParaBox>
+    free: Vec<u32>
+    /// The document grid of the section at hand; none in places that do not follow it.
+    grid: Grid = Grid {}
+    /// The size of the default font, for lengths in characters.
+    char_size: f64
+    page: PageNow
+    /// The number that `RunKind.NoteMark` shows.
+    note_mark: str = ""
+    /// Behind the text that is drawn: automatic colours turn white on a dark one.
+    backdrop: Option<office.base.Color> = .None
+    /// Fields asked for something that `PageFacts` does not have.
+    guessed: bool = false
+    /// Text runs down the page in columns.
+    vertical: bool = false
+    /// Nesting of tables, boxes and notes.
+    depth: u64 = 0
+    in_table: bool = false
+    /// The body is being drawn, so bookmarks and headings are noted.
+    recording: bool = false
+    found: Vec<Found> = []
+    headings: Vec<office.scene.Bookmark> = []
+    /// Of headers and footers, by story and section.
+    heights: Map<u64, f64>
+    endnotes_seen: bool = false
+    /// The last number given to a line.
+    line_number: u32 = 0
+    scratch: Scratch
+}
+/// Buffers that are used again and again.
+struct Scratch {
+    text: str = ""
+    runs: Vec<office.text.Run> = []
+}
+/// The page that fields show.
+struct PageNow {
+    number: i64 = 1
+    format: NumberFormat = .Decimal
+    /// Counted from 0.
+    section: u64 = 0
+    index: u64 = 0
+}
+/// Where a bookmark is.
+struct Found { name: str, dest: office.scene.Dest, number: str }
+
+/// The deepest nesting of tables and boxes that is laid out.
+const MAX_NESTING: u64 = 40
+
+fn Engine.new(cx: Context, move media: Media) -> Engine {
+    let count = cx.model.runs.len()
+    let styles: Vec<Option<office.text.RunStyle>> = Vec.with_capacity(count)
+    for _ in 0..count { styles.push(.None) }
+    let d = cx.model.settings.default_run.to_u64()
+    let e = Engine {
+        shaper: office.text.Shaper.new(),
+        media: move media,
+        warnings: office.base.Warnings.new(),
+        styles: move styles,
+        boxes: [],
+        free: [],
+        char_size: if d < count { cx.model.runs[d].size } else { 10.0 },
+        page: PageNow {},
+        heights: Map.new(),
+        scratch: Scratch {},
+    }
+    e.warnings.set_location("word/document.xml")
+    e
+}
+
+/// The properties of a paragraph; those of a wrong index are the usual ones.
+fn Context.para(cx: Context, i: u32) -> view ParaProps { cx.model.paras[std.num.min(i.to_u64(), cx.model.paras.len() - 1)] }
+fn Context.run(cx: Context, i: u32) -> view RunProps { cx.model.runs[std.num.min(i.to_u64(), cx.model.runs.len() - 1)] }
+
+/// The fonts and sizes of a run format, looked up once.
+fn Engine.style(mut e: Engine, cx: Context, props: u32) -> office.text.RunStyle {
+    let i = std.num.min(props.to_u64(), e.styles.len() - 1)
+    if e.styles[i] is .Some(s) { return s.clone() }
+    let s = run_style(cx, cx.model.runs[i], mut e.warnings)
+    e.styles[i] = .Some(s.clone())
+    s
+}
+priv fn run_style(cx: Context, r: RunProps, mut warnings: office.base.Warnings) -> office.text.RunStyle {
+    let (size, bold, italic) = if r.all_complex { (r.complex_size, r.complex_bold, r.complex_italic) } else { (r.size, r.bold, r.italic) }
+    let shown = match r.vertical_align { .Baseline => size, _ => script_size(size) }
+    let s = office.text.RunStyle.new(cx.fonts, r.fonts, office.font.Style.new(bold, italic), std.num.clamp(shown, 0.5, 1638.0), mut warnings)
+    s.all_complex = r.all_complex
+    s.letter_spacing = r.letter_spacing
+    s.width_scale = std.num.clamp(r.scale, 0.01, 6.0)
+    s.kern = r.kern
+    s.features = r.ligatures
+    s.caps = r.caps
+    s.han = r.han
+    s.east_asian_hint = r.east_asian_hint
+    s
+}
+/// The size of superscripts and subscripts: two thirds, down to a half point, as Word prints them.
+fn script_size(size: f64) -> f64 { ((size * 2.0 / 3.0 + 0.001) * 2.0).floor() / 2.0 }
+/// How far a run stands above the baseline.
+fn RunProps.lift(r: RunProps) -> f64 {
+    let size = if r.all_complex { r.complex_size } else { r.size }
+    r.raise + match r.vertical_align { .Baseline => 0.0, .Superscript => size * 0.33, .Subscript => size * -0.14 }
+}
+
+/// Stores a box and returns its number.
+fn Engine.keep(mut e: Engine, move b: ParaBox) -> u32 {
+    if e.free.len() > 0 {
+        let i = e.free[e.free.len() - 1]
+        e.free.truncate(e.free.len() - 1)
+        b.live = true
+        e.boxes[i.to_u64()] = move b
+        return i
+    }
+    b.live = true
+    e.boxes.push(move b)
+    (e.boxes.len() - 1).to_u32()
+}
+/// An empty box, with the memory of an old one where there is one.
+fn Engine.fresh(mut e: Engine) -> ParaBox {
+    if e.free.len() > 0 {
+        let i = e.free[e.free.len() - 1]
+        let b = std.mem.replace(mut e.boxes[i.to_u64()], ParaBox.new())
+        b.reset()
+        return b
+    }
+    ParaBox.new()
+}
+/// Gives the box up. Nothing may name it afterwards.
+fn Engine.release(mut e: Engine, id: u32) {
+    let b = e.boxes[id.to_u64()]
+    if !b.live { return }
+    if b.shaped.clusters.len() > 4000 { e.boxes[id.to_u64()] = ParaBox.new() }
+    let objects = std.mem.take(mut e.boxes[id.to_u64()].objects)
+    for o in objects { for s in o.stories { e.release_story(s) } }
+    e.boxes[id.to_u64()].live = false
+    e.free.push(id)
+}
+fn Engine.release_story(mut e: Engine, s: Story) {
+    e.release_items(s.items)
+    e.release_floats(s.floats)
+}
+fn Engine.release_items(mut e: Engine, items: [Item]) {
+    for i in items {
+        match i.kind {
+            .Lines { para, .. } => e.release(para),
+            .Row(row) => for c in row.cells { e.release_story(c.story) },
+            .Rule { .. } => {},
+        }
+    }
+}
+fn Engine.release_floats(mut e: Engine, floats: [PlacedFloat]) {
+    for f in floats { for s in f.stories { e.release_story(s) } }
+}

@@ -1,0 +1,229 @@
+/// Pictures, shapes and their text: sizes, places and drawing.
+namespace office.docx
+
+/// Lays out the text of a drawing for its size.
+fn Engine.object_stories(mut e: Engine, cx: Context, d: Drawing, size: (f64, f64)) -> (Vec<Story>, f64) fails { office.base.Error } {
+    let stories: Vec<Story> = []
+    let height = size.1
+    let (sx, sy) = (part_scale(size.0, d.width), part_scale(size.1, d.height))
+    for p in d.parts {
+        let .Text { frame, width, height: tall, .. } = p else { continue }
+        let (w, h) = (width * sx, tall * sy)
+        let m = frame.margins
+        let turned = frame.direction != .Horizontal
+        let inner = if turned { h - m.top - m.bottom } else { w - m.left - m.right }
+        let story = e.turned_story(cx, frame.blocks, .{
+            width: if frame.wrap { inner.max(1.0) } else { WIDE },
+            height: if turned { w } else { h },
+        }, frame.direction)?
+        if !frame.wrap { story.width = inner.max(1.0) }
+        if frame.grow && !turned {
+            let need = story.height + m.top + m.bottom
+            // Word stored the size it found with its own fonts; a small difference is not a change.
+            if (need - h).abs() > 0.5 && d.parts.len() <= 2 { height = size.1 + need - h }
+        }
+        stories.push(move story)
+    }
+    (move stories, height.max(0.0))
+}
+priv fn part_scale(now: f64, stored: f64) -> f64 { if stored > 0.0 { now / stored } else { 1.0 } }
+/// The width of text that must not wrap.
+const WIDE: f64 = 100000.0
+
+/// An object that stands in a line like a letter.
+fn Engine.inline_object(mut e: Engine, cx: Context, d: Drawing, index: u32, within: Within) -> ObjectBox fails { office.base.Error } {
+    let (stories, height) = e.object_stories(cx, d, (d.width, d.height))?
+    let x = d.extra
+    ObjectBox {
+        drawing: index,
+        width: d.width + x.left + x.right,
+        height: height + x.top + x.bottom,
+        descent: d.descent,
+        size: (d.width, height),
+        inset: (x.left, x.top),
+        stories: move stories,
+    }
+}
+
+/// Draws an object of `size` with its corner at the origin of the current transform.
+fn Engine.draw_object(
+    mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, d: Drawing, size: (f64, f64), stories: [Story],
+) fails { office.base.Error } {
+    let (sx, sy) = (part_scale(size.0, d.width), part_scale(size.1, d.height))
+    let next: u64 = 0
+    for p in d.parts {
+        cx.options.limits.check_time()?
+        page.save()
+        match p {
+            .Art { art, width, height, matrix } => {
+                page.concat(stretched(matrix, sx, sy))
+                e.media.draw_art(art, width * sx, height * sy, cx.fonts, cx.options, mut page, mut e.warnings)?
+            },
+            .Text { frame, width, height, matrix } => {
+                if next < stories.len() {
+                    page.concat(stretched(matrix, sx, sy))
+                    let backdrop = e.backdrop
+                    if frame.fill.is_some() { e.backdrop = frame.fill }
+                    let m = frame.margins
+                    let box = office.base.Rect.new(m.left, m.top, width * sx - m.left - m.right, height * sy - m.top - m.bottom)
+                    e.draw_turned(cx, mut page, stories[next], box, frame.direction, frame.align)?
+                    e.backdrop = backdrop
+                }
+                next += 1
+            },
+        }
+        page.restore()
+    }
+    if d.link is .Some(l) { add_link(cx, mut page, l, .{ x: 0.0, y: 0.0, w: size.0, h: size.1 }) }
+}
+priv fn stretched(m: office.base.Matrix, sx: f64, sy: f64) -> office.base.Matrix { office.base.Matrix { e: m.e * sx, f: m.f * sy, ..m } }
+
+fn add_link(cx: Context, mut page: office.scene.PageBuilder, link: u32, r: office.base.Rect) {
+    if link.to_u64() >= cx.model.links.len() { return }
+    let l = cx.model.links[link.to_u64()]
+    page.link(r, l.target.clone(), l.tooltip)
+}
+
+/// Lays out blocks whose lines run in `direction`. The width of the result runs along the lines.
+fn Engine.turned_story(mut e: Engine, cx: Context, blocks: [Block], within: Within, direction: TextDirection) -> Story fails { office.base.Error } {
+    let was = e.vertical
+    let grid = e.grid
+    e.vertical = direction == .Vertical || direction == .VerticalLeft
+    e.depth += 1
+    let story = if e.depth > MAX_NESTING { e.warnings.add(.LimitReached, "nested boxes"); Story.empty() } else { e.lay_story(cx, blocks, within)? }
+    e.depth -= 1
+    e.vertical = was
+    e.grid = grid
+    story
+}
+/// Draws a story into `box`, whose sides are those on the page.
+fn Engine.draw_turned(
+    mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, s: Story, box: office.base.Rect, direction: TextDirection, align: PageAlign,
+) fails { office.base.Error } {
+    let (width, height) = if direction == .Horizontal { (box.w, box.h) } else { (box.h, box.w) }
+    let free = height - s.height
+    let down = match align { .Top | .Justified => 0.0, .Center => free / 2.0, .Bottom => free }
+    if down < 0.0 && align != .Bottom { down = 0.0 }
+    let was = e.vertical
+    e.vertical = direction == .Vertical || direction == .VerticalLeft
+    page.save()
+    page.concat(turn_matrix(direction, box))
+    page.translate(0.0, down)
+    e.draw_story(cx, mut page, s)?
+    page.restore()
+    e.vertical = was
+}
+/// Takes the space of the lines, in which they run to the right and follow each other downwards, to that of the page.
+fn turn_matrix(direction: TextDirection, box: office.base.Rect) -> office.base.Matrix {
+    match direction {
+        .Horizontal => .{ e: box.x, f: box.y },
+        .Vertical | .TurnedRight => .{ a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: box.right(), f: box.y },
+        .TurnedLeft => .{ a: 0.0, b: -1.0, c: 1.0, d: 0.0, e: box.x, f: box.bottom() },
+        // Mirrored: columns follow each other to the right. Glyphs are turned upright on their own.
+        .VerticalLeft => .{ a: 0.0, b: 1.0, c: 1.0, d: 0.0, e: box.x, f: box.y },
+    }
+}
+
+// Floating objects
+
+/// What the places of floating objects refer to, in the space of the container.
+@derive(Copy)
+struct Frames {
+    page: office.base.Rect
+    margin: office.base.Rect
+    column: office.base.Rect
+    /// Top of the paragraph and of the line.
+    paragraph: f64
+    line: f64
+    line_height: f64
+    character: f64
+    /// Inside and outside change sides on even pages.
+    even: bool = false
+}
+/// The left edge of something `size` wide.
+fn Frames.place_x(f: Frames, p: Place, size: f64) -> f64 {
+    let (at, span) = match p.from {
+        .Page => (f.page.x, f.page.w),
+        .Margin => (f.margin.x, f.margin.w),
+        .LeftMargin => (f.page.x, f.margin.x - f.page.x),
+        .RightMargin => (f.margin.right(), f.page.right() - f.margin.right()),
+        .InsideMargin => if f.even { (f.margin.right(), f.page.right() - f.margin.right()) } else { (f.page.x, f.margin.x - f.page.x) },
+        .OutsideMargin => if f.even { (f.page.x, f.margin.x - f.page.x) } else { (f.margin.right(), f.page.right() - f.margin.right()) },
+        .Character => (f.character, 0.0f64),
+        _ => (f.column.x, f.column.w),
+    }
+    at + place_in(p.at, span, size, f.even)
+}
+/// The top edge of something `size` high.
+fn Frames.place_y(f: Frames, p: Place, size: f64) -> f64 {
+    let (at, span) = match p.from {
+        .Page => (f.page.y, f.page.h),
+        .Margin | .Column => (f.margin.y, f.margin.h),
+        .TopMargin | .InsideMargin => (f.page.y, f.margin.y - f.page.y),
+        .BottomMargin | .OutsideMargin => (f.margin.bottom(), f.page.bottom() - f.margin.bottom()),
+        .Line | .Character => (f.line, f.line_height),
+        _ => (f.paragraph, 0.0f64),
+    }
+    at + place_in(p.at, span, size, false)
+}
+priv fn place_in(p: PlaceAt, span: f64, size: f64, even: bool) -> f64 {
+    match p {
+        .Offset { points } => points,
+        .Part { part } => part * span,
+        .Low | .Inline => 0.0,
+        .Center => (span - size) / 2.0,
+        .High => span - size,
+        .Inside => if even { span - size } else { 0.0 },
+        .Outside => if even { 0.0 } else { span - size },
+    }
+}
+/// The size of a floating object, which may be a part of the page.
+fn Frames.size_of(f: Frames, d: Drawing, a: Anchor) -> (f64, f64) {
+    let w = if a.part_width is .Some(p) {
+        p.part * match p.from {
+            .Page => f.page.w,
+            .LeftMargin | .InsideMargin => f.margin.x - f.page.x,
+            .RightMargin | .OutsideMargin => f.page.right() - f.margin.right(),
+            _ => f.margin.w,
+        }
+    } else { d.width }
+    let h = if a.part_height is .Some(p) {
+        p.part * match p.from {
+            .Page => f.page.h,
+            .TopMargin | .InsideMargin => f.margin.y - f.page.y,
+            .BottomMargin | .OutsideMargin => f.page.bottom() - f.margin.bottom(),
+            _ => f.margin.h,
+        }
+    } else { d.height }
+    (w.max(0.0), h.max(0.0))
+}
+
+/// What text has to go around for an object at `r`; `.None` when it does not.
+fn exclusion_of(a: Anchor, d: Drawing, r: office.base.Rect, source: u32, full: office.base.Rect) -> Option<Exclusion> {
+    let t = a.distance
+    let x = d.extra
+    let outer = r.inset(-t.left - x.left, -t.top - x.top, -t.right - x.right, -t.bottom - x.bottom)
+    match a.wrap {
+        .None => .None,
+        .TopAndBottom => .Some(.{ rect: .{ x: full.x, y: outer.y, w: full.w, h: outer.h }, side: .Both, full: true, source }),
+        .Square => .Some(.{ rect: outer, side: a.side, full: false, source }),
+        .Tight | .Through => {
+            if a.polygon.len() < 3 { return .Some(.{ rect: outer, side: a.side, full: false, source }) }
+            let points: Vec<office.base.Point> = Vec.with_capacity(a.polygon.len())
+            let (top, bottom) = (r.bottom(), r.y)
+            let (left, right) = (r.right(), r.x)
+            for p in a.polygon {
+                let at = office.base.Point.new(r.x + p.x * r.w, r.y + p.y * r.h)
+                top = top.min(at.y)
+                bottom = bottom.max(at.y)
+                left = left.min(at.x)
+                right = right.max(at.x)
+                points.push(at)
+            }
+            .Some(.{
+                rect: .{ x: left - t.left, y: top, w: right - left + t.left + t.right, h: bottom - top },
+                side: a.side, full: false, polygon: move points, gap_left: t.left, gap_right: t.right, source,
+            })
+        },
+    }
+}

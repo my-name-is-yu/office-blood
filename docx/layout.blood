@@ -1,11 +1,99 @@
 /// From a `Model` to pages.
+///
+/// `paginate` fills one page after the other: `flow` places blocks, `lines` cuts paragraphs, `rows` handles tables, and `paint` draws a page as
+/// soon as it is full, so that only the text of one page is held at a time. Headers and footers are drawn last, when the
+/// number of pages is known. A body that shows such numbers is laid out a second time when they were guessed wrong.
 namespace office.docx
 
 /// Lays the document out. Images go from `media` to the result.
 pub fn lay_out(
     model: Model, move media: Media, fonts: office.font.Db, options: office.base.Options, mut warnings: office.base.Warnings,
 ) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
+    if model.sections.is_empty() || model.paras.is_empty() || model.runs.is_empty() { fail office.base.Error.malformed("word/document.xml", "no sections") }
+    let facts = PageFacts { bookmarks: Map.new() }
+    let drafts: Vec<PageDraft> = []
+    let e = Engine.new(.{ model, fonts, options, facts }, move media)
+    for pass in 0..2u64 {
+        let cx = Context { model, fonts, options, facts }
+        e.paginate(cx, mut drafts)?
+        let found = e.facts_from(model, drafts)
+        let again = e.guessed && pass == 0
+        facts = move found
+        if !again { break }
+        e.start_over()
+        drafts.clear()
+    }
+    let cx = Context { model, fonts, options, facts }
     let document = office.scene.Document.new()
-    document.images = media.images
+    for d in move drafts { document.pages.push(e.finish_page(cx, move d)?) }
+    for f in e.found { if !document.dests.contains(f.name) { document.dests.insert(f.name.clone(), f.dest) } }
+    document.bookmarks = std.mem.take(mut e.headings)
+    warnings.merge(e.warnings)
+    let Engine { media: rest, .. } = move e
+    let Media { images, .. } = move rest
+    document.images = move images
     document
+}
+
+priv fn Engine.facts_from(e: Engine, model: Model, drafts: [PageDraft]) -> PageFacts {
+    let sections: Vec<u64> = []
+    for _ in 0..model.sections.len() { sections.push(0) }
+    for d in drafts { sections[d.section] += 1 }
+    let bookmarks: Map<str, str> = Map.new()
+    for f in e.found { if !bookmarks.contains(f.name) { bookmarks.insert(f.name.clone(), f.number.clone()) } }
+    PageFacts { pages: .Some(drafts.len()), section_pages: move sections, bookmarks: move bookmarks }
+}
+priv fn Engine.start_over(mut e: Engine) {
+    e.boxes.clear()
+    e.free.clear()
+    e.found.clear()
+    e.headings.clear()
+    e.heights = Map.new()
+    e.guessed = false
+    e.line_number = 0
+    e.endnotes_seen = false
+}
+
+/// Puts the background, the headers and the borders around the text of a page.
+priv fn Engine.finish_page(mut e: Engine, cx: Context, move d: PageDraft) -> office.scene.Page fails { office.base.Error } {
+    cx.options.limits.check_time()?
+    if cx.options.only_page is .Some(n) && n != d.index { return move d.body }
+    let s = cx.model.sections[d.section]
+    let set = cx.model.settings
+    let borders: Option<PageBorders> = if s.borders is .Some(b) {
+        match b.pages { .First if !d.first => .None, .NotFirst if d.first => .None, _ => s.borders }
+    } else { .None }
+    if d.area.header.is_none() && d.area.footer.is_none() && borders.is_none() && set.background.is_none() && set.background_art.is_none() { return move d.body }
+    let page = office.scene.PageBuilder.new(d.area.width, d.area.height)
+    let whole = office.base.Rect.new(0.0, 0.0, d.area.width, d.area.height)
+    if set.background is .Some(c) { page.fill_rect(whole, .Solid(c)); e.backdrop = .Some(c) }
+    if set.background_art is .Some(a) { e.media.draw_art(a, whole.w, whole.h, cx.fonts, cx.options, mut page, mut e.warnings)? }
+    if borders is .Some(b) && b.behind { e.draw_page_borders(mut page, d.area, b) }
+    e.page = .{ number: d.number, format: s.page_format, section: d.section, index: d.index }
+    e.grid = s.grid
+    if d.area.header is .Some(i) { e.draw_edge(cx, mut page, d.area, i, s.header_distance)? }
+    if d.area.footer is .Some(i) { let h = e.story_height(cx, d.area, i, d.section)?; e.draw_edge(cx, mut page, d.area, i, s.height - s.footer_distance - h)? }
+    page.append(d.body)
+    if borders is .Some(b) && !b.behind { e.draw_page_borders(mut page, d.area, b) }
+    page.finish()
+}
+priv fn Engine.draw_edge(mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, area: PageArea, story: u32, top: f64) fails { office.base.Error } {
+    let f = e.lay_on_page(cx, area, story, top)?
+    e.draw_floats(cx, mut page, f.floats, true)?
+    e.draw_items(cx, mut page, f.items, f.width)?
+    e.draw_floats(cx, mut page, f.floats, false)?
+    e.release_items(f.items)
+    e.release_floats(f.floats)
+}
+priv fn Engine.draw_page_borders(mut e: Engine, mut page: office.scene.PageBuilder, area: PageArea, b: PageBorders) {
+    let set = [b.top, b.bottom, b.left, b.right]
+    let plain: [Option<Border>; 4] = [.None, .None, .None, .None]
+    for i in 0..4u64 {
+        if set[i] is .Some(x) { if x.style is .Art { .. } { e.warnings.add(.PageBorder, "art border") } else { plain[i] = set[i] } }
+    }
+    let room: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4u64 { if plain[i] is .Some(x) { room[i] = if b.from_page { x.space } else { x.space + x.extent() } } }
+    let r = if b.from_page { office.base.Rect.from_edges(room[2], room[0], area.width - room[3], area.height - room[1]) }
+        else { let m = area.margin; office.base.Rect.from_edges(m.x - room[2], m.y - room[0], m.right() + room[3], m.bottom() + room[1]) }
+    draw_box(mut page, r, .{ top: plain[0], bottom: plain[1], left: plain[2], right: plain[3] }, e.backdrop)
 }

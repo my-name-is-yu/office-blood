@@ -1,0 +1,211 @@
+/// What the layout makes of blocks before it draws them. Coordinates are those of the container: a column, a cell or a box, with
+/// its top left corner at (0, 0) except on pages, where they are those of the page.
+namespace office.docx
+
+/// A paragraph that is shaped and cut into lines.
+struct ParaBox {
+    shaped: office.text.Shaped
+    runs: Vec<BoxRun> = []
+    /// Index in `Model.paras`.
+    props: u32 = 0
+    mark: u32 = 0
+    lines: Vec<Line> = []
+    segs: Vec<Seg> = []
+    label: Option<LabelBox> = .None
+    label_x: f64 = 0.0
+    objects: Vec<ObjectBox> = []
+    /// Boxes with a text of their own in the line: ruby and two lines in one.
+    minis: Vec<MiniBox> = []
+    anchors: Vec<AnchorAt> = []
+    notes: Vec<NoteAt> = []
+    bookmarks: Vec<BookmarkAt> = []
+    outline: Option<u32> = .None
+    /// From the edges of the container, in the direction of the text.
+    indent_start: f64 = 0.0
+    indent_end: f64 = 0.0
+    first_line: f64 = 0.0
+    before: f64 = 0.0
+    after: f64 = 0.0
+    /// The height of the mark, for empty lines.
+    mark_line: office.font.LineMetrics = office.font.LineMetrics { ascent: 0.0, descent: 0.0, line_gap: 0.0 }
+    /// The width the lines were made for.
+    width: f64 = 0.0
+    /// Something stood in the way of a line, so the lines only hold for that place.
+    wrapped: bool = false
+    right_to_left: bool = false
+    /// In use: see `Engine.release`.
+    live: bool = false
+}
+struct BoxRun { end: u32, props: u32, link: Option<u32>, kind: BoxKind, lift: f64 }
+@derive(Copy)
+enum BoxKind {
+    Text
+    /// An index in `ParaBox.objects`.
+    Object { index: u32 }
+    Mini { index: u32 }
+    PlacedTab { align: TabKind, to_indent: bool, leader: TabLeader }
+    PageBreak
+    ColumnBreak
+    ClearBreak { side: ClearSide }
+}
+struct LabelBox { shaped: office.text.Shaped, props: u32, x: f64, width: f64, picture: Option<u32>, picture_size: (f64, f64), suffix: LabelSuffix, legacy: Option<LegacyLabel> }
+/// `width` and `height` are the room it takes; the drawing itself is `size` and starts at `inset`.
+struct ObjectBox { drawing: u32, width: f64, height: f64, descent: f64, size: (f64, f64), inset: (f64, f64), stories: Vec<Story> }
+struct MiniBox { parts: Vec<MiniPart>, width: f64, ascent: f64, descent: f64 }
+/// One line of text inside a mini box; `at` is the start of its baseline from that of the box.
+struct MiniPart { shaped: office.text.Shaped, props: u32, x: f64, y: f64, width: f64, letter: f64 }
+/// A floating object that hangs on a character.
+@derive(Copy)
+struct AnchorAt { cluster: u32, drawing: u32 }
+@derive(Copy)
+struct NoteAt { cluster: u32, index: u32, end: bool }
+struct BookmarkAt { cluster: u32, name: str }
+
+@derive(Copy)
+struct Line {
+    from: u32
+    to: u32
+    seg: u32
+    seg_end: u32
+    /// From the top of the first line of the paragraph.
+    top: f64
+    height: f64
+    /// From the top of the line to the baseline.
+    baseline: f64
+    /// Of the text, for highlights and borders of runs.
+    ascent: f64
+    descent: f64
+    ends: LineEnding
+}
+@derive(Copy, Eq)
+enum LineEnding { Wrap, Break, PageBreak, ColumnBreak, Clear, Last }
+/// A stretch of a line without tabs, or one tab.
+@derive(Copy)
+struct Seg { from: u32, to: u32, x: f64, width: f64, gaps: office.text.Gaps, tab: bool, leader: TabLeader }
+
+/// Blocks laid out one under the other.
+struct Story {
+    items: Vec<Item> = []
+    floats: Vec<PlacedFloat> = []
+    width: f64 = 0.0
+    height: f64 = 0.0
+}
+/// `y` is the top of the first line or row.
+struct Item { kind: ItemKind, x: f64 = 0.0, y: f64, height: f64 }
+enum ItemKind {
+    /// Lines of `Engine.boxes[para]`.
+    Lines { para: u32, from: u32, to: u32 }
+    Row { row: RowBox }
+    /// The short line above footnotes.
+    Rule { width: f64 }
+}
+/// Text that lines go around, with the distances added.
+struct Exclusion {
+    rect: office.base.Rect
+    side: WrapSide
+    /// No text beside it.
+    full: bool
+    /// The outline for tight wrapping, on the page; empty for the rectangle.
+    polygon: Vec<office.base.Point> = []
+    /// The distances to keep from `polygon`.
+    gap_left: f64 = 0.0
+    gap_right: f64 = 0.0
+    source: u32 = 0
+}
+/// Takes the row out to change it. Put it back as `kind`.
+fn Item.take_row(mut i: Item) -> Option<RowBox> {
+    let kind = std.mem.replace(mut i.kind, .Rule { width: 0.0 })
+    match move kind {
+        .Row(row) => .Some(move row),
+        other => { i.kind = move other; .None },
+    }
+}
+struct PlacedFloat {
+    kind: FloatKind
+    /// Of the object without its distances.
+    rect: office.base.Rect
+    behind: bool
+    order: i64
+    /// The text of drawing parts in their order, or the one story of a frame or table.
+    stories: Vec<Story>
+    /// Which anchor asked for it: a drawing or, for a frame or table, its block.
+    source: u32
+}
+@derive(Copy, Eq)
+enum FloatKind { Drawing { index: u32 }, Frame, Table }
+
+/// A row of a table with its cells laid out. Its left end is at `Item.x`; everything in it counts from there and from its top.
+struct RowBox {
+    cells: Vec<CellBox>
+    height: f64
+    /// The number of the row in its table.
+    index: u32
+    /// Lines above and below the row, compared with those of the neighbours. Those below are drawn when the row is the last
+    /// one on its page.
+    above: Vec<EdgeLine>
+    below: Vec<EdgeLine>
+    /// Room the lines above take before the content starts.
+    line_above: f64
+    line_below: f64
+    /// The table around the row when there are gaps between cells: its left edge, its width, its borders and its fill.
+    outer: Option<OuterBox> = .None
+    cant_split: bool = false
+    keep_next: bool = false
+    first: bool = false
+    last: bool = false
+    right_to_left: bool = false
+}
+@derive(Copy)
+struct OuterBox { x: f64, width: f64, borders: CellBorders, shade: Option<office.base.Color> }
+@derive(Copy)
+struct EdgeLine { x: f64, width: f64, border: Border }
+struct CellBox {
+    x: f64
+    width: f64
+    /// From the top of the row: 0 but for gaps between cells.
+    y: f64 = 0.0
+    /// What the cell is high in this row.
+    height: f64 = 0.0
+    margins: Edges = Edges {}
+    story: Story
+    /// Where the story starts, from the top of the row.
+    offset: f64 = 0.0
+    left: Option<Border> = .None
+    right: Option<Border> = .None
+    top: Option<Border> = .None
+    bottom: Option<Border> = .None
+    down: Option<Border> = .None
+    up: Option<Border> = .None
+    shade: Option<office.base.Color> = .None
+    merge: Merge = .None
+    /// Of the cell with the rows it is merged with, from the top of this row.
+    full_height: f64 = 0.0
+    align: PageAlign = .Top
+    direction: TextDirection = .Horizontal
+    /// The grid columns it covers.
+    column: u32 = 0
+    span: u32 = 1
+}
+
+fn Story.empty() -> Story { Story {} }
+fn ParaBox.new() -> ParaBox { ParaBox { shaped: office.text.Shaped.new() } }
+/// Empties the box but keeps its memory.
+fn ParaBox.reset(mut b: ParaBox) {
+    b.runs.clear()
+    b.lines.clear()
+    b.segs.clear()
+    b.label = .None
+    b.objects.clear()
+    b.minis.clear()
+    b.anchors.clear()
+    b.notes.clear()
+    b.bookmarks.clear()
+    b.outline = .None
+    b.wrapped = false
+}
+/// The height of the lines `from..to`.
+fn ParaBox.span(b: ParaBox, from: u64, to: u64) -> f64 {
+    if to <= from || to > b.lines.len() { return 0.0 }
+    let last = b.lines[to - 1]
+    last.top + last.height - b.lines[from].top
+}
