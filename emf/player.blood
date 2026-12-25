@@ -19,7 +19,12 @@ struct Player {
     depth: u64
     /// The deadline passed; nothing more is drawn.
     stopped: bool
-    priv steps: u64
+    /// The bytes held by objects, saved states and drawings put off.
+    priv held: u64
+    /// The bytes the page may still grow to.
+    room: u64
+    /// Only the outline of the picture counts: bitmaps are not kept.
+    trial: bool = false
     /// Where bitmaps went, for pictures that do not say how large they are.
     seen: Option<office.base.Rect>
 }
@@ -39,14 +44,17 @@ fn Player.new(page: (f64, f64), fonts: view office.font.Db, move images: office.
         shaped: office.text.Shaped.new(),
         depth: 0,
         stopped: false,
-        steps: 0,
+        held: 0,
+        room: MAX_PAGE_BYTES,
         seen: .None,
     }
 }
-/// Counts a record; false once the conversion has run out of time.
+/// Call it for every record and before every costly part of one: false once the conversion has run out of time or the
+/// page of room. One record can draw a clip of half a million points or a picture of many megabytes, so none is skipped.
 fn Player.step(mut p: Player) -> bool {
-    p.steps += 1
-    if p.steps % 256 == 0 { if (try p.limits.check_time()).is_err() { p.stopped = true } }
+    if p.stopped { return false }
+    if p.page.byte_size() > p.room { p.warnings.add(.LimitReached, "size of a metafile"); p.stopped = true }
+    if (try p.limits.check_time()).is_err() { p.stopped = true }
     !p.stopped
 }
 fn Player.set_clip(mut p: Player, move r: Region) {
@@ -82,6 +90,7 @@ fn Player.bitmap(mut p: Player, move b: Bitmap, m: office.base.Matrix, opacity: 
     p.sync()
     let box = m.apply_rect(.{ w: 1.0, h: 1.0 })
     p.seen = .Some(if p.seen is .Some(have) { have.union(box) } else { box })
+    if p.trial { return }
     let Bitmap { w, h, pixels, .. } = move b
     if p.images.add_rgba(w.to_u32(), h.to_u32(), move pixels) is .Some(id) {
         p.page.image(.{ image: id, matrix: m, opacity })
@@ -89,9 +98,23 @@ fn Player.bitmap(mut p: Player, move b: Bitmap, m: office.base.Matrix, opacity: 
 }
 /// A paint that repeats a bitmap. `m` maps the unit square to the first tile.
 fn Player.tile(mut p: Player, b: Bitmap, m: office.base.Matrix) -> office.scene.Paint {
+    if p.trial { return .Solid(office.base.BLACK) }
     let .Some(id) = p.images.add_rgba(b.w.to_u32(), b.h.to_u32(), b.pixels.clone()) else { return .None }
     p.page.add_tile(.{ image: id, matrix: m })
 }
+
+/// The most bytes that the objects and saved states of a metafile may hold.
+priv const MAX_HELD_BYTES: u64 = 200_000_000
+/// The most bytes a page made from metafiles may take, pictures not counted.
+const MAX_PAGE_BYTES: u64 = 100_000_000
+/// Reserves room for something that is kept. False, with a warning, when the file has filled it all.
+fn Player.hold(mut p: Player, bytes: u64) -> bool {
+    if p.held + bytes > MAX_HELD_BYTES { p.warnings.add(.LimitReached, "objects of a metafile"); return false }
+    p.held += bytes
+    true
+}
+/// Gives back what `hold` reserved.
+fn Player.release(mut p: Player, bytes: u64) { p.held -= std.num.min(bytes, p.held) }
 
 /// Text as both text records need it. Sizes are in points of text space, whose origin is the start of the
 /// baseline, x along the line and y down; `matrix` maps it to the page.

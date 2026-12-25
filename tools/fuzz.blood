@@ -1,0 +1,372 @@
+/// Development tool: damages real files in many ways and gives them to the readers, the layout parts and the writers.
+///
+///     blood build --release office.tools.fuzz.main -o out/fuzz
+///     ./out/fuzz TARGET LIST FIRST COUNT          prints the number of each case before it starts, and in the end how much came out
+///     ./out/fuzz TARGET LIST CASE save FILE       writes the damaged bytes of one case
+///     ./out/fuzz TARGET LIST 0 plain              every file of the list as it is
+///     ./out/fuzz TARGET LIST NUMBER one           one file of the list as it is, with its time and memory
+///
+/// TARGET is `opc`, `xml`, `image`, `emf`, `metafile` or `font`, and LIST a file with a path on each line. `metafile` makes
+/// its files up and does not look at them. A case number always gives the same bytes. A trap ends the program: `tools/fuzz.py` starts it again after the case and collects traps, slow
+/// cases and large ones.
+namespace office.tools.fuzz
+
+priv const SLOW_MS: u64 = 1500
+priv const LARGE_KB: u64 = 700_000
+priv const SECONDS: u64 = 3
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } { run(std.os.args()) }
+}
+fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if args.len() < 4 { std.sys.Stdio.eprintln("usage: fuzz TARGET LIST FIRST COUNT|plain|one|save FILE"); return 2 }
+    let text = std.sys.Fs.read_text(args[1]) catch { std.sys.IoError { .. } | std.Malformed { .. } => { std.sys.Stdio.eprintln("cannot read the list"); return 2 } }
+    let files: Vec<str> = []
+    for line in text.lines() { if !line.is_empty() { files.push(line.clone()) } }
+    if files.is_empty() { return 2 }
+    let first = std.num.parse_u64(args[2]) ?? 0
+    let one = args[3] == "one"
+    let plain = args[3] == "plain" || one
+    let save = args[3] == "save"
+    let count = if one { 1u64 } else if plain { files.len() - std.num.min(first, files.len()) } else if save { 1u64 } else { std.num.parse_u64(args[3]) ?? 0 }
+    let fonts = if args[0] == "emf" || args[0] == "metafile" { office.font.Db.scan(office.font.system_dirs("")) } else { office.font.Db.empty() }
+    let made: u64 = 0
+    for i in first..first + count {
+        let x = i.wrapping_mul(0x9E3779B97F4A7C15) ^ 0xD1B54A32D192ED03
+        for _ in 0..3u64 { let _ = roll(mut x, 2) }
+        let path = files[if plain { i } else { roll(mut x, files.len()) }]
+        let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
+        if !plain { data = if args[0] == "metafile" { make_metafile(mut x) } else if args[0] == "xml" { damage_xml(data, mut x) } else { damage(data, args[0], mut x) } }
+        if save {
+            if (try office.cli.write_file(args[4], data)).is_err() { std.sys.Stdio.eprintln("cannot write ${args[4]}") }
+            std.sys.Stdio.eprintln(path)
+            break
+        }
+        say("$i\n")
+        let _ = (try office.cli.write_file("/proc/self/clear_refs", b"5")).is_ok()
+        let start = std.perf.now_ns()
+        made += match args[0] {
+            "opc" => fuzz_opc(data),
+            "xml" => fuzz_xml(data, path),
+            "image" => fuzz_image(move data, x),
+            "emf" | "metafile" => fuzz_emf(data, fonts, x),
+            "font" => fuzz_font(move data, x),
+            _ => break,
+        }
+        let took = (std.perf.now_ns() - start) / 1_000_000
+        let peak = peak_kb()
+        if one || took > SLOW_MS || peak > LARGE_KB { say("$i ${took} ms ${peak / 1000} MB $path\n") }
+    }
+    fonts.close()
+    say("done $made\n")
+    0
+}
+fn say(line: str) needs { std.sys.Stdio } { let _ = (try std.sys.Stdio.write_out(line)).is_ok() }
+/// The most memory held since `clear_refs` was written, or 0 where the system does not tell.
+fn peak_kb() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/status") catch { std.sys.IoError { .. } | std.Malformed { .. } => return 0 }
+    for line in text.lines() {
+        if line.starts_with("VmHWM:") { return std.num.parse_u64(line[6..].clone().replace("kB", "").trim()) ?? 0 }
+    }
+    0
+}
+
+/// The next random number below `n`.
+fn roll(mut x: u64, n: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    if n == 0 { 0 } else { (x >> 11) % n }
+}
+priv const NUMBERS: [u64; 16] = [
+    0, 1, 2, 0x7F, 0x80, 0xFF, 0x7FFF, 0x8000, 0xFFFF, 0x10000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFFFFFE, 0x40000000, 0x3FFFFFFF,
+]
+/// Between one and eight changes: bytes, numbers of 16 and 32 bits, cuts, repeats and copies.
+fn damage(source: [u8], target: str, mut x: u64) -> Vec<u8> {
+    let d = source.to_vec()
+    let changes = 1 + roll(mut x, 8)
+    for _ in 0..changes {
+        if d.is_empty() { break }
+        let at = std.num.min(place(d, target, mut x), d.len() - 1)
+        match roll(mut x, 16) {
+            0 => d.truncate(at),
+            1 => { let n = std.num.min(1 + roll(mut x, 300), d.len() - at); splice(mut d, at, at + n, []) },
+            2 => { let n = std.num.min(1 + roll(mut x, 2000), d.len() - at); let part = d[at..at + n].to_vec(); splice(mut d, at, at, part) },
+            3 | 4 => {
+                let from = roll(mut x, d.len())
+                let n = std.num.min(1 + roll(mut x, 64), d.len() - std.num.max(from, at))
+                let part = d[from..from + n].to_vec()
+                for i in 0..n { d[at + i] = part[i] }
+            },
+            5 | 6 | 7 | 8 | 9 | 10 => {
+                let v = if roll(mut x, 4) == 0 { roll(mut x, 0x1_0000_0000) } else { NUMBERS[roll(mut x, 16)] }
+                let size: u64 = if roll(mut x, 2) == 0 { 2 } else { 4 }
+                let little = if target == "emf" || target == "opc" { true } else { roll(mut x, 4) == 0 }
+                for i in 0..size {
+                    if at + i < d.len() { d[at + i] = (v >> (8 * (if little { i } else { size - 1 - i }))).to_u8() }
+                }
+            },
+            11 => { d[at] = d[at] ^ (1u8 << roll(mut x, 8).to_u8()) },
+            _ => { d[at] = roll(mut x, 256).to_u8() },
+        }
+    }
+    if target == "image" { repair_png(mut d) }
+    d
+}
+/// Puts `insert` in place of `d[from..to]`.
+fn splice(mut d: Vec<u8>, from: u64, to: u64, insert: [u8]) {
+    let out = std.bytes.Bytes.with_capacity(d.len() + insert.len())
+    out.push_bytes(d[..from])
+    out.push_bytes(insert)
+    out.push_bytes(d[to..])
+    d = out.into_vec()
+}
+/// A place to change: mostly in the headers and records that decide how the rest is read.
+fn place(d: [u8], target: str, mut x: u64) -> u64 {
+    let anywhere = roll(mut x, d.len())
+    if roll(mut x, 4) == 0 { return anywhere }
+    match target {
+        "emf" => {
+            // The start of a random record.
+            let wmf = d.len() > 4 && d[0] != 1
+            let at: u64 = if !wmf { 0 } else if d[0] == 0xD7 { 40 } else { 18 }
+            for _ in 0..roll(mut x, 200) {
+                if at + 8 > d.len() { return anywhere }
+                let size = if wmf { std.bytes.load_u32_le(d, at).to_u64() * 2 } else { std.bytes.load_u32_le(d, at + 4).to_u64() }
+                if size < 6 || at + size >= d.len() { break }
+                at += size
+            }
+            at + roll(mut x, 72)
+        },
+        "font" => {
+            if d.len() < 300 { return anywhere }
+            let tables = std.bytes.load_u16_be(d, 4).to_u64()
+            let r = 12 + 16 * roll(mut x, std.num.max(tables, 1))
+            if r + 16 > d.len() { return anywhere }
+            if roll(mut x, 12) == 0 { return r + 8 + roll(mut x, 8) }
+            let size = std.bytes.load_u32_be(d, r + 12).to_u64()
+            std.bytes.load_u32_be(d, r + 8).to_u64() + roll(mut x, if roll(mut x, 3) == 0 { size } else { std.num.min(size, 200) })
+        },
+        "opc" => {
+            // The directory at the end, or a local header.
+            if roll(mut x, 2) == 0 { return d.len() - 1 - roll(mut x, std.num.min(d.len(), 3000)) }
+            let from = std.bytes.find(d, anywhere, d.len(), b"PK")
+            from + roll(mut x, 34)
+        },
+        _ => roll(mut x, std.num.min(d.len(), 700)),
+    }
+}
+/// Makes the checksums of PNG chunks right again, as nothing behind them would be reached otherwise.
+fn repair_png(mut d: Vec<u8>) {
+    if d.len() < 8 || d[1] != 'P' || d[2] != 'N' { return }
+    let at: u64 = 8
+    while at + 12 <= d.len() {
+        let size = std.bytes.load_u32_be(d, at).to_u64()
+        if at + 12 + size > d.len() { return }
+        let sum = std.hash.crc32(d[at + 4..at + 8 + size])
+        for i in 0..4u64 { d[at + 8 + size + i] = (sum >> (24 - 8 * i.to_u32())).to_u8() }
+        at += 12 + size
+    }
+}
+
+priv const VALUES: [str; 30] = [
+    "", "0", "-1", "1", "2", "NaN", "INF", "-0", "1e308", "-1e308", "1e-308", "0.0000001", "65535", "-32769", "2147483647", "-2147483648",
+    "4294967296", "9223372036854775807", "-9223372036854775808", "99999999999999999999999", "100%", "auto", "&#0;", "&#x110000;",
+    "../../../..", "#", "/", "true", "pin 0 1e30 100000", "*/ 9223372036854775807 9223372036854775807 0",
+]
+/// Changes attribute values, repeats, moves, nests and removes tags, and sometimes damages single bytes.
+fn damage_xml(source: [u8], mut x: u64) -> Vec<u8> {
+    let d = source.to_vec()
+    for _ in 0..1 + roll(mut x, 12) {
+        if d.len() < 8 { break }
+        let at = roll(mut x, d.len())
+        let kind = roll(mut x, 20)
+        if kind < 12 {
+            let open = std.bytes.find(d, at, d.len(), b"=\"") + 2
+            let close = std.bytes.find(d, std.num.min(open, d.len()), d.len(), b"\"")
+            if close >= d.len() { continue }
+            let v: [u8] = VALUES[roll(mut x, 30)]
+            splice(mut d, open, close, v)
+        } else if kind < 18 {
+            let a = std.bytes.find(d, at, d.len(), b"<")
+            let b = a
+            for _ in 0..1 + roll(mut x, 6) { b = std.bytes.find(d, std.num.min(b + 1, d.len()), d.len(), b"<") }
+            if b >= d.len() { continue }
+            let to = std.bytes.find(d, roll(mut x, d.len()), d.len(), b"<")
+            let part = d[a..b].to_vec()
+            if kind == 12 { splice(mut d, a, b, []); continue }
+            if kind == 13 { for _ in 0..8u64 { if part.len() < 100_000 { let twice = part.clone(); splice(mut part, 0, 0, twice) } } }
+            splice(mut d, to, to, part)
+        } else {
+            d[at] = roll(mut x, 256).to_u8()
+        }
+    }
+    d
+}
+
+/// Writes the first page as PNG or everything as PDF, and gives 1 when that works.
+fn finish(document: office.scene.Document, fonts: office.font.Db, limits: office.base.Limits, draw: bool) -> u64 needs { std.tasks.Tasks } {
+    let w = office.base.Warnings.new()
+    let options = office.base.Options { limits }
+    if draw {
+        if (try office.raster.render(document, 0, fonts, 96.0, options, mut w)).is_err() { return 0 }
+    } else {
+        if (try office.pdf.write(document, fonts, options, mut w)).is_err() { return 0 }
+    }
+    let _ = w.to_json()
+    1
+}
+fn fuzz_opc(data: [u8]) -> u64 {
+    let limits = office.base.Limits.starting_now(SECONDS)
+    let p = office.opc.Package.open(data, limits) catch { e => { assert !e.message().is_empty(); return 0 } }
+    let w = office.base.Warnings.new()
+    let _ = (try p.main_part()).is_ok()
+    let _ = p.properties().metadata()
+    for name in p.part_names() {
+        let _ = p.size(name)
+        for r in p.rels_or_empty(name, mut w).items { let _ = p.has(r.target) }
+        let kind = p.content_type(name)
+        if kind.ends_with("xml") || name.ends_with(".xml") || name.ends_with(".vml") { let _ = p.tree_or_empty(name, mut w).node_count() } else { let _ = (try p.read(name)).is_ok() }
+    }
+    let _ = w.to_json()
+    p.part_names().len()
+}
+fn fuzz_xml(data: [u8], path: str) -> u64 needs { std.tasks.Tasks } {
+    let part = if path.ends_with(".vml") { "a.vml" } else { "a.xml" }
+    let limits = office.base.Limits.starting_now(SECONDS)
+    let r = office.opc.Reader.open(data, part, limits)
+    let text = std.bytes.Bytes.new()
+    loop {
+        let .Ok(e) = try r.next() else { break }
+        if e == .Eof { break }
+        if e == .Text { r.text_into(mut text) }
+        if e == .Start { let _ = r.attr("val").is_some() || r.attr_u64("r").is_some() }
+        if e == .Start && r.depth == 3 { let _ = (try r.subtree()).is_ok() }
+    }
+    let (t, _) = office.opc.Tree.parse_prefix(data, part, limits)
+    let w = office.base.Warnings.new()
+    let theme = if t.is(t.root(), "a:theme") { office.dml.Theme.read(t.clone(), part) } else { office.dml.Theme.standard() }
+    let palette = theme.palette(office.dml.ColorMap.standard())
+    let page = office.scene.PageBuilder.new(720.0, 540.0)
+    let box = office.base.Rect.new(10.0, 10.0, 200.0, 90.0)
+    for i in 0..5u64 {
+        let f = theme.fill(i, palette, mut w)
+        page.fill_rect(box, f.paint(mut page, box, 0.0))
+        let _ = theme.line(i, palette, mut w).stroke()
+        if theme.effects(i, palette, mut w).layer(box, 30.0, 1.0) is .Some(layer) { page.push_layer(layer); page.pop_layer() }
+    }
+    for kind in ["p:spPr", "wps:spPr", "xdr:spPr", "c:spPr", "pic:spPr", "p:bg"] {
+        for n in t.descendants(t.root(), kind) {
+            if (try limits.check_time()).is_err() { return 0 }
+            let look = office.dml.Look.empty()
+            for s in t.children(t.parent(n)) {
+                if t.name(s).ends_with(":style") { look = office.dml.Look.from_style(t, s, theme, palette, mut w) }
+            }
+            look.apply(t, n, palette, mut w)
+            if office.dml.read_background(t, n, theme, palette, mut w) is .Some(f) { look.fill = .Some(move f) }
+            let layered = look.effects.layer(box, 30.0, 1.0)
+            if layered is .Some(layer) { page.push_layer(layer) }
+            let width = look.line.width ?? 1.0
+            let g = office.dml.shape_geometry(t, n, box.w, box.h, mut w) ?? office.dml.rect_geometry(box.w, box.h)
+            let _ = g.bounds()
+            for s in g.paths {
+                if look.fill is .Some(f) { page.fill(s.path, .NonZero, f.for_path(s.fill).paint(mut page, box, 30.0)) }
+                let ln = t.child(n, "a:ln")
+                let headed = office.dml.add_line_ends(s.path, width, office.dml.read_line_end(t, t.child(ln, "a:headEnd")), office.dml.read_line_end(t, t.child(ln, "a:tailEnd")))
+                page.stroke(headed.line, look.line.stroke(), .Solid(office.base.BLACK))
+                page.fill(headed.heads, .NonZero, .Solid(office.base.BLACK))
+                for part in office.dml.compound_line(s.path, width, .Double) { page.fill(part.path, .NonZero, .Solid(office.base.BLACK)) }
+            }
+            if layered.is_some() { page.pop_layer() }
+        }
+    }
+    let _ = w.to_json()
+    let document = office.scene.Document.new()
+    document.pages.push(page.finish())
+    let fonts = office.font.Db.empty()
+    let done = finish(document, fonts, limits, data.len() % 2 == 0)
+    fonts.close()
+    done
+}
+fn fuzz_image(move data: Vec<u8>, x: u64) -> u64 needs { std.tasks.Tasks } {
+    let limits = office.base.Limits.starting_now(SECONDS)
+    let document = office.scene.Document.new()
+    if document.images.add(move data) is .Some(id) {
+        let page = office.scene.PageBuilder.new(500.0, 400.0)
+        page.image_in(id, .{ x: 10.0, y: 10.0, w: 300.0, h: 200.0 })
+        document.pages.push(page.finish())
+        let fonts = office.font.Db.empty()
+        let done = finish(document, fonts, limits, x % 2 == 0)
+        fonts.close()
+        return done
+    }
+    0
+}
+fn fuzz_emf(data: [u8], fonts: office.font.Db, x: u64) -> u64 needs { std.tasks.Tasks } {
+    let limits = office.base.Limits.starting_now(SECONDS)
+    let _ = office.emf.is_metafile(data)
+    let (w, h) = office.emf.metafile_size(data) ?? (100.0, 100.0)
+    let k = (500.0 / w.max(0.01)).min(400.0 / h.max(0.01))
+    let document = office.scene.Document.new()
+    let warnings = office.base.Warnings.new()
+    if office.emf.render(data, w * k, h * k, fonts, mut document.images, limits, mut warnings) is .Some(page) { document.pages.push(page) } else { return 0 }
+    finish(document, fonts, limits, x % 2 == 0)
+}
+fn fuzz_font(move data: Vec<u8>, seed: u64) -> u64 needs { std.tasks.Tasks } {
+    let x = seed
+    let limits = office.base.Limits.starting_now(SECONDS)
+    let db = office.font.Db.empty()
+    let path = office.base.Path.new()
+    let ids = db.add(move data)
+    let done: u64 = 0
+    for k in 0..std.num.min(ids.len(), 3) {
+        let f = db.face(ids[k])
+        let glyphs: Vec<office.font.GlyphRef> = []
+        let gids: Vec<u16> = []
+        let layers: Vec<office.font.ColorLayer> = []
+        for i in 0..150u64 {
+            let gid = roll(mut x, if i < 120 { f.glyph_count().to_u64() } else { 65536 }).to_u16()
+            gids.push(gid)
+            path.clear()
+            let _ = f.outline(gid, .{}, mut path)
+            let _ = f.advance(gid) + f.vertical_advance(gid) + f.vertical_origin(gid).y + f.proportional(gid, i % 2 == 0).0
+            let _ = f.bitmap(gid, 20.0).is_some() || f.color_layers(gid, mut layers) || f.is_mark(gid)
+            let c = (0x20 + roll(mut x, 0x3000)).to_u32()
+            glyphs.push(.{ gid: if i % 3 == 0 { gid } else { f.glyph(c % 0x250) }, cluster: i.to_u32() })
+            let _ = (f.glyph_variant(c, 0xFE00 + (i % 16).to_u32()), f.vertical_form(c))
+        }
+        for i in 1..glyphs.len() {
+            let _ = f.kern(glyphs[i - 1].gid, glyphs[i].gid)
+            let _ = f.mark_offset(glyphs[i - 1].gid, glyphs[i].gid)
+        }
+        let all = office.font.Features { ligatures: true, contextual: true, vertical: true, small_caps: true, old_style_figures: true, tabular_figures: true, han: .Some(.Korean) }
+        f.substitute(all, "latn", mut glyphs)
+        let _ = (try f.subset(gids)).is_ok()
+    }
+    if ids.len() > 0 {
+        let w = office.base.Warnings.new()
+        let family = db.face(ids[0]).names().family.clone()
+        let shaped = office.text.Shaped.new()
+        let page = office.scene.PageBuilder.new(400.0, 300.0)
+        for vertical in [false, true] {
+            let text = "Office files AVATAR e\u{301} fi 本「文」。سلام שלום 12"
+            let style = office.text.RunStyle { latin: db.find_latin(family, .{}), east_asian: db.find(family, .{}), complex: db.find(family, .{}), size: 12.0, kern: true, features: .{ ligatures: true } }
+            office.text.shape(db, text, [.{ end: text.len(), style }], .{ vertical }, mut shaped, mut w)
+            let from: u64 = 0
+            let y: f64 = 20.0
+            while from < shaped.len() {
+                let fit = shaped.fit(from, 90.0, true)
+                let gaps = shaped.justify(from, fit, 90.0, .Full)
+                shaped.draw(mut page, from, fit.visible_end, .{ x: y, y }, gaps, [.{ paint: .Solid(office.base.BLACK) }])
+                assert fit.end > from
+                from = fit.end
+                y += 14.0
+            }
+        }
+        let document = office.scene.Document.new()
+        document.pages.push(page.finish())
+        done = finish(document, db, limits, seed % 2 == 0)
+    }
+    db.close()
+    done
+}

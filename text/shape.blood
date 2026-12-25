@@ -37,6 +37,7 @@ pub fn Shaper.shape(
     out.level = if options.right_to_left { 1 } else { 0 }
     out.mixed = false
     s.edge = .{}
+    s.cut_end = 0
     // Offsets are 32 bits wide.
     if runs.len() > 0 && text.len() < 0xFFFF_FFFF { out.text.push(text) }
     let n = out.text.len()
@@ -139,13 +140,23 @@ priv fn RunStyle.font_for(style: RunStyle, cp: u32, slot: FontSlot) -> office.fo
     }
 }
 
+/// The longest cluster in bytes. A letter with more marks than fit is cut, as nobody could read it anyway.
+priv const MAX_CLUSTER: u64 = 1024
+/// Where the cluster at `i` ends, at `end` at the latest.
+priv fn Shaper.cluster_end(mut s: Shaper, text: str, i: u64, end: u64) -> u64 {
+    // The rest of a cluster that was cut is not looked through again.
+    if i >= s.cut_end { s.cut_end = std.text.next_grapheme(text, i) }
+    let to = std.num.min(s.cut_end, end)
+    if to <= i + MAX_CLUSTER { to } else { text.floor_char_boundary(i + MAX_CLUSTER) }
+}
+
 /// Shapes the text at `i` as far as one step goes, a word at most, and returns where it ends.
 priv fn Shaper.advance(
     mut s: Shaper, fonts: office.font.Db, style: RunStyle, options: ShapeOptions, job: Job, i: u64, mut out: Shaped,
     mut warnings: office.base.Warnings,
 ) -> u64 {
     let cp: u32 = std.text.decode_char(out.text, i).c
-    let end = std.num.min(std.text.next_grapheme(out.text, i), job.end)
+    let end = s.cluster_end(out.text, i, job.end)
     let level = if job.bidi { s.bidi.levels[i] } else { 0 }
     let info = char_info(cp)
     let slot = if style.all_complex { FontSlot.Complex } else { info.slot() }

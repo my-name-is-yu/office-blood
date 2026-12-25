@@ -106,6 +106,7 @@ priv struct XorGroup {
     matched: u64
 }
 priv struct XorItem { path: office.base.Path, color: office.base.Color, bitmap: Option<Bitmap>, m: office.base.Matrix }
+priv fn XorItem.weight(i: XorItem) -> u64 { 128 + i.path.points.len() * 9 + if i.bitmap is .Some(b) { b.pixels.len() } else { 0u64 } }
 /// The most drawings held back.
 priv const MAX_XOR_ITEMS: u64 = 65536
 
@@ -114,6 +115,8 @@ priv struct Blit { bitmap: Bitmap, m: office.base.Matrix, rop: u32 }
 /// The most states and objects kept.
 priv const MAX_SAVED: u64 = 4096
 const MAX_OBJECTS: u64 = 65536
+/// The most dashes and gaps of a pen that count. Windows takes 16.
+const MAX_DASHES: u64 = 256
 /// The longest path that is recorded.
 const MAX_PATH_POINTS: u64 = 4_000_000
 
@@ -164,16 +167,30 @@ priv fn safe_ratio(a: f64, b: f64) -> f64 { if b != 0.0 { a / b } else { 1.0 } }
 /// Logical units to the page.
 fn Gdi.map(g: Gdi) -> office.base.Matrix { g.to_page.concat(g.device_map()).concat(g.dc.world) }
 
+/// About how many bytes a copy of the state takes.
+priv fn Dc.weight(d: Dc) -> u64 { 512 + d.clip.weight() + d.brush.weight() + d.dash.len() * 8 }
+priv fn Brush.weight(b: Brush) -> u64 { if b.kind is .Bitmap { bitmap } { bitmap.pixels.len() } else { 0 } }
+priv fn GdiObject.weight(o: GdiObject) -> u64 {
+    match o {
+        .Brush { brush } => brush.weight(),
+        .Pen { dash, .. } => dash.len() * 8,
+        .Palette { colors } => colors.len() * 4,
+        .Region { rects } => rects.len() * 32,
+        .Free | .Font { .. } | .Other => 0,
+    }
+}
+
 fn Gdi.save(mut g: Gdi, mut p: Player) {
-    if g.saved.len() < MAX_SAVED { g.saved.push(g.dc.clone()) } else { p.warnings.add(.LimitReached, "SaveDC") }
+    if g.saved.len() >= MAX_SAVED { p.warnings.add(.LimitReached, "SaveDC"); return }
+    if p.hold(g.dc.weight()) { g.saved.push(g.dc.clone()) }
 }
 /// Goes back to a saved state: -1 is the last one, positive numbers count from the first.
 fn Gdi.restore(mut g: Gdi, mut p: Player, which: i64) {
     let n = g.saved.len().to_i64()
     let to = if which < 0 { n + which } else { which - 1 }
     if to < 0 || to >= n { return }
-    while g.saved.len().to_i64() > to + 1 { let _ = g.saved.try_pop() }
-    if g.saved.try_pop() is .Some(dc) { g.dc = move dc }
+    while g.saved.len().to_i64() > to + 1 { if g.saved.try_pop() is .Some(dc) { p.release(dc.weight()) } }
+    if g.saved.try_pop() is .Some(dc) { p.release(dc.weight()); g.dc = move dc }
     p.set_clip(g.dc.clip.clone())
 }
 fn Gdi.set_clip(mut g: Gdi, mut p: Player, move r: Region) {
@@ -210,7 +227,8 @@ fn Gdi.color(g: Gdi, mut b: Bin) -> office.base.Color {
 fn Gdi.put(mut g: Gdi, mut p: Player, index: u64, move o: GdiObject) {
     if index >= MAX_OBJECTS { p.warnings.add(.LimitReached, "metafile objects"); return }
     while g.objects.len() <= index { g.objects.push(.Free) }
-    g.objects[index] = move o
+    p.release(g.objects[index].weight())
+    g.objects[index] = if p.hold(o.weight()) { move o } else { .Other }
 }
 /// Puts an object into the first free place, as WMF numbers them.
 fn Gdi.add(mut g: Gdi, mut p: Player, move o: GdiObject) {
@@ -218,7 +236,11 @@ fn Gdi.add(mut g: Gdi, mut p: Player, move o: GdiObject) {
     while i < g.objects.len() && !(g.objects[i] is .Free) { i += 1 }
     g.put(mut p, i, move o)
 }
-fn Gdi.remove(mut g: Gdi, index: u64) { if index < g.objects.len() { g.objects[index] = .Free } }
+fn Gdi.remove(mut g: Gdi, mut p: Player, index: u64) {
+    if index >= g.objects.len() { return }
+    p.release(g.objects[index].weight())
+    g.objects[index] = .Free
+}
 /// False when there is no such object.
 fn Gdi.select(mut g: Gdi, index: u64) -> bool {
     if index >= g.objects.len() { return false }
@@ -381,7 +403,8 @@ priv fn Gdi.xor_fill(mut g: Gdi, mut p: Player, path: office.base.Path) -> bool 
         return true
     }
     if g.xor.items.len() == 0 { return false }
-    if g.xor.matched == 0 && ((g.dc.rop == 13 && black) || g.dc.rop == 1 || (g.dc.rop == 9 && black)) {
+    let fits = g.xor.shape.points.len() + path.points.len() <= MAX_PATH_POINTS
+    if fits && g.xor.matched == 0 && ((g.dc.rop == 13 && black) || g.dc.rop == 1 || (g.dc.rop == 9 && black)) {
         g.xor.shape.append(path, office.base.Matrix.identity())
         g.xor.even_odd = !g.dc.winding
         return true
@@ -417,6 +440,7 @@ priv fn Gdi.xor_item(mut g: Gdi, mut p: Player, move item: XorItem) {
         g.flush_xor(mut p)
     }
     if n >= MAX_XOR_ITEMS { g.flush_xor(mut p) }
+    if !p.hold(item.weight()) { g.flush_xor(mut p); let _ = p.hold(item.weight()) }
     g.xor.items.push(move item)
 }
 priv fn same_xor(a: XorItem, b: XorItem) -> bool {
@@ -425,12 +449,13 @@ priv fn same_xor(a: XorItem, b: XorItem) -> bool {
     if a.bitmap is .Some(x) { if b.bitmap is .Some(y) { return x.w == y.w && x.h == y.h && std.slice.eq(x.pixels.view_of(), y.pixels.view_of()) } }
     a.bitmap.is_none() && b.bitmap.is_none()
 }
-priv fn Gdi.take_xor(mut g: Gdi) -> XorGroup {
+priv fn Gdi.take_xor(mut g: Gdi, mut p: Player) -> XorGroup {
+    for i in g.xor.items { p.release(i.weight()) }
     std.mem.replace(mut g.xor, XorGroup { items: [], shape: office.base.Path.new(), even_odd: false, cells: .None, matched: 0 })
 }
 /// All of it came twice with a shape in between.
 priv fn Gdi.finish_xor(mut g: Gdi, mut p: Player) {
-    let all = g.take_xor()
+    let all = g.take_xor(mut p)
     p.sync()
     if all.cells is .Some(cells) {
         let paint = p.page.add_pattern(.{ foreground: all.items[0].color, ..cells })
@@ -447,7 +472,7 @@ priv fn Gdi.finish_xor(mut g: Gdi, mut p: Player) {
 /// black, where XOR is copying.
 fn Gdi.flush_xor(mut g: Gdi, mut p: Player) {
     if g.xor.items.len() == 0 { return }
-    let all = g.take_xor()
+    let all = g.take_xor(mut p)
     p.warnings.add_level(.EmfRecord, .Approximate, "XOR drawing")
     for i in all.items {
         if i.bitmap is .Some(b) { p.bitmap(b.clone(), i.m, 1.0) } else { p.fill(i.path, .EvenOdd, .Solid(i.color)) }

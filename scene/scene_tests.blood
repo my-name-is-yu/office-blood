@@ -174,3 +174,13 @@ test "operations stay small" {
     assert std.mem.size_of<Op>() <= 32
     assert std.mem.size_of<Glyph>() == 16
 }
+
+test "a store takes only so many unpacked pixels" {
+    let s = ImageStore.new()
+    assert s.add_rgba(1, 1, [1, 2, 3, 255]).is_some()
+    s.raw_bytes = MAX_RAW_BYTES - 4
+    assert s.add_rgba(1, 1, [4, 5, 6, 255]).is_some()
+    assert s.add_rgba(1, 1, [7, 8, 9, 255]).is_none()
+    // What is there already is found again.
+    assert s.add_rgba(1, 1, [1, 2, 3, 255]) == .Some(.{ index: 0 })
+}

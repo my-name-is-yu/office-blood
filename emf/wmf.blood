@@ -123,7 +123,7 @@ priv fn wmf_record(mut g: Gdi, mut p: Player, mut w: WmfState, kind: u32, r: [u8
         },
         0x12D => select_wmf(mut g, mut p, b.word().to_u64()),
         0x12E => g.dc.align = b.word().to_u32(),
-        0x1F0 => g.remove(b.word().to_u64()),
+        0x1F0 => g.remove(mut p, b.word().to_u64()),
         0x201 => g.dc.back_color = g.color(mut b),
         0x209 => g.dc.text_color = g.color(mut b),
         0x20B => g.dc.window = b.yx(),
@@ -200,8 +200,8 @@ priv fn wmf_record(mut g: Gdi, mut p: Player, mut w: WmfState, kind: u32, r: [u8
                 let usage = b.word()
                 decode_dib(b.take(b.left()), .None, usage == 1, g.palette)
             } else if kind == 0x1F9 { device_bitmap(mut b, 32) } else { .None }
-            if bitmap is .Some(m) {
-                let out = m.clone()
+            if move bitmap is .Some(m) {
+                let out = move m
                 out.drop_alpha()
                 out.mono = out.mono && pattern
                 g.add(mut p, .Brush(.{ kind: .Bitmap(move out) }))
@@ -291,7 +291,7 @@ priv fn wmf_record(mut g: Gdi, mut p: Player, mut w: WmfState, kind: u32, r: [u8
             let m = g.square(at.x, at.y, size.x, size.y)
             if bare { g.flush_blits(mut p); g.pattern_blit(mut p, m, rop); return }
             let dib = if kind == 0x940 || kind == 0xB41 { decode_dib(b.take(b.left()), .None, false, g.palette) } else { device_bitmap(mut b, 10) }
-            if dib is .Some(bitmap) { blit_part(mut g, mut p, bitmap.clone(), m, from, if stretch { src } else { size }, rop, false) }
+            if move dib is .Some(bitmap) { blit_part(mut g, mut p, move bitmap, m, from, if stretch { src } else { size }, rop, false) }
             else { p.warnings.add(.ImageMalformed, "metafile bitmap") }
         },
         0xF43 => {
@@ -303,7 +303,7 @@ priv fn wmf_record(mut g: Gdi, mut p: Player, mut w: WmfState, kind: u32, r: [u8
             let at = b.yx()
             let m = g.square(at.x, at.y, size.x, size.y)
             if b.left() < 12 { g.pattern_blit(mut p, m, rop); return }
-            if decode_dib(b.take(b.left()), .None, usage == 1, g.palette) is .Some(bitmap) { stretch_dib(mut g, mut p, bitmap.clone(), m, from, src, rop) }
+            if decode_dib(b.take(b.left()), .None, usage == 1, g.palette) is .Some(bitmap) { stretch_dib(mut g, mut p, move bitmap, m, from, src, rop) }
             else { p.warnings.add(.ImageMalformed, "metafile bitmap") }
         },
         0xD33 => {
@@ -316,7 +316,7 @@ priv fn wmf_record(mut g: Gdi, mut p: Player, mut w: WmfState, kind: u32, r: [u8
             let at = b.yx()
             if decode_dib(b.take(b.left()), .None, usage == 1, g.palette) is .Some(bitmap) {
                 let top = bitmap.h.to_f64() - (from.y - start) - size.y
-                blit_part(mut g, mut p, bitmap.clone(), g.square(at.x, at.y, size.x, size.y), .{ x: from.x, y: top }, size, 0xCC0020, false)
+                blit_part(mut g, mut p, move bitmap, g.square(at.x, at.y, size.x, size.y), .{ x: from.x, y: top }, size, 0xCC0020, false)
             } else { p.warnings.add(.ImageMalformed, "metafile bitmap") }
         },
         // Records without an effect here: relative mode, stretch mode, mapper flags, palettes, driver escapes, and

@@ -142,3 +142,16 @@ test "distributed lines widen every gap" {
     assert t.justify(0, t.fit(0, 30.0, true), 31.0, .Full) == .{ space: 6.0, ideograph: 6.0 }
     assert t.content_widths() == (10.0, 40.0)
 }
+
+test "a letter with more marks than any limit stays in pieces that fit" {
+    let text = "ab"
+    for _ in 0..50_000 { text.push("\u{301}") }
+    text.push("c d")
+    let s = shaped(text)
+    let last: u64 = 0
+    for c in s.clusters {
+        assert c.text.to_u64() >= last && text.is_char_boundary(c.text.to_u64())
+        last = c.text.to_u64()
+    }
+    assert last == text.len() && s.len() < 200 && s.fit(0, std.f64.INFINITY, true).end == s.len()
+}

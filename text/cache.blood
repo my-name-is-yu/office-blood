@@ -20,6 +20,8 @@ pub struct Shaper {
     letters: Vec<FormLetter>
     /// What the next cluster needs to know of the last one.
     edge: Edge
+    /// The end of the cluster at hand, which may be longer than what is shaped at a time.
+    cut_end: u64
 }
 
 /// A character on its own in one face, in parts of the font size with y down.
@@ -75,7 +77,7 @@ struct Edge {
 pub fn Shaper.new() -> Shaper {
     Shaper {
         looks: [], kerns: [], words: [], word_count: 0, word_bytes: [], word_glyphs: [], fallbacks: Map.new(), breaks: [],
-        bidi: Bidi.new(), refs: [], plans: .new(), letters: [], edge: .{},
+        bidi: Bidi.new(), refs: [], plans: .new(), letters: [], edge: .{}, cut_end: 0,
     }
 }
 /// Drops everything remembered.

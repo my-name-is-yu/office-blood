@@ -34,3 +34,11 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
 - `python3 -I tools/check_scene.py out/scene_draw WORK_DIR` draws random scenes with `office.tools.scene_draw.main` and
   compares the PNG and the PDF with cairo and with the definitions in `scene/page.blood`. Run it after a change to
   `pdf` or `raster`, with a few hundred scenes and another `--seed`.
+
+## Hostile input
+
+- `out/fuzz` (built with `--release` from `office.tools.fuzz.main`) damages real packages, XML parts, pictures, metafiles and
+  fonts, makes metafiles up, and gives them to the readers and writers. `python3 -I tools/fuzz.py TARGET LIST FIRST COUNT`
+  runs it, starts it again after a trap, and lists traps, hangs, slow cases and large ones. Run it after a change to a reader.
+- A few bytes of a file can stand for any number of points, pixels or characters. Whatever a file can repeat needs a
+  bound on its memory as well as `check_time`.

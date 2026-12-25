@@ -116,7 +116,7 @@ priv fn Plus.object(mut s: Plus, mut p: Player, flags: u32, r: [u8]) {
         if s.partial.len() < s.partial_size { return }
         let all = std.mem.take(mut s.partial)
         s.partial_flags = 0
-        s.objects[(flags & 255).to_u64()] = read_plus_object(mut p, flags >> 8 & 127, all)
+        s.put(mut p, flags, all)
         return
     }
     if s.partial_flags != 0 && s.partial.len() > 0 && s.partial_flags & 0x7FFF == flags {
@@ -124,10 +124,18 @@ priv fn Plus.object(mut s: Plus, mut p: Player, flags: u32, r: [u8]) {
         for v in r { s.partial.push(v) }
         let all = std.mem.take(mut s.partial)
         s.partial_flags = 0
-        s.objects[(flags & 255).to_u64()] = read_plus_object(mut p, flags >> 8 & 127, all)
+        s.put(mut p, flags, all)
         return
     }
-    s.objects[(flags & 255).to_u64()] = read_plus_object(mut p, flags >> 8 & 127, r)
+    s.put(mut p, flags, r)
+}
+/// Reads an object into its place in the table.
+priv fn Plus.put(mut s: Plus, mut p: Player, flags: u32, data: [u8]) {
+    let i = (flags & 255).to_u64()
+    p.release(s.objects[i].weight())
+    s.objects[i] = .None
+    let o = read_plus_object(mut p, flags >> 8 & 127, data)
+    if p.hold(o.weight()) { s.objects[i] = move o }
 }
 
 /// `x y width height`, as 16 bit integers when bit 0x4000 is set.
@@ -270,17 +278,17 @@ priv fn Plus.record(mut s: Plus, mut p: Player, kind: u32, flags: u32, r: [u8]) 
             } else { p.warnings.add(.ImageMissing, "picture in a metafile") }
         },
         0x401C => s.string(mut p, mut b, index, flags),
-        0x4025 => { let k = b.long(); push_state(mut s.saved, k, s.now) },
-        0x4026 => { let k = b.long(); if pop_state(mut s.saved, k) is .Some(state) { s.now = state.clone(); p.set_clip(s.now.clip.clone()) } },
+        0x4025 => { let k = b.long(); push_state(mut s.saved, mut p, k, s.now) },
+        0x4026 => { let k = b.long(); if pop_state(mut s.saved, mut p, k) is .Some(state) { s.now = state.clone(); p.set_clip(s.now.clip.clone()) } },
         0x4027 => {
             let (to, from) = (b.rect(), b.rect())
             let k = b.long()
-            push_state(mut s.containers, k, s.now)
+            push_state(mut s.containers, mut p, k, s.now)
             let m = office.base.Matrix.rect_to_rect(from, to)
             if from.w > 0.0 && from.h > 0.0 { s.now.world = s.now.world.concat(m) }
         },
-        0x4028 => { let k = b.long(); push_state(mut s.containers, k, s.now) },
-        0x4029 => { let k = b.long(); if pop_state(mut s.containers, k) is .Some(state) { s.now = state.clone(); p.set_clip(s.now.clip.clone()) } },
+        0x4028 => { let k = b.long(); push_state(mut s.containers, mut p, k, s.now) },
+        0x4029 => { let k = b.long(); if pop_state(mut s.containers, mut p, k) is .Some(state) { s.now = state.clone(); p.set_clip(s.now.clip.clone()) } },
         0x402A => s.now.world = b.matrix(),
         0x402B => s.now.world = .{},
         0x402C => { let m = b.matrix(); s.multiply(m, flags) },
@@ -324,13 +332,21 @@ priv fn Plus.record(mut s: Plus, mut p: Player, kind: u32, flags: u32, r: [u8]) 
 priv fn Plus.multiply(mut s: Plus, m: office.base.Matrix, flags: u32) {
     s.now.world = if flags & 0x2000 != 0 { m.concat(s.now.world) } else { s.now.world.concat(m) }
 }
-priv fn push_state(mut list: Vec<(u32, PlusState)>, key: u32, now: PlusState) { if list.len() < 4096 { list.push((key, now.clone())) } }
+priv fn PlusState.weight(s: PlusState) -> u64 { 256 + s.clip.weight() }
+priv fn push_state(mut list: Vec<(u32, PlusState)>, mut p: Player, key: u32, now: PlusState) {
+    if list.len() < 4096 && p.hold(now.weight()) { list.push((key, now.clone())) }
+}
 /// Takes the state with that number, and those saved after it, off the list.
-priv fn pop_state(mut list: Vec<(u32, PlusState)>, key: u32) -> Option<PlusState> {
+priv fn pop_state(mut list: Vec<(u32, PlusState)>, mut p: Player, key: u32) -> Option<PlusState> {
     let i = list.len()
     while i > 0 {
         i -= 1
-        if list[i].0 == key { let state = list[i].1.clone(); list.truncate(i); return .Some(move state) }
+        if list[i].0 == key {
+            let state = list[i].1.clone()
+            for k in i..list.len() { p.release(list[k].1.weight()) }
+            list.truncate(i)
+            return .Some(move state)
+        }
     }
     .None
 }
@@ -559,6 +575,8 @@ priv fn Plus.draw(mut s: Plus, mut p: Player, path: office.base.Path, index: u64
     let fills = office.base.Path.new()
     let lines = office.base.Path.new()
     for e in line_ends_of(page) {
+        // A cap of many points on a line of many pieces.
+        if fills.points.len() + lines.points.len() > MAX_PATH_POINTS || !p.step() { break }
         for at_end in [false, true] {
             let c = if at_end { end } else { start }
             let (tip, d) = if at_end { (e.to, e.to_direction) } else { (e.from, e.from_direction) }
@@ -573,7 +591,7 @@ priv fn Plus.draw(mut s: Plus, mut p: Player, path: office.base.Path, index: u64
 priv fn stroke_compound(mut p: Player, path: office.base.Path, style: office.scene.StrokeStyle, compound: [f64], paint: office.scene.Paint) {
     if compound.len() < 4 { p.stroke(path, style, paint); return }
     let i: u64 = 0
-    while i + 1 < compound.len() {
+    while i + 1 < compound.len() && p.step() {
         let (a, b) = (compound[i], compound[i + 1])
         let part = office.dml.offset_path(path, ((a + b) / 2.0 - 0.5) * style.width)
         p.stroke(part, .{ width: (b - a).max(0.0) * style.width, ..style.clone() }, paint)

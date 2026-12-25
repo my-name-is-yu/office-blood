@@ -6,6 +6,8 @@ pub struct ImageStore {
     pub items: Vec<StoredImage>
     /// Hash of the bytes to the images that have it.
     priv by_hash: Map<u64, Vec<u32>>
+    /// The bytes of all `.Rgba` images.
+    priv raw_bytes: u64
 }
 
 pub struct StoredImage {
@@ -33,8 +35,10 @@ pub enum ImageFormat {
 
 /// The most pixels an image may have.
 pub const MAX_IMAGE_PIXELS: u64 = 64_000_000
+/// The most bytes that unpacked images may take in one store. A few bytes of a file can stand for any number of pixels.
+const MAX_RAW_BYTES: u64 = 320_000_000
 
-pub fn ImageStore.new() -> ImageStore { ImageStore { items: [], by_hash: Map.new() } }
+pub fn ImageStore.new() -> ImageStore { ImageStore { items: [], by_hash: Map.new(), raw_bytes: 0 } }
 
 /// Stores an encoded image, or finds the one with the same bytes. `.None` when the header is not that of a
 /// readable format or the image is too large: the caller then warns with `ImageFormat` or `ImageMalformed`.
@@ -55,12 +59,15 @@ pub fn ImageStore.add(mut s: ImageStore, move bytes: Vec<u8>) -> Option<office.b
         bytes: move bytes,
     }))
 }
-/// Stores straight RGBA pixels, such as a metafile bitmap. `.None` unless there are `width * height * 4` bytes.
+/// Stores straight RGBA pixels, such as a metafile bitmap. `.None` unless there are `width * height * 4` bytes,
+/// or when the store has too many already.
 pub fn ImageStore.add_rgba(mut s: ImageStore, width: u32, height: u32, move pixels: Vec<u8>) -> Option<office.base.ImageId> {
     let count = width.to_u64() * height.to_u64()
     if count == 0 || count > MAX_IMAGE_PIXELS || pixels.len() != count * 4 { return .None }
     let hash = std.hash.xxh64(pixels, 1)
     if s.find(hash, pixels, .Some(width)) is .Some(id) { return .Some(id) }
+    if s.raw_bytes + pixels.len() > MAX_RAW_BYTES { return .None }
+    s.raw_bytes += pixels.len()
     let has_alpha = false
     for i in 0..count { if pixels[i * 4 + 3] != 255 { has_alpha = true; break } }
     .Some(s.insert(hash, .{

@@ -14,12 +14,23 @@ priv struct RegionPart {
 
 /// Parts and contours beyond these are left out.
 priv const MAX_REGION_PARTS: u64 = 256
+/// The most points a region may have. Combining a region with itself again and again multiplies them.
+priv const MAX_REGION_POINTS: u64 = 500_000
+/// The most comparisons of points with edges when a path becomes a region.
+priv const MAX_NESTING_STEPS: u64 = 50_000_000
 /// Stands for the edge of the plane, in points.
 priv const REGION_FAR: f64 = 1e6
 
 fn Region.all() -> Region { Region { parts: [] } }
 fn Region.from_rect(r: office.base.Rect) -> Region { Region { parts: [RegionPart.of_rect(r)] } }
 fn Region.nothing() -> Region { Region.from_rect(office.base.Rect {}) }
+/// About how many bytes it takes.
+fn Region.weight(r: Region) -> u64 { r.point_count() * 9 + r.parts.len() * 128 }
+priv fn Region.point_count(r: Region) -> u64 {
+    let n: u64 = 0
+    for p in r.parts { n += p.path.points.len() + p.holes.len() * 4 }
+    n
+}
 fn Region.is_all(r: Region) -> bool { r.parts.len() == 0 }
 /// The inside of `path`.
 fn Region.from_path(path: office.base.Path, rule: office.scene.FillRule) -> Region {
@@ -40,6 +51,7 @@ priv fn RegionPart.of_rect(r: office.base.Rect) -> RegionPart {
 }
 fn Region.intersect(a: Region, b: Region) -> Region {
     let parts = a.parts.clone()
+    let count = a.point_count()
     for p in b.parts {
         // Rectangles shrink one part instead of adding more.
         if p.rect is .Some(r) {
@@ -72,7 +84,8 @@ fn Region.intersect(a: Region, b: Region) -> Region {
             }
             if done { continue }
         }
-        if parts.len() < MAX_REGION_PARTS { parts.push(p.clone()) }
+        count += p.path.points.len() + p.holes.len() * 4
+        if parts.len() < MAX_REGION_PARTS && (count <= MAX_REGION_POINTS || parts.is_empty()) { parts.push(p.clone()) }
     }
     Region { parts: move parts }
 }
@@ -80,11 +93,15 @@ fn Region.union(a: Region, b: Region) -> Region {
     if a.is_all() || b.is_all() { return Region.all() }
     // (p and q) or (r and s) = (p or r) and (p or s) and (q or r) and (q or s)
     let parts: Vec<RegionPart> = []
+    let count: u64 = 0
     for p in a.parts {
         for q in b.parts {
-            if parts.len() >= MAX_REGION_PARTS { break }
+            count += p.path.points.len() + q.path.points.len()
+            if parts.len() >= MAX_REGION_PARTS || count > MAX_REGION_POINTS && !parts.is_empty() { break }
             if p.path.is_empty() { parts.push(q.clone()); continue }
             if q.path.is_empty() { parts.push(p.clone()); continue }
+            // Both do not fit: the larger one is the better half of the answer.
+            if count > MAX_REGION_POINTS { parts.push(if p.path.points.len() >= q.path.points.len() { p.clone() } else { q.clone() }); continue }
             let path = p.path.clone()
             path.append(q.path, office.base.Matrix.identity())
             parts.push(.{ path: move path, rect: .None })
@@ -218,16 +235,18 @@ priv fn wind_positive(path: office.base.Path, rule: office.scene.FillRule) -> of
     let all = contours_of(path)
     let out = office.base.Path.new()
     let areas: Vec<f64> = [c.area() for c in all]
+    // How they lie inside each other is worked out for a moderate number only.
+    let nested = all.len() > 1 && all.len() <= 512 && all.len() * path.points.len() <= MAX_NESTING_STEPS
     for i in 0..all.len() {
-        // How deep it lies inside the others, which matters only for a moderate number of them.
+        // How deep it lies inside the others.
         let deep = false
-        if rule == .EvenOdd && all.len() > 1 && all.len() <= 512 {
+        if rule == .EvenOdd && nested {
             for k in 0..all.len() { if k != i && all[k].holds(all[i].start) { deep = !deep } }
         }
         let hole = if rule == .EvenOdd { deep } else {
             // With the non-zero rule only a contour against the direction of the one around it cuts a hole.
             let inside_other = false
-            if all.len() > 1 && all.len() <= 512 {
+            if nested {
                 for k in 0..all.len() {
                     if k != i && areas[k].abs() > areas[i].abs() && areas[k] * areas[i] < 0.0 && all[k].holds(all[i].start) { inside_other = true }
                 }

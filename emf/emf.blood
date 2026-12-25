@@ -170,7 +170,7 @@ priv fn emf_record(mut g: Gdi, mut p: Player, kind: u32, r: [u8]) {
             let brush = read_brush(g, mut b, mut p)
             g.put(mut p, h, .Brush(move brush))
         },
-        40 => g.remove(b.long().to_u64()),
+        40 => g.remove(mut p, b.long().to_u64()),
         41 => {
             let c = b.point()
             let radius = b.long().to_f64()
@@ -294,8 +294,8 @@ priv fn emf_record(mut g: Gdi, mut p: Player, kind: u32, r: [u8]) {
             let mask = emf_dib(g, mut b, r, mask_usage)
             if kind == 78 { b.seek(32) }
             let size = src ?? b.point()
-            if dib is .Some(bitmap) {
-                let out = bitmap.clone()
+            if move dib is .Some(bitmap) {
+                let out = move bitmap
                 out.drop_alpha()
                 if mask is .Some(k) { apply_mask(mut out, k, from, mask_at) }
                 blit_part(mut g, mut p, move out, m, from, size, 0xCC0020, true)
@@ -307,12 +307,12 @@ priv fn emf_record(mut g: Gdi, mut p: Player, kind: u32, r: [u8]) {
             let dib = emf_dib_first(g, mut b, r)
             let start = b.long().to_f64()
             let lines = b.long().to_f64()
-            if dib is .Some(bitmap) {
+            if move dib is .Some(bitmap) {
                 // The source counts from the bottom row, and only some rows may be there.
                 let h = bitmap.h.to_f64()
                 let _ = lines
                 let top = h - (from.y - start) - size.y
-                blit_part(mut g, mut p, bitmap.clone(), g.square(at.x, at.y, size.x, size.y), .{ x: from.x, y: top }, size, 0xCC0020, false)
+                blit_part(mut g, mut p, move bitmap, g.square(at.x, at.y, size.x, size.y), .{ x: from.x, y: top }, size, 0xCC0020, false)
             }
         },
         81 => {
@@ -322,7 +322,7 @@ priv fn emf_record(mut g: Gdi, mut p: Player, kind: u32, r: [u8]) {
             let rop = b.long()
             let size = b.point()
             let m = g.square(at.x, at.y, size.x, size.y)
-            if dib is .Some(bitmap) { stretch_dib(mut g, mut p, bitmap.clone(), m, from, src, rop) } else { g.pattern_blit(mut p, m, rop) }
+            if move dib is .Some(bitmap) { stretch_dib(mut g, mut p, move bitmap, m, from, src, rop) } else { g.pattern_blit(mut p, m, rop) }
         },
         82 => {
             let h = b.long().to_u64()
@@ -346,6 +346,7 @@ priv fn emf_record(mut g: Gdi, mut p: Player, kind: u32, r: [u8]) {
             let n = b.long().to_u64()
             let from = b.at
             for i in 0..std.num.min(n, b.left() / 40) {
+                if !p.step() { return }
                 let t = Bin.new(r)
                 t.seek(from + i * 40)
                 emf_text(mut g, mut p, mut t, r, kind == 97)
@@ -355,7 +356,7 @@ priv fn emf_record(mut g: Gdi, mut p: Player, kind: u32, r: [u8]) {
             let h = b.long().to_u64()
             let usage = b.long()
             let brush: Brush = if emf_dib(g, mut b, r, usage) is .Some(bitmap) {
-                let out = bitmap.clone()
+                let out = move bitmap
                 out.drop_alpha()
                 // Only the one-colour kind takes its colours from the text.
                 out.mono = kind == 93
@@ -373,7 +374,7 @@ priv fn emf_record(mut g: Gdi, mut p: Player, kind: u32, r: [u8]) {
             b.skip(4)
             let n = b.long().to_u64()
             let dash: Vec<f64> = []
-            for _ in 0..std.num.min(n, b.left() / 4) { dash.push(b.long().to_f64()) }
+            for _ in 0..std.num.min(std.num.min(n, MAX_DASHES), b.left() / 4) { dash.push(b.long().to_f64()) }
             if brush > 1 { p.warnings.add(.LineStyle, "pen with a pattern") }
             g.put(mut p, h, .Pen { pen: make_pen(style, width, color, brush), dash: move dash })
         },
@@ -396,8 +397,8 @@ priv fn emf_record(mut g: Gdi, mut p: Player, kind: u32, r: [u8]) {
             let usage = b.long()
             let dib = emf_dib(g, mut b, r, usage)
             let src = b.point()
-            if dib is .Some(bitmap) {
-                let out = bitmap.clone()
+            if move dib is .Some(bitmap) {
+                let out = move bitmap
                 let opacity: f64 = 1.0
                 if kind == 114 {
                     opacity = (blend >> 16 & 255).to_f64() / 255.0
@@ -409,7 +410,7 @@ priv fn emf_record(mut g: Gdi, mut p: Player, kind: u32, r: [u8]) {
                         if out.pixels[i * 4] == key.r && out.pixels[i * 4 + 1] == key.g && out.pixels[i * 4 + 2] == key.b { out.pixels[i * 4 + 3] = 0 }
                     }
                 }
-                let (part, m) = cut_source(out, g.square(at.x, at.y, size.x, size.y), from, src)
+                let (part, m) = cut_source(move out, g.square(at.x, at.y, size.x, size.y), from, src)
                 p.bitmap(move part, m, opacity)
             }
         },
@@ -520,16 +521,16 @@ fn blit_part(
     mut g: Gdi, mut p: Player, move bitmap: Bitmap, m: office.base.Matrix,
     from: office.base.Point, src: office.base.Point, rop: u32, keep_alpha: bool,
 ) {
-    let (part, place) = cut_source(bitmap, m, from, src)
+    let (part, place) = cut_source(move bitmap, m, from, src)
     if keep_alpha { p.bitmap(move part, place, 1.0) } else { g.blit(mut p, move part, place, rop) }
 }
 /// The part of a bitmap that a source rectangle covers, and where that part goes when the whole rectangle goes
 /// to the unit square under `m`.
-priv fn cut_source(b: Bitmap, m: office.base.Matrix, from: office.base.Point, src: office.base.Point) -> (Bitmap, office.base.Matrix) {
-    if src.x == 0.0 || src.y == 0.0 { return (b.clone(), m) }
+priv fn cut_source(move b: Bitmap, m: office.base.Matrix, from: office.base.Point, src: office.base.Point) -> (Bitmap, office.base.Matrix) {
+    if src.x == 0.0 || src.y == 0.0 { return (move b, m) }
     let want = office.base.Rect.from_corners(from, .{ x: from.x + src.x, y: from.y + src.y })
     let all = office.base.Rect { w: b.w.to_f64(), h: b.h.to_f64() }
-    if want == all && src.x > 0.0 && src.y > 0.0 { return (b.clone(), m) }
+    if want == all && src.x > 0.0 && src.y > 0.0 { return (move b, m) }
     let have = want.intersect(all) ?? { return (b.crop(0, 0, 0, 0), m) }
     let part = b.crop(have.x.to_u64(), have.y.to_u64(), have.w.to_u64(), have.h.to_u64())
     // Unit square of the part, in fractions of the source rectangle.

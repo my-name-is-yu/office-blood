@@ -87,6 +87,8 @@ priv fn play(mut p: Player, data: [u8], box: office.base.Rect) {
     }
     // Nothing says where the picture is: draw it at one unit to a point, and fit what comes out.
     let trial = Player.new((1.0, 1.0), p.fonts, office.scene.ImageStore.new(), p.limits)
+    trial.trial = true
+    trial.stopped = p.stopped
     play_wmf(mut trial, data, h.start, .{}, .{ x: 1.0, y: 1.0 }, .{ w: 1.0, h: 1.0 })
     let seen = trial.seen
     let Player { page, .. } = move trial

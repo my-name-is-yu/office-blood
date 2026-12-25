@@ -19,6 +19,8 @@ pub struct PageBuilder {
     priv saved: Vec<office.base.Matrix>
     /// Open clips and layers, innermost last.
     priv open: Vec<OpenScope>
+    /// The bytes of dashes and gradient stops.
+    priv lists: u64
 }
 
 @derive(Copy)
@@ -46,6 +48,7 @@ pub fn PageBuilder.new(width: f64, height: f64) -> PageBuilder {
         ctm: office.base.Matrix {},
         saved: [],
         open: [],
+        lists: 0,
     }
 }
 /// Closes every open clip and layer and gives the page.
@@ -58,6 +61,12 @@ pub fn PageBuilder.width(b: PageBuilder) -> f64 { b.page.width }
 pub fn PageBuilder.height(b: PageBuilder) -> f64 { b.page.height }
 /// How many operations there are so far.
 pub fn PageBuilder.op_count(b: PageBuilder) -> u64 { b.page.ops.len() }
+/// About how many bytes the page takes so far, without the pictures: for callers that draw what a file repeats.
+pub fn PageBuilder.byte_size(b: PageBuilder) -> u64 {
+    let p = b.page
+    p.geometry.points.len() * 8 + p.geometry.verbs.len() + p.paths.len() * 16 + p.ops.len() * 32 + p.glyphs.len() * 16 + p.text.len()
+        + (p.runs.len() + p.images.len() + p.layers.len() + p.strokes.len() + p.gradients.len() + p.tiles.len() + p.patterns.len()) * 160 + b.lists
+}
 
 /// Remembers the transform for `restore`. Clips and layers have their own `pop`.
 pub fn PageBuilder.save(mut b: PageBuilder) { b.saved.push(b.ctm) }
@@ -136,6 +145,7 @@ pub fn PageBuilder.add_stroke(mut b: PageBuilder, style: StrokeStyle) -> StrokeI
     let total = 0.0
     for d in style.dash { total += if d > 0.0 { d } else { 0.0 } }
     let dash: Vec<f64> = if total * k > 0.0 && total.is_finite() { [d.max(0.0) * k for d in style.dash] } else { [] }
+    b.lists += dash.len() * 8
     b.page.strokes.push(.{
         width: scene_finite(style.width).max(0.0) * k,
         cap: style.cap,
@@ -162,6 +172,7 @@ pub fn PageBuilder.add_gradient(mut b: PageBuilder, move g: Gradient) -> Paint {
     g.stops.sort_by { x, y => if x.offset < y.offset { .Less } else if x.offset > y.offset { .Greater } else { .Equal } }
     g.matrix = b.ctm.concat(g.matrix)
     if n == 1 || !g.matrix.is_finite() { return .Solid(g.stops[n - 1].color) }
+    b.lists += n * 16
     b.page.gradients.push(move g)
     .Gradient((b.page.gradients.len() - 1).to_u32())
 }

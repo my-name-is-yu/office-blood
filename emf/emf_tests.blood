@@ -283,3 +283,44 @@ test "text between BeginPath and EndPath becomes outlines" {
         if has_fonts { assert page.ops.len() == 3 && page.ops[1] is .Fill { .. } }
     } else { assert false }
 }
+
+/// `CreateDIBPatternBrushPt` number 1 of black pixels.
+fn big_brush(mut w: Writer, side: i64) { w.record(94, [1, 0, 32, 48, 80, 4, 40, side, side, 1 | 1 << 16, 0, 0, 0, 0, 0, 0, 0, 0xFFFFFF, 1]) }
+
+test "saved states and objects take no more than their share of memory" {
+    let w = Writer.emf()
+    big_brush(mut w, 2000)
+    w.record(37, [1])
+    for _ in 0..100 { w.record(33, []) }
+    for _ in 0..100 { w.record(34, [-1]) }
+    // All of it was given back: one state fits again.
+    w.record(33, [])
+    w.record(43, [0, 0, 10, 10])
+    let warnings = office.base.Warnings.new()
+    let images = office.scene.ImageStore.new()
+    let page = drawn(w.end(), 100.0, 50.0, mut warnings, mut images)
+    assert warnings.has(.LimitReached) && page.ops.len() > 1
+}
+
+test "a region combined with itself over and over stays small" {
+    let w = Writer.emf()
+    for i in 0..14i64 { w.record(75, [48, 3, 32, 1, 1, 16, 0, 0, 9, 9, i, i, 40 + 2 * i, 30 + i]) }
+    w.record(43, [0, 0, 100, 50])
+    let page = quick(w.end())
+    assert page.geometry.points.len() < 1_100_000
+}
+
+test "a clip that is drawn again and again ends the picture at a limit" {
+    let w = Writer.emf()
+    let points: Vec<i64> = [0, 0, 100, 50, 20000]
+    for i in 0..20000i64 { points.push(i * 7 % 100 | (i * 3 % 50) << 16) }
+    w.record(59, [])
+    w.record(86, points)
+    w.record(60, [])
+    w.record(67, [5])
+    for i in 0..2000i64 { w.record(33, []); w.record(34, [-1]); w.record(43, [i % 90, 0, 100, 50]) }
+    let warnings = office.base.Warnings.new()
+    let images = office.scene.ImageStore.new()
+    let page = drawn(w.end(), 100.0, 50.0, mut warnings, mut images)
+    assert warnings.has(.LimitReached) && page.geometry.points.len() * 9 < MAX_PAGE_BYTES * 3 / 2
+}

@@ -71,6 +71,34 @@ struct PlusFormat {
     hotkey: u32 = 0
 }
 
+/// About how many bytes the object takes.
+fn PlusObject.weight(o: PlusObject) -> u64 {
+    match o {
+        .Brush { brush } => brush.weight(),
+        .Pen { pen } => {
+            let caps: u64 = 0
+            if pen.start_custom is .Some(cap) { caps += cap.path.points.len() * 9 }
+            if pen.end_custom is .Some(cap) { caps += cap.path.points.len() * 9 }
+            pen.brush.weight() + pen.dash.len() * 8 + pen.compound.len() * 8 + caps
+        },
+        .Path { path } => path.path.points.len() * 9,
+        .Region { area } => area.weight(),
+        .Image { image } => image.weight(),
+        .None | .Font { .. } | .Format { .. } => 0,
+    }
+}
+priv fn PlusImage.weight(i: PlusImage) -> u64 {
+    match i.kind { .Pixels { bitmap } => bitmap.pixels.len(), .File { bytes } => bytes.len(), .Metafile { bytes } => bytes.len() }
+}
+priv fn PlusBrush.weight(b: PlusBrush) -> u64 {
+    match b.kind {
+        .Texture { image, .. } => image.weight(),
+        .Radial { edge, colors, .. } => edge.len() * 16 + colors.len() * 4,
+        .Linear { stops, .. } => stops.len() * 16,
+        .Solid | .Hatch { .. } => 0,
+    }
+}
+
 /// Reads one object; `kind` is the object type. `.None` for types that change nothing here.
 fn read_plus_object(mut p: Player, kind: u32, data: [u8]) -> PlusObject {
     let b = Bin.new(data)
@@ -79,7 +107,7 @@ fn read_plus_object(mut p: Player, kind: u32, data: [u8]) -> PlusObject {
         2 => { let pen = read_plus_pen(mut p, mut b); .Pen(move pen) },
         3 => { let path = read_plus_path(mut b); .Path(move path) },
         4 => { b.skip(8); let r = read_plus_region(mut b, 0); .Region(move r) },
-        5 => { let i = read_plus_image(mut p, mut b); if i is .Some(image) { .Image(image.clone()) } else { .None } },
+        5 => { if read_plus_image(mut p, mut b) is .Some(image) { .Image(move image) } else { .None } },
         6 => {
             b.skip(4)
             let size = b.float()
@@ -215,7 +243,7 @@ fn read_plus_brush(mut p: Player, mut b: Bin) -> PlusBrush {
             let wrap = b.long()
             let space = if flags & 2 != 0 { b.matrix() } else { office.base.Matrix {} }
             let grey = office.base.Color.rgb(128, 128, 128)
-            if read_plus_image(mut p, mut b) is .Some(image) { .{ kind: .Texture { space, image: image.clone(), wrap }, color: grey } }
+            if read_plus_image(mut p, mut b) is .Some(image) { .{ kind: .Texture { space, image: move image, wrap }, color: grey } }
             else { .{ kind: .Solid, color: grey } }
         },
         3 => {
@@ -324,7 +352,7 @@ fn read_plus_pen(mut p: Player, mut b: Bin) -> PlusPen {
     if flags & 0x100 != 0 {
         let n = b.long().to_u64()
         let dash: Vec<f64> = []
-        for _ in 0..std.num.min(n, b.left() / 4) { dash.push(b.float().max(0.0)) }
+        for _ in 0..std.num.min(std.num.min(n, MAX_DASHES), b.left() / 4) { dash.push(b.float().max(0.0)) }
         pen.dash = move dash
     }
     if flags & 0x200 != 0 { b.skip(4) }
