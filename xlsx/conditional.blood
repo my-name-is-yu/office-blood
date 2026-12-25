@@ -15,7 +15,8 @@ struct ConditionalRule {
 }
 enum RuleKind {
     CellIs { op: CellTest, first: Option<office.formula.Formula>, second: Option<office.formula.Formula> }
-    Expression { formula: office.formula.Formula }
+    /// `by_row` says that it gives the same for all cells of a row.
+    Expression { formula: office.formula.Formula, by_row: bool }
     Scale { stops: Vec<ScaleStop> }
     Bar { bar: BarRule }
     Icons { icons: IconRule }
@@ -148,7 +149,7 @@ priv fn read_rule(t: office.opc.Tree, n: office.opc.Node, prefix: str, workbook:
     let text = child_text(t, n, 0)
     if !text.is_empty() {
         let f = read_formula(text, mut warnings) ?? { return .Never }
-        return .Expression { formula: move f }
+        return expression(move f)
     }
     let words = (t.attr(n, "text") ?? "").to_owned()
     match kind {
@@ -160,10 +161,11 @@ priv fn read_rule(t: office.opc.Tree, n: office.opc.Node, prefix: str, workbook:
         "notContainsBlanks" => .Blank { wanted: false },
         "containsErrors" => .Failed { wanted: true },
         "notContainsErrors" => .Failed { wanted: false },
-        "timePeriod" => .Expression { formula: parse_formula(period_formula(t.attr(n, "timePeriod") ?? "")) ?? { return .Never } },
+        "timePeriod" => expression(parse_formula(period_formula(t.attr(n, "timePeriod") ?? "")) ?? { return .Never }),
         _ => { warnings.add(.ConditionalFormat, "rule $kind"); .Never },
     }
 }
+priv fn expression(move f: office.formula.Formula) -> RuleKind { let by_row = f.is_same_along_rows(); .Expression { formula: move f, by_row } }
 /// The formula of a period, for a cell that `RC` stands for.
 priv fn period_formula(period: view str) -> str {
     let at = "INDIRECT(\"RC\",FALSE)"
@@ -284,11 +286,11 @@ fn ConditionalRule.covers(r: ConditionalRule, row: u32, column: u32) -> bool {
 /// Whether a rule with a differential format holds for a cell.
 fn ConditionalRule.holds(r: ConditionalRule, v: office.formula.Value, mut e: office.formula.Evaluator<BookSource>, place: office.formula.Place) -> bool {
     match r.kind {
-        .Expression { formula } => (e.run(formula, place, true) ?? { return false }).to_bool() ?? false,
+        .Expression { formula, .. } => (e.run(formula, place, true) ?? { return false }).to_bool() ?? false,
         .CellIs { op, first, second } => {
             if v.is_error() { return false }
             let .Some(f) = first else { return false }
-            let a = e.run(f, place, true) ?? { return false }
+            let a = f.literal() ?? (e.run(f, place, true) ?? { return false })
             if a.is_error() { return false }
             let o = office.formula.compare(v, a)
             match op {
@@ -300,7 +302,7 @@ fn ConditionalRule.holds(r: ConditionalRule, v: office.formula.Value, mut e: off
                 .Greater => o == .Greater,
                 .Between | .NotBetween => {
                     let .Some(g) = second else { return false }
-                    let b = e.run(g, place, true) ?? { return false }
+                    let b = g.literal() ?? (e.run(g, place, true) ?? { return false })
                     if b.is_error() { return false }
                     // The limits may stand in either order.
                     let (low, high) = if office.formula.compare(a, b) == .Greater { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) }

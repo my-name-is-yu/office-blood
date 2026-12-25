@@ -373,6 +373,23 @@ class Sources(unittest.TestCase):
         self.assertLess(score("quar", "1,234.50", "2026/12/25", "7%")["recall"], 0.9)
         self.assertEqual(source.compare_text(s, text("quar"), pdfread.fold_text, text("quart"))["recall"], 1.0)
 
+    def test_a_page_number_may_come_before_or_after_the_text(self):
+        def text(*lines):
+            t = pdfread.Text()
+            for k, (page, y, l) in enumerate(lines):
+                start = len(t.s)
+                t.s.extend(l)
+                for v, x in ((t.page, page), (t.y, y), (t.x, 72.0), (t.size, 10.0), (t.shown, True), (t.gap, 0.0)):
+                    v.extend([x] * len(l))
+                t.end.extend([False] * (len(l) - 1) + [True])
+                t.word.extend([True] + [False] * (len(l) - 1))
+                t.gap[-1] = float("inf")
+                t.lines.append((start, len(t.s)))
+            return t
+        a = text((0, 700, "page1"), (0, 100, "date"), (0, 120, "31/12/2024(text)"), (1, 700, "page2"), (1, 100, "m"))
+        b = text((0, 100, "date"), (0, 120, "31/12/2024(text)"), (0, 700, "page1"), (1, 100, "m"), (1, 700, "page2"))
+        self.assertEqual(metrics.line_breaks(b, a, metrics.align(a, b))[0]["f1"], 1.0)
+
     def test_what_libreoffice_says_instead_is_no_loss(self):
         def left(text, kept, cand=""):
             ref = pdfread.Text()

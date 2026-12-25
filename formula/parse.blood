@@ -72,6 +72,31 @@ pub fn Formula.unknown_functions(f: Formula) -> Vec<str> {
     }
     out
 }
+/// The value of a formula that is a number, a text or a truth value.
+pub fn Formula.literal(f: Formula) -> Option<Value> {
+    match f.nodes[f.root.to_u64()] {
+        .Number(value) => .Some(.Number(value)),
+        .Text(i) => .Some(.Text(f.texts[i.to_u64()].clone())),
+        .Bool(value) => .Some(.Bool(value)),
+        _ => .None,
+    }
+}
+/// Whether the result is surely the same for all cells of a row: every reference has fixed columns, and nothing asks for the
+/// column or is not known before it is computed.
+pub fn Formula.is_same_along_rows(f: Formula) -> bool {
+    for n in f.nodes {
+        match n {
+            .Ref(i) => { let r = f.refs[i.to_u64()]; if !r.whole_rows && !(r.fixed_left && r.fixed_right) { return false } },
+            .Name { .. } | .Table(_) => return false,
+            .Call { name, kind, .. } => {
+                if kind == .Unknown { return false }
+                match f.texts[name.to_u64()] { "COLUMN" | "CELL" | "INDIRECT" | "OFFSET" | "SINGLE" | "RAND" | "RANDBETWEEN" => return false, _ => {} }
+            },
+            _ => {},
+        }
+    }
+    true
+}
 
 priv struct FormulaParser { at: u64, depth: u64, out: Formula }
 

@@ -22,6 +22,8 @@ pub struct SheetFormats {
     /// The rules and regions that cross the row that was asked for last.
     row: Option<u32>
     row_rules: Vec<u32>
+    /// What rules that give the same for a whole row have given for it, by the place in `row_rules`.
+    row_answers: Vec<Option<bool>>
     row_regions: Vec<u32>
     options: office.base.Options
     counts: office.formula.CountCache
@@ -41,7 +43,7 @@ pub struct CellPaint {
 pub fn SheetFormats.new() -> SheetFormats {
     SheetFormats {
         looks: [], plain: [], mixed: Map.new(), rules: [], rule_ids: Map.new(), own_dxfs: [], regions: [], sparklines: [], groups: [], pivots: [], row: .None,
-        row_rules: [], row_regions: [], options: .{}, counts: .new(),
+        row_rules: [], row_answers: [], row_regions: [], options: .{}, counts: .new(),
     }
 }
 /// Reads the `x:extLst` of a worksheet: newer conditional formats, and sparklines.
@@ -94,8 +96,9 @@ pub fn SheetFormats.cell(mut f: SheetFormats, workbook: Workbook, sheets: [Cells
 priv fn SheetFormats.enter_row(mut f: SheetFormats, row: u32) {
     f.row = .Some(row)
     f.row_rules.clear()
+    f.row_answers.clear()
     f.row_regions.clear()
-    for i in 0..f.rules.len() { let b = f.rules[i].box; if row >= b.top && row <= b.bottom { f.row_rules.push(i.to_u32()) } }
+    for i in 0..f.rules.len() { let b = f.rules[i].box; if row >= b.top && row <= b.bottom { f.row_rules.push(i.to_u32()); f.row_answers.push(.None) } }
     for i in 0..f.regions.len() { let b = f.regions[i].range; if row >= b.top && row <= b.bottom { f.row_regions.push(i.to_u32()) } }
 }
 /// Adds the differential formats of the rules that hold to `key`, the most important one first.
@@ -106,8 +109,8 @@ priv fn SheetFormats.apply_rules(mut f: SheetFormats, workbook: Workbook, sheets
     let e = office.formula.Evaluator.new<BookSource>(BookSource { workbook, sheets }, f.options, workbook.date1904)
     e.counts = std.mem.replace(mut f.counts, office.formula.CountCache.new())
     let hides = false
-    for i in f.row_rules {
-        let r = f.rules[i.to_u64()]
+    for k in 0..f.row_rules.len() {
+        let r = f.rules[f.row_rules[k].to_u64()]
         if !r.covers(row, column) { continue }
         if value.is_none() {
             let c = sheets[sheet].at(row, column)
@@ -124,7 +127,9 @@ priv fn SheetFormats.apply_rules(mut f: SheetFormats, workbook: Workbook, sheets
                 if paint.icon.is_none() { if v is .Number(x) { paint.icon = icons.icon(x, r.facts, mut e, place); if !icons.show_value { hides = true } } }
             },
             _ => {
-                if !r.holds(v, mut e, place) { continue }
+                let answer = f.row_answers[k] ?? r.holds(v, mut e, place)
+                if r.kind is .Expression { by_row, .. } { if by_row { f.row_answers[k] = .Some(answer) } }
+                if !answer { continue }
                 if r.dxf is .Some(d) { key.push(d) }
                 if r.stop { break }
             },

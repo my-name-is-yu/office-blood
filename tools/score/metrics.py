@@ -39,11 +39,11 @@ def align(a, b):
                 d["".join(t.s[s:e])].append((s, e))
         return d
 
-    def match_lines(least):
+    def match_lines(least, sure=False):
         la, lb = lines_of(a, m, least), lines_of(b, back, least)
         for text, xs in la.items():
             ys = lb.get(text)
-            if not ys:
+            if not ys or sure and len(xs) != len(ys):
                 continue
             for (s, e), (s2, _) in _partners(a, b, xs, ys):
                 pair(s, s2, e - s)
@@ -78,6 +78,9 @@ def align(a, b):
                 extend_back(i, m[i + 1] - 1)
 
     match_lines(12)
+    # Short lines that both have equally often go before what comes next to a long one: a page number may follow the text in one
+    # program and precede it in the other.
+    match_lines(4, sure=True)
     grow()
     for k in (16, 8, 5, 3):
         if min(m, default=0) >= 0:
