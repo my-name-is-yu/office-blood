@@ -1,0 +1,51 @@
+namespace office.xlsx
+
+/// A table or pivot table style: what each part of the table changes, by `TablePart`.
+pub struct TableStyle {
+    pub name: str
+    elements: Vec<TableElement>
+}
+struct TableElement {
+    part: TablePart
+    /// How many rows or columns a stripe takes.
+    size: u32
+    format: ElementFormat
+}
+enum ElementFormat { Index { dxf: u64 }, Own { dxf: Dxf } }
+
+/// In the order in which they are laid over each other.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum TablePart {
+    WholeTable, FirstColumnStripe, SecondColumnStripe, FirstRowStripe, SecondRowStripe,
+    LastColumn, FirstColumn, HeaderRow, TotalRow,
+    FirstHeaderCell, LastHeaderCell, FirstTotalCell, LastTotalCell,
+    // Pivot tables only.
+    FirstSubtotalColumn, SecondSubtotalColumn, ThirdSubtotalColumn, FirstSubtotalRow, SecondSubtotalRow, ThirdSubtotalRow, BlankRow,
+    FirstColumnSubheading, SecondColumnSubheading, ThirdColumnSubheading, FirstRowSubheading, SecondRowSubheading, ThirdRowSubheading,
+    PageFieldLabels, PageFieldValues,
+}
+priv fn part_of(name: view str) -> Option<TablePart> {
+    .Some(match name {
+        "wholeTable" => .WholeTable, "headerRow" => .HeaderRow, "totalRow" => .TotalRow, "firstColumn" => .FirstColumn, "lastColumn" => .LastColumn,
+        "firstRowStripe" => .FirstRowStripe, "secondRowStripe" => .SecondRowStripe,
+        "firstColumnStripe" => .FirstColumnStripe, "secondColumnStripe" => .SecondColumnStripe,
+        "firstHeaderCell" => .FirstHeaderCell, "lastHeaderCell" => .LastHeaderCell, "firstTotalCell" => .FirstTotalCell, "lastTotalCell" => .LastTotalCell,
+        "firstSubtotalColumn" => .FirstSubtotalColumn, "secondSubtotalColumn" => .SecondSubtotalColumn, "thirdSubtotalColumn" => .ThirdSubtotalColumn,
+        "firstSubtotalRow" => .FirstSubtotalRow, "secondSubtotalRow" => .SecondSubtotalRow, "thirdSubtotalRow" => .ThirdSubtotalRow, "blankRow" => .BlankRow,
+        "firstColumnSubheading" => .FirstColumnSubheading, "secondColumnSubheading" => .SecondColumnSubheading, "thirdColumnSubheading" => .ThirdColumnSubheading,
+        "firstRowSubheading" => .FirstRowSubheading, "secondRowSubheading" => .SecondRowSubheading, "thirdRowSubheading" => .ThirdRowSubheading,
+        "pageFieldLabels" => .PageFieldLabels, "pageFieldValues" => .PageFieldValues,
+        _ => return .None,
+    })
+}
+fn TableStyle.read(t: office.opc.Tree, node: office.opc.Node) -> TableStyle {
+    let out = TableStyle { name: (t.attr(node, "name") ?? "").to_owned(), elements: [] }
+    for n in t.each(node, "x:tableStyleElement") {
+        let part = part_of(t.attr(n, "type") ?? "") ?? continue
+        let dxf = t.attr_i64(n, "dxfId") ?? continue
+        if dxf < 0 || out.elements.len() >= 64 { continue }
+        let size = std.num.clamp(t.attr_i64(n, "size") ?? 1, 1, 1000).to_u32()
+        out.elements.push(.{ part, size, format: .Index(dxf.to_u64()) })
+    }
+    out
+}

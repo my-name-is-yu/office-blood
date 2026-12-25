@@ -10,7 +10,10 @@ pub struct Strings {
     priv rich: Map<u32, (u32, u32)>
     phonetics: Vec<Phonetic>
     priv guides: Map<u32, (u32, u32)>
-    fonts: Vec<CellFont>
+    priv fonts: Vec<CellFont>
+    /// What fonts in the texts are read with: the colours, and the name and size of a font that has none.
+    priv colors: Colors
+    priv base: CellFont
 }
 /// A stretch of a text with a font of its own.
 @derive(Copy, Eq, Show)
@@ -18,15 +21,19 @@ pub struct TextRun {
     /// Bytes in the text.
     pub start: u32
     pub end: u32
-    /// For `Strings.font`; `.None` is the font of the cell.
+    /// For `Strings.font`.
     pub font: Option<u32>
 }
 /// Small letters above a stretch of a text that say how to read it. They show in cells with `Cell.phonetic`.
 @derive(Eq, Show)
 pub struct Phonetic { pub start: u32, pub end: u32, pub text: str }
 
-pub fn Strings.new() -> Strings {
-    Strings { text: std.bytes.Bytes.new(), ends: [], runs: [], rich: Map.new(), phonetics: [], guides: Map.new(), fonts: [] }
+/// No texts yet. Colours of the theme are those of the standard one.
+pub fn Strings.new() -> Strings { Strings.with(Colors.new(office.dml.Theme.standard().palette(office.dml.ColorMap.standard())), CellFont {}) }
+fn Strings.with(move colors: Colors, move base: CellFont) -> Strings {
+    Strings {
+        colors: move colors, base: move base, text: std.bytes.Bytes.new(), ends: [], runs: [], rich: Map.new(), phonetics: [], guides: Map.new(), fonts: [],
+    }
 }
 pub fn Strings.len(s: Strings) -> u64 { s.ends.len() }
 /// A text without its formatting. Empty for an id that does not exist.
@@ -46,3 +53,159 @@ pub fn Strings.phonetics(s: Strings, id: u32) -> [Phonetic] {
     s.phonetics.view_of()[from.to_u64()..to.to_u64()]
 }
 pub fn Strings.font(s: Strings, font: u32) -> view CellFont { s.fonts[font.to_u64()] }
+
+/// Reads `xl/sharedStrings.xml`.
+fn Strings.read(part: [u8], name: str, styles: Styles, limits: office.base.Limits, mut warnings: office.base.Warnings) -> Strings fails { office.base.Error } {
+    let out = Strings.with(styles.colors.clone(), styles.normal_font.clone())
+    let r = office.opc.Reader.open(part, name, limits)
+    let scratch = StringScratch.new()
+    try {
+        while r.next()? != .Eof {
+            if !r.starts("x:si") { continue }
+            let _ = out.add_item(mut r, mut scratch)?
+            if out.ends.len() % 4096 == 0 { limits.check_time()? }
+        }
+    } catch {
+        office.base.Error.Malformed { part: _, reason } => warnings.add(.MalformedPart, reason),
+        e => fail e,
+    }
+    out
+}
+struct StringScratch { priv text: std.bytes.Bytes, priv keys: Keys }
+fn StringScratch.new() -> StringScratch { StringScratch { text: std.bytes.Bytes.new(), keys: Keys.new() } }
+/// Names that come in every string, hashed once.
+priv struct Keys { t: office.opc.Key, r: office.opc.Key, properties: office.opc.Key, phonetic: office.opc.Key }
+priv fn Keys.new() -> Keys {
+    Keys { t: office.opc.key("x:t"), r: office.opc.key("x:r"), properties: office.opc.key("x:rPr"), phonetic: office.opc.key("x:rPh") }
+}
+/// Reads an `x:si` or `x:is`, whose start tag the reader stands at, and gives the id of the new text.
+fn Strings.add_item(mut s: Strings, mut r: office.opc.Reader, mut scratch: StringScratch) -> u32 fails { office.base.Error } {
+    let depth = r.depth
+    let start = s.text.len()
+    let (first_run, first_guide) = (s.runs.len().to_u32(), s.phonetics.len().to_u32())
+    let font: Option<u32> = .None
+    let styled = false
+    loop {
+        match r.next()? {
+            .End => { if r.depth == depth { break } },
+            .Eof => break,
+            .Text => {},
+            .Start => {
+                if r.key == scratch.keys.t {
+                    let from = s.text.len()
+                    scratch.read_text(mut r)?
+                    push_unescaped(scratch.text, mut s.text)
+                    let run = TextRun { start: (from - start).to_u32(), end: (s.text.len() - start).to_u32(), font }
+                    if run.end > run.start { s.runs.push(run) }
+                } else if r.key == scratch.keys.r { font = .None } else if r.key == scratch.keys.properties {
+                    let t = r.subtree()?
+                    font = .Some(s.read_font(t))
+                    styled = true
+                } else if r.key == scratch.keys.phonetic { s.add_guide(mut r, mut scratch)? } else { r.skip()? }
+            },
+        }
+    }
+    let id = s.ends.len().to_u32()
+    s.ends.push(s.text.len().to_u32())
+    if styled { s.rich.insert(id, (first_run, s.runs.len().to_u32())) } else { s.runs.truncate(first_run.to_u64()) }
+    if s.phonetics.len().to_u32() > first_guide {
+        s.place_guides(first_guide.to_u64(), start)
+        s.guides.insert(id, (first_guide, s.phonetics.len().to_u32()))
+    }
+    id
+}
+/// Adds a text without formatting.
+fn Strings.add(mut s: Strings, text: [u8]) -> u32 {
+    push_unescaped(text, mut s.text)
+    s.ends.push(s.text.len().to_u32())
+    (s.ends.len() - 1).to_u32()
+}
+/// Collects the text of the current element, and leaves the reader at its end tag.
+fn StringScratch.read_text(mut s: StringScratch, mut r: office.opc.Reader) fails { office.base.Error } {
+    s.text.clear()
+    let depth = r.depth
+    loop {
+        match r.next()? {
+            .Text => r.text_into(mut s.text),
+            .End => { if r.depth == depth { return } },
+            .Eof => return,
+            .Start => {},
+        }
+    }
+}
+priv fn Strings.read_font(mut s: Strings, t: office.opc.Tree) -> u32 {
+    let f = CellFont { name: s.base.name.clone(), size: s.base.size }
+    f.change(FontChange.read(t, t.root(), s.colors))
+    s.add_font(move f)
+}
+/// How many of the last fonts are looked through for an equal one.
+priv const RECENT_FONTS: u64 = 32
+priv fn Strings.add_font(mut s: Strings, move font: CellFont) -> u32 {
+    let n = s.fonts.len()
+    let i = n
+    while i > 0 && n - i < RECENT_FONTS { i -= 1; if s.fonts[i] == font { return i.to_u32() } }
+    s.fonts.push(move font)
+    n.to_u32()
+}
+/// Reads an `x:rPh`. Its positions count UTF-16 units until `place_guides` has seen the whole text.
+priv fn Strings.add_guide(mut s: Strings, mut r: office.opc.Reader, mut scratch: StringScratch) fails { office.base.Error } {
+    let (start, end) = (r.attr_u64("sb") ?? 0, r.attr_u64("eb") ?? 0)
+    let depth = r.depth
+    let text = std.bytes.Bytes.new()
+    loop {
+        match r.next()? {
+            .Start => { if r.key == scratch.keys.t { scratch.read_text(mut r)?; push_unescaped(scratch.text, mut text) } },
+            .End => { if r.depth == depth { break } },
+            .Eof => break,
+            .Text => {},
+        }
+    }
+    if end > start && end < 100_000 { s.phonetics.push(.{ start: start.to_u32(), end: end.to_u32(), text: text.into_str_lossy() }) }
+}
+/// Turns the positions of the guides of the last text into bytes, and drops those that do not fit it.
+priv fn Strings.place_guides(mut s: Strings, first: u64, start: u64) {
+    let units: Vec<u32> = []
+    let text = s.text.view_of()[start..]
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text[i]
+        let n: u64 = if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+        units.push(i.to_u32())
+        if n == 4 { units.push(i.to_u32()) }
+        i += n
+    }
+    units.push(text.len().to_u32())
+    let last = units.len() - 1
+    for g in first..s.phonetics.len() {
+        let (a, b) = (std.num.min(s.phonetics[g].start.to_u64(), last), std.num.min(s.phonetics[g].end.to_u64(), last))
+        s.phonetics[g].start = units[a]
+        s.phonetics[g].end = units[b]
+    }
+}
+/// Copies text, with `_x000D_` and the like turned into the character they stand for.
+fn push_unescaped(text: [u8], mut out: std.bytes.Bytes) {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 7 <= text.len() {
+        if text[i] == '_' && text[i + 1] == 'x' && text[i + 6] == '_' {
+            let v: u32 = 0
+            let good = true
+            for k in 2u64..6 {
+                let c = text[i + k]
+                let d = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+                    else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
+                if d == 255 { good = false; break }
+                v = v << 4 | d.to_u32()
+            }
+            if good {
+                out.push_bytes(text[from..i])
+                if std.text.Char.check(v) is .Some(c) { let one = ""; one.push_char(c); out.push_str(one) }
+                i += 7
+                from = i
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push_bytes(text[from..])
+}

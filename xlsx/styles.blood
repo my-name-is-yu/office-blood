@@ -5,12 +5,146 @@ pub struct Styles {
     /// Indexed by the `s` attribute of cells, rows and columns. Never empty.
     looks: Vec<CellLook>
     formats: Vec<office.numfmt.Format>
+    /// The `numFmtId` behind each of `formats`.
+    priv format_ids: Map<u64, u32>
+    priv codes: Map<u64, str>
+    dxfs: Vec<Dxf>
+    table_styles: Vec<TableStyle>
+    default_table_style: str
+    pub colors: Colors
+    /// The font of the `Normal` style, whose digits measure the columns.
+    pub normal_font: CellFont
+    /// The first font is a Japanese one: such a workbook was most likely made and is read in Japan.
+    pub japanese: bool
 }
 /// The styles of a workbook without a styles part.
-pub fn Styles.standard() -> Styles { Styles { looks: [CellLook {}], formats: [office.numfmt.Format.parse("General")] } }
+pub fn Styles.standard(palette: office.dml.Palette) -> Styles {
+    let s = Styles {
+        looks: [CellLook {}], formats: [], format_ids: Map.new(), codes: Map.new(), dxfs: [], table_styles: [], default_table_style: "",
+        colors: Colors.new(palette), normal_font: CellFont {}, japanese: false,
+    }
+    let _ = s.format_index(0)
+    s
+}
 /// The look of a cell style; the first one when there is no such style.
 pub fn Styles.cell(s: Styles, style: u32) -> view CellLook {
     if style.to_u64() < s.looks.len() { s.looks[style.to_u64()] } else { s.looks[0] }
 }
 /// The format behind `CellLook.number_format`.
-pub fn Styles.number_format(s: Styles, id: u32) -> view office.numfmt.Format { s.formats[id.to_u64()] }
+pub fn Styles.number_format(s: Styles, id: u32) -> view office.numfmt.Format {
+    if id.to_u64() < s.formats.len() { s.formats[id.to_u64()] } else { s.formats[0] }
+}
+
+/// Reads `x:styleSheet`. What is missing or damaged takes the look of an empty workbook.
+pub fn Styles.read(t: office.opc.Tree, palette: office.dml.Palette, limits: office.base.Limits, mut warnings: office.base.Warnings) -> Styles fails { office.base.Error } {
+    let root = t.root()
+    let s = Styles.standard(palette)
+    s.colors.set_indexed(t, t.child(t.child(root, "x:colors"), "x:indexedColors"))
+    let fonts: Vec<CellFont> = []
+    for n in t.each(t.child(root, "x:fonts"), "x:font") {
+        let font = CellFont {}
+        font.change(FontChange.read(t, n, s.colors))
+        fonts.push(move font)
+    }
+    if fonts.is_empty() { fonts.push(CellFont {}) }
+    s.japanese = is_japanese(fonts[0])
+    for n in t.each(t.child(root, "x:numFmts"), "x:numFmt") {
+        if t.attr_i64(n, "numFmtId") is .Some(id) { if id >= 0 { s.codes.insert(id.to_u64(), (t.attr(n, "formatCode") ?? "").to_owned()) } }
+    }
+    let fills: Vec<CellFill> = []
+    for n in t.each(t.child(root, "x:fills"), "x:fill") { fills.push(read_fill(t, n, s.colors, false) ?? .None) }
+    let borders: Vec<Borders> = []
+    for n in t.each(t.child(root, "x:borders"), "x:border") { borders.push(read_borders(t, n, s.colors)) }
+    limits.check_time()?
+
+    let xfs: Vec<CellLook> = []
+    let count: u64 = 0
+    for n in t.each(t.child(root, "x:cellXfs"), "x:xf") {
+        count += 1
+        if count % 1000 == 0 { limits.check_time()?; limits.check_memory()? }
+        xfs.push(CellLook {
+            font: item(fonts, t.attr_i64(n, "fontId")).to_owned(),
+            fill: if fills.is_empty() { .None } else { item(fills, t.attr_i64(n, "fillId")).to_owned() },
+            borders: if borders.is_empty() { .{} } else { item(borders, t.attr_i64(n, "borderId")).to_owned() },
+            align: read_alignment(t, t.child(n, "x:alignment")),
+            number_format: s.format_index(std.num.max(t.attr_i64(n, "numFmtId") ?? 0, 0).to_u64()),
+        })
+    }
+    if !xfs.is_empty() { s.looks = move xfs }
+    s.normal_font = normal_font(t, fonts)
+    for n in t.each(t.child(root, "x:dxfs"), "x:dxf") { s.dxfs.push(s.read_dxf(t, n)) }
+    let tables = t.child(root, "x:tableStyles")
+    s.default_table_style = (t.attr(tables, "defaultTableStyle") ?? "").to_owned()
+    for n in t.each(tables, "x:tableStyle") { s.table_styles.push(TableStyle.read(t, n)) }
+    for f in s.formats { if f.unknown_calendar { warnings.add(.NumberFormat, "calendar") } }
+    s
+}
+/// The item an attribute points to, or the first one. `items` must not be empty.
+priv fn item<T>(items: [T], index: Option<i64>) -> view T {
+    let i = std.num.max(index ?? 0, 0).to_u64()
+    if i < items.len() { items[i] } else { items[0] }
+}
+/// The font of the cell style with the built-in id 0.
+priv fn normal_font(t: office.opc.Tree, fonts: Vec<CellFont>) -> CellFont {
+    let root = t.root()
+    for n in t.each(t.child(root, "x:cellStyles"), "x:cellStyle") {
+        if t.attr_i64(n, "builtinId") != .Some(0) { continue }
+        let want = std.num.max(t.attr_i64(n, "xfId") ?? 0, 0).to_u64()
+        let i: u64 = 0
+        for x in t.each(t.child(root, "x:cellStyleXfs"), "x:xf") {
+            if i == want { return item(fonts, t.attr_i64(x, "fontId")).to_owned() }
+            i += 1
+        }
+    }
+    fonts[0].clone()
+}
+priv fn is_japanese(f: CellFont) -> bool {
+    if f.charset == 128 { return true }
+    for c in f.name.chars() { if c >= 0x3040 && c <= 0x30FF || c >= 0x4E00 && c <= 0x9FFF || c >= 0xFF21 && c <= 0xFF3A { return true } }
+    for name in ["Yu Gothic", "Yu Mincho", "Meiryo", "MS PGothic", "MS Gothic", "MS Mincho", "MS PMincho", "MS UI Gothic", "BIZ UD"] { if f.name.starts_with(name) { return true } }
+    false
+}
+priv fn read_borders(t: office.opc.Tree, n: office.opc.Node, colors: Colors) -> Borders {
+    Borders {
+        left: read_side(t, n, "x:left", "x:start", colors) ?? .{},
+        right: read_side(t, n, "x:right", "x:end", colors) ?? .{},
+        top: read_line(t, n, "x:top", colors) ?? .{},
+        bottom: read_line(t, n, "x:bottom", colors) ?? .{},
+        diagonal: read_line(t, n, "x:diagonal", colors) ?? .{},
+        diagonal_down: t.attr_bool(n, "diagonalDown") ?? false,
+        diagonal_up: t.attr_bool(n, "diagonalUp") ?? false,
+    }
+}
+/// The place in `formats` of a `numFmtId`. An unknown id is `General`.
+fn Styles.format_index(mut s: Styles, id: u64) -> u32 {
+    if s.format_ids.lookup(id) is .Some(i) { return i }
+    let code = if s.codes.lookup(id) is .Some(own) { own } else { office.numfmt.builtin_code(id, s.japanese) ?? "General" }
+    let i = s.formats.len().to_u32()
+    s.formats.push(office.numfmt.Format.parse(code))
+    s.format_ids.insert(id, i)
+    i
+}
+/// Reads an `x:dxf` or `x14:dxf`.
+fn Styles.read_dxf(mut s: Styles, t: office.opc.Tree, node: office.opc.Node) -> Dxf {
+    let number = t.child(node, "x:numFmt")
+    let number_format: Option<u32> = .None
+    if t.attr(number, "formatCode") is .Some(code) {
+        // The ids of differential formats repeat those of cell formats with other codes.
+        number_format = .Some(s.formats.len().to_u32())
+        s.formats.push(office.numfmt.Format.parse(code))
+    }
+    let b = t.child(node, "x:border")
+    let align = t.child(node, "x:alignment")
+    Dxf {
+        font: FontChange.read(t, t.child(node, "x:font"), s.colors),
+        fill: read_fill(t, t.child(node, "x:fill"), s.colors, true),
+        left: read_side(t, b, "x:left", "x:start", s.colors),
+        right: read_side(t, b, "x:right", "x:end", s.colors),
+        top: read_line(t, b, "x:top", s.colors),
+        bottom: read_line(t, b, "x:bottom", s.colors),
+        vertical: read_line(t, b, "x:vertical", s.colors),
+        horizontal: read_line(t, b, "x:horizontal", s.colors),
+        align: if align.exists() { .Some(read_alignment(t, align)) } else { .None },
+        number_format,
+    }
+}

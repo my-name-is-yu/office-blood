@@ -34,7 +34,51 @@ pub struct DefinedName {
 }
 /// Reads the workbook, its styles, theme and shared strings. Damaged or missing parts give warnings.
 pub fn Workbook.load(package: office.opc.Package, main: str, options: office.base.Options, mut warnings: office.base.Warnings) -> Workbook fails { office.base.Error } {
-    let theme = office.dml.Theme.standard()
+    warnings.set_location(main)
+    let t = package.tree_or_empty(main, mut warnings)
+    let rels = package.rels_or_empty(main, mut warnings)
+    let theme = if rels.by_kind("theme") is .Some(rel) { office.dml.Theme.load(package, rel.target, mut warnings) } else { office.dml.Theme.standard() }
     let palette = theme.palette(office.dml.ColorMap.standard())
-    Workbook { sheets: [], styles: Styles.standard(), strings: Strings.new(), names: [], theme: move theme, palette, date1904: false, japanese: false, part: main.clone(), active: 0 }
+    let styles = Styles.standard(palette)
+    if rels.by_kind("styles") is .Some(rel) {
+        warnings.set_location(rel.target)
+        styles = Styles.read(package.tree_or_empty(rel.target, mut warnings), palette, options.limits, mut warnings)?
+    }
+    options.limits.check_time()?
+    let strings = Strings.with(styles.colors.clone(), styles.normal_font.clone())
+    if rels.by_kind("sharedStrings") is .Some(rel) {
+        warnings.set_location(rel.target)
+        if package.has(rel.target) {
+            strings = Strings.read(package.read_xml(rel.target)?, rel.target, styles, options.limits, mut warnings)?
+        } else { warnings.add(.MissingPart, rel.target) }
+    }
+    warnings.set_location(main)
+    let root = t.root()
+    let sheets: Vec<SheetEntry> = []
+    for n in t.each(t.child(root, "x:sheets"), "x:sheet") {
+        let (part, kind) = ("", SheetKind.Other)
+        if rels.by_id(t.attr(n, "r:id") ?? "") is .Some(rel) {
+            part = rel.target.clone()
+            kind = match rel.kind { "worksheet" => .Worksheet, "chartsheet" => .Chartsheet, _ => .Other }
+        }
+        let name = (t.attr(n, "name") ?? "").to_owned()
+        if part.is_empty() || !package.has(part) { warnings.add(.MissingPart, "sheet $name"); part = "" }
+        sheets.push(.{ name, part, kind, hidden: (t.attr(n, "state") ?? "visible") != "visible" })
+    }
+    let names: Vec<DefinedName> = []
+    for n in t.each(t.child(root, "x:definedNames"), "x:definedName") {
+        let sheet: Option<u64> = .None
+        if t.attr_i64(n, "localSheetId") is .Some(i) { if i >= 0 && i < sheets.len().to_i64() { sheet = .Some(i.to_u64()) } }
+        names.push(.{
+            name: (t.attr(n, "name") ?? "").to_owned(), sheet, formula: t.text(n).to_owned(),
+            hidden: t.attr_bool(n, "hidden") ?? false,
+        })
+    }
+    let view = t.child(t.child(root, "x:bookViews"), "x:workbookView")
+    let active = std.num.max(t.attr_i64(view, "activeTab") ?? 0, 0).to_u64()
+    let japanese = styles.japanese
+    Workbook {
+        sheets: move sheets, styles: move styles, strings: move strings, names: move names, theme: move theme, palette,
+        date1904: t.attr_bool(t.child(root, "x:workbookPr"), "date1904") ?? false, japanese, part: main.clone(), active,
+    }
 }

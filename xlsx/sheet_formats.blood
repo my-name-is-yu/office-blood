@@ -40,7 +40,16 @@ pub fn SheetFormats.touches(f: SheetFormats, first_row: u32, last_row: u32, firs
 /// Sets the values of formulas that were saved without one. Call it once all sheets are read and before `prepare`.
 pub fn compute_missing(workbook: Workbook, mut sheets: Vec<Cells>, options: office.base.Options, mut warnings: office.base.Warnings) fails { office.base.Error } {}
 /// The text a cell shows. `width` is how many digits of the default font fit in it; only numbers with `General` need it.
-pub fn show_cell(workbook: Workbook, cells: Cells, cell: Cell, look: CellLook, width: u64) -> office.numfmt.Shown { .{} }
+pub fn show_cell(workbook: Workbook, cells: Cells, cell: Cell, look: CellLook, width: u64) -> office.numfmt.Shown {
+    let format = workbook.styles.number_format(look.number_format)
+    match cell.kind {
+        .Empty => .{},
+        .Number => format.number(cell.value, .{ date1904: workbook.date1904, japanese: workbook.japanese, width }),
+        .Bool => .{ text: if cell.value != 0.0 { "TRUE" } else { "FALSE" } },
+        .Error => .{ text: ERROR_NAMES[std.num.min(cell.value.to_u64(), ERROR_NAMES.len() - 1)].clone() },
+        .Shared | .Inline => format.text(std.text.from_utf8_lossy(cells.strings_of(cell, workbook).get(cell.text_id()))),
+    }
+}
 
 @derive(Copy, Eq, Show)
 pub struct DataBar {

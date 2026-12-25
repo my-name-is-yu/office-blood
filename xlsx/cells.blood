@@ -7,6 +7,10 @@ pub struct Cells {
     pub cells: Vec<Cell>
     /// The texts of `.Inline` cells.
     pub strings: Strings
+    /// The formulas of the cells that were saved without a value, by rising cell.
+    missing: Vec<MissingFormula>
+    /// The first cell of each shared formula and the formula there.
+    shared: Map<u64, SharedFormula>
 }
 @derive(Copy, Eq, Show)
 pub struct Row {
@@ -34,13 +38,22 @@ pub struct Cell {
     pub phonetic: bool
     pub formula: bool
 }
+struct MissingFormula {
+    row: u32
+    column: u32
+    /// Empty when the formula is the shared one with this number.
+    formula: str
+    shared: Option<u64>
+}
+struct SharedFormula { row: u32, column: u32, formula: str }
 @derive(Copy, Eq, Show)
 pub enum CellKind { Empty, Number, Bool, Error, Shared, Inline }
 
-pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new() } }
-/// Reads `x:sheetData`; the reader stands at its start tag, and afterwards at its end tag.
-pub fn Cells.read(mut c: Cells, mut r: office.opc.Reader, limits: office.base.Limits, mut warnings: office.base.Warnings) fails { office.base.Error } {
-    r.skip()?
+
+pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new(), missing: [], shared: Map.new() } }
+/// No cells yet; texts in them will have the colours and the standard font of the workbook.
+pub fn Cells.of_workbook(w: Workbook) -> Cells {
+    Cells { strings: Strings.with(w.styles.colors.clone(), w.styles.normal_font.clone()), ..Cells.new() }
 }
 /// The place of a row in `rows`.
 pub fn Cells.find_row(c: Cells, row: u32) -> Option<u64> {

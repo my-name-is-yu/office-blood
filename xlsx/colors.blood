@@ -1,0 +1,39 @@
+namespace office.xlsx
+
+/// Turns the colours of a workbook into sRGB.
+pub struct Colors {
+    pub palette: office.dml.Palette
+    /// The colours that `indexed` picks: the standard ones, or those of the workbook.
+    indexed: Vec<office.base.Color>
+}
+pub fn Colors.new(palette: office.dml.Palette) -> Colors {
+    let indexed: Vec<office.base.Color> = []
+    for i in 0u64..64 { indexed.push(office.numfmt.palette_color(i)) }
+    Colors { palette: palette.clone(), indexed: move indexed }
+}
+/// Replaces the palette with an `x:indexedColors`.
+fn Colors.set_indexed(mut c: Colors, t: office.opc.Tree, node: office.opc.Node) {
+    let i: u64 = 0
+    for n in t.each(node, "x:rgbColor") {
+        if i >= c.indexed.len() { return }
+        if office.base.Color.from_hex(t.attr(n, "rgb") ?? "") is .Some(color) { c.indexed[i] = .{ a: 255, ..color } }
+        i += 1
+    }
+}
+/// Reads an `x:color`, `x:fgColor` or other element of that type. `.None` is the automatic colour.
+pub fn Colors.read(c: Colors, t: office.opc.Tree, node: office.opc.Node) -> Option<office.base.Color> {
+    let color = c.base_color(t, node)?
+    .Some(office.dml.excel_tint(color, t.attr_f64(node, "tint") ?? 0.0))
+}
+priv fn Colors.base_color(c: Colors, t: office.opc.Tree, node: office.opc.Node) -> Option<office.base.Color> {
+    if t.attr(node, "theme") is .Some(_) { return c.palette.workbook(std.num.max(t.attr_i64(node, "theme") ?? 0, 0).to_u64()) }
+    if t.attr(node, "rgb") is .Some(hex) {
+        // Excel ignores the alpha, which many writers leave at 0.
+        let color = office.base.Color.from_hex(hex)?
+        return .Some(.{ a: 255, ..color })
+    }
+    let i = t.attr_i64(node, "indexed")?
+    if i >= 0 && i < c.indexed.len().to_i64() { return .Some(c.indexed[i.to_u64()]) }
+    // 64 is the text of the system and 65 its background.
+    if i == 65 { .Some(office.base.WHITE) } else { .None }
+}

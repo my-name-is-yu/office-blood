@@ -1,0 +1,189 @@
+namespace office.xlsx
+
+/// A differential format: what a conditional format or a part of a table style changes. `.None` leaves the cell as it is.
+pub struct Dxf {
+    pub font: FontChange = FontChange {}
+    pub fill: Option<CellFill> = .None
+    pub left: Option<BorderLine> = .None
+    pub right: Option<BorderLine> = .None
+    pub top: Option<BorderLine> = .None
+    pub bottom: Option<BorderLine> = .None
+    /// Between the columns and between the rows of the range that a table style covers.
+    pub vertical: Option<BorderLine> = .None
+    pub horizontal: Option<BorderLine> = .None
+    pub align: Option<Alignment> = .None
+    /// For `Styles.number_format`.
+    pub number_format: Option<u32> = .None
+}
+pub struct FontChange {
+    pub name: Option<str> = .None
+    pub size: Option<f64> = .None
+    pub bold: Option<bool> = .None
+    pub italic: Option<bool> = .None
+    pub strike: Option<bool> = .None
+    pub outline: Option<bool> = .None
+    pub shadow: Option<bool> = .None
+    pub underline: Option<Underline> = .None
+    pub script: Option<Script> = .None
+    /// The inner `.None` is the automatic colour.
+    pub color: Option<Option<office.base.Color>> = .None
+    pub charset: Option<u8> = .None
+    pub family: Option<u8> = .None
+}
+
+/// Which edges of the range of a table style element a cell lies on.
+@derive(Copy, Eq, Show)
+pub struct Edges { pub left: bool = true, pub right: bool = true, pub top: bool = true, pub bottom: bool = true }
+
+/// Lays a differential format over a look.
+fn CellLook.apply(mut look: CellLook, d: Dxf, edges: Edges) {
+    look.font.change(d.font)
+    if d.fill is .Some(fill) { look.fill = fill.clone() }
+    set_line(mut look.borders.left, if edges.left { d.left } else { d.vertical })
+    set_line(mut look.borders.right, if edges.right { d.right } else { d.vertical })
+    set_line(mut look.borders.top, if edges.top { d.top } else { d.horizontal })
+    set_line(mut look.borders.bottom, if edges.bottom { d.bottom } else { d.horizontal })
+    if d.align is .Some(a) { look.align = a }
+    if d.number_format is .Some(n) { look.number_format = n }
+}
+priv fn set_line(mut line: BorderLine, change: Option<BorderLine>) { if change is .Some(l) { line = l } }
+
+fn CellFont.change(mut f: CellFont, c: FontChange) {
+    if c.name is .Some(v) { f.name = v.clone() }
+    f.size = c.size ?? f.size
+    f.bold = c.bold ?? f.bold
+    f.italic = c.italic ?? f.italic
+    f.strike = c.strike ?? f.strike
+    f.outline = c.outline ?? f.outline
+    f.shadow = c.shadow ?? f.shadow
+    f.underline = c.underline ?? f.underline
+    f.script = c.script ?? f.script
+    f.color = c.color ?? f.color
+    f.charset = c.charset ?? f.charset
+    f.family = c.family ?? f.family
+}
+
+/// Reads an `x:font` or an `x:rPr`.
+fn FontChange.read(t: office.opc.Tree, node: office.opc.Node, colors: Colors) -> FontChange {
+    let f = FontChange {}
+    for n in t.children(node) {
+        let val = t.attr(n, "val")
+        match t.name(n) {
+            "x:name" | "x:rFont" => { if val is .Some(v) { if !v.is_empty() { f.name = .Some(v.to_owned()) } } },
+            "x:sz" => { if t.attr_f64(n, "val") is .Some(v) { if v > 0.0 { f.size = .Some(v.min(409.0)) } } },
+            "x:b" => f.bold = .Some(t.attr_bool(n, "val") ?? true),
+            "x:i" => f.italic = .Some(t.attr_bool(n, "val") ?? true),
+            "x:strike" => f.strike = .Some(t.attr_bool(n, "val") ?? true),
+            "x:outline" => f.outline = .Some(t.attr_bool(n, "val") ?? true),
+            "x:shadow" => f.shadow = .Some(t.attr_bool(n, "val") ?? true),
+            "x:u" => f.underline = .Some(match val ?? "single" {
+                "none" => .None, "double" => .Double, "singleAccounting" => .SingleAccounting, "doubleAccounting" => .DoubleAccounting, _ => .Single,
+            }),
+            "x:vertAlign" => f.script = .Some(match val ?? "" { "superscript" => .Superscript, "subscript" => .Subscript, _ => .Baseline }),
+            "x:color" => f.color = .Some(colors.read(t, n)),
+            "x:charset" => f.charset = .Some(small_number(t, n)),
+            "x:family" => f.family = .Some(small_number(t, n)),
+            _ => {},
+        }
+    }
+    f
+}
+priv fn small_number(t: office.opc.Tree, n: office.opc.Node) -> u8 { std.num.clamp(t.attr_i64(n, "val") ?? 0, 0, 255).to_u8() }
+
+/// Reads an `x:fill`. In a differential format a solid fill has its colour in `bgColor`.
+fn read_fill(t: office.opc.Tree, node: office.opc.Node, colors: Colors, differential: bool) -> Option<CellFill> {
+    let gradient = t.child(node, "x:gradientFill")
+    if gradient.exists() { return .Some(read_gradient(t, gradient, colors)) }
+    let p = t.child(node, "x:patternFill")
+    if !p.exists() { return .None }
+    let (front, back) = (t.child(p, "x:fgColor"), t.child(p, "x:bgColor"))
+    let kind = t.attr(p, "patternType")
+    if kind is .Some("none") { return .Some(.None) }
+    let foreground = colors.read(t, front) ?? office.base.BLACK
+    let background = colors.read(t, back) ?? office.base.WHITE
+    let name = kind ?? (if differential && (front.exists() || back.exists()) { "solid" } else { "none" })
+    if name == "solid" {
+        if differential && !front.exists() && !back.exists() { return .None }
+        return .Some(.Solid(if differential && back.exists() { background } else { foreground }))
+    }
+    let bits = pattern_bits(name) ?? { return .Some(.None) }
+    .Some(.Pattern(.{ bits, foreground, background }))
+}
+priv fn read_gradient(t: office.opc.Tree, node: office.opc.Node, colors: Colors) -> CellFill {
+    let g = CellGradient {
+        path: t.attr(node, "type") is .Some("path"),
+        degrees: t.attr_f64(node, "degree") ?? 0.0,
+        left: t.attr_f64(node, "left") ?? 0.0,
+        right: t.attr_f64(node, "right") ?? 0.0,
+        top: t.attr_f64(node, "top") ?? 0.0,
+        bottom: t.attr_f64(node, "bottom") ?? 0.0,
+    }
+    for s in t.each(node, "x:stop") {
+        if g.stops.len() >= 256 { break }
+        let offset = (t.attr_f64(s, "position") ?? 0.0).max(0.0).min(1.0)
+        g.stops.push(.{ offset, color: colors.read(t, t.child(s, "x:color")) ?? office.base.WHITE })
+    }
+    g.stops.sort_by { a, b => if a.offset < b.offset { .Less } else if a.offset > b.offset { .Greater } else { .Equal } }
+    if g.stops.is_empty() { .None } else if g.stops.len() == 1 { .Solid(g.stops[0].color) } else { .Gradient(move g) }
+}
+/// The 8 by 8 cells of an `ST_PatternType`.
+fn pattern_bits(name: view str) -> Option<u64> {
+    .Some(match name {
+        "gray0625" => 0x8000000008000000,
+        "gray125" => 0x8800220088002200,
+        "lightGray" => 0x8822882288228822,
+        "mediumGray" => 0xAA55AA55AA55AA55,
+        "darkGray" => 0x77DD77DD77DD77DD,
+        "darkHorizontal" => 0xFFFF0000FFFF0000,
+        "darkVertical" => 0xCCCCCCCCCCCCCCCC,
+        "darkDown" => 0xCC663399CC663399,
+        "darkUp" => 0x3366CC993366CC99,
+        "darkGrid" => 0xCCCC3333CCCC3333,
+        "darkTrellis" => 0xFF66FF99FF66FF99,
+        "lightHorizontal" => 0xFF000000FF000000,
+        "lightVertical" => 0x8888888888888888,
+        "lightDown" => 0x8844221188442211,
+        "lightUp" => 0x1122448811224488,
+        "lightGrid" => 0xFF888888FF888888,
+        "lightTrellis" => 0x8855225588552255,
+        _ => return .None,
+    })
+}
+
+/// Reads one side of an `x:border`; `.None` when the element is missing.
+fn read_line(t: office.opc.Tree, border: office.opc.Node, name: str, colors: Colors) -> Option<BorderLine> {
+    let n = t.child(border, name)
+    if !n.exists() { return .None }
+    let kind: BorderKind = match t.attr(n, "style") ?? "none" {
+        "hair" => .Hair, "dotted" => .Dotted, "dashDotDot" => .DashDotDot, "dashDot" => .DashDot, "dashed" => .Dashed, "thin" => .Thin,
+        "mediumDashDotDot" => .MediumDashDotDot, "slantDashDot" => .SlantDashDot, "mediumDashDot" => .MediumDashDot,
+        "mediumDashed" => .MediumDashed, "medium" => .Medium, "thick" => .Thick, "double" => .Double, _ => .None,
+    }
+    .Some(.{ kind, color: colors.read(t, t.child(n, "x:color")) ?? office.base.BLACK })
+}
+/// Newer writers call the left side `start`.
+fn read_side(t: office.opc.Tree, border: office.opc.Node, name: str, other: str, colors: Colors) -> Option<BorderLine> {
+    let line = read_line(t, border, name, colors)
+    if line.is_some() { line } else { read_line(t, border, other, colors) }
+}
+
+fn read_alignment(t: office.opc.Tree, node: office.opc.Node) -> Alignment {
+    if !node.exists() { return .{} }
+    let turn = t.attr_i64(node, "textRotation") ?? 0
+    Alignment {
+        horizontal: match t.attr(node, "horizontal") ?? "" {
+            "left" => .Left, "center" => .Center, "right" => .Right, "fill" => .Fill, "justify" => .Justify,
+            "centerContinuous" => .CenterContinuous, "distributed" => .Distributed, _ => .General,
+        },
+        vertical: match t.attr(node, "vertical") ?? "" {
+            "top" => .Top, "center" => .Center, "justify" => .Justify, "distributed" => .Distributed, _ => .Bottom,
+        },
+        wrap: t.attr_bool(node, "wrapText") ?? false,
+        shrink: t.attr_bool(node, "shrinkToFit") ?? false,
+        rotation: (if turn >= 0 && turn <= 90 { turn } else if turn > 90 && turn <= 180 { 90 - turn } else { 0 }).to_i32(),
+        stacked: turn == 255,
+        indent: std.num.clamp(t.attr_i64(node, "indent") ?? 0, 0, 250).to_u32(),
+        justify_last: t.attr_bool(node, "justifyLastLine") ?? false,
+        reading_order: std.num.clamp(t.attr_i64(node, "readingOrder") ?? 0, 0, 2).to_u8(),
+    }
+}

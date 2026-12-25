@@ -1,0 +1,67 @@
+namespace office.xlsx
+
+priv const X: str = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
+fn test_tree(body: str) -> office.opc.Tree fails { office.base.Error } { office.opc.Tree.parse("<x $X>$body</x>", "t.xml", .{})? }
+fn test_styles(body: str) -> Styles fails { office.base.Error } {
+    let w = office.base.Warnings.new()
+    Styles.read(test_tree(body)?, office.dml.Theme.standard().palette(office.dml.ColorMap.standard()), .{}, mut w)?
+}
+fn test_cells(rows: str) -> Cells fails { office.base.Error } {
+    let c = Cells.new()
+    let bytes: [u8] = "<sheetData $X>$rows</sheetData>"
+    let r = office.opc.Reader.open(bytes, "t.xml", .{})
+    let _ = r.next()?
+    let w = office.base.Warnings.new()
+    c.read(mut r, .{}, mut w)?
+    c
+}
+fn test_strings(items: str) -> Strings fails { office.base.Error } {
+    let w = office.base.Warnings.new()
+    Strings.read("<sst $X>$items</sst>", "t.xml", test_styles("")?, .{}, mut w)?
+}
+priv fn text(s: Strings, id: u32) -> str { std.text.from_utf8_lossy(s.get(id)) }
+
+test "cells of every type are read" {
+    let c = test_cells("<row r='2' ht='20' customHeight='1' s='3' customFormat='1'><c r='B2' s='4'><v>1.5</v></c><c r='C2' t='s'><v>7</v></c><c t='b'><v>1</v></c><c t='e'><v>#N/A</v></c><c r='G2' t='str'><f>A1</f><v>ab &amp; c</v></c><c t='inlineStr' ph='1'><is><t>in_x000A_line</t></is></c><c t='d'><v>2023-03-15T12:00:00</v></c></row><row hidden='1'><c/><c><f>1+1</f></c></row>")?
+    assert c.rows.len() == 2 && c.rows[0].index == 1 && c.rows[0].height == 20.0 && c.rows[0].style == .Some(3) && c.rows[0].custom_height
+    assert c.rows[1].index == 2 && c.rows[1].hidden && c.rows[1].style.is_none() && c.rows[1].height < 0.0
+    assert c.at(1, 1) == .Some(Cell { value: 1.5, style: 4, column: 1, kind: .Number, phonetic: false, formula: false })
+    let shared = c.at(1, 2) ?? { assert false; return }
+    assert shared.kind == .Shared && shared.text_id() == 7
+    assert (c.at(1, 3) ?? shared).kind == .Bool && (c.at(1, 4) ?? shared).kind == .Error && (c.at(1, 4) ?? shared).value == 6.0
+    assert text(c.strings, (c.at(1, 6) ?? shared).text_id()) == "ab & c" && (c.at(1, 6) ?? shared).formula
+    assert text(c.strings, (c.at(1, 7) ?? shared).text_id()) == "in\nline" && (c.at(1, 7) ?? shared).phonetic
+    assert (c.at(1, 8) ?? shared).value == 45000.5
+    assert c.at(1, 5).is_none() && c.at(0, 0).is_none() && c.row(1).len() == 7 && c.row(9).is_empty()
+    assert c.missing.len() == 1 && c.missing[0].row == 2 && c.missing[0].column == 1 && c.missing[0].formula == "1+1"
+}
+test "rows and cells out of order are sorted, and those beyond the sheet are dropped" {
+    let c = test_cells("<row r='5'><c r='C5'><v>3</v></c><c r='A5'><v>1</v></c><c r='C5'><v>4</v></c></row><row r='2'><c r='XFE2'><v>9</v></c><c r='B2'><v>2</v></c></row><row r='5'><c r='B5'><v>7</v></c></row><row r='1048577'><c><v>1</v></c></row><row r='0'><c><v>1</v></c></row>")?
+    assert c.rows.len() == 2 && c.rows[0].index == 1 && c.rows[1].index == 4
+    let got = ""
+    for cell in c.cells { got.push("${cell.column}=${cell.value} ") }
+    assert got == "1=2.0 0=1.0 1=7.0 2=4.0 "
+}
+test "shared strings keep their runs and guides" {
+    let s = test_strings("<si><t>plain</t></si><si><r><t xml:space='preserve'>a </t></r><r><rPr><b/><sz val='14'/><color rgb='FFFF0000'/><rFont val='Arial'/></rPr><t>bé</t></r></si><si/><si><t>東京都</t><rPh sb='0' eb='2'><t>トウキョウ</t></rPh><rPh sb='2' eb='9'><t>ト</t></rPh><phoneticPr fontId='1'/></si>")?
+    assert s.len() == 4 && text(s, 0) == "plain" && s.runs(0).is_empty() && text(s, 1) == "a bé" && text(s, 2) == "" && text(s, 9) == ""
+    assert s.runs(1) == [TextRun { start: 0, end: 2, font: .None }, TextRun { start: 2, end: 5, font: .Some(0) }]
+    let f = s.font(0)
+    assert f.bold && f.size == 14.0 && f.name == "Arial" && f.color == .Some(office.base.Color.rgb(255, 0, 0)) && !f.italic
+    let g = s.phonetics(3)
+    assert text(s, 3) == "東京都" && g.len() == 2 && g[0].start == 0 && g[0].end == 6 && g[0].text == "トウキョウ" && g[1].end == 9
+}
+test "styles join fonts, fills, borders and formats" {
+    let s = test_styles("<numFmts><numFmt numFmtId='164' formatCode='0.0\"x\"'/></numFmts><fonts><font><sz val='11'/><name val='游ゴシック'/><charset val='128'/></font><font><b/><u val='double'/><sz val='9'/><color theme='4' tint='0.4'/></font></fonts><fills><fill><patternFill patternType='none'/></fill><fill><patternFill patternType='gray125'/></fill><fill><patternFill patternType='solid'><fgColor indexed='13'/><bgColor indexed='64'/></patternFill></fill><fill><gradientFill degree='90'><stop position='0'><color rgb='FFFFFFFF'/></stop><stop position='1'><color theme='4'/></stop></gradientFill></fill></fills><borders><border/><border diagonalUp='1'><left style='thin'><color auto='1'/></left><bottom style='double'><color rgb='FF00FF00'/></bottom><diagonal style='hair'/></border></borders><cellXfs><xf/><xf numFmtId='164' fontId='1' fillId='2' borderId='1'><alignment horizontal='centerContinuous' vertical='center' wrapText='1' textRotation='135' indent='2'/></xf><xf numFmtId='14' fontId='99' fillId='3'/><xf fillId='1'><alignment textRotation='255'/></xf></cellXfs><dxfs><dxf><font><color rgb='FF9C0006'/></font><fill><patternFill><bgColor rgb='FFFFC7CE'/></patternFill></fill></dxf></dxfs>")?
+    assert s.japanese && s.cell(0).font.name == "游ゴシック" && s.cell(77).font.charset == 128
+    let a = s.cell(1)
+    assert a.font.bold && a.font.underline == .Double && a.font.size == 9.0 && a.fill == .Solid(office.base.Color.rgb(255, 255, 0))
+    assert a.borders.left.kind == .Thin && a.borders.bottom.color.g == 255 && a.borders.diagonal_up && !a.borders.diagonal_down && a.borders.right.kind == .None
+    assert a.align.horizontal == .CenterContinuous && a.align.vertical == .Center && a.align.wrap && a.align.rotation == -45 && a.align.indent == 2
+    assert s.number_format(a.number_format).number(2.0, .{}).text == "2.0x"
+    assert s.number_format(s.cell(2).number_format).number(45000.0, .{}).text == "2023/3/15"
+    assert s.cell(2).fill is .Gradient(_) && s.cell(3).align.stacked && s.cell(3).fill is .Pattern(_)
+    let look = CellLook {}
+    look.apply(s.dxfs[0], .{})
+    assert look.fill == .Solid(office.base.Color.rgb(0xFF, 0xC7, 0xCE)) && look.font.color == .Some(office.base.Color.rgb(0x9C, 0, 6)) && look.font.size == 11.0
+}
