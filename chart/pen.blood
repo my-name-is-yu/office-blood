@@ -1,0 +1,89 @@
+namespace office.chart
+
+/// Everything that drawing writes to, in one value: `draw` puts the caller's builder and stores in it and takes
+/// them back at the end.
+struct Pen {
+    page: office.scene.PageBuilder
+    shaper: office.text.Shaper
+    images: office.scene.ImageStore
+    warnings: office.base.Warnings
+    fonts: view office.font.Db
+    package: view office.opc.Package
+    limits: office.base.Limits
+    /// Pictures of the chart part by relationship id: `.None` for one that cannot be read.
+    pictures: Map<str, Option<office.base.ImageId>>
+}
+
+/// Where the XML of a chart stands and what its names mean.
+struct Source {
+    tree: view office.opc.Tree
+    theme: view office.dml.Theme
+    palette: view office.dml.Palette
+    rels: view office.opc.Rels
+    language: str
+}
+
+/// The image behind a relationship of the chart part.
+fn Pen.picture(mut pen: Pen, source: Source, id: str) -> Option<office.base.ImageId> {
+    if pen.pictures.lookup(id) is .Some(found) { return found }
+    let found: Option<office.base.ImageId> = .None
+    if source.rels.by_id(id) is .Some(rel) {
+        if !rel.external && pen.package.has(rel.target) {
+            let bytes = pen.package.read(rel.target) ?? []
+            if !bytes.is_empty() { found = pen.images.add(move bytes) }
+        }
+    }
+    if found.is_none() { pen.warnings.add(.ImageMissing, id) }
+    pen.pictures.insert(id.clone(), found)
+    found
+}
+
+/// Fills a path with any fill. `box` is the shape that gradients and pictures refer to.
+fn Pen.fill(mut pen: Pen, source: Source, path: office.base.Path, fill: office.dml.Fill, box: office.base.Rect) {
+    match fill {
+        .None | .Group => {},
+        .Picture(p) => {
+            let id = p.embed.clone()
+            if pen.picture(source, id) is .Some(image) { p.draw(mut pen.page, path, .NonZero, box, 0.0, pen.images, image) }
+        },
+        _ => {
+            let paint = fill.paint(mut pen.page, box, 0.0)
+            pen.page.fill(path, .NonZero, paint)
+        },
+    }
+}
+/// Strokes a path with a line style.
+fn Pen.stroke(mut pen: Pen, path: office.base.Path, line: office.dml.LineStyle) {
+    if !line.is_visible() { return }
+    let .Some(fill) = line.fill else { return }
+    let box = path.bounds() ?? office.base.Rect {}
+    let paint = fill.paint(mut pen.page, box, 0.0)
+    let style = line.stroke()
+    let ends = line.head.is_some() || line.tail.is_some()
+    if !ends && (line.compound is .None | .Some(.Single)) {
+        pen.page.stroke(path, style, paint)
+        return
+    }
+    let width = line.width ?? office.dml.DEFAULT_LINE_WIDTH
+    let headed = office.dml.add_line_ends(path, width, line.head ?? office.dml.LineEnd {}, line.tail ?? office.dml.LineEnd {})
+    if line.compound is .Some(kind) {
+        for part in office.dml.compound_line(headed.line, width, kind) {
+            pen.page.stroke(part.path, .{ width: part.width, ..style.clone() }, paint)
+        }
+    } else { pen.page.stroke(headed.line, style, paint) }
+    pen.page.fill(headed.heads, .NonZero, paint)
+}
+/// Draws a shape with fill, line and effects.
+fn Pen.shape(mut pen: Pen, source: Source, path: office.base.Path, look: office.dml.Look, box: office.base.Rect) {
+    let filled = look.fill ?? office.dml.Fill.None
+    let layer = look.effects.layer(pen.page.transform().apply_rect(box), 0.0, pen.page.transform().mean_scale())
+    if layer is .Some(l) { pen.page.push_layer(l) }
+    pen.fill(source, path, filled, box)
+    pen.stroke(path, look.line)
+    if layer.is_some() { pen.page.pop_layer() }
+}
+fn Pen.shape_rect(mut pen: Pen, source: Source, box: office.base.Rect, look: office.dml.Look) {
+    let path = office.base.Path.with_capacity(5, 4)
+    path.rect(box)
+    pen.shape(source, path, look, box)
+}

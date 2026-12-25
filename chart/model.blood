@@ -1,0 +1,232 @@
+namespace office.chart
+
+/// A `c:chartSpace` as far as numbers and choices go. Looks stay in the XML: the nodes of `spPr`, `txPr` and the
+/// like are kept and read when they are drawn.
+struct Chart {
+    /// `c:style`, 1 to 48.
+    style: u64 = 2
+    blanks: Blanks = .Zero
+    /// Dates count from 1904.
+    date_1904: bool = false
+    rounded: bool = false
+    title: Option<Title> = .None
+    legend: Option<Legend> = .None
+    groups: Vec<Group> = []
+    axes: Vec<Axis> = []
+    plot_layout: Layout = Layout {}
+    /// `c:spPr` of the plot area.
+    plot_shape: office.opc.Node = office.opc.NIL
+    data_table: office.opc.Node = office.opc.NIL
+    view: Option<View3d> = .None
+    floor: office.opc.Node = office.opc.NIL
+    side_wall: office.opc.Node = office.opc.NIL
+    back_wall: office.opc.Node = office.opc.NIL
+    shape: office.opc.Node = office.opc.NIL
+    text: office.opc.Node = office.opc.NIL
+}
+/// What stands for a missing value.
+@derive(Copy, Eq, Show)
+enum Blanks { Gap, Zero, Span }
+
+/// A `c:manualLayout`: fractions of the chart. Nothing is set in an automatic one.
+@derive(Copy, Eq, Show)
+struct Layout {
+    x: Option<f64> = .None
+    y: Option<f64> = .None
+    w: Option<f64> = .None
+    h: Option<f64> = .None
+    /// `x` and `y` are places; otherwise they are distances from the automatic place.
+    x_edge: bool = false
+    y_edge: bool = false
+    /// `w` and `h` are the right and bottom edges.
+    w_edge: bool = false
+    h_edge: bool = false
+    /// The box is the plot area without axis labels.
+    inner: bool = false
+}
+fn Layout.is_auto(l: Layout) -> bool { l.x.is_none() && l.y.is_none() && l.w.is_none() && l.h.is_none() }
+
+struct Title {
+    node: office.opc.Node
+    /// The text from cells or the name of the only series; empty when the title has its own text.
+    text: str = ""
+    layout: Layout = Layout {}
+    overlay: bool = false
+}
+struct Legend {
+    node: office.opc.Node
+    side: Side = .Right
+    /// `tr`: at the top of the right side.
+    corner: bool = false
+    layout: Layout = Layout {}
+    overlay: bool = false
+    /// Entries that are left out, and entries with their own text properties.
+    deleted: Set<u64> = Set.new()
+    texts: Map<u64, office.opc.Node> = Map.new()
+}
+@derive(Copy, Eq, Show)
+enum Side { Left, Top, Right, Bottom }
+
+/// `c:view3D` with the defaults of Office.
+@derive(Copy, Eq, Show)
+struct View3d {
+    rot_x: f64 = 15.0
+    rot_y: f64 = 20.0
+    right_angle: bool = true
+    perspective: f64 = 30.0
+    /// Of the base, in percent.
+    height: Option<f64> = .None
+    depth: f64 = 100.0
+}
+
+@derive(Copy, Eq, Show)
+enum GroupKind { Bar, Line, Area, Pie, Doughnut, OfPie, Scatter, Bubble, Radar, Stock, Surface }
+@derive(Copy, Eq, Show)
+enum Grouping { Clustered, Standard, Stacked, Percent }
+@derive(Copy, Eq, Show)
+enum BarShape { Box, Cylinder, Cone, ConeToMax, Pyramid, PyramidToMax }
+
+/// Series that share a type and a pair of axes: a `c:barChart`, `c:lineChart` and so on.
+struct Group {
+    node: office.opc.Node
+    kind: GroupKind
+    solid: bool = false
+    horizontal: bool = false
+    grouping: Grouping = .Standard
+    vary_colors: bool = false
+    gap: f64 = 150.0
+    gap_depth: f64 = 150.0
+    overlap: f64 = 0.0
+    bar_shape: BarShape = .Box
+    first_angle: f64 = 0.0
+    /// Of the outer radius.
+    hole: f64 = 0.1
+    /// Of-pie charts: a bar in place of the second pie, how points are split, and the size of the second plot.
+    second_is_bar: bool = false
+    split: SplitKind = .Auto
+    split_at: f64 = 0.0
+    split_points: Vec<u64> = []
+    second_size: f64 = 0.75
+    /// `radarStyle` or `scatterStyle`.
+    look: str = ""
+    /// Line charts: whether lines have markers unless the series says otherwise.
+    markers: bool = false
+    bubble_scale: f64 = 1.0
+    bubble_width: bool = false
+    show_negative: bool = false
+    wireframe: bool = false
+    drop_lines: office.opc.Node = office.opc.NIL
+    high_low_lines: office.opc.Node = office.opc.NIL
+    series_lines: office.opc.Node = office.opc.NIL
+    up_down_bars: office.opc.Node = office.opc.NIL
+    labels: office.opc.Node = office.opc.NIL
+    axis_ids: Vec<str> = []
+    series: Vec<Series> = []
+    /// The second pair of axes of the chart.
+    secondary: bool = false
+}
+@derive(Copy, Eq, Show)
+enum SplitKind { Auto, Position, Percent, Value, Custom }
+fn Group.is_stacked(g: Group) -> bool { g.grouping == .Stacked || g.grouping == .Percent }
+fn Group.is_round(g: Group) -> bool { match g.kind { .Pie | .Doughnut | .OfPie => true, _ => false } }
+fn Group.has_values_across(g: Group) -> bool { g.kind == .Scatter || g.kind == .Bubble }
+
+struct Series {
+    node: office.opc.Node
+    /// `c:idx`: picks the automatic colour.
+    index: u64
+    order: i64
+    name: str
+    /// The file names the series.
+    named: bool
+    values: Values
+    categories: Categories
+    /// Of scatter and bubble charts; empty when the file has none or gives text, which counts 1, 2, 3.
+    across: Values
+    sizes: Values
+    shape: office.opc.Node
+    marker: office.opc.Node
+    points: Map<u64, office.opc.Node>
+    labels: office.opc.Node
+    smooth: bool
+    invert: bool
+    explosion: f64
+}
+/// Numbers of a series; NaN where there is none.
+struct Values {
+    items: Vec<f64> = []
+    format: str = "General"
+    /// Formats of single points.
+    formats: Map<u64, str> = Map.new()
+}
+fn Values.at(v: Values, i: u64) -> f64 { if i < v.items.len() { v.items[i] } else { std.f64.NAN } }
+fn Values.format_at(v: Values, i: u64) -> view str { if v.formats.get_view(i) is .Some(f) { f } else { v.format } }
+
+struct Categories {
+    count: u64 = 0
+    /// The labels, shown as the numbers' format says when they are numbers. Shorter than `count` when the rest is
+    /// empty.
+    texts: Vec<str> = []
+    /// The numbers behind the labels, for date axes; empty for texts.
+    numbers: Vec<f64> = []
+    format: str = "General"
+    /// Outer levels, from the inside out: where each group starts, and its label.
+    outer: Vec<Vec<OuterLabel>> = []
+}
+struct OuterLabel { at: u64, text: str }
+
+@derive(Copy, Eq, Show)
+enum AxisKind { Category, Date, Value, Series }
+@derive(Copy, Eq, Show)
+enum TickMark { None, In, Out, Cross }
+@derive(Copy, Eq, Show)
+enum LabelPlace { NextTo, Low, High, None }
+@derive(Copy, Eq, Show)
+enum Crossing { Auto, Min, Max, At { value: f64 } }
+@derive(Copy, Eq, Ord, Show)
+enum TimeUnit { Days, Months, Years }
+
+struct Axis {
+    node: office.opc.Node
+    kind: AxisKind
+    id: str
+    /// The axis it crosses.
+    cross_id: str
+    side: Side
+    deleted: bool = false
+    reversed: bool = false
+    min: Option<f64> = .None
+    max: Option<f64> = .None
+    log_base: Option<f64> = .None
+    major: Option<f64> = .None
+    minor: Option<f64> = .None
+    major_time: TimeUnit = .Days
+    minor_time: TimeUnit = .Days
+    base_time: Option<TimeUnit> = .None
+    /// Where this axis crosses the other one.
+    crossing: Crossing = .Auto
+    /// Of value axes: categories lie between the ticks of the other axis.
+    between: Option<bool> = .None
+    major_mark: TickMark = .Cross
+    minor_mark: TickMark = .Cross
+    label_place: LabelPlace = .NextTo
+    label_skip: Option<u64> = .None
+    mark_skip: Option<u64> = .None
+    /// Outer category levels are not shown.
+    flat: bool = false
+    /// Distance of category labels, 1.0 for the usual one.
+    offset: f64 = 1.0
+    format: Option<str> = .None
+    /// Display units: what values are divided by.
+    unit: f64 = 1.0
+    unit_label: Option<Title> = .None
+    title: Option<Title> = .None
+    major_grid: office.opc.Node = office.opc.NIL
+    minor_grid: office.opc.Node = office.opc.NIL
+    shape: office.opc.Node = office.opc.NIL
+    text: office.opc.Node = office.opc.NIL
+    /// `c:auto`: a category axis may turn into a date axis.
+    auto: bool = false
+}
+/// Whether it lies left or right of the plot.
+fn Side.is_upright(s: Side) -> bool { s == .Left || s == .Right }

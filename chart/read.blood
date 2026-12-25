@@ -1,0 +1,290 @@
+namespace office.chart
+
+/// Reads a `c:chartSpace`. Elements it does not know are left out; what cannot be drawn is reported when it is drawn.
+fn read_chart(source: Source, cells: [CellRange], limits: office.base.Limits, mut warnings: office.base.Warnings) -> Chart fails { office.base.Error } {
+    let t = source.tree
+    let root = t.root()
+    let out = Chart {}
+    out.style = read_style(t, root)
+    out.date_1904 = t.has(root, "c:date1904") && (t.flag(root, "c:date1904") ?? true)
+    // Without the element the corners are square, though the schema gives true.
+    out.rounded = t.has(root, "c:roundedCorners") && (t.flag(root, "c:roundedCorners") ?? true)
+    out.shape = t.child(root, "c:spPr")
+    out.text = t.child(root, "c:txPr")
+    let chart = t.child(root, "c:chart")
+    let blanks = t.child(chart, "c:dispBlanksAs")
+    out.blanks = match t.attr(blanks, "val") { .Some("gap") => .Gap, .Some("span") => .Span, .Some(_) => .Zero, .None => if blanks.exists() { .Zero } else { .Gap } }
+    out.view = read_view(t, t.child(chart, "c:view3D"))
+    out.floor = t.child(chart, "c:floor")
+    out.side_wall = t.child(chart, "c:sideWall")
+    out.back_wall = t.child(chart, "c:backWall")
+
+    let data = DataReader.new(source, cells, out.date_1904, limits)
+    let plot = t.child(chart, "c:plotArea")
+    out.plot_layout = read_layout(t, plot)
+    out.plot_shape = t.child(plot, "c:spPr")
+    out.data_table = t.child(plot, "c:dTable")
+    for c in t.children(plot) {
+        limits.check_time()?
+        let kind: GroupKind = match t.name(c) {
+            "c:barChart" | "c:bar3DChart" => .Bar,
+            "c:lineChart" | "c:line3DChart" => .Line,
+            "c:areaChart" | "c:area3DChart" => .Area,
+            "c:pieChart" | "c:pie3DChart" => .Pie,
+            "c:doughnutChart" => .Doughnut,
+            "c:ofPieChart" => .OfPie,
+            "c:scatterChart" => .Scatter,
+            "c:bubbleChart" => .Bubble,
+            "c:radarChart" => .Radar,
+            "c:stockChart" => .Stock,
+            "c:surfaceChart" | "c:surface3DChart" => .Surface,
+            "c:catAx" => { out.axes.push(read_axis(data, c, .Category)); continue },
+            "c:dateAx" => { out.axes.push(read_axis(data, c, .Date)); continue },
+            "c:valAx" => { out.axes.push(read_axis(data, c, .Value)); continue },
+            "c:serAx" => { out.axes.push(read_axis(data, c, .Series)); continue },
+            _ => continue,
+        }
+        let group = read_group(mut data, c, kind, mut warnings)?
+        // Charts without data show nothing at all.
+        if !group.series.is_empty() { out.groups.push(move group) }
+    }
+    if out.groups.len() > 0 {
+        let first = out.groups[0].axis_ids.clone()
+        for g in mut out.groups { g.secondary = !g.axis_ids.is_empty() && !same_ids(g.axis_ids, first) }
+    }
+
+    let title = t.child(chart, "c:title")
+    let lone = lone_series(out.groups)
+    if title.exists() && !(t.flag(chart, "c:autoTitleDeleted") ?? false && !t.has(title, "c:tx")) {
+        out.title = .Some(read_title(data, title, lone ?? "Chart Title"))
+    } else if !title.exists() && lone is .Some(name) {
+        // A single named series gives the chart its title unless the file says no.
+        if !(t.flag(chart, "c:autoTitleDeleted") ?? false) {
+            out.title = .Some(.{ node: office.opc.NIL, text: name })
+        }
+    }
+    let legend = t.child(chart, "c:legend")
+    if legend.exists() { out.legend = .Some(read_legend(t, legend)) }
+    out
+}
+priv fn same_ids(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+/// The name of the only series of a chart, if it has one.
+priv fn lone_series(groups: [Group]) -> Option<str> {
+    if groups.len() != 1 { return .None }
+    let g = groups[0]
+    if g.series.len() != 1 && !g.is_round() || g.series.is_empty() { return .None }
+    let s = g.series[0]
+    if s.named && !s.name.is_empty() { .Some(s.name.clone()) } else { .None }
+}
+priv fn read_style(t: office.opc.Tree, root: office.opc.Node) -> u64 {
+    // The Office 2010 value, 101 to 148, stands beside the old one and says the same.
+    let v = t.attr_i64(t.child(root, "c:style"), "val") ?? { let w = t.attr_i64(t.child(root, "c14:style"), "val") ?? 102; if w > 100 { w - 100 } else { w } }
+    if v >= 1 && v <= 48 { v.to_u64() } else { 2 }
+}
+priv fn fraction(t: office.opc.Tree, layout: office.opc.Node, name: str) -> Option<f64> {
+    let v = t.attr_f64(t.child(layout, name), "val")?
+    if v.is_finite() && v.abs() <= 10.0 { .Some(v) } else { .None }
+}
+/// Reads the `c:layout` inside `holder`.
+fn read_layout(t: office.opc.Tree, holder: office.opc.Node) -> Layout {
+    let m = t.child(t.child(holder, "c:layout"), "c:manualLayout")
+    if !m.exists() { return Layout {} }
+    let edge = { name: str => t.child_val(m, name) == .Some("edge") }
+    Layout {
+        x: fraction(t, m, "c:x"), y: fraction(t, m, "c:y"), w: fraction(t, m, "c:w"), h: fraction(t, m, "c:h"),
+        x_edge: t.child_val(m, "c:xMode") is .Some("edge"), y_edge: t.child_val(m, "c:yMode") is .Some("edge"),
+        w_edge: t.child_val(m, "c:wMode") is .Some("edge"), h_edge: t.child_val(m, "c:hMode") is .Some("edge"),
+        inner: t.child_val(m, "c:layoutTarget") is .Some("inner"),
+    }
+}
+fn read_title(data: DataReader, node: office.opc.Node, otherwise: str) -> Title {
+    let t = data.source.tree
+    let tx = t.child(node, "c:tx")
+    Title {
+        node,
+        text: if t.has(tx, "c:rich") { "" } else if tx.exists() { data.text(tx) ?? "" } else { otherwise.clone() },
+        layout: read_layout(t, node),
+        overlay: t.has(node, "c:overlay") && (t.flag(node, "c:overlay") ?? true),
+    }
+}
+priv fn read_side(v: Option<view str>, otherwise: Side) -> Side {
+    match v { .Some("l") => .Left, .Some("t") => .Top, .Some("r" | "tr") => .Right, .Some("b") => .Bottom, _ => otherwise }
+}
+priv fn read_legend(t: office.opc.Tree, node: office.opc.Node) -> Legend {
+    let place = t.child_val(node, "c:legendPos")
+    let out = Legend {
+        node, side: read_side(place, .Right), corner: place is .Some("tr"), layout: read_layout(t, node),
+        overlay: t.has(node, "c:overlay") && (t.flag(node, "c:overlay") ?? true),
+    }
+    for e in t.each(node, "c:legendEntry") {
+        let i = std.num.max(t.attr_i64(t.child(e, "c:idx"), "val") ?? 0, 0).to_u64()
+        if t.has(e, "c:delete") && (t.flag(e, "c:delete") ?? true) { let _ = out.deleted.insert(i) }
+        else if t.has(e, "c:txPr") { out.texts.insert(i, t.child(e, "c:txPr")) }
+    }
+    out
+}
+priv fn read_view(t: office.opc.Tree, node: office.opc.Node) -> Option<View3d> {
+    if !node.exists() { return .None }
+    let number = { name: str => t.attr_f64(t.child(node, name), "val") }
+    let out = View3d {}
+    if t.attr_f64(t.child(node, "c:rotX"), "val") is .Some(v) { out.rot_x = v.max(-90.0).min(90.0) }
+    if t.attr_f64(t.child(node, "c:rotY"), "val") is .Some(v) { out.rot_y = v.max(-360.0).min(360.0) }
+    out.right_angle = t.has(node, "c:rAngAx") && (t.flag(node, "c:rAngAx") ?? true)
+    // The file holds twice the angle that Office shows.
+    if t.attr_f64(t.child(node, "c:perspective"), "val") is .Some(v) { out.perspective = (v / 2.0).max(0.0).min(100.0) }
+    if percent(t, node, "c:hPercent") is .Some(v) { out.height = .Some(v.max(5.0).min(500.0)) }
+    if percent(t, node, "c:depthPercent") is .Some(v) { out.depth = v.max(20.0).min(2000.0) }
+    .Some(out)
+}
+/// A value that may end with a percent sign, as strict files write it.
+priv fn percent(t: office.opc.Tree, node: office.opc.Node, name: str) -> Option<f64> {
+    let s = (t.child_val(node, name)?).to_owned()
+    let v = parse_number(if s.ends_with("%") { s[0..s.len() - 1] } else { s })
+    if v.is_nan() { .None } else { .Some(v) }
+}
+priv fn read_group(mut data: DataReader, node: office.opc.Node, kind: GroupKind, mut warnings: office.base.Warnings) -> Group fails { office.base.Error } {
+    let t = data.source.tree
+    let stacked_is: Grouping = if kind == .Bar { .Clustered } else { .Standard }
+    let out = Group {
+        node, kind,
+        solid: match t.name(node) { "c:bar3DChart" | "c:line3DChart" | "c:area3DChart" | "c:pie3DChart" | "c:surface3DChart" => true, _ => false },
+        horizontal: kind == .Bar && t.child_val(node, "c:barDir") is .Some("bar"),
+        grouping: match t.child_val(node, "c:grouping") {
+            .Some("stacked") => .Stacked, .Some("percentStacked") => .Percent, .Some("standard") => .Standard, .Some("clustered") => .Clustered,
+            _ => stacked_is,
+        },
+        vary_colors: t.has(node, "c:varyColors") && (t.flag(node, "c:varyColors") ?? true),
+        drop_lines: t.child(node, "c:dropLines"),
+        high_low_lines: t.child(node, "c:hiLowLines"),
+        series_lines: t.child(node, "c:serLines"),
+        up_down_bars: t.child(node, "c:upDownBars"),
+        labels: t.child(node, "c:dLbls"),
+        markers: t.has(node, "c:marker") && (t.flag(node, "c:marker") ?? true),
+        bubble_width: t.child_val(node, "c:sizeRepresents") is .Some("w"),
+        show_negative: t.has(node, "c:showNegBubbles") && (t.flag(node, "c:showNegBubbles") ?? true),
+        wireframe: t.has(node, "c:wireframe") && (t.flag(node, "c:wireframe") ?? true),
+        second_is_bar: t.child_val(node, "c:ofPieType") is .Some("bar"),
+        split: match t.child_val(node, "c:splitType") { .Some("cust") => .Custom, .Some("percent") => .Percent, .Some("pos") => .Position, .Some("val") => .Value, _ => .Auto },
+        bar_shape: read_bar_shape(t.child_val(node, "c:shape")),
+    }
+    if percent(t, node, "c:gapWidth") is .Some(v) { out.gap = v.max(0.0).min(500.0) }
+    if percent(t, node, "c:gapDepth") is .Some(v) { out.gap_depth = v.max(0.0).min(500.0) }
+    if percent(t, node, "c:overlap") is .Some(v) { out.overlap = v.max(-100.0).min(100.0) }
+    if percent(t, node, "c:bubbleScale") is .Some(v) { out.bubble_scale = (v / 100.0).max(0.0).min(3.0) }
+    if percent(t, node, "c:holeSize") is .Some(v) { out.hole = (v / 100.0).max(0.01).min(0.95) }
+    if percent(t, node, "c:secondPieSize") is .Some(v) { out.second_size = (v / 100.0).max(0.05).min(2.0) }
+    if t.attr_f64(t.child(node, "c:splitPos"), "val") is .Some(v) { out.split_at = v }
+    for p in t.each(t.child(node, "c:custSplit"), "c:secondPiePt") { if t.attr_i64(p, "val") is .Some(i) { if i >= 0 { out.split_points.push(i.to_u64()) } } }
+    if t.attr_f64(t.child(node, "c:firstSliceAng"), "val") is .Some(v) { out.first_angle = v.max(0.0).min(360.0) }
+    out.look = (t.child_val(node, "c:radarStyle") ?? t.child_val(node, "c:scatterStyle") ?? "").to_owned()
+    for a in t.each(node, "c:axId") { out.axis_ids.push((t.attr(a, "val") ?? "").to_owned()) }
+    for s in t.each(node, "c:ser") { out.series.push(read_series(mut data, s, out, mut warnings)?) }
+    out.series.sort_by { a, b => a.order.cmp(b.order) }
+    out
+}
+fn read_bar_shape(name: Option<view str>) -> BarShape {
+    match name {
+        .Some("cylinder") => .Cylinder, .Some("cone") => .Cone, .Some("coneToMax") => .ConeToMax,
+        .Some("pyramid") => .Pyramid, .Some("pyramidToMax") => .PyramidToMax, _ => .Box,
+    }
+}
+priv fn read_series(mut data: DataReader, node: office.opc.Node, group: Group, mut warnings: office.base.Warnings) -> Series fails { office.base.Error } {
+    data.limits.check_time()?
+    let t = data.source.tree
+    let at = group.series.len()
+    let index = std.num.clamp(t.attr_i64(t.child(node, "c:idx"), "val") ?? at.to_i64(), 0, 100_000).to_u64()
+    let tx = t.child(node, "c:tx")
+    let name = if tx.exists() { data.text(tx) } else { .None }
+    let out = Series {
+        node, index, order: t.attr_i64(t.child(node, "c:order"), "val") ?? at.to_i64(),
+        named: name is .Some(_), name: name ?? "",
+        values: .{}, categories: .{}, across: .{}, sizes: .{},
+        shape: t.child(node, "c:spPr"), marker: t.child(node, "c:marker"), points: Map.new(), labels: t.child(node, "c:dLbls"),
+        smooth: t.has(node, "c:smooth") && (t.flag(node, "c:smooth") ?? true),
+        // Without the element Office 2007 inverts, but every later one writes it.
+        invert: t.has(node, "c:invertIfNegative") && (t.flag(node, "c:invertIfNegative") ?? true),
+        explosion: (percent(t, node, "c:explosion") ?? 0.0).max(0.0).min(400.0) / 100.0,
+    }
+    if out.name.is_empty() { out.name = "Series${at + 1}" }
+    for p in t.each(node, "c:dPt") { if t.attr_i64(t.child(p, "c:idx"), "val") is .Some(i) { if i >= 0 { out.points.insert(i.to_u64(), p) } } }
+    if group.has_values_across() {
+        out.values = data.values(t.child(node, "c:yVal"), mut warnings)?
+        out.sizes = data.values(t.child(node, "c:bubbleSize"), mut warnings)?
+        let across = t.child(node, "c:xVal")
+        if across.exists() && !t.has(across, "c:strRef") && !t.has(across, "c:strLit") && !t.has(across, "c:multiLvlStrRef") {
+            out.across = data.values(across, mut warnings)?
+        }
+        // Points without a place count 1, 2, 3; one text among the numbers does the same to all of them.
+        if across.exists() { out.categories = data.categories(across, mut warnings)? }
+    } else {
+        out.values = data.values(t.child(node, "c:val"), mut warnings)?
+        out.categories = data.categories(t.child(node, "c:cat"), mut warnings)?
+    }
+    out
+}
+priv fn read_mark(v: Option<view str>, otherwise: TickMark) -> TickMark {
+    match v { .Some("none") => .None, .Some("in") => .In, .Some("out") => .Out, .Some("cross") => .Cross, _ => otherwise }
+}
+priv fn read_time(v: Option<view str>) -> Option<TimeUnit> {
+    match v { .Some("days") => .Some(.Days), .Some("months") => .Some(.Months), .Some("years") => .Some(.Years), _ => .None }
+}
+priv fn positive(v: Option<f64>) -> Option<f64> { if v is .Some(x) { if x > 0.0 && x.is_finite() { .Some(x) } else { .None } } else { .None } }
+priv fn finite(v: Option<f64>) -> Option<f64> { if v is .Some(x) { if x.is_finite() { .Some(x) } else { .None } } else { .None } }
+priv fn read_axis(data: DataReader, node: office.opc.Node, kind: AxisKind) -> Axis {
+    let t = data.source.tree
+    let scaling = t.child(node, "c:scaling")
+    let format = t.child(node, "c:numFmt")
+    // `cross` is what the schema gives a missing mark, and `out` what Office draws for a missing major one.
+    let out = Axis {
+        node, kind,
+        id: (t.child_val(node, "c:axId") ?? "").to_owned(),
+        cross_id: (t.child_val(node, "c:crossAx") ?? "").to_owned(),
+        side: read_side(t.child_val(node, "c:axPos"), if kind == .Value { .Left } else { .Bottom }),
+        deleted: t.has(node, "c:delete") && (t.flag(node, "c:delete") ?? true),
+        reversed: t.child_val(scaling, "c:orientation") is .Some("maxMin"),
+        min: finite(t.attr_f64(t.child(scaling, "c:min"), "val")),
+        max: finite(t.attr_f64(t.child(scaling, "c:max"), "val")),
+        log_base: t.attr_f64(t.child(scaling, "c:logBase"), "val"),
+        major: positive(t.attr_f64(t.child(node, "c:majorUnit"), "val")),
+        minor: positive(t.attr_f64(t.child(node, "c:minorUnit"), "val")),
+        major_time: read_time(t.child_val(node, "c:majorTimeUnit")) ?? .Days,
+        minor_time: read_time(t.child_val(node, "c:minorTimeUnit")) ?? .Days,
+        base_time: read_time(t.child_val(node, "c:baseTimeUnit")),
+        between: match t.child_val(node, "c:crossBetween") { .Some("between") => .Some(true), .Some("midCat") => .Some(false), _ => .None },
+        major_mark: read_mark(t.child_val(node, "c:majorTickMark"), .Cross),
+        minor_mark: read_mark(t.child_val(node, "c:minorTickMark"), .Cross),
+        label_place: match t.child_val(node, "c:tickLblPos") { .Some("low") => .Low, .Some("high") => .High, .Some("none") => .None, _ => .NextTo },
+        flat: t.has(node, "c:noMultiLvlLbl") && (t.flag(node, "c:noMultiLvlLbl") ?? true),
+        auto: t.has(node, "c:auto") && (t.flag(node, "c:auto") ?? true),
+        major_grid: t.child(node, "c:majorGridlines"),
+        minor_grid: t.child(node, "c:minorGridlines"),
+        shape: t.child(node, "c:spPr"),
+        text: t.child(node, "c:txPr"),
+    }
+    if out.log_base is .Some(b) { if !(b >= 2.0 && b <= 1000.0) { out.log_base = .None } }
+    if t.attr_f64(t.child(node, "c:crossesAt"), "val") is .Some(v) { if v.is_finite() { out.crossing = .At(v) } }
+    else { out.crossing = match t.child_val(node, "c:crosses") { .Some("min") => .Min, .Some("max") => .Max, _ => .Auto } }
+    if t.attr_i64(t.child(node, "c:tickLblSkip"), "val") is .Some(v) { if v > 0 { out.label_skip = .Some(v.to_u64()) } }
+    if t.attr_i64(t.child(node, "c:tickMarkSkip"), "val") is .Some(v) { if v > 0 { out.mark_skip = .Some(v.to_u64()) } }
+    if percent(t, node, "c:lblOffset") is .Some(v) { out.offset = v.max(0.0).min(1000.0) / 100.0 }
+    if format.exists() && !(t.attr_bool(format, "sourceLinked") ?? false) { out.format = .Some((t.attr(format, "formatCode") ?? "General").to_owned()) }
+    let units = t.child(node, "c:dispUnits")
+    if units.exists() {
+        let (unit, name) = match t.child_val(units, "c:builtInUnit") {
+            .Some("hundreds") => (1.0e2, "Hundreds"), .Some("thousands") => (1.0e3, "Thousands"), .Some("tenThousands") => (1.0e4, "10000"),
+            .Some("hundredThousands") => (1.0e5, "100000"), .Some("millions") => (1.0e6, "Millions"), .Some("tenMillions") => (1.0e7, "10000000"),
+            .Some("hundredMillions") => (1.0e8, "100000000"), .Some("billions") => (1.0e9, "Billions"), .Some("trillions") => (1.0e12, "Trillions"),
+            _ => { let v = positive(t.attr_f64(t.child(units, "c:custUnit"), "val")) ?? 1.0; (v, "x $v") },
+        }
+        out.unit = unit
+        let label = t.child(units, "c:dispUnitsLbl")
+        if label.exists() { out.unit_label = .Some(read_title(data, label, name)) }
+    }
+    let title = t.child(node, "c:title")
+    if title.exists() { out.title = .Some(read_title(data, title, "Axis Title")) }
+    out
+}

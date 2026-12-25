@@ -1,0 +1,251 @@
+namespace office.chart
+
+/// How a run of chart text looks, everything known.
+@derive(Eq)
+struct TextStyle {
+    /// Names as the file has them; `+mn-lt` and the like stand for theme fonts.
+    latin: str = "+mn-lt"
+    asian: str = "+mn-ea"
+    complex: str = "+mn-cs"
+    size: f64 = 10.0
+    bold: bool = false
+    italic: bool = false
+    color: office.base.Color = office.base.BLACK
+    underline: Option<office.text.Underline> = .None
+    strike: office.text.Strike = .None
+    /// Above the baseline, as a part of the size.
+    raise: f64 = 0.0
+    spacing: f64 = 0.0
+    caps: office.text.Caps = .AsWritten
+}
+/// Puts the properties of an `a:rPr`, `a:defRPr` or `a:endParaRPr` over the style.
+fn TextStyle.apply(mut s: TextStyle, source: Source, node: office.opc.Node, mut warnings: office.base.Warnings) {
+    let t = source.tree
+    if !node.exists() { return }
+    if t.attr_f64(node, "sz") is .Some(v) { s.size = (v / 100.0).max(1.0).min(400.0) }
+    if t.attr_bool(node, "b") is .Some(v) { s.bold = v }
+    if t.attr_bool(node, "i") is .Some(v) { s.italic = v }
+    if t.attr(node, "u") is .Some(v) { s.underline = office.text.Underline.from_name(v) }
+    if t.attr(node, "strike") is .Some(v) {
+        s.strike = match v { "sngStrike" => .Single, "dblStrike" => .Double, _ => .None }
+    }
+    if t.attr_f64(node, "baseline") is .Some(v) { s.raise = (v / 100000.0).max(-1.0).min(1.0) }
+    if t.attr_f64(node, "spc") is .Some(v) { s.spacing = (v / 100.0).max(-50.0).min(200.0) }
+    if t.attr(node, "cap") is .Some(v) { s.caps = match v { "all" => .All, "small" => .Small, _ => .AsWritten } }
+    if office.dml.read_fill(t, node, source.palette, mut warnings) is .Some(fill) {
+        // Invisible text keeps its place.
+        s.color = if fill.color() is .Some(c) { c } else { office.base.TRANSPARENT }
+    }
+    for pair in [("a:latin", 0u64), ("a:ea", 1), ("a:cs", 2)] {
+        let face = t.attr(t.child(node, pair.0), "typeface") ?? continue
+        if face.len() == 0 { continue }
+        match pair.1 { 0 => s.latin = face.to_owned(), 1 => s.asian = face.to_owned(), _ => s.complex = face.to_owned() }
+    }
+}
+/// Puts the default run properties of a `c:txPr` over the style.
+fn TextStyle.apply_body(mut s: TextStyle, source: Source, body: office.opc.Node, mut warnings: office.base.Warnings) {
+    let t = source.tree
+    s.apply(source, t.child(t.child(t.child(body, "a:lstStyle"), "a:lvl1pPr"), "a:defRPr"), mut warnings)
+    s.apply(source, t.child(t.child(t.child(body, "a:p"), "a:pPr"), "a:defRPr"), mut warnings)
+}
+fn TextStyle.run_style(s: TextStyle, source: Source, fonts: office.font.Db, mut warnings: office.base.Warnings) -> office.text.RunStyle {
+    let names = office.text.FontNames {
+        latin: source.theme.typeface(s.latin, source.language),
+        east_asian: source.theme.typeface(s.asian, source.language),
+        complex: source.theme.typeface(s.complex, source.language),
+    }
+    let size = if s.raise == 0.0 { s.size } else { s.size * 2.0 / 3.0 }
+    let style = office.text.RunStyle.new(fonts, names, .new(s.bold, s.italic), size, mut warnings)
+    style.letter_spacing = s.spacing
+    style.caps = s.caps
+    style.han = office.font.HanStyle.from_tag(source.language)
+    style.features = .{ ligatures: true }
+    style
+}
+
+/// Text in one style.
+struct TextRun { text: str, style: TextStyle }
+struct TextParagraph {
+    runs: Vec<TextRun>
+    /// Where lines go when they are shorter than the block: 0 left, 0.5 centre, 1 right.
+    align: f64 = 0.5
+    /// Of the lines, as a part of single spacing.
+    spacing: f64 = 1.0
+}
+/// Paragraphs, one for each line of `text`, all in one style.
+fn plain_text(text: view str, style: TextStyle, align: f64) -> Vec<TextParagraph> {
+    let out: Vec<TextParagraph> = []
+    for line in text.to_owned().split("\n") {
+        if out.len() >= MAX_TEXT_LINES { break }
+        out.push(.{ runs: [.{ text: line.clone(), style: style.clone() }], align })
+    }
+    out
+}
+priv const MAX_TEXT_LINES: u64 = 1000
+/// Longer texts are cut: nothing of a chart shows that much.
+priv const MAX_TEXT_BYTES: u64 = 20_000
+
+/// Measured text, broken into lines, ready to draw anywhere and at any angle.
+struct TextBlock {
+    width: f64
+    height: f64
+    priv paragraphs: Vec<BlockParagraph>
+    priv lines: Vec<BlockLine>
+}
+priv struct BlockParagraph {
+    shaped: office.text.Shaped
+    paints: Vec<office.text.RunPaint>
+    marks: Vec<office.text.RunMarks>
+    align: f64
+    spacing: f64
+}
+@derive(Copy)
+priv struct BlockLine { paragraph: u64, from: u64, to: u64, gaps: office.text.Gaps, width: f64, baseline: f64 }
+
+fn TextBlock.empty() -> TextBlock { TextBlock { width: 0.0, height: 0.0, paragraphs: [], lines: [] } }
+fn TextBlock.is_empty(b: TextBlock) -> bool { b.lines.is_empty() }
+fn TextBlock.line_count(b: TextBlock) -> u64 { b.lines.len() }
+/// Shapes the paragraphs and breaks them at `wrap` points; no limit when that is not above 0.
+fn TextBlock.lay(mut pen: Pen, source: Source, paragraphs: [TextParagraph], wrap: f64) -> TextBlock {
+    let block = TextBlock.empty()
+    let left = MAX_TEXT_BYTES
+    for p in paragraphs {
+        let text = ""
+        let runs: Vec<office.text.Run> = []
+        let paints: Vec<office.text.RunPaint> = []
+        let marks: Vec<office.text.RunMarks> = []
+        for r in p.runs {
+            let piece = r.text[0..r.text.floor_char_boundary(std.num.min(r.text.len(), left))]
+            left -= piece.len()
+            text.push(piece)
+            // An empty paragraph still has the height of a line.
+            if text.is_empty() && p.runs.len() == 1 { text.push("\u{200B}") }
+            runs.push(.{ end: text.len(), style: r.style.run_style(source, pen.fonts, mut pen.warnings) })
+            let paint = office.scene.Paint.solid(r.style.color)
+            let raise = r.style.raise * r.style.size
+            paints.push(.{ paint, raise })
+            marks.push(.{ underline: r.style.underline, underline_paint: paint, strike: r.style.strike, strike_paint: paint, raise })
+        }
+        let shaped = office.text.Shaped.new()
+        let options = office.text.ShapeOptions { right_to_left: office.text.is_right_to_left(text) }
+        pen.shaper.shape(pen.fonts, text, runs, options, mut shaped, mut pen.warnings)
+        block.paragraphs.push(.{ shaped, paints, marks, align: p.align, spacing: p.spacing })
+    }
+    block.wrap(wrap)
+    block
+}
+/// Breaks the lines again for another width.
+fn TextBlock.wrap(mut b: TextBlock, width: f64) {
+    let limit = if width > 0.0 { width } else { 1.0e9 }
+    b.lines.clear()
+    b.width = 0.0
+    let y = 0.0
+    for i in 0..b.paragraphs.len() {
+        let (from, n) = (0u64, b.paragraphs[i].shaped.len())
+        while from < n && b.lines.len() < MAX_TEXT_LINES {
+            let f = b.paragraphs[i].shaped.fit(from, limit, true)
+            // Tabs count as nothing: the next part goes on from there.
+            let end = if f.reason == .Tab { f.end + 1 } else { f.end }
+            if end <= from { break }
+            let m = b.paragraphs[i].shaped.line_metrics(from, f.visible_end)
+            let spacing = b.paragraphs[i].spacing
+            let line = f.width - f.hanging
+            b.lines.push(.{ paragraph: i, from, to: f.visible_end, gaps: .{ squeeze: f.squeeze }, width: line, baseline: y + m.ascent * spacing })
+            y += m.height() * spacing
+            b.width = b.width.max(line)
+            from = end
+        }
+    }
+    b.height = y
+}
+/// The width of the widest part that cannot be broken.
+fn TextBlock.widest_word(b: TextBlock) -> f64 {
+    let out = 0.0
+    for p in b.paragraphs { out = out.max(p.shaped.content_widths().0) }
+    out
+}
+/// The height of the first line.
+fn TextBlock.first_line(b: TextBlock) -> f64 {
+    if b.lines.is_empty() { return 0.0 }
+    let m = b.paragraphs[b.lines[0].paragraph].shaped.line_metrics(b.lines[0].from, b.lines[0].to)
+    m.height()
+}
+/// Draws the block with its top left corner at `at`. Lines align within `width`, usually that of the block.
+fn TextBlock.draw_in(b: TextBlock, mut pen: Pen, at: office.base.Point, width: f64) {
+    for line in b.lines {
+        let p = b.paragraphs[line.paragraph]
+        let start = office.base.Point { x: at.x + (width - line.width) * p.align, y: at.y + line.baseline }
+        p.shaped.draw(mut pen.page, line.from, line.to, start, line.gaps, p.paints)
+        p.shaped.draw_lines(mut pen.page, pen.fonts, line.from, line.to, start, line.gaps, p.marks)
+    }
+}
+fn TextBlock.draw(b: TextBlock, mut pen: Pen, at: office.base.Point) { b.draw_in(mut pen, at, b.width) }
+/// Draws the block with its centre at `center`, turned clockwise by `turn` degrees.
+fn TextBlock.draw_turned(b: TextBlock, mut pen: Pen, center: office.base.Point, turn: f64) {
+    if b.is_empty() { return }
+    let corner = office.base.Point { x: center.x - b.width / 2.0, y: center.y - b.height / 2.0 }
+    if turn == 0.0 { b.draw(mut pen, corner); return }
+    pen.page.save()
+    pen.page.concat(office.base.Matrix.rotation_about(turn, center))
+    b.draw(mut pen, corner)
+    pen.page.restore()
+}
+/// The size of the upright box around the block when it is turned.
+fn TextBlock.turned_size(b: TextBlock, turn: f64) -> (f64, f64) { turned_size(b.width, b.height, turn) }
+fn turned_size(w: f64, h: f64, turn: f64) -> (f64, f64) {
+    let (s, c) = ((turn * office.base.RADIANS).sin().abs(), (turn * office.base.RADIANS).cos().abs())
+    (w * c + h * s, w * s + h * c)
+}
+
+/// The turn of a text body in degrees, clockwise. `.None` when it leaves the angle to the program.
+fn body_turn(source: Source, body: office.opc.Node) -> Option<f64> {
+    let props = source.tree.child(body, "a:bodyPr")
+    match source.tree.attr(props, "vert") { .Some("vert" | "eaVert" | "wordArtVert") => return .Some(90.0), .Some("vert270") => return .Some(-90.0), _ => {} }
+    let turn = source.tree.attr_f64(props, "rot")? / 60000.0
+    // -1000 degrees is what Office writes for its own choice.
+    if turn.abs() > 360.0 { .None } else { .Some(turn) }
+}
+/// The paragraphs of a `c:rich` body. `field` gives the text for an `a:fld` of a type it knows.
+fn rich_text(
+    source: Source, body: office.opc.Node, base: TextStyle, field: view str -> Option<str>, mut warnings: office.base.Warnings,
+) -> Vec<TextParagraph> {
+    let t = source.tree
+    let out: Vec<TextParagraph> = []
+    let list = t.child(t.child(t.child(body, "a:lstStyle"), "a:lvl1pPr"), "a:defRPr")
+    for p in t.each(body, "a:p") {
+        if out.len() >= MAX_TEXT_LINES { break }
+        let style = base.clone()
+        style.apply(source, list, mut warnings)
+        let props = t.child(p, "a:pPr")
+        style.apply(source, t.child(props, "a:defRPr"), mut warnings)
+        let align = match t.attr(props, "algn") { .Some("l" | "just" | "dist") => 0.0, .Some("r") => 1.0, _ => 0.5 }
+        let percent = t.attr_f64(t.child(t.child(props, "a:lnSpc"), "a:spcPct"), "val") ?? 100000.0
+        let line = TextParagraph { runs: [], align, spacing: (percent / 100000.0).max(0.1).min(10.0) }
+        for r in t.children(p) {
+            let text = match t.name(r) {
+                "a:r" => t.text(t.child(r, "a:t")).to_owned(),
+                "a:fld" => field(t.attr(r, "type") ?? "") ?? t.text(t.child(r, "a:t")).to_owned(),
+                "a:br" => "\u{2028}",
+                _ => continue,
+            }
+            let own = style.clone()
+            own.apply(source, t.child(r, "a:rPr"), mut warnings)
+            line.runs.push(.{ text, style: own })
+        }
+        if line.runs.is_empty() {
+            style.apply(source, t.child(p, "a:endParaRPr"), mut warnings)
+            line.runs.push(.{ text: "", style })
+        }
+        out.push(move line)
+    }
+    out
+}
+/// The text of the paragraphs, a line each.
+fn text_of(paragraphs: [TextParagraph]) -> str {
+    let out = ""
+    for i in 0..paragraphs.len() {
+        if i > 0 { out.push("\n") }
+        for r in paragraphs[i].runs { out.push(r.text) }
+    }
+    out
+}

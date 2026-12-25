@@ -1,0 +1,179 @@
+namespace office.chart
+
+/// The most points one chart may have in all; what comes after is left out with a warning.
+priv const MAX_POINTS: u64 = 4_000_000
+
+/// Reads the data of series. It counts points, as a few bytes can claim any number of them.
+struct DataReader {
+    source: view Source
+    cells: [CellRange]
+    left: u64
+    date_1904: bool
+    limits: office.base.Limits
+}
+fn DataReader.new(source: Source, cells: [CellRange], date_1904: bool, limits: office.base.Limits) -> DataReader {
+    DataReader { source, cells, left: MAX_POINTS, date_1904, limits }
+}
+/// How many of `wanted` points may be read.
+priv fn DataReader.take(mut r: DataReader, wanted: u64, mut warnings: office.base.Warnings) -> u64 {
+    let n = std.num.min(wanted, r.left)
+    if n < wanted { warnings.add(.LimitReached, "chart points") }
+    r.left -= n
+    n
+}
+/// The cache of a `c:numRef`, `c:strRef` or `c:multiLvlStrRef`, or a literal: the node with `c:ptCount` and `c:pt`.
+priv fn cache_of(t: office.opc.Tree, holder: office.opc.Node) -> office.opc.Node {
+    for c in t.children(holder) {
+        match t.name(c) {
+            "c:numRef" => return t.child(c, "c:numCache"),
+            "c:strRef" => return t.child(c, "c:strCache"),
+            "c:multiLvlStrRef" => return t.child(c, "c:multiLvlStrCache"),
+            "c:numLit" | "c:strLit" => return c,
+            _ => {},
+        }
+    }
+    office.opc.NIL
+}
+priv fn formula_of(t: office.opc.Tree, holder: office.opc.Node) -> str {
+    for c in t.children(holder) { if t.has(c, "c:f") { return t.text(t.child(c, "c:f")).to_owned() } }
+    ""
+}
+priv fn DataReader.range(r: DataReader, formula: str) -> Option<view CellRange> {
+    if formula.is_empty() { return .None }
+    for c in r.cells { if c.formula == formula { return .Some(c) } }
+    .None
+}
+/// How many points a cache has: `c:ptCount`, or one more than the last index where that is missing.
+priv fn point_count(t: office.opc.Tree, cache: office.opc.Node) -> u64 {
+    if t.attr_i64(t.child(cache, "c:ptCount"), "val") is .Some(n) { return std.num.max(n, 0).to_u64() }
+    let n: u64 = 0
+    for p in t.each(cache, "c:pt") { n = std.num.max(n, std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64() + 1) }
+    n
+}
+fn parse_number(s: view str) -> f64 {
+    let v = std.num.parse_f64(s.to_owned().trim()) ?? { return std.f64.NAN }
+    if v.is_finite() { v } else { std.f64.NAN }
+}
+
+/// The numbers in a `c:val`, `c:yVal`, `c:xVal`, `c:bubbleSize`, `c:plus` or `c:minus`.
+fn DataReader.values(mut r: DataReader, holder: office.opc.Node, mut warnings: office.base.Warnings) -> Values fails { office.base.Error } {
+    let out = Values {}
+    let t = r.source.tree
+    let cache = cache_of(t, holder)
+    if cache.exists() {
+        let n = r.take(point_count(t, cache), mut warnings)
+        r.limits.check_memory()?
+        for i in 0..n { out.items.push(std.f64.NAN) }
+        if t.has(cache, "c:formatCode") { out.format = t.text(t.child(cache, "c:formatCode")).to_owned() }
+        for p in t.each(cache, "c:pt") {
+            let i = std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64()
+            if i >= n { continue }
+            out.items[i] = parse_number(t.text(t.child(p, "c:v")))
+            if t.attr(p, "formatCode") is .Some(f) { out.formats.insert(i, f.to_owned()) }
+        }
+        return out
+    }
+    let formula = formula_of(t, holder)
+    if r.range(formula) is .Some(cells) {
+        out.format = cells.format.clone()
+        for v in cells.values { out.items.push(if v is .Some(s) { parse_number(s) } else { std.f64.NAN }) }
+    } else if !formula.is_empty() { warnings.add(.ChartDataMissing, formula) }
+    out
+}
+/// The labels in a `c:cat`, or in a `c:xVal` that holds text.
+fn DataReader.categories(mut r: DataReader, holder: office.opc.Node, mut warnings: office.base.Warnings) -> Categories fails { office.base.Error } {
+    let out = Categories {}
+    let t = r.source.tree
+    let cache = cache_of(t, holder)
+    if !cache.exists() {
+        let formula = formula_of(t, holder)
+        if r.range(formula) is .Some(cells) { cells.fill(mut out, r.date_1904) }
+        else if !formula.is_empty() { warnings.add(.ChartDataMissing, formula) }
+        return out
+    }
+    let n = r.take(point_count(t, cache), mut warnings)
+    r.limits.check_memory()?
+    out.count = n
+    let levels: Vec<office.opc.Node> = []
+    for l in t.each(cache, "c:lvl") { if levels.len() < 16 { levels.push(l) } }
+    let first = if levels.is_empty() { cache } else { levels[0] }
+    let numeric = match t.name(cache) { "c:numCache" | "c:numLit" => true, _ => false }
+    if numeric {
+        for i in 0..n { out.numbers.push(std.f64.NAN) }
+        if t.has(cache, "c:formatCode") { out.format = t.text(t.child(cache, "c:formatCode")).to_owned() }
+    }
+    let shown = NumberLook.parse(out.format)
+    for p in t.each(first, "c:pt") {
+        let i = std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64()
+        if i >= n { continue }
+        while out.texts.len() <= i { out.texts.push("") }
+        let text = t.text(t.child(p, "c:v")).to_owned()
+        if numeric {
+            let v = parse_number(text)
+            out.numbers[i] = v
+            if !v.is_nan() {
+                text = if t.attr(p, "formatCode") is .Some(f) { NumberLook.parse(f).show(v, r.date_1904) } else { shown.show(v, r.date_1904) }
+            }
+        }
+        out.texts[i] = move text
+    }
+    for k in 1..levels.len() {
+        let labels: Vec<OuterLabel> = []
+        for p in t.each(levels[k], "c:pt") {
+            let i = std.num.max(t.attr_i64(p, "idx") ?? 0, 0).to_u64()
+            if i < n { labels.push(.{ at: i, text: t.text(t.child(p, "c:v")).to_owned() }) }
+        }
+        labels.sort_by { a, b => a.at.cmp(b.at) }
+        out.outer.push(move labels)
+    }
+    out
+}
+/// The first text of a `c:tx` or another node with a string reference or `c:v`.
+fn DataReader.text(r: DataReader, holder: office.opc.Node) -> Option<str> {
+    let t = r.source.tree
+    if t.has(holder, "c:v") { return .Some(t.text(t.child(holder, "c:v")).to_owned()) }
+    let cache = cache_of(t, holder)
+    if cache.exists() {
+        // The cells of a name that spans several are joined by spaces.
+        let out = ""
+        for p in t.each(cache, "c:pt") {
+            if !out.is_empty() { out.push(" ") }
+            out.push(t.text(t.child(p, "c:v")))
+        }
+        return .Some(out)
+    }
+    let cells = r.range(formula_of(t, holder)) ?? { return .None }
+    let out = ""
+    for v in cells.values {
+        let s = v ?? { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(s)
+    }
+    .Some(out)
+}
+/// Several columns are levels, the innermost last; several rows and one column are plain labels.
+priv fn CellRange.fill(c: CellRange, mut out: Categories, date_1904: bool) {
+    let columns = std.num.max(c.columns, 1)
+    let rows = c.values.len() / columns
+    // One row of cells lists the categories side by side.
+    let (columns, rows) = if rows == 1 { (1u64, columns) } else { (columns, rows) }
+    out.count = rows
+    let shown = NumberLook.parse(c.format)
+    let numeric = !c.format.is_empty() && c.format != "@"
+    let numbers: Vec<f64> = []
+    for i in 0..rows {
+        let v = if c.values[i * columns + columns - 1] is .Some(s) { s.clone() } else { "" }
+        let n = parse_number(v)
+        if n.is_nan() { numeric = numeric && v.is_empty() }
+        numbers.push(n)
+        out.texts.push(if n.is_nan() || !numeric { v } else { shown.show(n, date_1904) })
+    }
+    if numeric { out.numbers = move numbers; out.format = c.format.clone() }
+    let level = columns - 1
+    while level > 0 {
+        level -= 1
+        let labels: Vec<OuterLabel> = []
+        for i in 0..rows { if c.values[i * columns + level] is .Some(s) { labels.push(.{ at: i, text: s.clone() }) } }
+        out.outer.push(move labels)
+    }
+}
