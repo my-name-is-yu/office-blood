@@ -1,0 +1,118 @@
+/// Development tool: breaks paragraphs into lines and prints them as JSON, for `tools/compare_text.py` to compare
+/// with LibreOffice, or times shaping.
+///
+///     blood build office.tools.text_measure.main -o text_measure
+///     ./text_measure INPUT
+///     ./text_measure --time INPUT
+///
+/// Each line of INPUT has the fields latin font, East Asian font, size, width, flags and text, with tabs between
+/// them. Flags are letters: `k` kerning, `s` space between scripts, `c` compressed punctuation, `h` hanging
+/// punctuation, `S` strict kinsoku, `v` vertical, `l` ligatures, `e` East Asian font for shared
+/// characters.
+namespace office.tools.text_measure
+
+priv struct Sample { runs: Vec<office.text.Run>, options: office.text.ShapeOptions, width: f64, text: str }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let timed = args.len() == 2 && args[0] == "--time"
+    if args.len() != 1 && !timed {
+        std.sys.Stdio.eprintln("usage: text_measure [--time] INPUT")
+        return 2
+    }
+    let input = try { std.sys.Fs.read_text(args[args.len() - 1])? } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 1 }
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("the input is not UTF-8"); return 1 }
+    }
+    let fonts = office.font.Db.scan(office.font.system_dirs(""))
+    let samples: Vec<Sample> = []
+    for line in input.lines() { if read_sample(fonts, line) is .Some(s) { samples.push(move s) } }
+    let out = if timed { time_all(fonts, samples) } else { measure_all(fonts, samples) }
+    fonts.close()
+    try { std.sys.Stdio.write_out(out)?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
+priv fn read_sample(fonts: office.font.Db, line: str) -> Option<Sample> {
+    let f = line.split("\t")
+    if f.len() != 6 { return .None }
+    let latin = fonts.find(f[0], .{})
+    let size = std.num.parse_f64(f[2]) ?? 10.5
+    let flags = f[4].clone()
+    let style = office.text.RunStyle {
+        latin, east_asian: fonts.find(f[1], .{}), complex: latin, size, kern: flags.contains("k"),
+        east_asian_hint: flags.contains("e"),
+        features: .{ ligatures: flags.contains("l") },
+    }
+    .Some(Sample {
+        runs: [.{ end: f[5].len(), style }],
+        options: .{
+            vertical: flags.contains("v"),
+            kinsoku: .{ strict: flags.contains("S") },
+            space_latin: flags.contains("s"),
+            space_digits: flags.contains("s"),
+            script_gap: 0.2,
+            compress_punctuation: flags.contains("c"),
+            hanging_punctuation: flags.contains("h"),
+        },
+        width: std.num.parse_f64(f[3]) ?? 100.0,
+        text: f[5].clone(),
+    })
+}
+
+priv fn measure_all(fonts: office.font.Db, samples: [Sample]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let shaper = office.text.Shaper.new()
+    let shaped = office.text.Shaped.new()
+    for s in samples {
+        let warnings = office.base.Warnings.new()
+        shaper.shape(fonts, s.text, s.runs, s.options, mut shaped, mut warnings)
+        out.push_str("{\"natural\":${shaped.width(0, shaped.len(), .{})},\"clean\":${warnings.is_clean()},\"lines\":[")
+        let from: u64 = 0
+        while from < shaped.len() {
+            let f = shaped.fit(from, s.width, true)
+            if from > 0 { out.push_str(",") }
+            out.push_str("{\"width\":${f.width},\"hanging\":${f.hanging},\"text\":")
+            let (a, b) = (shaped.clusters[from].text.to_u64(), shaped.clusters[f.visible_end].text.to_u64())
+            std.json.push_str(mut out, shaped.text[a..b].clone())
+            out.push_str(",\"x\":[")
+            for k in from..f.visible_end {
+                if k > from { out.push_str(",") }
+                out.push_str("[${shaped.clusters[k].text.to_u64() - a},${shaped.offset(from, f.visible_end, k, .{ squeeze: f.squeeze })}]")
+            }
+            out.push_str("]}")
+            from = if f.reason == .Tab { f.end + 1 } else { f.end }
+        }
+        out.push_str("]}\n")
+    }
+    out
+}
+
+/// Shapes and fits everything over and over for about a second, first with a new shaper each time.
+priv fn time_all(fonts: office.font.Db, samples: [Sample]) -> std.bytes.Bytes needs { std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    let shaped = office.text.Shaped.new()
+    let warnings = office.base.Warnings.new()
+    let chars: u64 = 0
+    for s in samples { for _ in s.text.chars() { chars += 1 } }
+    for keep in [false, true] {
+        let shaper = office.text.Shaper.new()
+        let (rounds, lines): (u64, u64) = (0, 0)
+        let start = std.perf.now_ns()
+        while std.perf.now_ns() - start < 1000000000 {
+            if !keep { shaper.forget() }
+            for s in samples {
+                shaper.shape(fonts, s.text, s.runs, s.options, mut shaped, mut warnings)
+                let from: u64 = 0
+                while from < shaped.len() {
+                    let f = shaped.fit(from, s.width, true)
+                    from = std.num.max(f.end, from + 1)
+                    lines += 1
+                }
+            }
+            rounds += 1
+        }
+        let seconds = (std.perf.now_ns() - start).to_f64() / 1.0e9
+        out.push_str("${if keep { "warm" } else { "cold" }}: ${(chars * rounds).to_f64() / seconds / 1.0e6} million characters per second, ${lines / rounds} lines\n")
+    }
+    out
+}
