@@ -19,3 +19,9 @@ LibreOffice files consulted, by module.
 - `i18npool/source/localedata/data/{ja_JP,zh_CN,zh_TW,ko_KR}.xml`: forbidden and hanging characters
 - `i18npool/source/breakiterator/breakiterator_cjk.cxx`: Hangul words, hanging punctuation
 - `sw/source/core/text/{guess,porlay,itrform2}.cxx`: spaces at line ends, compression of punctuation, space between scripts
+
+## dml colours, fills and themes
+
+- `oox/source/drawingml/color.cxx`: names and order of colour transforms. Its arithmetic for tint and shade is not used
+- `oox/source/drawingml/fillproperties.cxx`: defaults of gradients and picture fills
+- `oox/source/drawingml/effectproperties.cxx`: shadow direction and size

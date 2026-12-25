@@ -1,0 +1,170 @@
+namespace office.dml
+
+priv const THEME: str = "<a:theme xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' name='T'><a:themeElements><a:clrScheme name='Office'><a:dk1><a:sysClr val='windowText' lastClr='000000'/></a:dk1><a:lt1><a:sysClr val='window' lastClr='FFFFFF'/></a:lt1><a:accent1><a:srgbClr val='4F81BD'/></a:accent1></a:clrScheme><a:fontScheme name='Office'><a:majorFont><a:latin typeface='Cambria'/><a:ea typeface=''/><a:cs typeface=''/><a:font script='Jpan' typeface='MS P'/><a:font script='Hans' typeface='SimSun'/></a:majorFont><a:minorFont><a:latin typeface='Calibri'/><a:ea typeface='Meiryo'/></a:minorFont></a:fontScheme><a:fmtScheme name='Office'><a:fillStyleLst><a:solidFill><a:schemeClr val='phClr'/></a:solidFill><a:gradFill rotWithShape='1'><a:gsLst><a:gs pos='100000'><a:schemeClr val='phClr'><a:tint val='15000'/><a:satMod val='350000'/></a:schemeClr></a:gs><a:gs pos='0'><a:schemeClr val='phClr'><a:tint val='50000'/><a:satMod val='300000'/></a:schemeClr></a:gs></a:gsLst><a:lin ang='16200000' scaled='1'/></a:gradFill></a:fillStyleLst><a:lnStyleLst><a:ln w='9525' cap='flat' cmpd='sng' algn='ctr'><a:solidFill><a:schemeClr val='phClr'><a:shade val='95000'/><a:satMod val='105000'/></a:schemeClr></a:solidFill><a:prstDash val='solid'/></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst><a:outerShdw blurRad='40000' dist='20000' dir='5400000' rotWithShape='0'><a:srgbClr val='000000'><a:alpha val='38000'/></a:srgbClr></a:outerShdw></a:effectLst></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:blipFill><a:blip r:embed='rId1'/><a:tile sx='50000'/></a:blipFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"
+priv fn style_theme() -> Theme fails { office.base.Error } { Theme.read(office.opc.Tree.parse(THEME, "theme1.xml", .{})?, "ppt/theme/theme1.xml") }
+priv fn style_near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-6 }
+priv fn read_one(body: str, mut w: office.base.Warnings) -> Fill fails { office.base.Error } {
+    let t = test_tree(body)?
+    read_fill(t, t.root(), test_palette(), mut w) ?? Fill.Group
+}
+
+test "a theme gives colours, fonts and styles" {
+    let theme = style_theme()?
+    let w = office.base.Warnings.new()
+    let p = theme.palette(ColorMap.standard())
+    assert p.scheme("accent1") == office.base.Color.from_hex("4F81BD") && p.scheme("accent2") == office.base.Color.from_hex("ED7D31")
+    assert theme.typeface("+mj-lt", "ja-JP") == "Cambria" && theme.typeface("+mj-ea", "ja-JP") == "MS P"
+    assert theme.typeface("+mj-ea", "zh-CN") == "SimSun" && theme.typeface("+mj-ea", "en-US") == "" && theme.typeface("+mn-ea", "") == "Meiryo"
+    assert theme.typeface("Arial", "") == "Arial" && theme.word_typeface("minorHAnsi", "") == "Calibri"
+    assert theme.word_typeface("majorEastAsia", "ja-JP") == "MS P" && script_of("zh-Hant-TW") == "Hant"
+
+    let t = test_tree("<p:style><lnRef idx='1'><schemeClr val='accent1'/></lnRef><fillRef idx='2'><schemeClr val='accent1'/></fillRef><effectRef idx='1'><schemeClr val='accent1'/></effectRef><fontRef idx='minor'><schemeClr val='lt1'/></fontRef></p:style><p:spPr><ln w='25400'><prstDash val='dash'/></ln></p:spPr><p:off><noFill/><ln><noFill/></ln><effectLst/></p:off>")?
+    let look = Look.from_style(t, t.child(t.root(), "p:style"), theme, p, mut w)
+    assert look.text_color == .Some(office.base.WHITE) && look.text_font == .Some(.Minor)
+    let .Some(.Gradient(g)) = look.fill else { assert false; return }
+    assert hex(g.stops[0].color) == "A3C4FFFF" && hex(g.stops[1].color) == "E5EEFFFF" && g.kind == .Linear { angle: 270.0, scaled: true }
+    look.apply(t, t.child(t.root(), "p:spPr"), p, mut w)
+    let .Some(.Solid(c)) = look.line.fill else { assert false; return }
+    let stroke = look.line.stroke()
+    assert hex(c) == "4A7EBBFF" && stroke.width == 2.0 && stroke.dash.view_of() == [8.0, 6.0] && look.line.is_visible()
+    let .Some(s) = look.effects.shadow else { assert false; return }
+    assert hex(s.color) == "00000061" && s.direction == 90.0 && !s.rotate_with_shape
+    look.apply(t, t.child(t.root(), "p:off"), p, mut w)
+    assert look.fill == .Some(.None) && !look.line.is_visible() && look.effects == Effects {}
+
+    let .Picture(back) = theme.fill(1001, p, mut w) else { assert false; return }
+    assert back.from_theme && back.embed == "rId1" && back.mode == .Tile(.{ scale_x: 0.5 })
+    assert theme.fill(0, p, mut w) == .None && theme.fill(9, p.with_placeholder(.Some(c)), mut w) == .Solid(c)
+    assert w.items.is_empty()
+}
+
+test "a theme override replaces what it has" {
+    let over = office.opc.Tree.parse("<a:themeOverride xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'><a:clrScheme name='x'><a:accent1><a:srgbClr val='112233'/></a:accent1></a:clrScheme></a:themeOverride>", "", .{})?
+    let w = office.base.Warnings.new()
+    let theme = style_theme()?.with_override(move over, "o.xml")
+    let c = office.base.Color.from_rgb24(0x112233)
+    assert theme.colors[4] == c && theme.major.latin == "Cambria" && theme.part == "ppt/theme/theme1.xml"
+    assert theme.fill(1, theme.palette(ColorMap.standard()).with_placeholder(.Some(c)), mut w) == .Solid(c)
+    assert Theme.standard().colors[4] == office.base.Color.from_rgb24(0x4472C4)
+}
+
+test "backgrounds come from properties or the theme" {
+    let theme = style_theme()?
+    let w = office.base.Warnings.new()
+    let t = test_tree("<p:bg><p:bgRef idx='1001'><schemeClr val='bg1'/></p:bgRef></p:bg><p:bg><p:bgPr><solidFill><srgbClr val='010203'/></solidFill></p:bgPr></p:bg><p:x/>")?
+    let p = theme.palette(ColorMap.standard())
+    let first = t.first_child(t.root())
+    assert read_background(t, first, theme, p, mut w) is .Some(.Picture(_))
+    let second = t.next_sibling(first)
+    assert read_background(t, second, theme, p, mut w) == .Some(.Solid(office.base.Color.from_rgb24(0x010203)))
+    assert read_background(t, t.next_sibling(second), theme, p, mut w).is_none()
+}
+
+priv const STOPS: str = "<gsLst><gs pos='0'><srgbClr val='000000'/></gs><gs pos='100000'><srgbClr val='FFFFFF'/></gs></gsLst>"
+priv fn painted(body: str, box: office.base.Rect, turn: f64) -> office.scene.Gradient fails { office.base.Error } {
+    let w = office.base.Warnings.new()
+    let page = office.scene.PageBuilder.new(100.0, 100.0)
+    let _ = read_one(body, mut w)?.paint(mut page, box, turn)
+    page.finish().gradients[0].clone()
+}
+test "linear gradients touch the corners" {
+    let box = office.base.Rect.new(10.0, 20.0, 40.0, 20.0)
+    let .Linear { from, to } = painted("<gradFill>$STOPS<lin ang='0'/></gradFill>", box, 0.0)?.shape else { assert false; return }
+    assert style_near(from.x, 10.0) && style_near(to.x, 50.0) && style_near(from.y, 30.0)
+    let .Linear { from: a, to: b } = painted("<gradFill>$STOPS<lin ang='2700000'/></gradFill>", box, 0.0)?.shape else { assert false; return }
+    assert style_near(b.x - a.x, 30.0) && style_near(b.y - a.y, 30.0) && style_near(a.x + b.x, 60.0)
+    // Scaled, the line through the middle runs from corner to corner.
+    let .Linear { from: c, to: d } = painted("<gradFill>$STOPS<lin ang='2700000' scaled='1'/></gradFill>", box, 0.0)?.shape else { assert false; return }
+    let axis = d.sub(c)
+    assert style_near(axis.x * 40.0 - axis.y * 20.0, 0.0)
+    // A tile over the left half comes again on the right.
+    let half = painted("<gradFill flip='x'>$STOPS<lin ang='0'/><tileRect r='50000'/></gradFill>", box, 0.0)?
+    let .Linear { to: e, .. } = half.shape else { assert false; return }
+    assert style_near(e.x, 30.0) && half.spread == .Reflect
+}
+test "round and rectangular gradients start at their focus" {
+    let box = office.base.Rect.new(0.0, 0.0, 60.0, 80.0)
+    let .Radial { from, to_radius, .. } = painted("<gradFill>$STOPS<path path='circle'><fillToRect l='50000' t='50000' r='50000' b='50000'/></path></gradFill>", box, 0.0)?.shape else { assert false; return }
+    assert style_near(from.x, 30.0) && style_near(from.y, 40.0) && style_near(to_radius, 50.0)
+    let .Radial { from: corner, to_radius: far, .. } = painted("<gradFill>$STOPS<path path='circle'><fillToRect r='100000' b='100000'/></path><tileRect l='-100000' t='-100000'/></gradFill>", box, 0.0)?.shape else { assert false; return }
+    assert style_near(corner.x, 0.0) && style_near(corner.y, 0.0) && style_near(far, 100.0)
+    let .Rect { inner, outer } = painted("<gradFill>$STOPS<path path='rect'><fillToRect l='50000' t='-80000' r='50000' b='180000'/></path></gradFill>", box, 0.0)?.shape else { assert false; return }
+    assert style_near(inner.x, 30.0) && style_near(inner.w, 0.0) && style_near(inner.y, 0.0) && outer == box
+}
+test "a gradient that does not turn with the shape stays upright" {
+    let box = office.base.Rect.new(0.0, 0.0, 40.0, 20.0)
+    let g = painted("<gradFill rotWithShape='0'>$STOPS<lin ang='0'/></gradFill>", box, 90.0)?
+    let .Linear { from, to } = g.shape else { assert false; return }
+    let m = office.base.Matrix.rotation_about(90.0, box.center()).concat(g.matrix)
+    let (a, b) = (m.apply(from), m.apply(to))
+    assert style_near(a.y, b.y) && style_near(b.x - a.x, 20.0)
+}
+
+test "patterns have the ink their names promise" {
+    let count = 0u64
+    for (name, bits) in [("pct5", 2u64), ("pct25", 16u64), ("pct50", 32u64), ("pct75", 56u64), ("horz", 8u64), ("cross", 15u64), ("dkVert", 32u64), ("lgCheck", 32u64)] {
+        let v = pattern_bits(name) ?? 0
+        let n: u64 = 0
+        for i in 0..64u64 { n += v >> i & 1 }
+        assert n == bits
+        count += 1
+    }
+    assert count == 8 && pattern_bits("nothing").is_none()
+    let w = office.base.Warnings.new()
+    let f = read_one("<pattFill prst='nothing'><fgClr><srgbClr val='FF0000'/></fgClr></pattFill>", mut w)?
+    assert w.has(.PatternFill) && f.color() == .Some(office.base.Color.rgb(255, 0, 0))
+}
+
+test "picture fills are stretched, tiled and recoloured" {
+    let w = office.base.Warnings.new()
+    let store = office.scene.ImageStore.new()
+    let .Some(id) = store.add_rgba(4, 4, Vec.filled(64, 200)) else { assert false; return }
+    let page = office.scene.PageBuilder.new(100.0, 100.0)
+    let box = office.base.Rect.new(0.0, 0.0, 30.0, 30.0)
+    let path = office.base.Path.new()
+    path.rect(box)
+    for body in [
+        "<blipFill><blip r:embed='a'><alphaModFix amt='50000'/><lum bright='20000'/></blip><srcRect l='25000'/><stretch><fillRect l='10000'/></stretch></blipFill>",
+        "<blipFill><blip r:embed='a'/><tile tx='12700' algn='ctr'/></blipFill>",
+        "<blipFill><blip r:embed='a'><grayscl/></blip><tile sx='500000' sy='500000' flip='xy'/></blipFill>",
+    ] {
+        let .Picture(p) = read_one(body, mut w)? else { assert false; return }
+        p.draw(mut page, path, .NonZero, box, 0.0, store, id)
+    }
+    let page = page.finish()
+    assert w.items.is_empty() && page.tiles.len() == 1 && page.images.len() == 5
+    let first = page.images[0]
+    assert first.opacity == 0.5 && first.crop.x == 0.25 && style_near(first.matrix.e, 3.0) && style_near(first.recolor.brightness, 0.2)
+    assert style_near(page.tiles[0].matrix.a, 3.0) && style_near(page.tiles[0].matrix.e, 14.5)
+    // The copy beside the first one is mirrored.
+    assert style_near(page.images[2].matrix.a, -15.0) && style_near(page.images[2].matrix.e, 30.0)
+}
+
+test "shadows move, scale and lean about their anchor" {
+    let w = office.base.Warnings.new()
+    let t = test_tree("<effectLst><outerShdw blurRad='12700' dist='127000' dir='0' sx='200000' sy='50000' algn='tl'><prstClr val='black'/></outerShdw><glow rad='25400'><srgbClr val='FF0000'/></glow><softEdge rad='12700'/><reflection stA='50000' endPos='35000'/></effectLst><effectLst><innerShdw><prstClr val='black'/></innerShdw></effectLst><other/>")?
+    let first = t.first_child(t.root())
+    let e = effects_of(t, first, test_palette(), mut w)
+    let box = office.base.Rect.new(10.0, 10.0, 20.0, 20.0)
+    let .Some(layer) = e.layer(box, 90.0, 2.0) else { assert false; return }
+    let .Some(s) = layer.shadow else { assert false; return }
+    let at = s.matrix.apply(.{ x: 30.0, y: 30.0 })
+    assert style_near(at.x, 50.0) && style_near(at.y, 40.0) && s.blur == 2.0 && layer.soft_edge == 2.0 && layer.glow == .Some(.{ radius: 4.0, color: office.base.Color.rgb(255, 0, 0) })
+    let .Some(r) = e.reflection else { assert false; return }
+    assert r.start_alpha == 0.5 && r.end == 0.35 && w.items.is_empty()
+    let inner = effects_of(t, t.next_sibling(first), test_palette(), mut w)
+    assert w.has(.ShapeEffect) && inner.layer(box, 0.0, 1.0).is_none()
+    assert read_effects(t, t.root(), test_palette(), mut w).is_some() && read_effects(t, first, test_palette(), mut w).is_none()
+}
+
+test "lines read every attribute and tolerate nonsense" {
+    let w = office.base.Warnings.new()
+    let t = test_tree("<ln w='38100' cap='sq' cmpd='dbl' algn='in'><gradFill>$STOPS</gradFill><miter lim='400000'/><custDash><ds d='200000' sp='100000'/></custDash><tailEnd type='triangle' w='lg'/></ln><ln w='-5' cap='?'><solidFill/><custDash/></ln>")?
+    let first = t.first_child(t.root())
+    let a = LineStyle.read(t, first, test_palette(), mut w)
+    assert a.width == .Some(3.0) && a.compound == .Some(.Double) && a.inset == .Some(true) && a.stroke().miter_limit == 4.0 && a.stroke().cap == .Square
+    let .Some(tail) = a.tail else { assert false; return }
+    assert tail.kind == .Triangle && tail.width == .Large && a.head.is_none() && a.stroke().dash.len() == 2
+    let b = LineStyle.read(t, t.next_sibling(first), test_palette(), mut w)
+    assert b.width == .Some(0.0) && !b.is_visible() && b.stroke().dash.is_empty() && b.over(a).width == .Some(0.0) && b.over(a).cap == .Some(.Square)
+}

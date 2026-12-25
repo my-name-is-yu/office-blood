@@ -1,0 +1,214 @@
+namespace office.dml
+
+/// A theme part: colours, fonts, and the fills, lines and effects that shape styles refer to by number.
+pub struct Theme {
+    pub name: str
+    /// In the order of `Palette.colors`.
+    pub colors: [office.base.Color; 12]
+    pub major: ThemeFonts
+    pub minor: ThemeFonts
+    /// The part it came from, to look up `PictureFill` ids with `from_theme`; empty for the built-in theme.
+    pub part: str
+    tree: office.opc.Tree
+    formats: office.opc.Node
+}
+/// The fonts for headings or for body text. Names are empty where the theme leaves them to `scripts`.
+pub struct ThemeFonts {
+    pub latin: str = ""
+    pub east_asian: str = ""
+    pub complex: str = ""
+    /// ISO 15924 codes such as `Jpan` and the fonts for them.
+    pub scripts: Vec<(str, str)> = []
+}
+/// The colours of Office 2013 to 2022.
+priv const DEFAULT_COLORS: [u32; 12] = [
+    0x000000, 0xFFFFFF, 0x44546A, 0xE7E6E6, 0x4472C4, 0xED7D31, 0xA5A5A5, 0xFFC000, 0x5B9BD5, 0x70AD47, 0x0563C1, 0x954F72,
+]
+
+/// The theme for files without one: Office colours, Calibri, plain fills and lines.
+pub fn Theme.standard() -> Theme {
+    let colors: [office.base.Color; 12] = [office.base.BLACK; 12]
+    for i in 0..12 { colors[i] = office.base.Color.from_rgb24(DEFAULT_COLORS[i]) }
+    Theme {
+        name: "Office", colors,
+        major: .{ latin: "Calibri Light", scripts: [("Jpan", "游ゴシック Light")] },
+        minor: .{ latin: "Calibri", scripts: [("Jpan", "游ゴシック")] },
+        part: "", tree: office.opc.Tree.empty(), formats: office.opc.NIL,
+    }
+}
+/// Reads the theme part `part`. A missing or damaged one gives a warning, and `standard` where it says nothing.
+pub fn Theme.load(package: office.opc.Package, part: view str, mut warnings: office.base.Warnings) -> Theme {
+    Theme.read(package.tree_or_empty(part, mut warnings), part.to_owned())
+}
+/// From an `a:theme` tree. What it lacks is that of `standard`.
+pub fn Theme.read(move tree: office.opc.Tree, part: str) -> Theme {
+    let out = Theme.standard()
+    let root = tree.root()
+    let elements = tree.child(root, "a:themeElements")
+    out.name = (tree.attr(root, "name") ?? "").to_owned()
+    out.part = part.clone()
+    out.take_parts(tree, elements)
+    out.formats = tree.child(elements, "a:fmtScheme")
+    out.tree = move tree
+    out
+}
+/// The theme for a slide or chart with an `a:themeOverride` part: what the override has takes the place of the original.
+pub fn Theme.with_override(theme: Theme, move tree: office.opc.Tree, part: str) -> Theme {
+    let out = Theme {
+        name: theme.name.clone(), colors: theme.colors, major: theme.major.clone(), minor: theme.minor.clone(),
+        part: theme.part.clone(), tree: office.opc.Tree.empty(), formats: theme.formats,
+    }
+    out.take_parts(tree, tree.root())
+    let formats = tree.child(tree.root(), "a:fmtScheme")
+    if formats.exists() {
+        out.formats = formats
+        out.part = part.clone()
+        out.tree = move tree
+    } else { out.tree = theme.tree.clone() }
+    out
+}
+priv fn Theme.take_parts(mut theme: Theme, t: office.opc.Tree, elements: office.opc.Node) {
+    let none = Palette.new(theme.colors, ColorMap.standard())
+    for c in t.children(t.child(elements, "a:clrScheme")) {
+        let i = scheme_index(local_name(t.name(c))) ?? continue
+        if read_color(t, c, none) is .Some(color) { theme.colors[i] = color }
+    }
+    let fonts = t.child(elements, "a:fontScheme")
+    if t.has(fonts, "a:majorFont") { theme.major = read_theme_fonts(t, t.child(fonts, "a:majorFont")) }
+    if t.has(fonts, "a:minorFont") { theme.minor = read_theme_fonts(t, t.child(fonts, "a:minorFont")) }
+}
+priv fn read_theme_fonts(t: office.opc.Tree, node: office.opc.Node) -> ThemeFonts {
+    let out = ThemeFonts {}
+    for c in t.children(node) {
+        let face = (t.attr(c, "typeface") ?? "").to_owned()
+        match t.name(c) {
+            "a:latin" => out.latin = move face,
+            "a:ea" => out.east_asian = move face,
+            "a:cs" => out.complex = move face,
+            "a:font" => out.scripts.push(((t.attr(c, "script") ?? "").to_owned(), move face)),
+            _ => {},
+        }
+    }
+    out
+}
+
+/// The colours of the theme seen through a colour map.
+pub fn Theme.palette(theme: Theme, map: ColorMap) -> Palette { Palette.new(theme.colors, map) }
+/// `a:objectDefaults`: the look new shapes got when they were made. `kind` is `a:spDef`, `a:lnDef` or `a:txDef`; the
+/// node belongs to `theme.source()` and does not exist in most themes.
+pub fn Theme.object_defaults(theme: Theme, kind: str) -> office.opc.Node {
+    theme.tree.child(theme.tree.child(theme.tree.root(), "a:objectDefaults"), kind)
+}
+pub fn Theme.source(theme: Theme) -> view office.opc.Tree { theme.tree }
+
+/// The font a DrawingML `typeface` means: `+mj-` and `+mn-` with `lt`, `ea` or `cs` stand for theme fonts, and any
+/// other name is itself. `language` is that of the text, such as `ja-JP`; it decides where the theme lists fonts by
+/// script. Empty when the theme has no font for the case.
+pub fn Theme.typeface(theme: Theme, name: view str, language: view str) -> str {
+    if !name.starts_with("+m") || name.len() != 6 { return name.to_owned() }
+    let fonts = theme.fonts(name.starts_with("+mj"))
+    match name[4..] {
+        "lt" => fonts.latin.clone(),
+        "ea" => fonts.pick(fonts.east_asian, language),
+        "cs" => fonts.pick(fonts.complex, language),
+        _ => name.to_owned(),
+    }
+}
+/// The font for `w:asciiTheme`, `w:hAnsiTheme`, `w:eastAsiaTheme` or `w:cstheme`, such as `minorEastAsia`.
+pub fn Theme.word_typeface(theme: Theme, name: view str, language: view str) -> str {
+    let fonts = theme.fonts(name.starts_with("major"))
+    if name.ends_with("EastAsia") { return fonts.pick(fonts.east_asian, language) }
+    if name.ends_with("Bidi") { return fonts.pick(fonts.complex, language) }
+    fonts.latin.clone()
+}
+priv fn Theme.fonts(theme: Theme, major: bool) -> view ThemeFonts { if major { theme.major } else { theme.minor } }
+priv fn ThemeFonts.pick(f: ThemeFonts, own: str, language: view str) -> str {
+    if !own.is_empty() { return own.clone() }
+    let script = script_of(language)
+    for (code, face) in f.scripts { if code == script { return face.clone() } }
+    ""
+}
+/// The script code theme fonts use for a language tag, or an empty string.
+pub fn script_of(language: view str) -> str {
+    let tag = language.to_owned().lower()
+    let main = tag.split("-")[0].clone()
+    match main {
+        "ja" => "Jpan",
+        "ko" => "Hang",
+        "zh" => if tag.contains("tw") || tag.contains("hk") || tag.contains("mo") || tag.contains("hant") { "Hant" } else { "Hans" },
+        "ar" | "fa" | "ps" | "sd" | "ur" => "Arab",
+        "he" | "yi" => "Hebr",
+        "th" => "Thai",
+        "am" | "ti" => "Ethi",
+        "bn" | "as" => "Beng",
+        "gu" => "Gujr",
+        "km" => "Khmr",
+        "kn" => "Knda",
+        "pa" => "Guru",
+        "iu" => "Cans",
+        "chr" => "Cher",
+        "ii" => "Yiii",
+        "bo" => "Tibt",
+        "dv" => "Thaa",
+        "hi" | "mr" | "ne" | "sa" | "kok" => "Deva",
+        "te" => "Telu",
+        "ta" => "Taml",
+        "syr" => "Syrc",
+        "or" => "Orya",
+        "ml" => "Mlym",
+        "lo" => "Laoo",
+        "si" => "Sinh",
+        "mn" => "Mong",
+        "vi" => "Viet",
+        "ug" => "Uigh",
+        "ka" => "Geor",
+        _ => "",
+    }
+}
+
+/// Child `index`, counted from 1, of a list of the format scheme.
+priv fn Theme.entry(theme: Theme, list: str, index: u64) -> office.opc.Node {
+    let i: u64 = 0
+    for c in theme.tree.children(theme.tree.child(theme.formats, list)) {
+        i += 1
+        if i == index { return c }
+    }
+    office.opc.NIL
+}
+/// The fill with the number of an `a:fillRef` or `p:bgRef`: 1 to 999 for shapes and from 1001 on for backgrounds; 0
+/// and 1000 are no fill. `palette` holds the colour of the reference as its placeholder. A number the theme does
+/// not have gives that colour alone.
+pub fn Theme.fill(theme: Theme, index: u64, palette: Palette, mut warnings: office.base.Warnings) -> Fill {
+    if index == 0 || index == 1000 { return .None }
+    let node = if index > 1000 { theme.entry("a:bgFillStyleLst", index - 1000) } else { theme.entry("a:fillStyleLst", index) }
+    let fill = fill_of(theme.tree, node, palette, mut warnings) ?? {
+        if palette.placeholder is .Some(c) { return .Solid(c) }
+        return .None
+    }
+    if fill is .Picture(p) { return .Picture(.{ from_theme: true, ..p.clone() }) }
+    fill
+}
+/// The line with the number of an `a:lnRef`; 0 is none.
+pub fn Theme.line(theme: Theme, index: u64, palette: Palette, mut warnings: office.base.Warnings) -> LineStyle {
+    let node = theme.entry("a:lnStyleLst", index)
+    if node.exists() { return LineStyle.read(theme.tree, node, palette, mut warnings) }
+    let out = LineStyle.empty()
+    out.fill = .Some(if index == 0 || palette.placeholder.is_none() { Fill.None } else { .Solid(palette.placeholder ?? office.base.BLACK) })
+    out
+}
+/// The effects with the number of an `a:effectRef`; 0 is none. A bevel in the style gives a warning.
+pub fn Theme.effects(theme: Theme, index: u64, palette: Palette, mut warnings: office.base.Warnings) -> Effects {
+    let node = theme.entry("a:effectStyleLst", index)
+    let shape = theme.tree.child(node, "a:sp3d")
+    if theme.tree.has(shape, "a:bevelT") || theme.tree.has(shape, "a:bevelB") { warnings.add(.Shape3d, "bevel of the theme style") }
+    read_effects(theme.tree, node, palette, mut warnings) ?? Effects {}
+}
+/// The fill of a `p:bg` node, from `p:bgPr` or `p:bgRef`; `.None` when there is none.
+pub fn read_background(t: office.opc.Tree, node: office.opc.Node, theme: Theme, palette: Palette, mut warnings: office.base.Warnings) -> Option<Fill> {
+    let own = t.child(node, "p:bgPr")
+    if own.exists() { return read_fill(t, own, palette, mut warnings) }
+    let style = t.child(node, "p:bgRef")
+    if !style.exists() { return .None }
+    let index = std.num.max(t.attr_i64(style, "idx") ?? 0, 0).to_u64()
+    .Some(theme.fill(index, palette.with_placeholder(read_color(t, style, palette)), mut warnings))
+}

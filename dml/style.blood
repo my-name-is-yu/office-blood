@@ -1,0 +1,260 @@
+namespace office.dml
+
+/// An `a:ln` or a line of the theme. `.None` marks what the node leaves to the style below it; `over` joins the two.
+pub struct LineStyle {
+    /// In points.
+    pub width: Option<f64>
+    pub fill: Option<Fill>
+    pub cap: Option<office.scene.LineCap>
+    pub join: Option<(office.scene.LineJoin, f64)>
+    pub dash: Option<Dash>
+    pub compound: Option<CompoundKind>
+    /// The line lies inside the edge instead of across it.
+    pub inset: Option<bool>
+    pub head: Option<LineEnd>
+    pub tail: Option<LineEnd>
+}
+@derive(Eq)
+pub enum Dash {
+    /// An `ST_PresetLineDashVal`.
+    Preset { name: str }
+    /// Dashes and gaps in turn, in line widths.
+    Custom { stops: Vec<f64> }
+}
+/// The width of a line that does not give one.
+pub const DEFAULT_LINE_WIDTH: f64 = 0.75
+
+pub fn LineStyle.empty() -> LineStyle {
+    LineStyle { width: .None, fill: .None, cap: .None, join: .None, dash: .None, compound: .None, inset: .None, head: .None, tail: .None }
+}
+/// Reads an `a:ln`, `a:lnL`, `w14:textOutline` or other node of that type. A missing node gives an empty style.
+pub fn LineStyle.read(t: office.opc.Tree, node: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> LineStyle {
+    let out = LineStyle.empty()
+    if color_attr(t, node, "w") is .Some(_) { out.width = .Some(emu_attr(t, node, "w", DEFAULT_LINE_WIDTH).max(0.0).min(1584.0)) }
+    out.fill = read_fill(t, node, palette, mut warnings)
+    out.cap = match color_attr(t, node, "cap") { .Some("rnd") => .Some(.Round), .Some("sq") => .Some(.Square), .Some("flat") => .Some(.Butt), _ => .None }
+    out.compound = if color_attr(t, node, "cmpd") is .Some(s) { .Some(CompoundKind.from_name(s)) } else { .None }
+    out.inset = if color_attr(t, node, "algn") is .Some(s) { .Some(s == "in") } else { .None }
+    for c in t.children(node) {
+        match local_name(t.name(c)) {
+            "round" => out.join = .Some((.Round, 10.0)),
+            "bevel" => out.join = .Some((.Bevel, 10.0)),
+            "miter" => out.join = .Some((.Miter, percent_attr(t, c, "lim", 8.0).max(1.0).min(1000.0))),
+            "prstDash" => out.dash = .Some(.Preset((color_attr(t, c, "val") ?? "solid").to_owned())),
+            "custDash" => {
+                let stops: Vec<f64> = []
+                for d in t.children(c) {
+                    if stops.len() >= 64 { break }
+                    stops.push(percent_attr(t, d, "d", 0.0))
+                    stops.push(percent_attr(t, d, "sp", 0.0))
+                }
+                out.dash = .Some(.Custom(move stops))
+            },
+            "headEnd" => out.head = .Some(read_line_end(t, c)),
+            "tailEnd" => out.tail = .Some(read_line_end(t, c)),
+            _ => {},
+        }
+    }
+    out
+}
+/// This style with what it leaves open taken from `base`.
+pub fn LineStyle.over(s: LineStyle, base: LineStyle) -> LineStyle {
+    LineStyle {
+        width: if s.width.is_some() { s.width } else { base.width },
+        fill: if s.fill.is_some() { s.fill.clone() } else { base.fill.clone() },
+        cap: if s.cap.is_some() { s.cap } else { base.cap },
+        join: if s.join.is_some() { s.join } else { base.join },
+        dash: if s.dash.is_some() { s.dash.clone() } else { base.dash.clone() },
+        compound: if s.compound.is_some() { s.compound } else { base.compound },
+        inset: if s.inset.is_some() { s.inset } else { base.inset },
+        head: if s.head.is_some() { s.head } else { base.head },
+        tail: if s.tail.is_some() { s.tail } else { base.tail },
+    }
+}
+/// Whether anything is drawn. A line without a fill is not.
+pub fn LineStyle.is_visible(s: LineStyle) -> bool {
+    match s.fill { .None | .Some(.None) => false, .Some(.Solid(c)) => c.a > 0, .Some(_) => true }
+}
+/// The stroke in points, round at the corners unless the style says otherwise. Compound lines, line ends and
+/// `inset` are up to the caller; see `compound_line` and `add_line_ends`.
+pub fn LineStyle.stroke(s: LineStyle) -> office.scene.StrokeStyle {
+    let width = s.width ?? DEFAULT_LINE_WIDTH
+    let cap = s.cap ?? office.scene.LineCap.Butt
+    let (join, limit) = s.join ?? (office.scene.LineJoin.Round, 10.0)
+    .{
+        width, cap, join, miter_limit: limit,
+        dash: match s.dash {
+            .Some(.Preset(name)) => preset_dash(name, width, cap),
+            .Some(.Custom(stops)) => custom_dash(stops, width, cap),
+            .None => [],
+        },
+    }
+}
+
+/// `a:effectLst`: what `office.scene.Layer` can draw, in points and degrees.
+@derive(Copy, Eq)
+pub struct Effects {
+    pub shadow: Option<ShadowEffect> = .None
+    pub glow: Option<office.scene.Glow> = .None
+    pub soft_edge: f64 = 0.0
+    pub reflection: Option<ReflectionEffect> = .None
+}
+@derive(Copy, Eq, Show)
+pub struct ShadowEffect {
+    pub color: office.base.Color
+    pub blur: f64
+    pub distance: f64
+    /// Clockwise from right.
+    pub direction: f64
+    pub scale_x: f64
+    pub scale_y: f64
+    pub skew_x: f64
+    pub skew_y: f64
+    /// The point of the box that scaling and skewing leave in place, 0 to 1 across and down.
+    pub anchor_x: f64
+    pub anchor_y: f64
+    pub rotate_with_shape: bool
+}
+/// `a:reflection`: the shape mirrored below itself, fading from `start_alpha` at `start` to `end_alpha` at `end`,
+/// both measured from its nearest edge in heights of the shape.
+@derive(Copy, Eq, Show)
+pub struct ReflectionEffect {
+    pub blur: f64
+    pub distance: f64
+    pub start_alpha: f64
+    pub start: f64
+    pub end_alpha: f64
+    pub end: f64
+    pub scale_y: f64
+}
+
+/// The effects inside `parent`, such as `p:spPr` or `a:rPr`. `.None` when it has neither `a:effectLst` nor
+/// `a:effectDag` and so inherits them; an empty list switches them off.
+pub fn read_effects(t: office.opc.Tree, parent: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> Option<Effects> {
+    let list = t.child(parent, "a:effectLst")
+    if list.exists() { return .Some(effects_of(t, list, palette, mut warnings)) }
+    let dag = t.child(parent, "a:effectDag")
+    if !dag.exists() { return .None }
+    if t.first_child(dag).exists() { warnings.add(.ShapeEffect, "effectDag") }
+    .Some(Effects {})
+}
+/// The effects that are children of `list`. Those that are not drawn give a warning.
+pub fn effects_of(t: office.opc.Tree, list: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> Effects {
+    let out = Effects {}
+    for c in t.children(list) {
+        match local_name(t.name(c)) {
+            "outerShdw" | "shadow" => if read_shadow(t, c, palette) is .Some(s) { out.shadow = .Some(s) },
+            "prstShdw" => if read_shadow(t, c, palette) is .Some(s) {
+                if out.shadow.is_none() { out.shadow = .Some(s) }
+                // shdw1 and shdw2 are the plain ones.
+                match color_attr(t, c, "prst") ?? "" { "shdw1" | "shdw2" => {}, name => warnings.add(.ShapeShadow, name.to_owned()) }
+            },
+            "glow" => {
+                let radius = emu_attr(t, c, "rad", 0.0)
+                if radius > 0.0 && read_color(t, c, palette) is .Some(color) { out.glow = .Some(.{ radius, color }) }
+            },
+            "softEdge" => out.soft_edge = emu_attr(t, c, "rad", 0.0).max(0.0),
+            "reflection" => {
+                out.reflection = .Some(.{
+                    blur: emu_attr(t, c, "blurRad", 0.0).max(0.0),
+                    distance: emu_attr(t, c, "dist", 0.0),
+                    start_alpha: percent_attr(t, c, "stA", 1.0).max(0.0).min(1.0),
+                    start: percent_attr(t, c, "stPos", 0.0),
+                    end_alpha: percent_attr(t, c, "endA", 0.0).max(0.0).min(1.0),
+                    end: percent_attr(t, c, "endPos", 1.0),
+                    scale_y: percent_attr(t, c, "sy", 1.0),
+                })
+            },
+            "innerShdw" | "blur" | "fillOverlay" => warnings.add(.ShapeEffect, local_name(t.name(c)).to_owned()),
+            _ => {},
+        }
+    }
+    out
+}
+priv fn read_shadow(t: office.opc.Tree, c: office.opc.Node, palette: Palette) -> Option<ShadowEffect> {
+    let color = read_color(t, c, palette)?
+    if color.a == 0 { return .None }
+    let align = color_attr(t, c, "algn") ?? "b"
+    .Some(.{
+        color,
+        blur: emu_attr(t, c, "blurRad", 0.0).max(0.0),
+        distance: emu_attr(t, c, "dist", 0.0),
+        direction: angle_attr(t, c, "dir", 0.0),
+        scale_x: percent_attr(t, c, "sx", 1.0),
+        scale_y: percent_attr(t, c, "sy", 1.0),
+        skew_x: angle_attr(t, c, "kx", 0.0),
+        skew_y: angle_attr(t, c, "ky", 0.0),
+        anchor_x: match align { "l" | "tl" | "bl" => 0.0, "r" | "tr" | "br" => 1.0, _ => 0.5 },
+        anchor_y: match align { "t" | "tl" | "tr" => 0.0, "l" | "ctr" | "r" => 0.5, _ => 1.0 },
+        rotate_with_shape: flag_attr(t, c, "rotWithShape", true),
+    })
+}
+/// The map from the shape on the page to its shadow. `box` is the box of the shape on the page and `turn` how far
+/// it is turned there, in degrees.
+pub fn ShadowEffect.matrix(s: ShadowEffect, box: office.base.Rect, turn: f64) -> office.base.Matrix {
+    let step = office.base.Matrix.rotation(if s.rotate_with_shape { s.direction + turn } else { s.direction }).apply_vector(.{ x: s.distance, y: 0.0 })
+    let at = office.base.Point { x: box.x + box.w * s.anchor_x, y: box.y + box.h * s.anchor_y }
+    let form = office.base.Matrix {
+        a: s.scale_x,
+        b: (s.skew_y.max(-89.0).min(89.0) * office.base.RADIANS).tan() * s.scale_x,
+        c: (s.skew_x.max(-89.0).min(89.0) * office.base.RADIANS).tan() * s.scale_y,
+        d: s.scale_y,
+    }
+    let m = office.base.Matrix.translation(at.x + step.x, at.y + step.y).concat(form).concat(office.base.Matrix.translation(-at.x, -at.y))
+    if m.is_finite() { m } else { office.base.Matrix {} }
+}
+/// The layer to draw a shape in, or `.None` when it needs none. `box` and `turn` are as in `ShadowEffect.matrix`;
+/// `scale` is the size of a point of the shape on the page. The reflection is not part of it.
+pub fn Effects.layer(e: Effects, box: office.base.Rect, turn: f64, scale: f64) -> Option<office.scene.Layer> {
+    if e.shadow.is_none() && e.glow.is_none() && e.soft_edge <= 0.0 { return .None }
+    .Some(.{
+        shadow: if e.shadow is .Some(s) {
+            let sized = ShadowEffect { distance: s.distance * scale, ..s }
+            .Some(.{ matrix: sized.matrix(box, turn), blur: s.blur * scale, color: s.color })
+        } else { .None },
+        glow: if e.glow is .Some(g) { .Some(.{ radius: g.radius * scale, color: g.color }) } else { .None },
+        soft_edge: e.soft_edge * scale,
+    })
+}
+
+/// How a shape looks: its style, with its own properties on top.
+pub struct Look {
+    /// `.None` when neither says anything.
+    pub fill: Option<Fill>
+    pub line: LineStyle
+    pub effects: Effects
+    /// The text colour and theme font of the style.
+    pub text_color: Option<office.base.Color>
+    pub text_font: Option<ThemeFont>
+}
+@derive(Copy, Eq, Show)
+pub enum ThemeFont { Major, Minor }
+
+pub fn Look.empty() -> Look { Look { fill: .None, line: LineStyle.empty(), effects: Effects {}, text_color: .None, text_font: .None } }
+/// Reads a `p:style`, `xdr:style`, `wps:style` or `cdr:style`. A missing node gives an empty look.
+pub fn Look.from_style(t: office.opc.Tree, node: office.opc.Node, theme: Theme, palette: Palette, mut warnings: office.base.Warnings) -> Look {
+    let out = Look.empty()
+    if !node.exists() { return out }
+    for c in t.children(node) {
+        let index = std.num.max(t.attr_i64(c, "idx") ?? 0, 0).to_u64()
+        let color = read_color(t, c, palette)
+        match local_name(t.name(c)) {
+            "lnRef" => out.line = theme.line(index, palette.with_placeholder(color), mut warnings),
+            "fillRef" => out.fill = .Some(theme.fill(index, palette.with_placeholder(color), mut warnings)),
+            "effectRef" => out.effects = theme.effects(index, palette.with_placeholder(color), mut warnings),
+            "fontRef" => {
+                out.text_color = color
+                out.text_font = match t.attr(c, "idx") ?? "" { "major" => .Some(.Major), "minor" => .Some(.Minor), _ => .None }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+/// Puts the fill, line and effects of an `spPr` node, or another with such children, over the look.
+pub fn Look.apply(mut look: Look, t: office.opc.Tree, properties: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) {
+    if read_fill(t, properties, palette, mut warnings) is .Some(f) { look.fill = .Some(move f) }
+    let line = t.child(properties, "a:ln")
+    if line.exists() { look.line = LineStyle.read(t, line, palette, mut warnings).over(look.line) }
+    if read_effects(t, properties, palette, mut warnings) is .Some(e) { look.effects = e }
+}

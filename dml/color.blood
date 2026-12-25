@@ -103,7 +103,7 @@ pub fn color_of(t: office.opc.Tree, node: office.opc.Node, palette: Palette) -> 
     }
     .Some(c.color())
 }
-priv fn color_attr(t: office.opc.Tree, n: office.opc.Node, name: str) -> Option<view str> {
+fn color_attr(t: office.opc.Tree, n: office.opc.Node, name: str) -> Option<view str> {
     if t.attr(n, name) is .Some(v) { return .Some(v) }
     t.attr(n, office.opc.key("w14:$name"))
 }

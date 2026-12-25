@@ -21,7 +21,10 @@ struct Totals {
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     if args.is_empty() { std.sys.Stdio.eprintln("usage: opc_scan LIST [REPORT]"); return 2 }
-    let list = std.sys.Fs.read_text(args[0]) catch { _ => { std.sys.Stdio.eprintln("cannot read ${args[0]}"); return 2 } }
+    let list = std.sys.Fs.read_text(args[0]) catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("${args[0]}: not UTF-8"); return 2 },
+    }
     let t = Totals {}
     let report = std.bytes.Bytes.new()
     for path in list.lines() {

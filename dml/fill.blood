@@ -1,0 +1,469 @@
+namespace office.dml
+
+/// What fills a shape, a line, a cell or text, with colours resolved but no size yet.
+@derive(Eq)
+pub enum Fill {
+    None
+    Solid { color: office.base.Color }
+    Gradient { gradient: GradientFill }
+    Pattern { pattern: PatternFill }
+    Picture { picture: PictureFill }
+    /// `a:grpFill`: the fill of the group around the shape, placed on the box of the group.
+    Group
+}
+@derive(Eq)
+pub struct GradientFill {
+    /// By rising offset, 0 to 1. Never empty.
+    pub stops: Vec<office.scene.Stop>
+    pub kind: GradientKind
+    /// The area the gradient spans, by its distances from the edges of the shape. It may be larger or smaller.
+    pub tile: Insets
+    pub flip_x: bool
+    pub flip_y: bool
+    /// Whether it turns with the shape.
+    pub rotate_with_shape: bool
+}
+@derive(Copy, Eq, Show)
+pub enum GradientKind {
+    /// Clockwise from left to right, in degrees. A scaled angle is that of a square stretched to the shape.
+    Linear { angle: f64, scaled: bool }
+    /// Circles around the centre of `focus`.
+    Circle { focus: Insets }
+    /// Rectangles around `focus`.
+    Rect { focus: Insets }
+}
+/// Distances of the edges of a rectangle from those of another, inwards, as fractions of its size.
+@derive(Copy, Eq, Show)
+pub struct Insets { pub left: f64 = 0.0, pub top: f64 = 0.0, pub right: f64 = 0.0, pub bottom: f64 = 0.0 }
+
+@derive(Copy, Eq, Show)
+pub struct PatternFill { pub bits: u64, pub foreground: office.base.Color, pub background: office.base.Color }
+
+@derive(Eq)
+pub struct PictureFill {
+    /// Relationship ids; empty when absent. Look them up in the part the fill was read from, or in the theme
+    /// part when `from_theme`.
+    pub embed: str = ""
+    pub link: str = ""
+    /// The SVG original of the picture in `embed`.
+    pub svg: str = ""
+    pub from_theme: bool = false
+    /// The parts of the picture that are cut away; negative ones add empty space.
+    pub crop: Insets = Insets {}
+    pub mode: PictureMode = .Stretch(Insets {})
+    pub opacity: f64 = 1.0
+    pub recolor: office.scene.Recolor = office.scene.Recolor {}
+    pub rotate_with_shape: bool = true
+}
+@derive(Copy, Eq, Show)
+pub enum PictureMode {
+    /// Over the shape's box with these insets.
+    Stretch { to: Insets }
+    Tile { tile: PictureTile }
+}
+/// Copies side by side, the first one at a corner, an edge or the middle of the box.
+@derive(Copy, Eq, Show)
+pub struct PictureTile {
+    /// Offset in points.
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    pub scale_x: f64 = 1.0
+    pub scale_y: f64 = 1.0
+    /// Every second copy mirrored.
+    pub flip_x: bool = false
+    pub flip_y: bool = false
+    /// Where the first copy sits: 0 is left or top, 0.5 the middle, 1 right or bottom.
+    pub align_x: f64 = 0.0
+    pub align_y: f64 = 0.0
+}
+
+/// The rectangle whose edges lie `i` inside those of `r`, edges in the wrong order swapped.
+pub fn Insets.apply(i: Insets, r: office.base.Rect) -> office.base.Rect {
+    office.base.Rect.from_edges(r.x + i.left * r.w, r.y + i.top * r.h, r.right() - i.right * r.w, r.bottom() - i.bottom * r.h)
+}
+/// Reads the `l`, `t`, `r` and `b` percentages of an `a:srcRect`, `a:fillRect`, `a:fillToRect` or `a:tileRect`.
+pub fn Insets.read(t: office.opc.Tree, node: office.opc.Node) -> Insets {
+    Insets { left: percent_attr(t, node, "l", 0.0), top: percent_attr(t, node, "t", 0.0), right: percent_attr(t, node, "r", 0.0), bottom: percent_attr(t, node, "b", 0.0) }
+}
+/// A percentage attribute as a fraction.
+fn percent_attr(t: office.opc.Tree, node: office.opc.Node, name: str, default: f64) -> f64 {
+    let v = color_number(color_attr(t, node, name) ?? { return default }) ?? { return default }
+    v / 100000.0
+}
+/// A length attribute in points.
+fn emu_attr(t: office.opc.Tree, node: office.opc.Node, name: str, default: f64) -> f64 {
+    let v = color_number(color_attr(t, node, name) ?? { return default }) ?? { return default }
+    v / office.base.EMU_PER_PT
+}
+/// An angle attribute in degrees.
+fn angle_attr(t: office.opc.Tree, node: office.opc.Node, name: str, default: f64) -> f64 {
+    let v = color_number(color_attr(t, node, name) ?? { return default }) ?? { return default }
+    v / 60000.0
+}
+priv fn flag_attr(t: office.opc.Tree, node: office.opc.Node, name: str, default: bool) -> bool {
+    match color_attr(t, node, name) { .Some("1" | "true" | "on") => true, .Some("0" | "false" | "off") => false, _ => default }
+}
+
+/// The fill among the children of `parent`, such as `p:spPr`, `a:ln`, `a:rPr` or `p:bgPr`. `.None` when it has
+/// none and so inherits one; `Fill.None` for `a:noFill`.
+pub fn read_fill(t: office.opc.Tree, parent: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> Option<Fill> {
+    for c in t.children(parent) { if fill_of(t, c, palette, mut warnings) is .Some(f) { return .Some(f) } }
+    .None
+}
+/// The fill a node such as `a:solidFill` or `pic:blipFill` describes, or `.None` for any other node.
+pub fn fill_of(t: office.opc.Tree, node: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> Option<Fill> {
+    match local_name(t.name(node)) {
+        "noFill" => .Some(.None),
+        "solidFill" => .Some(if read_color(t, node, palette) is .Some(c) { Fill.Solid(c) } else { Fill.None }),
+        "gradFill" => .Some(read_gradient(t, node, palette, mut warnings)),
+        "pattFill" => .Some(read_pattern(t, node, palette, mut warnings)),
+        "blipFill" => .Some(Fill.Picture(read_picture(t, node, palette, mut warnings))),
+        "grpFill" => .Some(.Group),
+        _ => .None,
+    }
+}
+
+priv fn child_of(t: office.opc.Tree, n: office.opc.Node, name: str) -> office.opc.Node {
+    for c in t.children(n) { if local_name(t.name(c)) == name { return c } }
+    office.opc.NIL
+}
+/// More stops than this are left out.
+priv const MAX_STOPS: u64 = 1000
+priv fn read_gradient(t: office.opc.Tree, node: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> Fill {
+    let stops: Vec<office.scene.Stop> = []
+    for g in t.children(child_of(t, node, "gsLst")) {
+        if stops.len() >= MAX_STOPS { break }
+        if local_name(t.name(g)) != "gs" { continue }
+        let color = read_color(t, g, palette) ?? continue
+        stops.push(.{ offset: percent_attr(t, g, "pos", 0.0).max(0.0).min(1.0), color })
+    }
+    if stops.is_empty() { return .None }
+    if stops.len() == 1 { return .Solid(stops[0].color) }
+    // Stops at the same place keep their order: the colour changes there at once.
+    stops.sort_by { a, b => if a.offset < b.offset { .Less } else if a.offset > b.offset { .Greater } else { .Equal } }
+    let path = child_of(t, node, "path")
+    let line = child_of(t, node, "lin")
+    let kind = if path.exists() {
+        let to = child_of(t, path, "fillToRect")
+        // Without the element the gradient starts in the top left corner.
+        let focus = if to.exists() { Insets.read(t, to) } else { Insets { right: 1.0, bottom: 1.0 } }
+        match color_attr(t, path, "path") {
+            .Some("circle") => GradientKind.Circle { focus },
+            .Some("shape") => { warnings.add(.GradientFill, "path=shape"); GradientKind.Rect { focus } },
+            _ => GradientKind.Rect { focus },
+        }
+    } else { GradientKind.Linear { angle: angle_attr(t, line, "ang", 0.0), scaled: flag_attr(t, line, "scaled", false) } }
+    let flip = color_attr(t, node, "flip") ?? "none"
+    .Gradient(.{
+        stops: move stops,
+        kind,
+        tile: Insets.read(t, child_of(t, node, "tileRect")),
+        flip_x: flip == "x" || flip == "xy",
+        flip_y: flip == "y" || flip == "xy",
+        rotate_with_shape: flag_attr(t, node, "rotWithShape", true),
+    })
+}
+priv fn read_pattern(t: office.opc.Tree, node: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> Fill {
+    let foreground = read_color(t, child_of(t, node, "fgClr"), palette) ?? office.base.BLACK
+    let background = read_color(t, child_of(t, node, "bgClr"), palette) ?? office.base.WHITE
+    let name = color_attr(t, node, "prst") ?? "pct5"
+    let bits = pattern_bits(name) ?? { warnings.add(.PatternFill, name.to_owned()); 0xAA55AA55AA55AA55 }
+    .Pattern(.{ bits, foreground, background })
+}
+/// The 8 by 8 cells of an `ST_PresetPatternVal`, as `office.scene.Pattern` stores them.
+pub fn pattern_bits(name: view str) -> Option<u64> {
+    .Some(match name {
+        "pct5" => 0x8000000008000000,
+        "pct10" => 0x8000080080000800,
+        "pct20" => 0x8800220088002200,
+        "pct25" => 0x8822882288228822,
+        "pct30" => 0xAA44AA11AA44AA11,
+        "pct40" => 0xAA55AA51AA55AA15,
+        "pct50" => 0xAA55AA55AA55AA55,
+        "pct60" => 0x77AADDAA77AADDAA,
+        "pct70" => 0x77DD77DD77DD77DD,
+        "pct75" => 0x77FFDDFF77FFDDFF,
+        "pct80" => 0xFFEFFFFEFFEFFFFE,
+        "pct90" => 0xFFFFFFEFFFFFFFFE,
+        "horz" => 0xFF00000000000000,
+        "vert" => 0x8080808080808080,
+        "ltHorz" => 0xFF000000FF000000,
+        "ltVert" => 0x8888888888888888,
+        "dkHorz" => 0xFFFF0000FFFF0000,
+        "dkVert" => 0xCCCCCCCCCCCCCCCC,
+        "narHorz" => 0xFF00FF00FF00FF00,
+        "narVert" => 0xAAAAAAAAAAAAAAAA,
+        "dashHorz" => 0xF00000000F000000,
+        "dashVert" => 0x8080808008080808,
+        "cross" => 0xFF80808080808080,
+        "dnDiag" => 0x8040201008040201,
+        "upDiag" => 0x0102040810204080,
+        "ltDnDiag" => 0x8844221188442211,
+        "ltUpDiag" => 0x1122448811224488,
+        "dkDnDiag" => 0xCC663399CC663399,
+        "dkUpDiag" => 0x3366CC993366CC99,
+        "wdDnDiag" => 0xC1E070381C0E0783,
+        "wdUpDiag" => 0xC183070E1C3870E0,
+        "dashDnDiag" => 0x0000884422110000,
+        "dashUpDiag" => 0x0000112244880000,
+        "diagCross" => 0x8142241818244281,
+        "smCheck" => 0x9966669999666699,
+        "lgCheck" => 0xF0F0F0F00F0F0F0F,
+        "smGrid" => 0xFF888888FF888888,
+        "lgGrid" => 0xFF80808080808080,
+        "dotGrid" => 0xAA00800080008000,
+        "smConfetti" => 0x8010022001084004,
+        "lgConfetti" => 0xB130031BD8C00C8D,
+        "horzBrick" => 0xFF808080FF080808,
+        "diagBrick" => 0x0102040818244281,
+        "solidDmnd" => 0x10387CFE7C381000,
+        "openDmnd" => 0x8244281028448201,
+        "dotDmnd" => 0x8000220008002200,
+        "plaid" => 0xAA55AA55F0F0F0F0,
+        "sphere" => 0x77898F8F7798F8F8,
+        "weave" => 0x8854224588142251,
+        "divot" => 0x0010081000800180,
+        "shingle" => 0x038448300C020101,
+        "wave" => 0x001825C0001825C0,
+        "trellis" => 0xFF66FF99FF66FF99,
+        "zigZag" => 0x8142241881422418,
+        _ => return .None,
+    })
+}
+
+/// Reads a picture with its crop, placing and colour changes from an `a:blipFill`, `p:blipFill`, `pic:blipFill` or
+/// other element that holds an `a:blip`.
+pub fn read_picture(t: office.opc.Tree, node: office.opc.Node, palette: Palette, mut warnings: office.base.Warnings) -> PictureFill {
+    let blip = child_of(t, node, "blip")
+    let out = PictureFill {
+        embed: (t.attr(blip, "r:embed") ?? "").to_owned(),
+        link: (t.attr(blip, "r:link") ?? "").to_owned(),
+        crop: Insets.read(t, child_of(t, node, "srcRect")),
+        rotate_with_shape: flag_attr(t, node, "rotWithShape", true),
+    }
+    for c in t.children(blip) { read_picture_effect(t, c, palette, mut out, mut warnings) }
+    let stretch = child_of(t, node, "stretch")
+    if stretch.exists() {
+        out.mode = .Stretch(Insets.read(t, child_of(t, stretch, "fillRect")))
+        return out
+    }
+    // A picture that says neither is tiled.
+    let tile = child_of(t, node, "tile")
+    let align = color_attr(t, tile, "algn") ?? "tl"
+    let flip = color_attr(t, tile, "flip") ?? "none"
+    out.mode = .Tile(.{
+        dx: emu_attr(t, tile, "tx", 0.0),
+        dy: emu_attr(t, tile, "ty", 0.0),
+        scale_x: percent_attr(t, tile, "sx", 1.0),
+        scale_y: percent_attr(t, tile, "sy", 1.0),
+        flip_x: flip == "x" || flip == "xy",
+        flip_y: flip == "y" || flip == "xy",
+        align_x: match align { "t" | "ctr" | "b" => 0.5, "tr" | "r" | "br" => 1.0, _ => 0.0 },
+        align_y: match align { "l" | "ctr" | "r" => 0.5, "bl" | "b" | "br" => 1.0, _ => 0.0 },
+    })
+    out
+}
+priv fn read_picture_effect(t: office.opc.Tree, c: office.opc.Node, palette: Palette, mut out: PictureFill, mut warnings: office.base.Warnings) {
+    match t.name(c) {
+        "a:alphaModFix" => out.opacity = percent_attr(t, c, "amt", 1.0).max(0.0).min(1.0),
+        "a:grayscl" => out.recolor.grayscale = true,
+        "a:biLevel" => out.recolor.threshold = .Some(percent_attr(t, c, "thresh", 0.5)),
+        "a:lum" => {
+            out.recolor.brightness = percent_attr(t, c, "bright", 0.0).max(-1.0).min(1.0)
+            out.recolor.contrast = percent_attr(t, c, "contrast", 0.0).max(-1.0).min(1.0)
+        },
+        "a:clrChange" => {
+            let .Some(from) = read_color(t, t.child(c, "a:clrFrom"), palette) else { return }
+            let .Some(to) = read_color(t, t.child(c, "a:clrTo"), palette) else { return }
+            out.recolor.replace = .Some((from, to))
+        },
+        "a:duotone" => {
+            let found: Vec<office.base.Color> = []
+            for x in t.children(c) { if color_of(t, x, palette) is .Some(v) { found.push(v) } }
+            if found.len() == 2 { out.recolor.duotone = .Some((found[0], found[1])) }
+        },
+        "a:extLst" => {
+            for s in t.descendants(c, "asvg:svgBlip") { out.svg = (t.attr(s, "r:embed") ?? "").to_owned() }
+        },
+        "a:alphaBiLevel" | "a:alphaCeiling" | "a:alphaFloor" | "a:alphaInv" | "a:alphaMod" | "a:alphaRepl" | "a:blur"
+            | "a:clrRepl" | "a:fillOverlay" | "a:hsl" | "a:tint" => warnings.add(.ImageEffect, t.name(c).to_owned()),
+        _ => {},
+    }
+}
+
+/// Changes every colour of the fill; pictures stay as they are.
+pub fn Fill.map_colors(f: Fill, change: office.base.Color -> office.base.Color) -> Fill {
+    match f {
+        .Solid(c) => .Solid(change(c)),
+        .Gradient(g) => {
+            let out = g.clone()
+            for s in mut out.stops { s.color = change(s.color) }
+            .Gradient(move out)
+        },
+        .Pattern(p) => .Pattern(.{ bits: p.bits, foreground: change(p.foreground), background: change(p.background) }),
+        _ => f.clone(),
+    }
+}
+/// The fill for a part of a shape with this path mode; see `PathFill.shade`.
+pub fn Fill.for_path(f: Fill, mode: PathFill) -> Fill {
+    match mode { .Normal => f.clone(), .None => .None, _ => f.map_colors { c => mode.shade(c) } }
+}
+/// One colour that stands for the fill, where only one is possible: the middle of a gradient, the foreground of a
+/// pattern. `.None` without a fill and for pictures.
+pub fn Fill.color(f: Fill) -> Option<office.base.Color> {
+    match f {
+        .Solid(c) => .Some(c),
+        .Gradient(g) => .Some(g.color_at(0.5)),
+        .Pattern(p) => .Some(p.foreground),
+        _ => .None,
+    }
+}
+priv fn GradientFill.color_at(g: GradientFill, at: f64) -> office.base.Color {
+    let before = g.stops[0]
+    for s in g.stops {
+        if s.offset >= at {
+            let d = s.offset - before.offset
+            return if d > 0.0 { before.color.lerp(s.color, (at - before.offset) / d) } else { s.color }
+        }
+        before = s
+    }
+    before.color
+}
+
+/// The paint for an area with the box `box`, in the current coordinates of `page`. `turn` is how far the current
+/// transform turns the shape, in degrees: fills that do not turn with it are turned back. Pictures and `Group`
+/// give `Paint.None`: draw pictures with `PictureFill.draw`, and call this on the fill of the group with its box.
+pub fn Fill.paint(f: Fill, mut page: office.scene.PageBuilder, box: office.base.Rect, turn: f64) -> office.scene.Paint {
+    match f {
+        .Solid(c) => .Solid(c),
+        .Gradient(g) => {
+            let (area, matrix) = if g.rotate_with_shape { (box, office.base.Matrix.identity()) } else { upright(box, turn) }
+            page.add_gradient(.{ shape: g.shape(area), spread: g.spread(), matrix, stops: g.stops.clone() })
+        },
+        .Pattern(p) => page.add_pattern(.{ bits: p.bits, foreground: p.foreground, background: p.background, origin: box.origin() }),
+        .None | .Picture(_) | .Group => .None,
+    }
+}
+/// The box around the turned `box`, not turned itself, and the map that puts it there against the turn.
+priv fn upright(box: office.base.Rect, turn: f64) -> (office.base.Rect, office.base.Matrix) {
+    let c = box.center()
+    let around = office.base.Matrix.rotation_about(turn, c).apply_rect(box)
+    (around, office.base.Matrix.rotation_about(-turn, c))
+}
+priv fn GradientFill.spread(g: GradientFill) -> office.scene.Spread {
+    let smaller = g.tile.left > 0.0 || g.tile.right > 0.0 || g.tile.top > 0.0 || g.tile.bottom > 0.0
+    if !smaller || !(g.kind is .Linear { .. }) { .Pad } else if g.flip_x || g.flip_y { .Reflect } else { .Repeat }
+}
+priv fn GradientFill.shape(g: GradientFill, box: office.base.Rect) -> office.scene.GradientShape {
+    let area = g.tile.apply(box)
+    match g.kind {
+        .Linear { angle, scaled } => linear_shape(area, angle, scaled),
+        .Circle { focus } => {
+            let c = focus.apply(box).center()
+            // The last colour is reached at the corner farthest from the centre.
+            let radius = (c.x - area.x).abs().max((area.right() - c.x).abs()).hypot((c.y - area.y).abs().max((area.bottom() - c.y).abs()))
+            .Radial { from: c, from_radius: 0.0, to: c, to_radius: radius }
+        },
+        .Rect { focus } => {
+            let inner = focus.apply(box)
+            .Rect {
+                inner: office.base.Rect.from_edges(
+                    within(inner.x, area.x, area.right()), within(inner.y, area.y, area.bottom()),
+                    within(inner.right(), area.x, area.right()), within(inner.bottom(), area.y, area.bottom()),
+                ),
+                outer: area,
+            }
+        },
+    }
+}
+priv fn within(v: f64, lo: f64, hi: f64) -> f64 { v.max(lo).min(hi) }
+/// The colours run at `angle`, first and last just touching two opposite corners of the box.
+fn linear_shape(box: office.base.Rect, angle: f64, scaled: bool) -> office.scene.GradientShape {
+    let d = office.base.Matrix.rotation(angle).apply_vector(.{ x: 1.0, y: 0.0 })
+    if scaled && box.w > 0.0 && box.h > 0.0 {
+        // The lines of one colour are stretched with the box; the axis stays at right angles to them.
+        let v = office.base.Point { x: d.x * box.h, y: d.y * box.w }
+        d = v.scale(1.0 / v.length())
+    }
+    let half = ((d.x * box.w).abs() + (d.y * box.h).abs()) / 2.0
+    let c = box.center()
+    .Linear { from: c.sub(d.scale(half)), to: c.add(d.scale(half)) }
+}
+
+/// Fills `path` with the picture, which the caller has put into `images` as `image`. `box` and `turn` are as in
+/// `Fill.paint`.
+pub fn PictureFill.draw(
+    p: PictureFill,
+    mut page: office.scene.PageBuilder,
+    path: office.base.Path,
+    rule: office.scene.FillRule,
+    box: office.base.Rect,
+    turn: f64,
+    images: office.scene.ImageStore,
+    image: office.base.ImageId,
+) {
+    if box.is_empty() || p.opacity <= 0.0 { return }
+    let (area, matrix) = if p.rotate_with_shape || turn == 0.0 { (box, office.base.Matrix.identity()) } else { upright(box, turn) }
+    let crop = office.base.Rect { x: p.crop.left, y: p.crop.top, w: 1.0 - p.crop.left - p.crop.right, h: 1.0 - p.crop.top - p.crop.bottom }
+    if crop.is_empty() { return }
+    match p.mode {
+        .Stretch(to) => {
+            let r = to.apply(area)
+            page.push_clip(path, rule)
+            page.save()
+            page.concat(matrix)
+            page.image(.{ image, matrix: .{ a: r.w, d: r.h, e: r.x, f: r.y }, crop, opacity: p.opacity, recolor: p.recolor })
+            page.restore()
+            page.pop_clip()
+        },
+        .Tile(tile) => {
+            let have = images.get(image)
+            let w = have.width.to_f64() * 72.0 / have.dpi_x * crop.w * tile.scale_x.abs()
+            let h = have.height.to_f64() * 72.0 / have.dpi_y * crop.h * tile.scale_y.abs()
+            if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) { return }
+            let x = area.x + (area.w - w) * tile.align_x + tile.dx
+            let y = area.y + (area.h - h) * tile.align_y + tile.dy
+            if p.recolor.is_identity() && p.crop == (Insets {}) {
+                page.save()
+                page.concat(matrix)
+                let paint = page.add_tile(.{
+                    image, matrix: .{ a: w, d: h, e: x, f: y }, mirror_x: tile.flip_x, mirror_y: tile.flip_y, opacity: p.opacity,
+                })
+                page.restore()
+                page.fill(path, rule, paint)
+                return
+            }
+            // Tiles know neither crops nor colour changes, so such copies are drawn one by one.
+            let (first_x, first_y) = (((area.x - x) / w).floor(), ((area.y - y) / h).floor())
+            let (nx, ny) = (((area.right() - x) / w).ceil() - first_x, ((area.bottom() - y) / h).ceil() - first_y)
+            page.push_clip(path, rule)
+            page.save()
+            page.concat(matrix)
+            if nx * ny <= MAX_COPIES {
+                for j in 0..ny.max(0.0).to_u64() {
+                    for i in 0..nx.max(0.0).to_u64() {
+                        let (cx, cy) = (first_x + i.to_f64(), first_y + j.to_f64())
+                        let (back_x, back_y) = (tile.flip_x && is_odd(cx), tile.flip_y && is_odd(cy))
+                        page.image(.{
+                            image,
+                            matrix: .{
+                                a: if back_x { -w } else { w },
+                                d: if back_y { -h } else { h },
+                                e: x + (cx + if back_x { 1.0 } else { 0.0 }) * w,
+                                f: y + (cy + if back_y { 1.0 } else { 0.0 }) * h,
+                            },
+                            crop, opacity: p.opacity, recolor: p.recolor,
+                        })
+                    }
+                }
+            } else {
+                // Too small to tell apart.
+                page.image(.{ image, matrix: .{ a: area.w, d: area.h, e: area.x, f: area.y }, crop, opacity: p.opacity, recolor: p.recolor })
+            }
+            page.restore()
+            page.pop_clip()
+        },
+    }
+}
+priv const MAX_COPIES: f64 = 20000.0
+priv fn is_odd(v: f64) -> bool { (v / 2.0).floor() * 2.0 != v }

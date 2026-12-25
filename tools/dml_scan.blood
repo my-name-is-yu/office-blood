@@ -1,0 +1,57 @@
+/// Development tool: reads the themes and the look of every shape in the packages named in a list file.
+///
+///     blood build office.tools.dml_scan.main -o dml_scan && ./dml_scan LIST
+///
+/// Prints how many there were and every kind of warning with its count.
+namespace office.tools.dml_scan
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.is_empty() { std.sys.Stdio.eprintln("usage: dml_scan LIST"); return 2 }
+    let list = std.sys.Fs.read_text(args[0]) catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("$path: $kind"); return 2 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("${args[0]}: not UTF-8"); return 2 },
+    }
+    let start = std.perf.now_ns()
+    let (themes, shapes, fills) = (0u64, 0u64, 0u64)
+    let seen: Map<str, u64> = Map.new()
+    for path in list.lines() {
+        if path.is_empty() { continue }
+        let data = std.sys.Fs.read(path) catch { e => { std.sys.Stdio.eprintln("$path: $e"); continue } }
+        let .Some(p) = (try office.opc.Package.open(data, .{})).ok() else { continue }
+        let w = office.base.Warnings.new()
+        let theme = office.dml.Theme.standard()
+        for name in p.part_names() {
+            if p.content_type(name).ends_with("theme+xml") { theme = office.dml.Theme.load(p, name, mut w); themes += 1 }
+        }
+        for name in p.part_names() {
+            if !name.ends_with(".xml") { continue }
+            let t = p.tree_or_empty(name, mut w)
+            let palette = theme.palette(office.dml.ColorMap.standard())
+            let page = office.scene.PageBuilder.new(720.0, 540.0)
+            for kind in ["p:spPr", "wps:spPr", "xdr:spPr", "c:spPr", "pic:spPr", "p:bg"] {
+                for n in t.descendants(t.root(), kind) {
+                    shapes += 1
+                    let look = office.dml.Look.empty()
+                    for s in t.children(t.parent(n)) {
+                        if t.name(s).ends_with(":style") { look = office.dml.Look.from_style(t, s, theme, palette, mut w) }
+                    }
+                    look.apply(t, n, palette, mut w)
+                    if office.dml.read_background(t, n, theme, palette, mut w) is .Some(f) { look.fill = .Some(move f) }
+                    let box = office.base.Rect.new(10.0, 10.0, 100.0, 50.0)
+                    if look.fill is .Some(f) { if !f.paint(mut page, box, 30.0).is_invisible() { fills += 1 } }
+                    let _ = look.line.stroke()
+                    if look.effects.layer(box, 30.0, 1.0) is .Some(layer) { page.push_layer(layer); page.pop_layer() }
+                }
+            }
+            let _ = page.finish()
+        }
+        for x in w.items {
+            let key = "${x.kind.name()} ${x.detail}"
+            seen.insert(key.clone(), (seen.lookup(key) ?? 0) + x.count)
+        }
+    }
+    std.sys.Stdio.eprintln("themes $themes, shapes $shapes, visible fills $fills, ${(std.perf.now_ns() - start) / 1_000_000} ms")
+    seen.for_each { k, n => std.sys.Stdio.eprintln("$n\t$k") }
+    0
+}

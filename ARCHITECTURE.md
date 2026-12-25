@@ -70,6 +70,12 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
 - `opc` names elements and attributes by the usual prefix (`a:ln`, `w:val`, `r:id`; `x:` for spreadsheets), whatever
   the file declares, and picks the `mc:AlternateContent` branch while parsing. Lookups on a missing node find nothing,
   so chains need no checks. Large sheets go through `opc.Reader`, not `Tree`.
+- `Package.recovered` marks a ZIP file that had to be repaired. `Package.tree` fails on broken XML;
+  `tree_or_empty` warns and gives what stands before the error.
+- DrawingML looks: `dml.Theme.load` once per theme part, `theme.palette(map)` once per master or document, then
+  `Look.from_style` and `Look.apply` for each shape. `Fill.paint` and `Effects.layer` need the box; pictures go through
+  `PictureFill.draw`, with ids looked up in the theme part when `from_theme`. Word and Excel tints are not the
+  DrawingML ones: use `word_tint`, `word_shade` and `excel_tint`.
 - Line heights come from `font.Match.line`, the metrics of the font that was asked for, and not from the face used.
 - `base.Error` ends a conversion; anything less is `Warnings`. `Warnings.set_location(part)` first, then `add` or
   `add_in(kind, place, detail)`. `Info` entries do not count against a clean conversion: a substituted font is one.
