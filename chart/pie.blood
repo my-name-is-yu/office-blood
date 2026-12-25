@@ -267,7 +267,7 @@ priv fn place_pie_labels(
             .InsideEnd => center = inside_place(d, x, block, spec.turn).0,
             .BestFit => if !outside {
                 let widest = d.radius * 0.8 * (1.0 + x.pulled)
-                if block.width > widest { block.wrap(widest) }
+                if block.width > widest && spec.width.is_none() { block.wrap(widest) }
                 let (at, fits) = inside_place(d, x, block, spec.turn)
                 center = at
                 outside = !fits
@@ -275,7 +275,7 @@ priv fn place_pie_labels(
             _ => {},
         }
         if outside {
-            block.wrap((source.width / 5.0).max(block.widest_word() + 0.1))
+            if spec.width.is_none() { block.wrap((source.width / 5.0).max(block.widest_word() + 0.1)) }
             let a = middle * office.base.RADIANS
             let way: office.base.Point = .{ x: step_of(a.cos()), y: step_of(a.sin()) }
             let start = anchor

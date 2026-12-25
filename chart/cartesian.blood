@@ -174,8 +174,8 @@ priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart:
 }
 /// How many labels go side by side on a value axis.
 priv fn steps_for(flat: bool, length: f64, view: AxisView, line: f64) -> f64 {
-    // PowerPoint leaves about two type sizes between labels side by side.
-    let size = if flat { view.widest_label() + view.style.size * 2.1 } else { line }
+    // Labels side by side keep some space between them.
+    let size = if flat { view.widest_label() + view.style.size * 0.75 } else { line }
     if size > 0.0 { (length / size).floor() } else { 10.0 }
 }
 priv fn PlacedSet.draw_groups(p: PlacedSet, mut pen: Pen, source: Source, looks: Looks, chart: Chart, wanted: GroupKind -> bool) fails { office.base.Error } {

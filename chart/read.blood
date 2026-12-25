@@ -111,7 +111,11 @@ priv fn fraction(t: office.opc.Tree, layout: office.opc.Node, name: str) -> Opti
 }
 /// Reads the `c:layout` inside `holder`.
 fn read_layout(t: office.opc.Tree, holder: office.opc.Node) -> Layout {
-    let m = t.child(t.child(holder, "c:layout"), "c:manualLayout")
+    read_layout_in(t, t.child(holder, "c:layout"))
+}
+/// Reads the `c:manualLayout` of a `c:layout` or `c15:layout`.
+fn read_layout_in(t: office.opc.Tree, layout: office.opc.Node) -> Layout {
+    let m = t.child(layout, "c:manualLayout")
     if !m.exists() { return Layout {} }
     Layout {
         x: fraction(t, m, "c:x"), y: fraction(t, m, "c:y"), w: fraction(t, m, "c:w"), h: fraction(t, m, "c:h"),

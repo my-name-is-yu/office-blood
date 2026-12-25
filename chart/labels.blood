@@ -16,6 +16,8 @@ struct LabelSpec {
     separator: Option<str> = .None
     format: Option<str> = .None
     layout: Layout = Layout {}
+    /// The width for the text where the file gives the label a size.
+    width: Option<f64> = .None
     style: TextStyle
     look: office.dml.Look
     turn: f64 = 0.0
@@ -163,6 +165,8 @@ priv fn LabelSpec.with(s: LabelSpec, looks: Looks, group: Group, node: office.op
         .Some("t") => .Above, .Some("b") => .Below, .Some("l") => .Left, .Some("r") => .Right, .Some("bestFit") => .BestFit, _ => s.place,
     }
     out.layout = read_layout(t, node)
+    // The size of the box, with 3 pt on either side.
+    if read_layout_in(t, find_ext(t, node, "c15:layout")).w is .Some(w) { out.width = .Some((w * looks.source.width - 6.0).max(1.0)) }
     let body = t.child(node, "c:txPr")
     if body.exists() {
         out.style.apply_body(looks.source, body, mut warnings)
@@ -213,7 +217,7 @@ fn LabelBook.block(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, fac
         }
         plain_text(text, s.style, 0.5)
     }
-    TextBlock.lay(mut pen, source, paragraphs, wrap)
+    TextBlock.lay(mut pen, source, paragraphs, s.width ?? wrap)
 }
 
 /// Draws a label with its centre at `center`. `from` is the point it belongs to, for a line from there when the file
