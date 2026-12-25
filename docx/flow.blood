@@ -368,22 +368,18 @@ priv fn Engine.place_anchors(
                 }
             }
         }
+        // Up to Word 2010, objects at the edges of the column stand inside the indents of their paragraph.
+        if cx.model.settings.mode < 15 && anchor.horizontal.from == .Column && anchor.horizontal.at is .Low | .High | .Inside | .Outside {
+            let (left, right) = if b.right_to_left { (b.indent_end, b.indent_start) } else { (b.indent_start, b.indent_end) }
+            frames.column.x += left
+            frames.column.w -= left + right
+        }
         let known = f.is_known(a.drawing)
         let size = frames.size_of(d, anchor)
         let (stories, height) = e.object_stories(cx, d, size)?
         size.1 = height
         let rect = office.base.Rect.new(frames.place_x(anchor.horizontal, size.0), frames.place_y(anchor.vertical, size.1), size.0, size.1)
         if known is .Some(r) { rect = .{ x: r.x, y: r.y, ..rect } } else {
-            // Up to Word 2010, objects at the edge of the column keep their distance to it.
-            if cx.model.settings.mode < 15 && anchor.wrap != .None && anchor.wrap != .TopAndBottom && anchor.horizontal.from == .Column {
-                rect.x += match anchor.horizontal.at {
-                    .Low => anchor.distance.left,
-                    .High => -anchor.distance.right,
-                    .Inside => if f.even { -anchor.distance.right } else { anchor.distance.left },
-                    .Outside => if f.even { anchor.distance.left } else { -anchor.distance.right },
-                    _ => 0.0,
-                }
-            }
             rect = f.keep_apart(anchor, rect)
             if exclusion_of(anchor, d, rect, a.drawing, f.page) is .Some(out) {
                 f.keep_clear(move out, rect, top)

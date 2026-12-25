@@ -54,3 +54,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX floating tables: header rows do not repeat on the pages after the first; LibreOffice repeats them.
 - DOCX text boxes: the space after the last paragraph counts, also when the text stands in the middle or at the bottom, as the heights that Word saved for boxes which fit their text show; LibreOffice drops it.
 - DOCX shapes of VML in the line have no distance to the text; LibreOffice adds 9 pt on both sides.
+- DOCX objects at the right of the margin or column stand at its edge; LibreOffice before 25.2 keeps their distance to the text free as well.
