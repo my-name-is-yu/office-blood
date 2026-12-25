@@ -25,8 +25,10 @@ class Raster:
         """From an H x W x 3 array, red first."""
         a = np.asarray(a)
         h, w = a.shape[:2]
-        packed = a[:, :, 0].astype(np.uint32) << 16 | a[:, :, 1].astype(np.uint32) << 8 | a[:, :, 2]
-        return Raster._cut(packed, h, w)
+        wide = np.zeros((h, w, 4), dtype=np.uint8)
+        for k in range(3):
+            wide[:, :, 2 - k] = a[:, :, k]
+        return Raster._cut(wide.view("<u4").reshape(h, w), h, w)
 
     @staticmethod
     def of_bgrx(a):

@@ -4,6 +4,7 @@ import collections
 import numpy as np
 from PIL import Image
 
+import causes
 import pdfread
 from raster import TILE, Raster, common_box
 
@@ -142,21 +143,28 @@ def _split_by_gap(t, i):
 
 
 def line_breaks(cand, ref, m):
-    """F1 of the line ends. A line end agrees when the aligned character also ends its line. Gaps close to the
+    """F1 of the line ends, and the disputed ones as `line_ends` gives them. A line end agrees when the aligned character also ends its line. Gaps close to the
     width that separates two table cells from two words count neither way, nor do ends in text that the reference
     has but does not show, such as the end of a cell that is cut off."""
+    ends = list(line_ends(cand, ref, m))
+    count = collections.Counter(kind for kind, _, _ in ends)
+    tp, fn, fp = count["agree"], count["missing"], count["extra"]
+    total = 2 * tp + fn + fp
+    return {"f1": 1.0 if total == 0 else 2 * tp / total, "agree": tp, "missing": fn, "extra": fp}, [e for e in ends if e[0] != "agree"]
+
+
+def line_ends(cand, ref, m):
+    """(kind, index in the reference, index in the candidate) of each line end that counts: `agree`, `missing` for one that only
+    the reference has, `extra` for one that only the candidate has. An index is -1 where there is no counterpart."""
     back = {j: i for i, j in enumerate(m) if j >= 0}
-    tp = fn = fp = 0
     for i, end in enumerate(ref.end):
         if not end:
             continue
         j = m[i]
         if j >= 0 and cand.end[j]:
-            tp += 1
-        elif not ref.shown[i]:
-            continue
-        elif not (j >= 0 and _split_by_gap(ref, i) and cand.gap[j] > 1.0):
-            fn += 1
+            yield "agree", i, j
+        elif ref.shown[i] and not (j >= 0 and _split_by_gap(ref, i) and cand.gap[j] > 1.0):
+            yield "missing", i, j
     for j, end in enumerate(cand.end):
         if not end or not cand.shown[j]:
             continue
@@ -164,9 +172,7 @@ def line_breaks(cand, ref, m):
         if i >= 0 and (ref.end[i] or not ref.shown[i + 1]):
             continue
         if not (i >= 0 and _split_by_gap(cand, j) and ref.gap[i] > 1.0):
-            fp += 1
-    total = 2 * tp + fn + fp
-    return {"f1": 1.0 if total == 0 else 2 * tp / total, "agree": tp, "missing": fn, "extra": fp}
+            yield "extra", i, j
 
 
 def word_starts(t):
@@ -180,9 +186,8 @@ def word_starts(t):
     return out
 
 
-def text_places(cand, ref, m):
-    """(elements, at their place and of about the right size, absent) for the text that the reference shows."""
-    starts = [i for i in word_starts(ref) if ref.shown[i]]
+def text_places(cand, ref, m, starts):
+    """(elements, at their place and of about the right size, absent) for the characters `starts` of the reference."""
     hit = lost = 0
     for i in starts:
         j = m[i]
@@ -198,24 +203,27 @@ def text_places(cand, ref, m):
 # ---- shapes --------------------------------------------------------------------------------------------
 
 def shape_places(cand_boxes, ref_boxes, page):
-    """(elements, within tolerance) for the visible images and paths of a reference page.
+    """(elements, within tolerance, the others) for the visible images and paths of a reference page.
 
     A reference box agrees when the candidate has an object with the same four edges and shows something there, or when both pages look the
     same along its outline and mostly inside: programs cut the same drawing into different objects.
+    The others are listed as (kind, box, the candidate's box of that kind most like it within 100 points or None).
     """
     unique = []
-    for _, x0, y0, x1, y1 in ref_boxes:
+    for kind, x0, y0, x1, y1 in ref_boxes:
         if min(x1 - x0, y1 - y0) < MIN_SHAPE:
             continue
         if not any(abs(x0 - u[0]) < 1 and abs(y0 - u[1]) < 1 and abs(x1 - u[2]) < 1 and abs(y1 - u[3]) < 1 for u in unique[-60:]):
-            unique.append((x0, y0, x1, y1))
+            unique.append((x0, y0, x1, y1, kind))
         if len(unique) >= 400:
             break
     if not unique:
-        return 0, 0
+        return 0, 0, []
     boxes = np.array([b[1:] for b in cand_boxes], dtype=float).reshape(-1, 4)
     seen = hit = 0
-    for u in unique:
+    others = []
+    alike = {k: boxes[np.array([b[0] == k for b in cand_boxes], dtype=bool)] for k in ("image", "path")}
+    for *u, kind in unique:
         total, bad = page.outline(u) if page is not None else (1, 1)
         if total < 4 and page is not None:
             total, bad = page.inside(u)
@@ -224,11 +232,23 @@ def shape_places(cand_boxes, ref_boxes, page):
         seen += 1
         if boxes.size and bool((np.abs(boxes - np.array(u)).max(axis=1) <= TOLERANCE).any()) and (page is None or page.draws(u)):
             hit += 1
-        elif bad <= 0.1 * total and page is not None:
+            continue
+        if bad <= 0.1 * total and page is not None:
             # The outline may only have crossed something else, so most of the area has to be right as well.
             total, bad = page.inside(u)
-            hit += bad <= 0.5 * total
-    return seen, hit
+            if bad <= 0.5 * total:
+                hit += 1
+                continue
+        others.append((kind, u, _most_like(u, alike[kind])))
+    return seen, hit, others
+
+
+def _most_like(box, boxes):
+    if not boxes.size:
+        return None
+    far = np.abs(boxes - np.array(box)).max(axis=1)
+    k = int(far.argmin())
+    return boxes[k].tolist() if far[k] <= 100 else None
 
 
 # ---- page images ---------------------------------------------------------------------------------------
@@ -534,14 +554,17 @@ def look(doc):
 
 
 def _on_white(picture):
-    """An open picture as an array of red, green and blue."""
+    """An open picture as a Raster."""
     if picture.mode in ("RGBA", "LA", "PA") or "transparency" in picture.info:
         picture = picture.convert("RGBA")
         if picture.getextrema()[3][0] < 255:
             paper = Image.new("RGBA", picture.size, (255, 255, 255, 255))
             paper.alpha_composite(picture)
             picture = paper
-    return np.asarray(picture.convert("RGB"))
+    if picture.mode not in ("RGB", "RGBA", "RGBX"):
+        picture = picture.convert("RGB")
+    return Raster.of_bgrx(np.frombuffer(picture.tobytes("raw", "BGRX" if picture.mode == "RGB" else "BGRA"), dtype=np.uint8)
+                          .reshape(picture.height, picture.width, 4))
 
 
 def png_pages(n, files):
@@ -570,7 +593,7 @@ def compare(cand, ref):
     none = range(0)
 
     both = min(cand.n, ref.n)
-    pages, shapes, shape_hits = [], 0, 0
+    pages, shapes, shape_hits, out_of_place = [], 0, 0, []
     lost = unmatched = ink = ref_ink = 0        # pixels of pictures
     pictures = {}                   # reference pages of which nothing came out -> pixels of their pictures
     for i in chosen:
@@ -591,7 +614,8 @@ def compare(cand, ref):
         a, bare_a = cand.mark_shown(i, scale, tc, sc.get(i, none))
         b, bare_b = ref.mark_shown(i, scale, tr, sr.get(i, none))
         p = PageImages(a, b, scale, (bare_a, bare_b))
-        s, h = shape_places(cand.boxes(i), ref.boxes(i), p)
+        s, h, others = shape_places(cand.boxes(i), ref.boxes(i), p)
+        out_of_place += [(i, *o) for o in others]
         shapes, shape_hits = shapes + s, shape_hits + h
         lost, unmatched, ink, ref_ink = lost + p.lost, unmatched + p.unmatched, ink + p.ink, ref_ink + p.ref_ink
         e = {"page": i + 1, "difference": round(p.difference, 4), "fine": round(p.fine, 4), "coarse": round(p.coarse, 4)}
@@ -613,9 +637,10 @@ def compare(cand, ref):
         m[i] = -1
     visible = sum(tr.shown)
     out["hidden_text"] = round(len(hidden) / visible, 4) if visible else 0.0
-    out["lines"] = line_breaks(tc, tr, m)
+    out["lines"], disputed = line_breaks(tc, tr, m)
     out["aligned"] = sum(j >= 0 for i, j in enumerate(m) if tr.shown[i]) / visible if visible else 1.0
-    elements, within, gone = text_places(tc, tr, m)
+    starts = [i for i in word_starts(tr) if tr.shown[i]]
+    elements, within, gone = text_places(tc, tr, m, starts)
     out["text_elements"], out["text_within"], out["text_lost"] = elements, within, gone
     out["shapes"], out["shapes_within"] = shapes, shape_hits
     total = elements + shapes
@@ -636,4 +661,7 @@ def compare(cand, ref):
     out["lost_pictures"] = bool(lost >= 200 and ref_ink - ink >= 0.5 * lost and lost >= 0.5 * unmatched)
     out["loose_fonts"] = sorted(cand.loose_fonts)[:20]
     out["images"] = pages
+    why = causes.explain(tc, tr, m, disputed, starts, out_of_place)
+    if why:
+        out["why"] = why
     return out, tc.seen(), tr.seen()

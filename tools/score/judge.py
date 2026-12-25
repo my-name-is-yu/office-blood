@@ -63,14 +63,15 @@ def hopeless(record):
     return bool(record.get("foreign") or (record.get("source_error") and not record["has_ref"] and record["outcome"] == "error"))
 
 
+def stable(record):
+    """The verdict on item 1."""
+    return not ({record["outcome"], (record.get("png") or {}).get("outcome")} & {"crash", "timeout"}) and (record.get("rss") or 0) <= 1024
+
+
 def items(record, engine, baseline=None):
     """The verdict on each per-file item: True, False or None when it cannot be judged."""
     made = record["outcome"] == "ok" and not record.get("unreadable")
-    out = {"stable": record["outcome"] not in ("crash", "timeout")}
-    if record.get("rss") and record["rss"] > 1024:
-        out["stable"] = False
-    if (record.get("png") or {}).get("outcome") in ("crash", "timeout"):
-        out["stable"] = False
+    out = {"stable": stable(record)}
     if hopeless(record):
         return {**out, "clean": None, "pages": None, "lines": None, "places": None, "image": None, "text": None}
     report = record.get("report")

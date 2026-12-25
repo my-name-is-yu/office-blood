@@ -126,6 +126,7 @@ class Document:
             raise Unopened(str(e)) from None
         self.n = len(self.pdf)
         self.loose_fonts = set()
+        self.keep = {}          # rasters that will be wanted again: page -> None or (scale, Raster)
 
     def close(self):
         self.pdf.close()
@@ -146,6 +147,8 @@ class Document:
 
     def raster(self, i, scale):
         """The page as a Raster."""
+        if self.keep.get(i) and self.keep[i][0] == scale:
+            return self.keep[i][1]
         page = self.pdf[i]
         try:
             return _render(page, scale)
@@ -159,6 +162,8 @@ class Document:
         page = self.pdf[i]
         try:
             whole = _render(page, scale)
+            if i in self.keep:
+                self.keep[i] = scale, whole
             if not len(span):
                 return whole, whole
             _hide_text(page.raw, False, self.loose_fonts, 0, [MAX_TEXTS])

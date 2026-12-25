@@ -24,6 +24,7 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as raw
 
 import cache
+import causes
 import engines
 import judge
 import metrics
@@ -458,6 +459,66 @@ class Cached(unittest.TestCase):
         with open(self.store._path("result", ("k",)), "wb") as f:
             f.write(b"xx")
         self.assertIsNone(self.store.get("result", "k"))
+
+
+class Causes(unittest.TestCase):
+    """What is said about a failure is what was done to the page."""
+    LINES = ["the first line of the text", "here is a second line of it", "with a third one below that", "and in the end comes the last"]
+
+    def record(self, cand, ref):
+        with tempfile.TemporaryDirectory() as d:
+            docs = []
+            for name, pages in (("c.pdf", cand), ("r.pdf", ref)):
+                write_pdf(os.path.join(d, name), pages)
+                docs.append(pdfread.Document(os.path.join(d, name)))
+            out = metrics.compare(*docs)[0]
+            for doc in docs:
+                doc.close()
+        return {"outcome": "ok", "compare": out, "ext": "docx", "id": "x"}
+
+    def page(self, dx=0.0, dy=0.0, scale=1.0, lines=None):
+        return [("text", (72 + dx) * scale, (100 + dy + 60 * k) * scale, 12, t) for k, t in enumerate(lines or self.LINES)]
+
+    def test_the_same_page_has_no_cause(self):
+        r = self.record([self.page()], [self.page()])
+        self.assertNotIn("why", r["compare"])
+        self.assertEqual(causes.classes(r), [])
+
+    def test_a_common_shift(self):
+        r = self.record([self.page(dx=9, dy=-5)], [self.page()])
+        self.assertEqual(causes.classes(r), ["words: all moved alike in x and y"])
+        self.assertEqual(r["compare"]["why"]["words"]["shift"], [9.0, -5.0])
+
+    def test_a_common_scale(self):
+        # Only the starts of lines are scaled, so the words of a line keep their distance: the height tells.
+        r = self.record([[(k, x, y * 1.1, s, t) for k, x, y, s, t in self.page()]], [self.page()])
+        self.assertAlmostEqual(r["compare"]["why"]["words"]["scale"][1], 1.1, places=3)
+        self.assertEqual(causes.classes(r), ["words: scaled in y"])
+
+    def test_the_first_line_that_breaks_elsewhere(self):
+        words = self.LINES[1].split() + self.LINES[2].split()
+        lines = [self.LINES[0], " ".join(words[:8]), " ".join(words[8:]), self.LINES[3]]
+        for cand, ref, how in ((lines, self.LINES, "later"), (self.LINES, lines, "earlier")):
+            r = self.record([self.page(lines=cand)], [self.page(lines=ref)])
+            line = r["compare"]["why"]["line"]
+            self.assertEqual((line["how"], line["ref"], line["cand"]), (how, ref[1], cand[1]))
+            self.assertAlmostEqual(line["width"], 1.0, places=3)
+            self.assertIn("lines: %s, same text width" % how, causes.classes(r))
+
+    def test_absent_and_pages(self):
+        r = self.record([self.page(lines=self.LINES[:1] + self.LINES[2:])], [self.page(), self.page(lines=["more of the text"])])
+        found = causes.classes(r)
+        self.assertEqual(found[0], "pages: fewer")
+        self.assertIn("words: absent", found)
+        self.assertIn("lines: absent", found)
+
+    def test_a_box_of_another_size(self):
+        box = lambda w: [*self.page(lines=["a few words"]), ("box", 100, 400, w, 80, (200, 0, 0))]
+        r = self.record([box(180)], [box(120)])
+        paths = r["compare"]["why"]["paths"]
+        self.assertEqual((paths["absent"], paths["off"], paths["grown"]), (0, 1, [60.0, 0.0]))
+        self.assertTrue(causes.describe(r))
+        self.assertIn("paths: another size", causes.table([r], sets.FORMATS))
 
 
 class Verdicts(unittest.TestCase):

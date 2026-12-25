@@ -39,6 +39,8 @@ def score_file(item, engine, pdf, work, store, png=False):
     try:
         if known is None:
             cand = pdfread.Document(pdf)
+            if png:
+                cand.keep = dict.fromkeys(metrics.png_pages(cand.n, cand.n))
             known = compare_pdf(cand, item, src, cache.open_reference(store, item["ref"], key[1]) if item["ref"] else None)
             store.put("result", known, *key)
         rec.update(known["record"])
@@ -60,6 +62,16 @@ def score_file(item, engine, pdf, work, store, png=False):
     finally:
         if cand is not None:
             cand.close()
+    return rec
+
+
+def check_stable(item, engine, pdf, work, png):
+    """The part of a record that item 1 needs."""
+    r = engine.convert(item, item["source"], pdf, work)
+    rec = {"id": item["id"], "ext": item["ext"], "name": item["name"], "outcome": r["outcome"], "wall": r["wall"], "rss": r["rss"],
+           "stderr": r["stderr"][-500:]}
+    if png and r["outcome"] == "ok":
+        rec["png"] = {"outcome": engine.png(item["source"], work)["outcome"]}
     return rec
 
 

@@ -9,6 +9,9 @@ box and shares no code with it. It needs Python 3.11 or later on Linux with `pyp
     $S run --sample 100 --ext docx --name try
     $S run --id tdf106867                    # by id or part of the name
     $S report NAME --fails lines --ext pptx  # the files that fail an item
+    $S report NAME --fails lines --causes    # what kinds of failure there are, and where each file first differs
+    $S report NAME --cause "text wider" --ids > ids.txt; $S run --list ids.txt
+    $S stable                                # item 1 over all files of both sets, in a minute or two
     $S show NAME ID                          # everything known about a file
     $S montage NAME ID                       # PNG: candidate, reference, difference
     $S compare OLD NEW                       # regressions and improvements
@@ -25,6 +28,20 @@ found by the content of the files and of the scorer's own code, so they are neve
 are deleted when nobody has used them for three days. The program itself always runs. `--no-cache` works everything out again.
 Nothing is kept of a private set.
 
+### Causes
+
+`report --causes` counts classes of failure over the chosen files, with the number of files for which a class is the first
+one to look at, and prints for the worst files (`--worst N`)
+
+- the difference in pages;
+- the first line that ends elsewhere, in both programs. `earlier` and `later` are line breaks, `split` and `joined` are pieces on one
+  baseline. `width` compares the width of the text that both lines share: other than 1 it is the font or the spacing, at 1 it is the
+  room for the line;
+- words, images and paths that are absent, on another page, or out of place, with the first of them and the median distance;
+- a movement that at least 80% of those out of place share within 1 pt: a shift, or a scale with the shift of the origin.
+
+Classes describe; they do not decide any verdict. `--cause TEXT` picks the files of a class, `--ids` prints ids for `run --list`.
+
 ## What to score
 
 | Option | Meaning |
@@ -33,6 +50,7 @@ Nothing is kept of a private set.
 | `--src-dir DIR --ref-dir DIR` | Any Office files with PDFs of the same name (`a.pdf`, `a.docx.pdf` or `a-docx.pdf`), such as those that Office exports |
 | `--candidate soffice` | Scores LibreOffice itself |
 | `--pdf-dir DIR` | Scores PDFs made elsewhere, `ID.pdf`, with an optional report `ID.json` |
+| `--id X`, `--list FILE`, `--ext`, `--sample N` | Part of a set. `FILE` has one id a line, `-` is the standard input |
 | `--baseline RUN` | A run of LibreOffice against the same references. Item 6 has no verdict without it, nor when files are missing from it. `--baseline soffice` makes the run on the spot and keeps it in memory, which is how a private set gets a verdict |
 | `--no-png` | Skips the second conversion, to PNG |
 | `--speed RUN` | Takes items 8 and 9 from a run of the `speed` command |
@@ -40,6 +58,9 @@ Nothing is kept of a private set.
 **The LibreOffice references are not the correct result.** They are what is at hand until Office PDFs exist. Where
 LibreOffice differs from Office, a correct converter loses points. LibreOffice also draws tracked changes, while
 `SCOPE.md` wants them accepted: such files are marked `(tracked changes)`.
+
+`stable` converts every file of both sets to PDF and PNG and compares nothing. It lists the files of the development set that
+crash, hang or take more than 1 GB, and only counts those of the holdout set.
 
 **The holdout set is private.** Only aggregate numbers are printed or stored; there are no ids, names, PDFs or montages.
 The same goes for any selection that contains a holdout file, for `--private`, and for a `--src-dir` with a

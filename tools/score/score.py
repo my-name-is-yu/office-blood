@@ -15,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+import causes
 import engines
 import judge
 import sets
@@ -40,7 +41,10 @@ def worker(conn, cfg, run_dir, keep):
                 break
             pdf = os.path.join(run_dir, "pdf", item["id"] + ".pdf") if keep else os.path.join(work, "out.pdf")
             try:
-                rec = onefile.score_file(item, engine, pdf, work, store, cfg.get("png", False))
+                if cfg.get("stable"):
+                    rec = onefile.check_stable(item, engine, pdf, work, cfg["png"])
+                else:
+                    rec = onefile.score_file(item, engine, pdf, work, store, cfg.get("png", False))
             except Exception as e:
                 import traceback
                 rec = {"id": item["id"], "ext": item["ext"], "name": item["name"], "has_ref": item["ref"] is not None, "foreign": False,
@@ -146,12 +150,15 @@ def refuse_private(meta, what):
         sys.exit("score: this run is of a private set: only aggregate numbers are kept, so there is no " + what)
 
 
-def print_worst(records, engine, base, n):
+def worst(records, engine, base, n):
+    """(severity, record) of the `n` worst files."""
     ranked = sorted(((judge.severity(r, judge.items(r, engine, (base or {}).get(r["id"]))), r) for r in records),
                     key=lambda x: (-x[0], x[1]["id"]))
-    for s, r in ranked[:n]:
-        if s <= 0.05:
-            break
+    return [x for x in ranked[:n] if x[0] > 0.05]
+
+
+def print_worst(records, engine, base, n):
+    for s, r in worst(records, engine, base, n):
         print("%5.2f %s %s  %s" % (s, r["id"], r["name"].split("/")[-1], "; ".join(judge.reasons(r, engine))))
 
 
@@ -169,16 +176,28 @@ def engine_config(a):
     return {"kind": "office-blood", "bin": binary, "extra": extra, "limit": a.time_limit}
 
 
+def listed(path):
+    """The ids in a file, or on the standard input for `-`: the first word of each line. Lines that start with # are left out."""
+    with sys.stdin if path == "-" else open(path, encoding="utf-8") as f:
+        return {line.split()[0] for line in f if line.strip() and not line.startswith("#")}
+
+
 def pick(a):
     """The items to score and whether they are private."""
     items, private = sets.load(a.set, a.data, a.ref_dir, a.src_dir, a.private)
     if a.ext:
         wanted = set(a.ext.lower().split(","))
         items = [i for i in items if i["ext"] in wanted]
-    if private and a.id:
+    if private and (a.id or a.list):
         sys.exit("score: single files of a private set cannot be scored")
     if a.id:
         items = [i for i in items if any(i["id"].startswith(x) or x in i["name"] for x in a.id)]
+    if a.list:
+        wanted = listed(a.list)
+        items = [i for i in items if i["id"] in wanted]
+        unknown = wanted - {i["id"] for i in items}
+        if unknown:
+            print("score: not in the set: " + " ".join(sorted(unknown)[:10]), file=sys.stderr)
     if a.sample:
         items = sets.sample(items, a.sample)
     if not items:
@@ -269,13 +288,36 @@ def cmd_run(a):
 
 def cmd_report(a):
     meta = load_run(a.run)
-    print(judge.table(meta["summary"]))
-    if not meta["private"]:
-        rs = [r for r in meta["records"] if not a.ext or r["ext"] in a.ext.split(",")]
-        if a.fails:
-            rs = [r for r in rs if r["items"].get(a.fails) is False]
+    if meta["private"]:
+        if a.causes or a.ids or a.fails or a.id or a.list or a.cause:
+            refuse_private(meta, "list of files")
+        print(judge.table(meta["summary"]))
+        return
+    rs = [r for r in meta["records"] if not a.ext or r["ext"] in a.ext.split(",")]
+    if a.fails:
+        rs = [r for r in rs if r["items"].get(a.fails) is False]
+    if a.id:
+        rs = _find({"records": rs}, a.id)
+    if a.list:
+        wanted = listed(a.list)
+        rs = [r for r in rs if r["id"] in wanted]
+    if a.cause:
+        rs = [r for r in rs if any(a.cause in c for c in causes.classes(r))]
+    if a.ids:
+        for r in rs:
+            print(r["id"], r["name"].split("/")[-1])
+        return
+    if not a.causes:
+        print(judge.table(meta["summary"]))
         print("\nworst files")
         print_worst(rs, meta["engine"], None, a.worst)
+        return
+    print(causes.table(rs, sets.FORMATS))
+    print("\nworst files")
+    for s, r in worst(rs, meta["engine"], None, a.worst):
+        print("%5.2f %s %s  %s" % (s, r["id"], r["name"].split("/")[-1], "; ".join(causes.classes(r)) or "; ".join(judge.reasons(r, meta["engine"]))))
+        for line in causes.describe(r):
+            print("        " + line)
 
 
 def cmd_show(a):
@@ -366,6 +408,49 @@ def _changes(p, r, old_engine, new_engine):
     return down, up
 
 
+def cmd_stable(a):
+    """Item 1 alone, over the development and the holdout set together. Of the holdout set only the counts are shown."""
+    cfg = {**engine_config(a), "stable": True, "png": not a.no_png}
+    if cfg["kind"] != "office-blood":
+        sys.exit("score: only the program itself can be checked")
+    began = time.monotonic()
+    groups = {name: sets.load(name, a.data)[0] for name in ("dev", "holdout")}
+    held = {i["id"] for i in groups["holdout"]}
+    if held & {i["id"] for i in groups["dev"]}:
+        sys.exit("score: the two sets overlap")
+    items = [i for g in groups.values() for i in g]
+    room = tempfile.mkdtemp(prefix="score-stable-")
+    try:
+        records = run_all(items, cfg, room, a.jobs, False, not a.quiet)
+    finally:
+        shutil.rmtree(room, ignore_errors=True)
+    print("%-22s" % "" + "".join("%-12s" % t for t in ("files", "converted", "refused", "crashed", "timed out", "over 1 GB", "item 1")))
+    # Without a word from the scoring process nothing is known, which is no pass.
+    passed = lambda r: judge.stable(r) and not r.get("unreadable")
+    failed = 0
+    for name in groups:
+        for ext in sets.FORMATS:
+            rs = [r for r in records if (r["id"] in held) == (name == "holdout") and r["ext"] == ext]
+            bad = sum(not passed(r) for r in rs)
+            failed += bad
+            either = lambda what: sum(what in (r["outcome"], (r.get("png") or {}).get("outcome")) for r in rs)
+            row = [len(rs), sum(r["outcome"] == "ok" for r in rs), sum(r["outcome"] == "error" for r in rs), either("crash"), either("timeout"),
+                   sum((r["rss"] or 0) > 1024 for r in rs), "ok" if not bad else "%d FAIL" % bad]
+            print("%-22s" % (name + " " + ext) + "".join("%-12s" % v for v in row))
+    shown = [r for r in records if r["id"] not in held]
+    for r in shown:
+        if not passed(r):
+            said = (r.get("unreadable") or r.get("stderr") or "").strip().splitlines()
+            print("  %s %s  %s%s, %.0f MB, %.1fs  %s" % (r["id"], r["name"].split("/")[-1], r["outcome"], ", PNG " + r["png"]["outcome"] if r.get("png") else "",
+                                                        r["rss"] or 0, r["wall"] or 0, said[-1][:160] if said else ""))
+    for title, key, form in (("slowest", "wall", "%.1fs"), ("most memory", "rss", "%.0fMB")):
+        top = sorted(shown, key=lambda r: -(r[key] or 0))[:5]
+        print("%s: %s" % (title, ", ".join("%s %s %s" % (r["id"], r["name"].split("/")[-1], form % (r[key] or 0)) for r in top)))
+    print("%d files in %.0fs, %d fail item 1" % (len(records), time.monotonic() - began, failed))
+    if failed:
+        sys.exit(1)
+
+
 def cmd_speed(a):
     """Times single processes and a batch, one after another, for the program and for LibreOffice."""
     items, private = pick(a)
@@ -439,6 +524,7 @@ def main(argv=None):
         s.add_argument("--private", action="store_true", help="treat the set as private: aggregate numbers only")
         s.add_argument("--ext", help="formats, such as pptx or pptx,docx")
         s.add_argument("--id", action="append", help="files whose id starts with this or whose name contains it")
+        s.add_argument("--list", metavar="FILE", help="files with the ids in FILE, one a line; - reads the standard input")
         s.add_argument("--sample", type=int, metavar="N", help="N files, the same ones each time")
         s.add_argument("--candidate", choices=("office-blood", "soffice"), default="office-blood")
         s.add_argument("--bin", default=os.path.join(REPO, "out", "office-blood"))
@@ -459,6 +545,15 @@ def main(argv=None):
     s.add_argument("--worst", type=int, default=20)
     s.add_argument("--quiet", action="store_true")
     s.set_defaults(fn=cmd_run)
+    s = sub.add_parser("stable", help="item 1 only, over all files of both sets: crashes, hangs and memory")
+    s.add_argument("--data", help="directory with ref/ and lo/")
+    s.add_argument("--bin", default=os.path.join(REPO, "out", "office-blood"))
+    s.add_argument("--font-dir", action="append", help="passed on to the program")
+    s.add_argument("--time-limit", type=int, default=engines.TIME_LIMIT)
+    s.add_argument("--jobs", type=int, default=4)
+    s.add_argument("--no-png", action="store_true", help="skip the conversion to PNG")
+    s.add_argument("--quiet", action="store_true")
+    s.set_defaults(fn=cmd_stable, pdf_dir=None, candidate="office-blood")
     s = sub.add_parser("speed", help="time the program and LibreOffice on an otherwise idle machine")
     choosing(s)
     s.add_argument("--count", type=int, default=15, help="files per format")
@@ -470,6 +565,11 @@ def main(argv=None):
     s.add_argument("--ext")
     s.add_argument("--fails", choices=("stable", "clean", "pages", "lines", "places", "text"), help="only files that fail this item")
     s.add_argument("--worst", type=int, default=40)
+    s.add_argument("--causes", action="store_true", help="count the classes of failure, and say of each file where it first differs and by how much")
+    s.add_argument("--cause", metavar="TEXT", help="only files with a class of failure that contains this")
+    s.add_argument("--id", action="append", help="only files whose id starts with this or whose name contains it")
+    s.add_argument("--list", metavar="FILE", help="only the ids in FILE")
+    s.add_argument("--ids", action="store_true", help="print nothing but ids and names, for --list")
     s.set_defaults(fn=cmd_report)
     s = sub.add_parser("show", help="everything known about a file")
     s.add_argument("run")
