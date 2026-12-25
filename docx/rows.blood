@@ -496,8 +496,8 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
         if !force && e.room_with_objects(cx, c.story, room) <= c.story.items[0].y { return .None }
         let first: u64 = 0
         if !force { while first + 1 < c.story.items.len() && e.keeps_with_next(cx, c.story.items[first]) && !table_follows(c.story, c.story.items[first]) { first += 1 } }
-        // A single line at the top of a cell does not stay behind alone.
-        if !force && first == 0 && c.story.items.len() > 1 && c.story.items[0].kind is .Lines { para, from, to } && from == 0 && to == 1 && cx.para(e.boxes[para.to_u64()].props).widow_control { first = 1 }
+        // A single line at the top of a cell does not stay behind alone, but it may with the beginning of a floating table.
+        if !force && !table_follows(c.story, c.story.items[0]) && first == 0 && c.story.items.len() > 1 && c.story.items[0].kind is .Lines { para, from, to } && from == 0 && to == 1 && cx.para(e.boxes[para.to_u64()].props).widow_control { first = 1 }
         if first > 0 && c.story.items[first].y > room || !e.can_begin(cx, c.story, first, room) { return .None }
     }
     let over = false

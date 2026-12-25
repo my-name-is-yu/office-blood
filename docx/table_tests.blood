@@ -302,3 +302,18 @@ test "text that has no room below a floating table goes to the next page" {
     let d = lay(m)?
     assert d.pages.len() == 2 && page_texts(d.pages[1])[0].0 == "next"
 }
+test "a line at the top of a cell stays with the floating table that begins below it" {
+    let inner: Vec<Row> = []
+    for i in 0..9u64 { inner.push(.{ cells: [Cell { width: .Points(150.0), blocks: [.Paragraph(words("row $i", 0))] }] }) }
+    let blocks: Vec<Block> = [
+        .Paragraph(words("top", 1)),
+        .Table(Table { grid: [150.0], rows: move inner, float: .Some(.{ vertical: .{ from: .Paragraph, at: .Offset(0.0) } }) }),
+        .Paragraph(words("after", 0)),
+    ]
+    let body = lines(2, 0)
+    body.push(.Table(Table { grid: [160.0], rows: [.{ cells: [Cell { width: .Points(160.0), blocks: move blocks }] }] }))
+    let m = sample(move body)
+    m.paras = [even_lines(), ParaProps { keep_next: true, ..even_lines() }]
+    let d = lay(m)?
+    assert d.pages.len() == 2 && d.pages[0].text.contains("top") && d.pages[0].text.contains("row 1")
+}
