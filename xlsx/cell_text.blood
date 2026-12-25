@@ -189,11 +189,14 @@ priv fn CellWriter.char_width(w: CellWriter, fonts: office.font.Db, ch: u32) -> 
 }
 /// How many digits, with the point counted as one and a sign as another, Excel gives a number without a format in a cell so many pixels wide:
 /// as many digits of its font, in whole pixels, as fit beside the five pixels of padding. This holds in print as well, for all 70 such
-/// numbers in six workbooks that Excel exported. The digits before the point show as long as those of other formats do.
+/// numbers in six workbooks that Excel exported. The digits before the point show as long as those of other formats do, and so does the
+/// shortest number with an exponent.
 priv fn CellWriter.digits_in(w: CellWriter, fonts: office.font.Db, pixels: f64, value: f64) -> u64 {
     let digit = w.char_width(fonts, '0') / w.shelf.fonts[w.font].stretch / PIXEL
     if digit <= 0.0 { return 11 }
-    let whole = ((pixels - NUMBER_REST / PIXEL) / digit).min("${value.abs().min(1e15).round().to_u64()}".len().to_f64())
+    let most = (pixels - NUMBER_REST / PIXEL) / digit
+    let needed = "${value.abs().min(1e15).round().to_u64()}".len().to_f64()
+    let whole = if needed <= most { needed } else { most.min(5.0) }
     (((pixels - 5.0) / digit.round().max(1.0)).max(whole) + 0.001).max(0.0).min(255.0).to_u64() + (if value < 0.0 { 1 } else { 0 })
 }
 /// Of a screen, in points.
