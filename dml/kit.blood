@@ -13,7 +13,7 @@ pub struct DrawingPart {
     pub fonts: view office.font.Db
     pub options: view office.base.Options
     /// The part whose objects this one takes missing properties from: the layout of a slide, the master of a layout.
-    pub above: Option<view DrawingPart>
+    pub above: Option<view DrawingPart> = .None
 }
 /// An element together with the part it stands in.
 @derive(Copy)

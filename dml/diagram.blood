@@ -11,8 +11,9 @@ pub fn draw_diagram<H: DrawingHost>(
     let drawing = diagram_drawing(part, ids, mut kit.warnings)
     if drawing.is_empty() { kit.warnings.add(.SmartArtNotStored, part.name.clone()); return }
     let tree = part.package.tree_or_empty(drawing, mut kit.warnings)
+    let rels = part.package.rels_or_empty(drawing, mut kit.warnings)
     let inner = DrawingPart {
-        package: part.package, tree, rels: part.package.rels_or_empty(drawing, mut kit.warnings), theme: part.theme,
+        package: part.package, tree, rels, theme: part.theme,
         palette: part.palette.clone(), fonts: part.fonts, options: part.options, name: drawing,
     }
     page.save()
