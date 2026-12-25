@@ -146,14 +146,15 @@ priv fn TextLayout.fitted_depth(l: TextLayout, paragraphs: [ParagraphText]) -> f
 
 /// The state of setting one text at one scale.
 priv struct TextSetter { width: f64, limit: f64, column: u32, y: f64, scale: TextScale, even: bool }
-/// The parts of an even line above and below the baseline, as parts of the type size.
-priv const EVEN_ASCENT: f64 = 1.0
-priv const EVEN_DESCENT: f64 = 0.2
+/// The height of an even line as a part of the type size, whatever the font: from the heights of boxes that PowerPoint fitted
+/// to their text. The baseline divides it as it divides the ascent and descent of the font. See `docs/truth.md`.
+priv const EVEN_HEIGHT: f64 = 1.2117
 /// What the clusters `from..to` ask of the height of their line.
 priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from: u64, to: u64) -> office.font.LineMetrics {
     if !s.even { return shaped.line_metrics(from, to) }
     if shaped.pieces.is_empty() { return .{ ascent: 0.0, descent: 0.0, line_gap: 0.0 } }
-    let (size, up, down): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    let (even, up, down) = (office.font.LineMetrics { ascent: 0.0, descent: 0.0, line_gap: 0.0 }, 0.0f64, 0.0f64)
+    let largest: f64 = 0.0
     let end = std.num.max(to, from + 1)
     let first = std.num.min(shaped.clusters[std.num.min(from, shaped.len())].piece.to_u64(), shaped.pieces.len() - 1)
     for k in first..shaped.pieces.len() {
@@ -162,12 +163,20 @@ priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from:
         if shaped.clusters[q.cluster.to_u64()].kind == .Object {
             up = up.max(q.line.ascent)
             down = down.max(q.line.descent)
-        } else { size = size.max(q.size) }
+        } else if q.size >= largest {
+            let m = even_metrics(q.line, q.size)
+            if q.size > largest || m.ascent > even.ascent { even = m }
+            largest = q.size
+        }
     }
-    let even = even_metrics(size)
     .{ ascent: even.ascent.max(up), descent: even.descent.max(down), line_gap: 0.0 }
 }
-priv fn even_metrics(size: f64) -> office.font.LineMetrics { .{ ascent: size * EVEN_ASCENT, descent: size * EVEN_DESCENT, line_gap: 0.0 } }
+/// The metrics of an even line of a font with the proportions of `line`.
+priv fn even_metrics(line: office.font.LineMetrics, size: f64) -> office.font.LineMetrics {
+    let whole = line.ascent + line.descent
+    let share = if whole > 0.0 { (line.ascent / whole).max(0.5).min(0.95) } else { 0.8 }
+    .{ ascent: size * EVEN_HEIGHT * share, descent: size * EVEN_HEIGHT * (1.0 - share), line_gap: 0.0 }
+}
 
 priv fn TextLayout.set(
     mut l: TextLayout, mut kit: DrawingKit, part: DrawingPart, paragraphs: [ParagraphText], scale: TextScale,
@@ -250,7 +259,7 @@ priv fn TextLayout.set_paragraph(
         let m = style.latin.line
         let size = style.size
         l.paragraphs.push(move set)
-        let metrics = if s.even { even_metrics(size) } else { office.font.LineMetrics { ascent: m.ascent * size, descent: m.descent * size, line_gap: m.line_gap * size } }
+        let metrics = if s.even { even_metrics(m, size) } else { office.font.LineMetrics { ascent: m.ascent * size, descent: m.descent * size, line_gap: m.line_gap * size } }
         l.place_line(mut s, p.look, metrics, SetLine {
             paragraph: index.to_u32(), column: 0, from: 0, to: 0, x: 0.0, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
             width: 0.0, gaps: .{}, share: 0.0, shift: 0.0, first: false,
@@ -402,7 +411,8 @@ priv fn TextLayout.settle_lines(mut l: TextLayout, mut s: TextSetter, look: Para
         .Lines(part) => {
             let part = (part - s.scale.cut).max(0.1)
             height = natural * part
-            if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
+            // PowerPoint moves the baseline with the height of the line.
+            if s.even { ascent *= part } else if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
         },
         .Points(points) => {
             height = points * (1.0 - s.scale.cut)

@@ -12,9 +12,13 @@ import pdfread
 from source import on, q
 
 EMU = 12700
-LINE = 1.2              # height of a line in type sizes; the baseline is 1.0 below its top
+LINE = 1.2117           # height of a line in type sizes; the baseline is about 0.95 below its top
+ASCENT = 0.95
 PICTURE_SLACK = 0.12    # difference of two pictures of a slide that still look alike at the size of a thumbnail
 TEXT_SLACK = 2.5        # points
+FINE = 8                # steps in a pixel of the saved picture when a line is looked for
+REACH = 9.0             # points around the place of a line in which it is looked for
+LIKENESS = 0.8          # correlation from which on a line counts as found
 
 
 def thumbnail(file):
@@ -45,6 +49,51 @@ def picture_difference(pdf, picture):
     scale = picture.shape[1] / pdf.size(0)[0]
     drawn = Image.fromarray(pdf.raster(0, scale * 4).array()).resize((picture.shape[1], picture.shape[0]), Image.LANCZOS)
     return round(metrics.PageImages(np.asarray(drawn), picture, scale).difference, 3)
+
+
+def _best_shift(fine, picture, box):
+    """(correlation, steps right, steps down) by which the part `box` (x0, y0, x1, y1) of a picture looks most like `fine`,
+    which has `FINE` steps to a pixel."""
+    x0, y0, x1, y1 = box
+    wanted = picture[y0:y1, x0:x1]
+    wanted = wanted - wanted.mean()
+    power = float((wanted * wanted).sum())
+    reach = round(REACH * picture.shape[1] / 960 * FINE)
+
+    def likeness(dx, dy):
+        top, left = y0 * FINE - dy, x0 * FINE - dx
+        part = fine[max(0, top):top + (y1 - y0) * FINE, max(0, left):left + (x1 - x0) * FINE]
+        if part.shape != ((y1 - y0) * FINE, (x1 - x0) * FINE):
+            return 0.0
+        part = part.reshape(y1 - y0, FINE, x1 - x0, FINE).mean((1, 3))
+        part = part - part.mean()
+        both = (float((part * part).sum()) * power) ** 0.5
+        return float((part * wanted).sum()) / both if both > 0 else 0.0
+
+    rough = max((likeness(dx, dy), dx, dy) for dx in range(-reach, reach + 1, 4) for dy in range(-reach, reach + 1, 4))
+    return max((likeness(dx, dy), dx, dy) for dx in range(rough[1] - 3, rough[1] + 4) for dy in range(rough[2] - 3, rough[2] + 4))
+
+
+def line_places(pdf, picture):
+    """Text of a line -> (points it stands too far right, points too far down) for the lines of 18 pt and more on the first
+    page that are found in the saved picture, which PowerPoint drew with letters on whole pixels."""
+    scale = picture.shape[1] / pdf.size(0)[0]
+    fine = np.asarray(Image.fromarray(pdf.raster(0, scale * FINE).array()).convert("L")).astype(np.float32)
+    gray = np.asarray(Image.fromarray(picture).convert("L")).astype(np.float32)
+    text, out = pdf.text([0]), {}
+    for a, b in text.lines:
+        size = max(text.size[a:b])
+        name = "".join(text.s[a:b])
+        if size < 18 or b - a < 3 or name in out or max(text.y[a:b]) - min(text.y[a:b]) > 1:
+            continue
+        box = (max(0, int((min(text.x[a:b]) - 4) * scale)), max(0, int((text.y[a] - size) * scale - 1)),
+               min(gray.shape[1], int((max(text.x[a:b]) + size) * scale + 2)), min(gray.shape[0], int((text.y[a] + size * 0.35) * scale + 2)))
+        if box[2] - box[0] < 8 or box[3] - box[1] < 4:
+            continue
+        like, dx, dy = _best_shift(fine, gray, box)
+        if like >= LIKENESS:
+            out[name] = (-dx / FINE / scale, -dy / FINE / scale)
+    return out
 
 
 class SlideText:
@@ -109,6 +158,12 @@ def observe(file):
     picture = thumbnail(file)
     if picture is not None and shown and not shown[0][2]:
         out.append(office.Observation("picture of slide 1", "", 0, *see(lambda s: picture_difference(s, picture)), PICTURE_SLACK))
+        places = see(lambda s: line_places(s, picture))
+        for name, (x, y) in (places[0] or {}).items():
+            theirs = (places[1] or {}).get(name)
+            if theirs:
+                out.append(office.Observation("line of slide 1, across", name[:30], 0, round(x, 1), round(theirs[0], 1), TEXT_SLACK))
+                out.append(office.Observation("line of slide 1, down", name[:30], 0, round(y, 1), round(theirs[1], 1), TEXT_SLACK))
     page = 0
     for part, tree, hidden in shown:
         if hidden:
@@ -124,7 +179,7 @@ def observe(file):
             text = shape_text(sp.find(q("p:txBody")))
             place = "slide %s: %s" % (number, text[:30])
             # What the lines take, from the top of the first to the bottom of the last.
-            ours, theirs = find(text, lambda a, b: b[0] - a[0] + a[1] + (LINE - 1) * b[1])
+            ours, theirs = find(text, lambda a, b: b[0] - a[0] + ASCENT * a[1] + (LINE - ASCENT) * b[1])
             if ours is not None:
                 out.append(office.Observation("height of a box", place, round(box[1], 2), ours, theirs, TEXT_SLACK))
         for frame in tree.iter(q("p:graphicFrame")):

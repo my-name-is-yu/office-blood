@@ -48,9 +48,9 @@ def table(records):
 
 
 def _off(rs, side):
-    """The median difference from the truth of the numbers of one side."""
+    """The mean difference from the truth of the numbers of one side, each counted up to 20."""
     d = [r[side] - r["truth"] for r in rs if isinstance(r["truth"], (int, float)) and isinstance(r[side], (int, float))]
-    return "%+.2f" % statistics.median(d) if d else "-"
+    return "%+.2f" % statistics.mean(max(-20, min(20, v)) for v in d) if d else "-"
 
 
 def main():

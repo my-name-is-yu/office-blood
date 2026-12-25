@@ -34,6 +34,7 @@ were edited by hand to reproduce a bug fail this, and their saved values with th
 | Check | What PowerPoint saved |
 |---|---|
 | `picture of slide 1` | `docProps/thumbnail.jpeg`, 256 pixels wide, drawn with the real fonts. The number is the page image difference of the scorer; up to 0.12 counts as alike |
+| `line of slide 1` | Where a line of 18 pt and more stands in that picture, found by shifting our drawing of it until it fits best. PowerPoint puts the letters of these pictures on whole pixels (2.8 to 3.8 pt), so only means tell more than 2 pt |
 | `height of a box` | The height of a shape with `a:spAutoFit`, which PowerPoint fits to the text, less the insets |
 | `height of table rows` | `a:tr/@h`: rows are saved as high as their text made them |
 
@@ -48,6 +49,13 @@ believing a number: some files were changed by a program after PowerPoint had sa
   way. `tdf105739.pptx` is one gradient from FF0000 to 00B050 over the whole slide: at the tenths of its diagonal the
   weights are 0.03 0.12 0.23 0.35 0.51 0.66 0.80 0.90 0.97. `tdf109187.pptx` (turned shapes) and `tdf154858.pptx` (three
   stops, round) agree. With this rule the difference from the saved picture falls from 0.80 to 0.00, 0.16 to 0.03 and 0.43 to 0.02.
+- **Lines** are 1.2117 type sizes apart, whatever the font. Boxes fitted to one line of 12, 14, 18, 24, 54 pt are 14.61, 17.03, 21.88,
+  29.15, 65.5 pt high inside, and 21.81 pt higher for each further line of 18 pt, in Calibri, Arial, Aptos, Cambria,
+  Century Gothic, Segoe UI Light and DejaVu Sans Mono alike. LibreOffice takes the heights of the font.
+- **The baseline** divides the line as it divides ascent and descent of the font: it is 0.945 sizes below the top in Calibri (54 pt:
+  0.948, 96 pt: 0.94) and 0.98 in Arial.
+- With line spacing in percent, height and baseline both grow or shrink by it (`tdf137367.pptx`, 150%: 1.37 sizes below the
+  top; `tdf51340.pptx`, 70% and 190%).
 - A path gradient without `a:fillToRect` starts in the middle (`tdf154858.pptx`).
 
 ### Charts
