@@ -22,10 +22,15 @@ The files are never added to this repository. They belong to others, mostly with
   Adobe PDFMaker, which lays out for the printer of Adobe, are kept apart (`dev-mac`, `dev-acrobat`), and so are
   workbooks that went through the PDF printer of Windows (`dev-print`).
 - At least 96% of the words of the file are in the PDF, and the other way round, in the same order and amount.
-- The file was not saved after the export, or on the same day and with 99% of the words.
+- No paragraph of five words or more is missing from the PDF, and the digits of the file are there: a new version often changes only a title, a date or an amount.
+- The file was not saved after the export, or within an hour and with 99% of the words. `hours_late` in the listing says how long after. The first pairs were taken
+  up to a day late; those that draw alike were kept.
+- No other program packed the file again later. Office gives all parts of a package the date 1980-01-01; converters write the real one. Two of five such pairs of
+  the development half had nothing in its place.
 - Presentations: a page of the same shape for each visible slide, which leaves out handouts and notes.
 - Workbooks: Excel exports the selected sheets, mostly the one on top. Which ones they were shows in the words that only one sheet
   has; the others are hidden in our copy. Where that is not clear, the pair does not count.
+- Not nearly the same text as another pair.
 - At most three pairs of a format from one repository, and five workbooks. A hash of the name of the repository decides whether it belongs to the
   development half or to the private one, of which only aggregates are ever seen.
 

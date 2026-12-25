@@ -6,6 +6,8 @@ import tempfile
 import unittest
 import zipfile
 
+from lxml import etree
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import find_pairs  # noqa: E402
@@ -25,9 +27,14 @@ class Pairs(unittest.TestCase):
     def test_ambiguous_names_match_nothing(self):
         self.assertEqual(find_pairs.match_names([("a/b/x.docx", "1"), ("c/x.pdf", "2"), ("d/x.pdf", "3")]), [])
 
-    def test_a_part_of_the_name_is_enough_for_workbooks(self):
-        files = [("a/budget.xlsx", "1"), ("a/Budget 2024.pdf", "2"), ("a/other.pdf", "3"), ("b/budget_v2.pdf", "4"), ("a/budget 24.docx", "5")]
+    def test_a_part_of_the_name_is_enough_beside_the_file(self):
+        files = [("a/budget.xlsx", "1"), ("a/Budget 2024.pdf", "2"), ("a/other.pdf", "3"), ("b/budget_v2.pdf", "4")]
         self.assertEqual([(p[1], p[3]) for p in find_pairs.match_names(files)], [("1", "2")])
+
+    def test_a_few_pdfs_beside_the_file_are_all_tried(self):
+        files = [("a/budget.xlsx", "1")] + [("a/%s.pdf" % (c * 3), c) for c in "xyz"]
+        self.assertEqual([p[3] for p in find_pairs.match_names(files)], ["x", "y", "z"])
+        self.assertEqual(find_pairs.match_names(files + [("a/%s.pdf" % (c * 3), c) for c in "vw"]), [])
 
     def test_sheets_that_were_not_exported_are_hidden(self):
         with tempfile.TemporaryDirectory() as room:
@@ -48,6 +55,13 @@ class Pairs(unittest.TestCase):
         self.assertEqual(pairs.family("Calibri-Light"), ("calibriLight".lower(), False, False))
         self.assertEqual(pairs.family("MS-PGothic"), ("mspgothic", False, False))
 
+    def test_the_program_that_made_a_pdf(self):
+        says = lambda text: find_pairs.names_office(text)
+        self.assertTrue(says(b"<</Creator(\xfe\xff\0M\0i\0c\0r\0o\0s\0o\0f\0t\0\xae)/Producer(x)>>"))
+        self.assertTrue(says(b"/Producer <FEFF004D006900630072006F0073006F00660074>"))
+        self.assertFalse(says(b"/Producer (pdfTeX-1.40) Microsoft Sans Serif"))
+        self.assertTrue(says(b"/Type /ObjStm"))
+
     def test_dates_are_compared_in_universal_time(self):
         self.assertEqual(pair_check.pdf_date("D:20240102030405+09'00'"), datetime.datetime(2024, 1, 1, 18, 4, 5))
         self.assertEqual(pair_check.pdf_date("D:20240102030405Z"), datetime.datetime(2024, 1, 2, 3, 4, 5))
@@ -57,10 +71,32 @@ class Pairs(unittest.TestCase):
         at = datetime.datetime(2024, 1, 2)
         verdict = lambda hours, share: pair_check.judge({"ok": False, "saved": at + datetime.timedelta(hours=hours)}, (share, 1), at)
         self.assertTrue(verdict(-1000, 0.97)["ok"])
-        self.assertTrue(verdict(5, 1)["ok"])
-        self.assertEqual(verdict(5, 0.98)["why"], "edited later")
-        self.assertEqual(verdict(48, 1)["why"], "edited later")
+        self.assertTrue(verdict(0.9, 1)["ok"])
+        self.assertEqual(verdict(0.9, 0.98)["why"], "edited later")
+        self.assertEqual(verdict(3, 1)["why"], "edited later")
         self.assertEqual(verdict(-1, 0.9)["why"], "text")
+
+    def test_words_of_mixed_scripts(self):
+        self.assertEqual(pair_check.tokens("\u8a08\u7b97Excel\u8868 v2", True), ["\u8a08", "\u7b97", "excel", "\u8868", "v", "2"])
+
+    def test_texts_that_are_nearly_the_same(self):
+        words = [str(n) for n in range(1000)]
+        first, second, other = (pair_check.marks(" ".join(w)) for w in (words, words[:990] + ["x"], words[500:] + words[100:300]))
+        self.assertGreater(find_pairs.alike(first, second), 0.9)
+        self.assertLess(find_pairs.alike(first, other), 0.75)
+        self.assertEqual(find_pairs.alike([1], [2]), 0)
+
+    def test_a_replaced_paragraph_shows(self):
+        body = "The exam takes place on Monday\nOne two three four five six\n" + pair_check.FORMULA + "a = b + c + d + e"
+        self.assertEqual(pair_check.lost_lines(body, "The exam takes place on\nMonday One two three four five six"), 0)
+        self.assertEqual(pair_check.lost_lines(body, "Final exam of September\nOne two three four five six"), 1)
+
+    def test_hidden_text_is_not_expected(self):
+        w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        runs = "<w:r><w:t>a</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>b</w:t></w:r><w:r><w:rPr><w:vanish w:val='0'/></w:rPr><w:t>c</w:t></w:r>"
+        self.assertEqual(pair_check.visible_text(etree.fromstring("<w:p %s>%s</w:p>" % (w, runs))), "ac\n")
+        shape = "<sp><nvSpPr><cNvPr id='1' hidden='%d'/></nvSpPr><p><t>x</t></p></sp>"
+        self.assertEqual(pair_check.visible_text(etree.fromstring("<a>%s</a>" % (shape % 0 + shape % 1))), "x\n")
 
     def test_a_repository_belongs_to_one_half(self):
         self.assertEqual(find_pairs.half("Owner/Name"), find_pairs.half("owner/name"))

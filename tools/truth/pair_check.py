@@ -4,8 +4,11 @@ process of its own with a limit on memory and time, since both files come from s
     pair_check.py origin PDF          which program made it
     pair_check.py match SOURCE PDF    whether both say the same, and which sheets of a workbook were exported
 """
+import bisect
 import collections
 import datetime
+import hashlib
+import itertools
 import json
 import os
 import re
@@ -24,6 +27,7 @@ PAGES = 120             # longer documents are left out
 CALENDAR = set(("january february march april may june july august september october november december jan feb mar apr jun jul aug sep oct nov "
                 "dec mon tue wed thu fri sat sun monday tuesday wednesday thursday friday saturday sunday am pm e true false div ref name "
                 "value num null usd eur").split())
+FORMULA = "\ue000"      # stands before a formula, whose parts a PDF holds in another order
 HEADERS = ("oddHeader", "oddFooter", "evenHeader", "evenFooter", "firstHeader", "firstFooter")
 
 
@@ -37,10 +41,9 @@ def tokens(text, numbers=False):
     for w in re.findall(r"[^\W\d_]+|\d+", unicodedata.normalize("NFKC", text).lower().replace("\u00ad", "")):
         if w[0].isdigit():
             out += [w] * numbers
-        elif any(map(pdfread.is_cjk, w)):
-            out += w
-        else:
-            out.append(w)
+            continue
+        for cjk, some in itertools.groupby(w, pdfread.is_cjk):
+            out += some if cjk else ["".join(some)]
     return out
 
 
@@ -50,8 +53,22 @@ def share(a, b):
     return sum(min(n, b[k]) for k, n in a.items()) / total if total else 1.0
 
 
+def marks(text):
+    """The 128 smallest hashes of the groups of four words in a text. What two texts share of them is about what the texts share."""
+    words = tokens(text, True)
+    groups = {" ".join(words[i:i + 4]) for i in range(max(1, len(words) - 3))}
+    return sorted(int(hashlib.md5(g.encode()).hexdigest()[:12], 16) for g in groups)[:128]
+
+
 def pairs_of(words):
     return collections.Counter(zip(words, words[1:]))
+
+
+def lost_lines(body, text):
+    """How many paragraphs of five words or more are not in the text of the PDF: most neighbours in them are nowhere neighbours there."""
+    drawn = set(pairs_of(tokens(text, True)))
+    lines = (list(pairs_of(tokens(line, True))) for line in body.splitlines() if FORMULA not in line)
+    return sum(len(line) >= 4 and sum(p in drawn for p in line) < 0.4 * len(line) for line in lines)
 
 
 # ---- the PDF
@@ -95,13 +112,20 @@ def pdf_text(document):
 
 # ---- the source
 
+def hidden(e):
+    """Whether a run or a shape is hidden."""
+    if local(e) == "r":
+        return any(local(v) == "vanish" and v.get(v.tag.replace(local(v), "val")) not in ("0", "false") for p in e if local(p) == "rPr" for v in p)
+    return len(e) > 0 and local(e[0]).startswith("nv") and any(local(c) == "cNvPr" and c.get("hidden") in ("1", "true") for c in e[0])
+
+
 def visible_text(root):
     """The text of the paragraphs, `w:` and `a:` alike, without deleted text, field codes and fallbacks."""
     out = []
 
     def walk(e):
         kind = local(e)
-        if kind in ("Fallback", "del", "delText", "instrText", "moveFrom"):
+        if kind in ("Fallback", "del", "delText", "instrText", "moveFrom") or hidden(e):
             return
         if kind == "t":
             out.append(e.text or "")
@@ -109,6 +133,8 @@ def visible_text(root):
             out.append(" ")
         elif kind == "noBreakHyphen":
             out.append("-")
+        elif kind == "oMath":
+            out.append(FORMULA)
         for c in e:
             walk(c)
         if kind == "p":
@@ -126,8 +152,17 @@ def saved(package):
     return datetime.datetime.fromisoformat(m[0]) if m else None
 
 
+def packed(package):
+    """When another program than Office wrote the package, or None: Office gives all parts the date 1980-01-01. In the time of its place."""
+    last = max((i.date_time for i in package.zip.infolist()), default=(1980,))
+    try:
+        return datetime.datetime(*last) if last[0] > 1980 else None
+    except ValueError:
+        return None
+
+
 def judge(found, shares, date):
-    """Adds "ok" or "why". A file saved after the export counts if that was on the same day and its text is the same."""
+    """Adds "ok" or "why". A file saved up to an hour after the export counts if its text is the same."""
     late = (found["saved"] - date).total_seconds() / 3600 if found["saved"] and date else None
     worst = min(shares)
     found["hours_late"] = late and round(late, 2)
@@ -135,19 +170,37 @@ def judge(found, shares, date):
         found["why"] = "text"
     elif late is None and worst < 0.985:
         found["why"] = "no date"
-    elif late is not None and late > 0.25 and (late > 24 or worst < 0.99):
+    elif late is not None and late > 0.25 and (late > 1 or worst < 0.99):
         found["why"] = "edited later"
     else:
         found["ok"] = True
     return found
 
 
+def unrelated(package, document):
+    """Whether most words of the first pages are nowhere in the package: a quick answer for the many files that only lie beside each other."""
+    drawn = set(tokens(" ".join(page.get_textpage().get_text_range() for page, _ in zip(document, range(3)))))
+    parts = (package.data(n) for n in package.names if re.match(r"(word|ppt/slides|ppt/slidelayouts|ppt/slidemasters|xl|xl/worksheets|xl/charts|xl/drawings)/[\w-]+\.xml$", n))
+    text = re.sub(r"</(\w+:)?(p|si|c|f|v)>|<(\w+:)?(tab|br|cr)\b", " <", " ".join((p or b"").decode("utf-8", "replace") for p in parts))
+    there = set(tokens(re.sub(r"<[^>]*>", "", text)))
+    ordered = sorted(there) + ["\U0010ffff"]
+    known = sum(ordered[bisect.bisect_left(ordered, w)].startswith(w) for w in drawn)
+    return len(drawn) > 20 and known < 0.5 * len(drawn)
+
+
 def match(path, document):
     package = source.Package(path)
     date = pdf_date(document.get_metadata_dict().get("CreationDate"))
     found = {"ok": False, "saved": saved(package), "pages": len(document)}
+    late = packed(package)
+    if late and date and late - date > datetime.timedelta(hours=26):
+        return dict(found, why="packed again later")
     if len(document) > PAGES:
         return dict(found, why="pages")
+    if not any(n in package.names for n in ("word/document.xml", "ppt/presentation.xml", "xl/workbook.xml")):
+        return dict(found, why="format")
+    if unrelated(package, document):
+        return dict(found, why="text")
     text = pdf_text(document)
     names = package.names
     if "word/document.xml" in names:
@@ -161,10 +214,8 @@ def match(path, document):
         body, around, same = _slides(package, document)
         if not same:
             return dict(found, why="slides")
-    elif "xl/workbook.xml" in names:
-        return _workbook(package, text, found, date)
     else:
-        return dict(found, why="format")
+        return _workbook(package, text, found, date)
     words, other, drawn = tokens(body), set(tokens(" ".join(around))), tokens(text)
     if len(words) < 15:
         return dict(found, why="little text")
@@ -177,6 +228,14 @@ def match(path, document):
     found.update(recall=round(there, 4), order=round(in_order, 4), precision=round(ours, 4))
     if in_order <= 0.8 or min(a, b) <= 0.93 * max(1, a, b):
         return dict(found, why="text")
+    # A title, a date or an amount is often all that a new version changes.
+    figures = [collections.Counter(filter(str.isdigit, unicodedata.normalize("NFKC", side))) for side in (body, text)]
+    found["numbers"] = round(share(*figures), 4)
+    if found["numbers"] < 0.97 and sum((figures[0] - figures[1]).values()) > 2:
+        return dict(found, why="numbers")
+    lost = lost_lines(body, text)
+    if lost:
+        return dict(found, why="lines", lost=lost)
     return judge(found, (there, ours), date)
 
 
@@ -248,7 +307,8 @@ def _workbook(package, text, found, date):
     vocabulary = set(tokens(" ".join(known + [w for p, _ in chosen for w in sheet_words[p]]))) | CALENDAR
     drawn_words = tokens(text)
     # Cells cut words off, so the start of a word is enough.
-    ours = sum(t in vocabulary or any(v.startswith(t) for v in vocabulary) for t in drawn_words) / max(1, len(drawn_words))
+    ordered = sorted(vocabulary) + ["\U0010ffff"]
+    ours = sum(ordered[bisect.bisect_left(ordered, t)].startswith(t) for t in drawn_words) / max(1, len(drawn_words))
     picked = {p for p, _ in chosen}
     found.update(recall=round(there, 4), precision=round(ours, 4),
                  hidden_sheets=[p for p, _ in sheets if p not in picked] if picked != {p for p, _ in full} else [])
@@ -288,6 +348,8 @@ def main():
     else:
         out = match(sys.argv[2], pypdfium2.PdfDocument(sys.argv[3]))
         out["saved"] = out["saved"] and out["saved"].isoformat()
+        if out["ok"]:
+            out["marks"] = marks(pdf_text(pypdfium2.PdfDocument(sys.argv[3])))
     print(json.dumps(out))
 
 
