@@ -36,6 +36,7 @@ pub fn DigitWidth.measure(workbook: Workbook, fonts: office.font.Db) -> DigitWid
     if widest <= 0.0 { widest = 0.5 }
     let size = font.size.max(1.0)
     let scale = found.width_scale
+    if found.substituted { if office.font.digit_advance(font.name) is .Some(known) { widest = known / scale } }
     DigitWidth {
         printed: ((widest * scale * size * 20.0).floor() / 20.0).max(0.05),
         pixels: (widest * scale * size * 96.0 / 72.0).round().max(1.0),
