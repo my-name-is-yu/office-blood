@@ -294,26 +294,31 @@ priv fn Engine.draw_tab(
     let letter = match s.leader { .None => return, .Dot => ".", .MiddleDot => "\u{B7}", .Hyphen => "-", .Underscore | .Heavy => "_" }
     let style = e.style(cx, b.runs[run].props)
     let unit = office.text.Shaped.new()
+    style.size = std.num.max((style.size / DOT).round(), 1.0) * DOT
     let one: Vec<office.text.Run> = [.{ end: letter.len(), style: style.clone() }]
     e.shaper.shape(cx.fonts, letter, one, .{}, mut unit, mut e.warnings)
+    // Leaders of all lines stand under each other: they are placed from the edge of the page, whole dots of the printer apart.
+    unit.snap(DOT)
     let w = unit.width(0, unit.len(), .{})
     if w <= 0.01 { return }
-    // Leaders of all lines stand under each other: they are placed from the edge of the text.
-    let first = ((left - 0.01) / w).ceil()
-    let count = std.num.clamp((s.width / w).floor().to_i64(), 0, 2000)
-    if letter == "_" { first = left / w; count += 1 }
-    if (first + count.to_f64()) * w > left + s.width + 0.01 && letter != "_" { count -= 1 }
+    let line_letter = letter == "_"
+    let first = if line_letter { left / w } else { ((left - 0.01) / w).ceil() }
+    let end = ((left + s.width + 0.01) / w).floor()
+    let count = std.num.clamp(if line_letter { (s.width / w).floor() + 1.0 } else { end - first }.to_i64(), 0, 2000)
     if count <= 0 { return }
     let text = ""
     for _ in 0..count { text.push(letter) }
     let all = office.text.Shaped.new()
     let runs: Vec<office.text.Run> = [.{ end: text.len(), style: move style }]
     e.shaper.shape(cx.fonts, text, runs, .{}, mut all, mut e.warnings)
+    all.snap(DOT)
     let paints: Vec<office.text.RunPaint> = [.{ paint: .Solid(e.text_color(p)) }]
-    if letter == "_" { page.push_clip_rect(.{ x: left, y: baseline - line.ascent, w: s.width, h: line.ascent + line.descent + p.size }) }
+    if line_letter { page.push_clip_rect(.{ x: left, y: baseline - line.ascent, w: s.width, h: line.ascent + line.descent + p.size }) }
     all.draw(mut page, 0, all.len(), .{ x: first * w, y: baseline }, .{}, paints)
-    if letter == "_" { page.pop_clip() }
+    if line_letter { page.pop_clip() }
 }
+/// A dot of the printer of 600 dots per inch for which Word lays text out.
+priv const DOT: f64 = 0.12
 
 /// Inline objects, ruby, borders of runs, emphasis marks and shadows: everything `office.text` does not draw.
 priv fn Engine.draw_specials(
