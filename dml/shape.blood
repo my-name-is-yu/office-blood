@@ -253,8 +253,13 @@ priv fn has_text(t: office.opc.Tree, body: office.opc.Node) -> bool {
 /// The outside of a shape: what is painted, and in what part of the group.
 priv struct Outside { geometry: view Geometry, look: view Look, source: view str, picture: office.opc.Node, area: Area }
 priv fn Outside.paint(o: Outside, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart) {
+    // A shadow inside the shape falls on what fills it; the line lies above it.
+    let m = page.transform()
+    let shade = Effects { inner_shadow: o.look.effects.inner_shadow }.layer(m.apply_rect(o.geometry.bounds() ?? o.area.box), o.area.turn, m.mean_scale())
+    if shade is .Some(l) { page.push_layer(l) }
     if o.look.fill is .Some(f) { fill_geometry(mut kit, mut page, part, o.geometry, f, o.source.to_owned(), o.area) }
     if o.picture.exists() { draw_picture(mut kit, mut page, part, o.picture, o.geometry, o.area) }
+    if shade.is_some() { page.pop_layer() }
     stroke_geometry(mut kit, mut page, o.geometry, o.look.line, o.area)
 }
 /// The outline of what is filled: that of the first path when the others lie within it.
@@ -284,7 +289,8 @@ priv fn draw_outside(
     page.save()
     page.concat(own.matrix())
     let m = page.transform()
-    let layer = look.effects.layer(m.apply_rect(geometry.bounds() ?? office.base.Rect { w, h }), own.turn, m.mean_scale())
+    let effects = if seen { Effects { inner_shadow: .None, ..look.effects } } else { look.effects }
+    let layer = effects.layer(m.apply_rect(geometry.bounds() ?? office.base.Rect { w, h }), own.turn, m.mean_scale())
     if seen {
         if layer is .Some(l) { page.push_layer(l) }
         let area = Area { box: .{ w, h }, turn: own.turn, group: around.fill }

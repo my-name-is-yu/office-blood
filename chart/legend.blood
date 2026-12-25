@@ -172,15 +172,16 @@ fn LegendBox.lay(
         heights.push(h)
     }
     if size.is_some() {
-        // The space that is left goes evenly between the entries; when there is none they move together.
+        // The space that is left goes evenly between the entries; when there is none they move together until they would overlap.
+        while height / rows.to_f64() < font * 0.95 && total(heights) > height + 2.83 && rows > 1 { rows -= 1 }
+        heights.truncate(rows)
         let free_y = height - total(heights)
-        while free_y < -2.83 && rows > 1 {
-            rows -= 1
-            free_y += heights[rows]
-            heights.truncate(rows)
-        }
         pad_y = spread(free_y, pad_y, gap_y, rows)
         gap_y = pad_y
+        if free_y < 0.0 {
+            gap_y = free_y / rows.to_f64()
+            pad_y = gap_y / 2.0
+        }
         if columns < n {
             let cell = width / columns.to_f64()
             for w in mut widths { w = key + widest }

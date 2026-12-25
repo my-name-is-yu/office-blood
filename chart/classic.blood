@@ -84,11 +84,13 @@ priv fn room_beside(side: Side, box: LegendBox, room: office.base.Rect) -> offic
 /// An axis title on its way to the page.
 priv struct AxisTitle { set: u64, run: Run, block: TitleBlock, layout: Layout, flat: bool, far: bool, unit: bool }
 
-/// The room that a pie leaves free around itself: so much on each side, and a part of the rest.
+/// The room that a pie leaves free around itself: so much on each side, and below a title or beside a legend more, with a part of
+/// the rest.
+priv const BARE_PIE_SPACE: f64 = 9.92
 priv const PIE_SPACE: f64 = 15.0
 priv const PIE_SHARE: f64 = 0.06
-priv fn pie_room(room: office.base.Rect) -> office.base.Rect {
-    let free = PIE_SPACE + (room.w.min(room.h) - 2.0 * PIE_SPACE).max(0.0) * PIE_SHARE
+priv fn pie_room(room: office.base.Rect, bare: bool) -> office.base.Rect {
+    let free = if bare { BARE_PIE_SPACE } else { PIE_SPACE + (room.w.min(room.h) - 2.0 * PIE_SPACE).max(0.0) * PIE_SHARE }
     room.inset(free, free, free, free)
 }
 
@@ -130,7 +132,7 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
     }
     // Small charts keep most of their space for the plot.
     let k = (room.w.min(room.h) / 100.0).min(1.0)
-    room = if round { pie_room(room) } else { room.inset(PLOT_LEFT * k, PLOT_TOP * k, PLOT_RIGHT * k, PLOT_BOTTOM * k) }
+    room = if round { pie_room(room, space.w > w - 1.0 && space.h > h - 1.0) } else { room.inset(PLOT_LEFT * k, PLOT_TOP * k, PLOT_RIGHT * k, PLOT_BOTTOM * k) }
     let fixed: Option<office.base.Rect> = .None
     let l = chart.plot_layout
     if !l.is_auto() {
