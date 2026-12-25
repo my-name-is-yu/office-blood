@@ -29,7 +29,7 @@ pub struct PageSetup {
     pub footer: f64
     /// 1 is the natural size.
     pub scale: f64 = 1.0
-    /// The most pages across and down, 0 for any number; they take the place of `scale`.
+    /// The most pages across and down, 0 for any number. `scale` is then what the last program to print came to.
     pub fit: Option<(u32, u32)> = .None
     pub center_x: bool = false
     pub center_y: bool = false
@@ -84,9 +84,10 @@ priv fn margin_attr(t: office.opc.Tree, node: office.opc.Node, name: str, usual:
 priv fn pages_attr(t: office.opc.Tree, node: office.opc.Node, name: str) -> u32 {
     std.num.clamp(t.attr_i64(node, name) ?? 1, 0, 32767).to_u32()
 }
-/// The size of the paper held upright, in points. Letter when the file gives none.
+/// The size of the paper held upright, in points: Letter for a page setup without a size, as the schema has it. Without
+/// any page setup Excel takes the paper of the printer, which is A4 in most places.
 priv fn paper_size(t: office.opc.Tree, setup: office.opc.Node, valid: bool) -> (f64, f64) {
-    if !valid { return (612.0, 792.0) }
+    if !setup.exists() || !valid { return (office.base.mm(210.0), office.base.mm(297.0)) }
     if paper_length(t.attr(setup, "paperWidth") ?? "") is .Some(w) {
         if paper_length(t.attr(setup, "paperHeight") ?? "") is .Some(h) { return (w, h) }
     }

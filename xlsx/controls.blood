@@ -1,0 +1,236 @@
+namespace office.xlsx
+
+/// Draws text into a box, wrapped at its width.
+fn CellWriter.draw_block(
+    mut w: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db, text: str, font: CellFont,
+    color: office.base.Color, box: office.base.Rect, how: HorizontalAlign, vertical: VerticalAlign,
+) {
+    if text.is_empty() || box.w <= 0.0 { return }
+    w.font = w.shelf.of(fonts, font, mut kit.warnings)
+    w.color = color
+    w.fill = .None
+    w.stacked = false
+    w.paints.clear()
+    w.marks.clear()
+    let f = w.shelf.fonts[w.font]
+    w.paints.push(f.paint(color))
+    w.marks.push(f.marks(color))
+    kit.shaper.shape(fonts, text, f.runs, .{}, mut w.shaped, mut kit.warnings)
+    w.break_lines(.Some(box.w))
+    let y = match vertical { .Top => box.y, .Bottom => box.bottom() - w.height, _ => box.y + (box.h - w.height) / 2.0 }
+    let clipped = w.height > box.h + 1.0
+    if clipped { page.push_clip_rect(box) }
+    w.draw_lines(mut page, fonts, .{}, how, box.x, if clipped { box.y } else { y }, box.w, 0.0, 1.0)
+    if clipped { page.pop_clip() }
+}
+
+/// What drawing the legacy shapes of a sheet needs.
+@derive(Copy)
+struct ControlContext { package: view office.opc.Package, v: view SheetView, fonts: view office.font.Db, options: view office.base.Options }
+
+/// Draws the legacy drawing of a sheet: form controls and the pictures of embedded objects and ActiveX controls. Notes are
+/// not drawn here.
+fn draw_controls(
+    c: ControlContext, part: str, mut writer: CellWriter, mut kit: office.dml.DrawingKit, mut out: Vec<Floating>,
+) fails { office.base.Error } {
+    let t = c.package.tree_or_empty(part, mut kit.warnings)
+    let rels = c.package.rels_or_empty(part, mut kit.warnings)
+    for s in read_vml_shapes(t, c.v.sheet, c.v.grid) {
+        c.options.limits.check_time()?
+        if s.kind == "Note" || s.box.w < 0.5 || s.box.h < 0.5 { continue }
+        let page = office.scene.PageBuilder.new(s.box.w, s.box.h)
+        let data = t.child(s.node, "v:imagedata")
+        if data.exists() {
+            let id = t.attr(data, "o:relid") ?? (t.attr(data, "r:id") ?? "")
+            let rel = rels.by_id(id) ?? { kit.warnings.add(.OlePreviewMissing, s.kind); continue }
+            let picture = kit.picture_part(c.package, rel.target) ?? continue
+            if s.filled && s.kind == "Pict" && t.attr(s.node, "fillcolor").is_some() { page.fill_rect(s.box, .Solid(s.fill)) }
+            draw_plain_picture(mut kit, mut page, c.package, c.v, c.fonts, c.options, picture, s.box)
+        } else { draw_control(c, t, s, mut writer, mut kit, mut page) }
+        out.push(.{ box: s.box, area: s.box.outset(3.0), page: page.finish() })
+    }
+}
+priv fn control_text(t: office.opc.Tree, data: office.opc.Node, name: str) -> str { std.text.trim_view(t.text(t.child(data, name))).to_owned() }
+
+priv fn draw_control(
+    c: ControlContext, t: office.opc.Tree, s: VmlShape, mut writer: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder,
+) {
+    let text = read_vml_text(t, s.node)
+    let color = text.font.color ?? office.base.BLACK
+    let ink = office.scene.Paint.solid(office.base.BLACK)
+    let gray = office.base.Color.rgb(130, 130, 130)
+    let vertical: VerticalAlign = match control_text(t, s.data, "xvml:TextVAlign") { "Center" => .Center, "Bottom" => .Bottom, _ => .Top }
+    let how: HorizontalAlign = match control_text(t, s.data, "xvml:TextHAlign") { "Center" => .Center, "Right" => .Right, _ => text.how }
+    let checked = control_text(t, s.data, "xvml:Checked")
+    match s.kind {
+        "Button" => {
+            frame_box(mut page, s.box, .rgb(240, 240, 240), gray)
+            writer.draw_block(mut kit, mut page, c.fonts, text.text, text.font, color, s.box.inset(2.0, 1.0, 2.0, 1.0), how, vertical)
+        },
+        "Checkbox" | "Radio" => {
+            if s.filled { page.fill_rect(s.box, .Solid(s.fill)) }
+            if s.stroked { frame_line(mut page, s.box, s.line) }
+            let side: f64 = 9.0
+            let mark = office.base.Rect { x: s.box.x + 2.25, y: match vertical {
+                .Top => s.box.y + 2.0, .Bottom => s.box.bottom() - 2.0 - side, _ => s.box.y + (s.box.h - side) / 2.0,
+            }, w: side, h: side }
+            let path = office.base.Path.new()
+            if s.kind == "Radio" { path.ellipse(mark) } else { path.rect(mark) }
+            page.fill(path, .NonZero, .Solid(if checked == "2" { office.base.Color.rgb(192, 192, 192) } else { office.base.WHITE }))
+            page.stroke(path, .{ width: 0.75 }, ink)
+            if checked == "1" {
+                path.clear()
+                if s.kind == "Radio" {
+                    path.ellipse(mark.inset(2.5, 2.5, 2.5, 2.5))
+                    page.fill(path, .NonZero, ink)
+                } else {
+                    path.move_to(.{ x: mark.x + 1.8, y: mark.y + 4.5 })
+                    path.line_to(.{ x: mark.x + 3.7, y: mark.y + 6.6 })
+                    path.line_to(.{ x: mark.x + 7.2, y: mark.y + 2.2 })
+                    page.stroke(path, .{ width: 1.2 }, ink)
+                }
+            }
+            writer.draw_block(mut kit, mut page, c.fonts, text.text, text.font, color, s.box.inset(side + 5.0, 1.0, 1.0, 1.0), how, vertical)
+        },
+        "GBox" => {
+            let line = text.font.size * 0.6
+            frame_line(mut page, s.box.inset(0.5, line, 0.5, 0.5), gray)
+            let label = office.base.Rect { x: s.box.x + 7.0, y: s.box.y, w: (s.box.w - 14.0).max(0.0), h: line * 2.5 }
+            if !text.text.is_empty() {
+                writer.draw_block(mut kit, mut page, c.fonts, text.text, text.font, office.base.TRANSPARENT, label, .Left, .Top)
+                page.fill_rect(.{ x: label.x - 2.0, y: s.box.y, w: writer.width + 4.0, h: writer.height }, .Solid(office.base.WHITE))
+                writer.draw_block(mut kit, mut page, c.fonts, text.text, text.font, color, label, .Left, .Top)
+            }
+        },
+        "Label" | "Dialog" => writer.draw_block(mut kit, mut page, c.fonts, text.text, text.font, color, s.box, how, vertical),
+        "Edit" => {
+            frame_box(mut page, s.box, office.base.WHITE, gray)
+            writer.draw_block(mut kit, mut page, c.fonts, text.text, text.font, color, s.box.inset(2.0, 1.0, 2.0, 1.0), how, vertical)
+        },
+        "Drop" | "List" => draw_list(c, t, s, mut writer, mut kit, mut page),
+        "Scroll" | "Spin" => draw_scroll(t, s, mut page),
+        _ => kit.warnings.add(.VmlShape, s.kind),
+    }
+}
+priv fn frame_box(mut page: office.scene.PageBuilder, box: office.base.Rect, fill: office.base.Color, line: office.base.Color) {
+    page.fill_rect(box, .Solid(fill))
+    frame_line(mut page, box, line)
+}
+priv fn frame_line(mut page: office.scene.PageBuilder, box: office.base.Rect, line: office.base.Color) {
+    let path = office.base.Path.new()
+    path.rect(box.inset(0.375, 0.375, 0.375, 0.375))
+    page.stroke(path, .{ width: 0.75, join: .Miter }, .Solid(line))
+}
+/// A triangle that points up, down, left or right (0 to 3) in the middle of a box.
+priv fn draw_triangle(mut page: office.scene.PageBuilder, box: office.base.Rect, way: u64) {
+    let c = box.center()
+    let r = (box.w.min(box.h) / 5.0).max(0.5)
+    let turn = office.base.Matrix.translation(c.x, c.y).concat(office.base.Matrix.rotation(match way { 0 => 0.0, 1 => 180.0, 2 => -90.0, _ => 90.0 }))
+    let path = office.base.Path.new()
+    path.move_to(turn.apply(.{ x: -r, y: r * 0.5 }))
+    path.line_to(turn.apply(.{ x: r, y: r * 0.5 }))
+    path.line_to(turn.apply(.{ x: 0.0, y: -r * 0.5 }))
+    path.close()
+    page.fill(path, .NonZero, .Solid(office.base.Color.rgb(64, 64, 64)))
+}
+/// A drop-down list shows the chosen entry of its range, a list box as many as it has room for.
+priv fn draw_list(
+    c: ControlContext, t: office.opc.Tree, s: VmlShape, mut writer: CellWriter, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder,
+) {
+    let gray = office.base.Color.rgb(130, 130, 130)
+    let chosen = office.opc.parse_whole(control_text(t, s.data, "xvml:Sel")) ?? 0
+    let formula = control_text(t, s.data, "xvml:FmlaRange")
+    let font = CellFont { name: "Tahoma", size: 8.0 }
+    frame_box(mut page, s.box, office.base.WHITE, gray)
+    let bar = s.box.w.min(13.0)
+    if s.kind == "Drop" {
+        let button = office.base.Rect { x: s.box.right() - bar, y: s.box.y, w: bar, h: s.box.h }
+        frame_box(mut page, button, .rgb(240, 240, 240), gray)
+        draw_triangle(mut page, button, 1)
+        if chosen > 0 {
+            writer.draw_block(
+                mut kit, mut page, c.fonts, c.v.text_in(formula, chosen.to_u64() - 1), font, office.base.BLACK,
+                s.box.inset(2.0, 0.0, bar, 0.0), .Left, .Center,
+            )
+        }
+        return
+    }
+    let first = std.num.clamp((office.opc.parse_whole(control_text(t, s.data, "xvml:Val")) ?? 0), 0, 1_000_000).to_u64()
+    let y = s.box.y + 1.0
+    let line: f64 = 10.5
+    let i = first
+    while y + line <= s.box.bottom() && i < first + 200 {
+        let text = c.v.text_in(formula, i)
+        let row = office.base.Rect { x: s.box.x + 1.0, y, w: (s.box.w - bar - 2.0).max(1.0), h: line }
+        let marked = chosen > 0 && i == chosen.to_u64() - 1
+        if marked { page.fill_rect(row, .Solid(office.base.Color.rgb(0, 120, 215))) }
+        writer.draw_block(mut kit, mut page, c.fonts, text, font, if marked { office.base.WHITE } else { office.base.BLACK }, row.inset(1.0, 0.0, 0.0, 0.0), .Left, .Center)
+        y += line
+        i += 1
+    }
+    let track = office.base.Rect { x: s.box.right() - bar, y: s.box.y, w: bar, h: s.box.h }
+    frame_box(mut page, track, .rgb(240, 240, 240), gray)
+    draw_triangle(mut page, .{ h: bar.min(track.h), ..track }, 0)
+    draw_triangle(mut page, .{ y: track.bottom() - bar.min(track.h), h: bar.min(track.h), ..track }, 1)
+}
+/// The piece of a scroll bar that starts at `from` and is `length` long.
+priv fn scroll_part(box: office.base.Rect, from: f64, length: f64) -> office.base.Rect {
+    if box.w > box.h { .{ x: box.x + from, w: length, ..box } } else { .{ y: box.y + from, h: length, ..box } }
+}
+priv fn draw_scroll(t: office.opc.Tree, s: VmlShape, mut page: office.scene.PageBuilder) {
+    let gray = office.base.Color.rgb(130, 130, 130)
+    let face = office.base.Color.rgb(240, 240, 240)
+    let level = s.box.w > s.box.h
+    let (long, wide) = if level { (s.box.w, s.box.h) } else { (s.box.h, s.box.w) }
+    let button = if s.kind == "Spin" { long / 2.0 } else { wide.min(long / 2.0) }
+    frame_box(mut page, s.box, .rgb(220, 220, 220), gray)
+    for end in 0..2u64 {
+        let b = scroll_part(s.box, if end == 0 { 0.0 } else { long - button }, button)
+        frame_box(mut page, b, face, gray)
+        draw_triangle(mut page, b, if level { end + 2 } else { end })
+    }
+    if s.kind == "Spin" { return }
+    let (low, high) = (office.opc.parse_whole(control_text(t, s.data, "xvml:Min")) ?? 0, office.opc.parse_whole(control_text(t, s.data, "xvml:Max")) ?? 100)
+    let value = office.opc.parse_whole(control_text(t, s.data, "xvml:Val")) ?? low
+    let room = long - 3.0 * button
+    if room > 0.0 && high > low {
+        let at = std.num.clamp((value - low).to_f64() / (high - low).to_f64(), 0.0, 1.0)
+        frame_box(mut page, scroll_part(s.box, button + room * at, button), face, gray)
+    }
+}
+/// The text of cell `i` of the range that a formula names; empty when there is none.
+fn SheetView.text_in(v: SheetView, formula: str, i: u64) -> str {
+    let (name, _) = split_reference(formula)
+    let sheet = v.index
+    if !name.is_empty() {
+        let found = false
+        for k in 0..v.workbook.sheets.len() { if v.workbook.sheets[k].name.lower() == name.lower() { sheet = k; found = true } }
+        if !found { return "" }
+    }
+    let ranges = ranges_on(v.workbook.sheets[sheet].name, formula)
+    if ranges.is_empty() { return "" }
+    let r = ranges[0]
+    let width = (r.right - r.left + 1).to_u64()
+    if i >= width * (r.bottom - r.top + 1).to_u64() { return "" }
+    let (row, column) = (r.top + (i / width).to_u32(), r.left + (i % width).to_u32())
+    let cell = v.all[sheet].at(row, column) ?? { return "" }
+    show_cell(v.workbook, v.all[sheet], cell, v.workbook.styles.cell(cell.style), 11).text
+}
+
+/// Draws the pictures of embedded objects that the sheet describes itself, for files without a legacy drawing.
+fn draw_previews(c: ControlContext, rels: office.opc.Rels, mut kit: office.dml.DrawingKit, mut out: Vec<Floating>) fails { office.base.Error } {
+    let t = c.v.sheet.tree
+    for o in t.each(c.v.sheet.element("x:oleObjects"), "x:oleObject") {
+        c.options.limits.check_time()?
+        let look = t.child(o, "x:objectPr")
+        let anchor = t.child(look, "x:anchor")
+        let rel = rels.by_id(t.attr(look, "r:id") ?? "") ?? { kit.warnings.add(.OlePreviewMissing, "oleObject"); continue }
+        if !anchor.exists() || !(t.attr_bool(look, "print") ?? true) { continue }
+        let picture = kit.picture_part(c.package, rel.target) ?? continue
+        let (a, b) = (read_anchor_corner(t, t.child(anchor, "x:from"), c.v.grid), read_anchor_corner(t, t.child(anchor, "x:to"), c.v.grid))
+        let box = office.base.Rect.from_edges(a.x, a.y, b.x.max(a.x), b.y.max(a.y))
+        let page = office.scene.PageBuilder.new(box.w.max(1.0), box.h.max(1.0))
+        draw_plain_picture(mut kit, mut page, c.package, c.v, c.fonts, c.options, picture, box)
+        out.push(.{ box, area: box, page: page.finish() })
+    }
+}

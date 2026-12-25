@@ -166,3 +166,22 @@ priv fn is_hidden(t: office.opc.Tree, object: office.opc.Node) -> bool {
     }
     false
 }
+/// Draws the chart of a chart sheet over `box`, whatever its anchor says.
+fn draw_chart_sheet(
+    mut kit: office.dml.DrawingKit, package: office.opc.Package, part_name: str, workbook: Workbook, all: Vec<Cells>, box: office.base.Rect,
+    fonts: office.font.Db, options: office.base.Options, mut page: office.scene.PageBuilder,
+) fails { office.base.Error } {
+    let tree = package.tree_or_empty(part_name, mut kit.warnings)
+    let rels = package.rels_or_empty(part_name, mut kit.warnings)
+    let part = office.dml.DrawingPart {
+        package, tree, name: part_name.clone(), rels, theme: workbook.theme, palette: workbook.palette.clone(), fonts, options,
+    }
+    let host = SheetHost { workbook, all, limits: options.limits }
+    for anchor in tree.children(tree.root()) {
+        for object in tree.children(anchor) {
+            if !tree.is(object, "xdr:graphicFrame") { continue }
+            office.dml.draw_object(mut kit, mut host, mut page, part, object, .Some(.{ box }))?
+            return
+        }
+    }
+}

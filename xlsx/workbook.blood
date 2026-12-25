@@ -65,7 +65,7 @@ pub fn Workbook.load(package: office.opc.Package, main: str, options: office.bas
         }
         let name = (t.attr(n, "name") ?? "").to_owned()
         if part.is_empty() || !package.has(part) { warnings.add(.MissingPart, "sheet $name"); part = "" }
-        sheets.push(.{ name, part, kind, hidden: (t.attr(n, "state") ?? "visible") != "visible" })
+        sheets.push(.{ name, part, kind, hidden: t.attr(n, "state") is .Some("hidden" | "veryHidden") })
     }
     let names: Vec<DefinedName> = []
     for n in t.each(t.child(root, "x:definedNames"), "x:definedName") {

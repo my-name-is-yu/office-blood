@@ -1,0 +1,139 @@
+namespace office.xlsx
+
+/// A shape of the legacy drawing of a sheet: a note, a form control or the picture of an embedded object.
+struct VmlShape {
+    /// `Note`, `Button`, `Checkbox`, `Pict` and so on.
+    kind: str
+    box: office.base.Rect
+    node: office.opc.Node
+    data: office.opc.Node
+    filled: bool
+    stroked: bool
+    fill: office.base.Color
+    line: office.base.Color
+}
+
+/// The shapes that show in print, in their order. `t` is the VML part. Where the sheet itself describes a control or an
+/// embedded object, its anchor counts and not that of the VML.
+fn read_vml_shapes(t: office.opc.Tree, sheet: Sheet, grid: Grid) -> Vec<VmlShape> {
+    let out: Vec<VmlShape> = []
+    let anchors = sheet_anchors(sheet, grid)
+    for node in t.descendants(t.root(), "v:shape") {
+        let data = t.child(node, "xvml:ClientData")
+        if !data.exists() { continue }
+        let kind = (t.attr(data, "ObjectType") ?? "").to_owned()
+        if t.text(t.child(data, "xvml:PrintObject")) == "False" { continue }
+        let style = (t.attr(node, "style") ?? "").to_owned().replace(" ", "")
+        let visible = !style.contains("visibility:hidden") || t.has(data, "xvml:Visible")
+        if !visible { continue }
+        let own = vml_anchor(t, data, grid)
+        // `_x0000_s1025` is the object with the number 1025.
+        let name = (t.attr(node, "o:spid") ?? (t.attr(node, "id") ?? "")).to_owned()
+        for i in 0..name.len() {
+            if name.byte(i) != 's' { continue }
+            if anchors.lookup(std.num.parse_u64(name[i + 1..]) ?? 0) is .Some(box) { own = box }
+        }
+        let box = own ?? continue
+        out.push(.{
+            kind: move kind, box, node, data,
+            filled: vml_flag(t.attr(node, "filled"), true), stroked: vml_flag(t.attr(node, "stroked"), true),
+            fill: vml_color(t.attr(node, "fillcolor") ?? "", office.base.WHITE), line: vml_color(t.attr(node, "strokecolor") ?? "", office.base.BLACK),
+        })
+    }
+    out
+}
+/// By object number: the places that the sheet gives, `.None` for an object that is not printed.
+priv fn sheet_anchors(sheet: Sheet, grid: Grid) -> Map<u64, Option<office.base.Rect>> {
+    let out: Map<u64, Option<office.base.Rect>> = Map.new()
+    let t = sheet.tree
+    for list in t.children(t.root()) {
+        if !t.is(list, "x:controls") && !t.is(list, "x:oleObjects") { continue }
+        for o in t.children(list) {
+            let look = if t.is(o, "x:control") { t.child(o, "x:controlPr") } else { t.child(o, "x:objectPr") }
+            let id = std.num.max(t.attr_i64(o, "shapeId") ?? 0, 0).to_u64()
+            if id == 0 || !look.exists() { continue }
+            if !(t.attr_bool(look, "print") ?? true) { out.insert(id, .None); continue }
+            let anchor = t.child(look, "x:anchor")
+            if !anchor.exists() { continue }
+            let (a, b) = (read_anchor_corner(t, t.child(anchor, "x:from"), grid), read_anchor_corner(t, t.child(anchor, "x:to"), grid))
+            out.insert(id, .Some(office.base.Rect.from_edges(a.x, a.y, b.x.max(a.x), b.y.max(a.y))))
+        }
+    }
+    out
+}
+fn vml_flag(s: Option<view str>, usual: bool) -> bool {
+    match s ?? "" { "f" | "false" | "0" => false, "t" | "true" | "1" => true, _ => usual }
+}
+/// `x:Anchor`: columns, rows and offsets in pixels of the top left and the bottom right corner.
+priv fn vml_anchor(t: office.opc.Tree, data: office.opc.Node, grid: Grid) -> Option<office.base.Rect> {
+    let n: Vec<i64> = []
+    for part in t.text(t.child(data, "xvml:Anchor")).to_owned().split(",") { n.push(office.opc.parse_whole(part.trim()) ?? 0) }
+    if n.len() < 8 { return .None }
+    let place = [0u64, 2, 4, 6]
+    let at: Vec<f64> = []
+    for i in place {
+        let offset = office.base.px(std.num.clamp(n[i + 1], 0, 100_000).to_f64())
+        if i == 0 || i == 4 {
+            let c = std.num.clamp(n[i], 0, MAX_COLUMNS.to_i64() - 1).to_u32()
+            at.push(grid.x(c) + offset.min(grid.width(c)))
+        } else {
+            let r = std.num.clamp(n[i], 0, MAX_ROWS.to_i64() - 1).to_u32()
+            at.push(grid.y(r) + offset.min(grid.height(r)))
+        }
+    }
+    .Some(.{ x: at[0], y: at[1], w: (at[2] - at[0]).max(0.0), h: (at[3] - at[1]).max(0.0) })
+}
+/// `#RRGGBB`, `#RGB`, a name, or a system colour with its number such as `buttonFace [67]`.
+fn vml_color(s: view str, usual: office.base.Color) -> office.base.Color {
+    let text = s.to_owned().trim().lower()
+    if text.starts_with("#") {
+        let hex = text.split(" ")[0]
+        if hex.len() == 4 {
+            let long = ""
+            for i in 1..4 { long.push(hex[i..i + 1]); long.push(hex[i..i + 1]) }
+            return office.base.Color.from_hex(long) ?? usual
+        }
+        return office.base.Color.from_hex(hex[1..]) ?? usual
+    }
+    match text.split(" ")[0] {
+        "buttonface" => .rgb(240, 240, 240),
+        "window" | "white" | "infobackground" => if text.starts_with("info") { .rgb(255, 255, 225) } else { office.base.WHITE },
+        "windowtext" | "black" | "infotext" => office.base.BLACK,
+        "red" => .rgb(255, 0, 0), "green" => .rgb(0, 128, 0), "blue" => .rgb(0, 0, 255), "yellow" => .rgb(255, 255, 0),
+        "gray" => .rgb(128, 128, 128), "silver" => .rgb(192, 192, 192), "navy" => .rgb(0, 0, 128), "teal" => .rgb(0, 128, 128),
+        _ => usual,
+    }
+}
+
+/// The text of a `v:textbox` with the font and alignment of its first run.
+struct VmlText { text: str, font: CellFont, how: HorizontalAlign }
+fn read_vml_text(t: office.opc.Tree, shape: office.opc.Node) -> VmlText {
+    let out = VmlText { text: "", font: CellFont { name: "Tahoma", size: 8.0 }, how: .Left }
+    let box = t.child(shape, "v:textbox")
+    let first = true
+    let style = ""
+    for n in t.each(box, "div") {
+        if !out.text.is_empty() { out.text.push("\n") }
+        if style.is_empty() { style = (t.attr(n, "style") ?? "").to_owned() }
+        for f in t.descendants(n, "font") {
+            if first {
+                first = false
+                if t.attr(f, "face") is .Some(name) { out.font.name = name.to_owned() }
+                if t.attr_f64(f, "size") is .Some(size) { if size > 0.0 { out.font.size = (size / 20.0).min(409.0) } }
+                out.font.color = .Some(vml_color(t.attr(f, "color") ?? "", office.base.BLACK))
+                out.font.bold = t.is(t.parent(f), "b") || t.has(f, "b")
+            }
+            let own = t.text(f).to_owned()
+            for c in t.children(f) { own.push(t.text(c)) }
+            // The source breaks lines anywhere.
+            let words: Vec<str> = []
+            for w in own.replace("\n", " ").split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+            if !out.text.is_empty() && !out.text.ends_with("\n") { out.text.push(" ") }
+            out.text.push(std.text.join(words, " "))
+        }
+        if out.text.is_empty() { out.text.push(std.text.trim_view(t.text(n))) }
+    }
+    if style.contains("right") { out.how = .Right }
+    if style.contains("center") { out.how = .Center }
+    out
+}

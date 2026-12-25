@@ -96,7 +96,7 @@ fn Alignment.wraps(a: Alignment) -> bool {
 }
 
 /// Shapes a text that has runs of its own.
-priv fn CellWriter.load_runs(
+fn CellWriter.load_runs(
     mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, strings: Strings, runs: [TextRun], text: str, shared: bool,
     wraps: bool, ink: Option<office.base.Color>,
 ) {
@@ -215,7 +215,7 @@ priv fn top_of(v: VerticalAlign, area: office.base.Rect, height: f64) -> f64 {
     }
 }
 /// Draws the lines between `left` and `left + room`, the first with its top at `y`.
-priv fn CellWriter.draw_lines(
+fn CellWriter.draw_lines(
     w: CellWriter, mut page: office.scene.PageBuilder, fonts: office.font.Db, a: Alignment, how: HorizontalAlign, left: f64, y: f64,
     room: f64, spread: f64, scale: f64,
 ) {

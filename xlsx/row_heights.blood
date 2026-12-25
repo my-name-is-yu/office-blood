@@ -9,12 +9,17 @@ fn row_height_for(line: office.font.LineMetrics, size: f64) -> f64 {
 priv fn row_height_of(pixels: f64) -> f64 {
     (pixels * 1.055 + 1.0 + 1e-6).floor().max(1.0) * 0.75
 }
+/// A height from the file. Excel shows rows in whole pixels and cuts off what is left; `whole` says that Excel wrote it.
+fn stored_height(points: f64, whole: bool) -> f64 {
+    let h = points.min(409.5)
+    if whole { (h / 0.75 + 1e-6).floor() * 0.75 } else { h }
+}
 /// The height of rows that say nothing else.
-fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db) -> f64 {
+fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db, whole: bool) -> f64 {
     let format = sheet.element("x:sheetFormatPr")
     if sheet.tree.attr_bool(format, "zeroHeight") ?? false { return 0.0 }
-    if sheet.tree.attr_f64(format, "defaultRowHeight") is .Some(h) { if h > 0.0 { return h.min(409.5) } }
-    let font = workbook.styles.cell(0).font
+    if sheet.tree.attr_f64(format, "defaultRowHeight") is .Some(h) { if h > 0.0 { return stored_height(h, whole) } }
+    let font = workbook.styles.normal_font
     row_height_for(fonts.find_latin(font.name, .new(font.bold, font.italic)).line, font.size)
 }
 
@@ -22,7 +27,7 @@ fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db) -
 /// asks, as when Excel opens the file; merged cells and turned text by an angle do not count.
 fn stored_row_heights(
     v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db,
-    usual: f64, limits: office.base.Limits,
+    usual: f64, whole: bool, limits: office.base.Limits,
 ) -> Vec<f64> fails { office.base.Error } {
     let cells = v.all[v.index]
     let out = Vec.with_capacity<f64>(cells.rows.len())
@@ -30,7 +35,7 @@ fn stored_row_heights(
     let single: Map<u32, f64> = Map.new()
     for row in cells.rows {
         if row.hidden { out.push(0.0); continue }
-        if row.height >= 0.0 { out.push(row.height.to_f64().min(409.5)); continue }
+        if row.height >= 0.0 { out.push(stored_height(row.height.to_f64(), whole)); continue }
         limits.check_time()?
         let height = usual
         for i in row.first.to_u64()..(row.first + row.count).to_u64() {

@@ -12,3 +12,7 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - PPTX text outlines, text shadows and reflections of shapes are drawn; LibreOffice ignores most of them.
 - PPTX ligatures: PowerPoint does not form them; LibreOffice does.
 - PPTX lines: 1.2 type sizes apart in table cells too; LibreOffice means to do so and uses the font there. Boxes that PowerPoint saved suggest 1.21, which waits for Office references.
+- XLSX row heights: a height stored in the file counts even when it is not marked as custom; LibreOffice computes it again from its own font metrics, so its rows are up to 0.8 pt lower.
+- XLSX default column width: 8 digits and 5 pixels, widened to a multiple of 8 pixels (64 pixels with Calibri 11); LibreOffice leaves out the last step, so its columns are 2 pt narrower.
+- XLSX objects with "Print object" switched off are not printed; LibreOffice prints them.
+- XLSX fit to pages: the stored scale is used when it agrees with the page count, as Excel saves what it came to.

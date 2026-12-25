@@ -9,6 +9,8 @@ struct Source {
     all: view Vec<Cells>
     fonts: view office.font.Db
     options: view office.base.Options
+    /// Excel wrote the file, and not another program.
+    by_excel: bool
 }
 /// Turns sheets into pages, and keeps what is shared between sheets.
 struct Printer {
@@ -31,6 +33,9 @@ struct SheetJob {
     heading: (f64, f64)
     scale: f64
     pages: Vec<PagePart>
+    /// Pages that follow and are finished but for the header: notes, or the chart of a chart sheet.
+    extra: Vec<office.scene.Page>
+    links: Vec<CellLink>
 }
 
 fn Printer.new(s: Source) -> Printer { Printer { kit: .new(), drawer: .new(), digit: .measure(s.workbook, s.fonts), total: 0, next: 1 } }
@@ -47,8 +52,24 @@ priv fn Source.view_of(s: Source, index: u64, grid: Grid, merges: Merges, setup:
     }
 }
 
+/// The page of a chart sheet: its chart fills the space between the margins.
+priv fn Printer.plan_chart(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails { office.base.Error } {
+    let sheet = s.sheets[index]
+    let t = sheet.tree
+    let setup = PageSetup.read(t, t.root(), true)
+    let rels = s.package.rels_or_empty(sheet.part, mut p.kit.warnings)
+    let .Some(rel) = rels.by_id(t.attr(sheet.element("x:drawing"), "r:id") ?? "") else { return .None }
+    let page = office.scene.PageBuilder.new(setup.width, setup.height)
+    draw_chart_sheet(mut p.kit, s.package, rel.target, s.workbook, s.all, setup.body(), s.fonts, s.options, mut page)?
+    let headers = Headers.read(s.package, t, sheet.part, s.workbook, mut p.kit, s.options)
+    .Some(.{
+        index, setup: move setup, grid: Grid.new(sheet, 15.0, p.digit), merges: Merges.new([]), formats: SheetFormats.new(), headers: move headers,
+        objects: [], heading: (0.0, 0.0), scale: 1.0, pages: [], extra: [page.finish()], links: [],
+    })
+}
 /// Decides the pages of a sheet. `.None` when it has nothing to print.
 fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails { office.base.Error } {
+    if s.workbook.sheets[index].kind == .Chartsheet { p.kit.warnings.set_location(s.sheets[index].part); return p.plan_chart(s, index)? }
     let sheet = s.sheets[index]
     let cells = s.all[index]
     let limits = s.options.limits
@@ -64,21 +85,28 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     formats.prepare(s.workbook, s.all.view_of(), index, s.options, mut p.kit.warnings)?
 
     p.drawer.writer.shelf.begin_sheet()
-    let usual = default_row_height(sheet, s.workbook, s.fonts)
+    let usual = default_row_height(sheet, s.workbook, s.fonts, s.by_excel)
     let merges = Merges.new(sheet.merges)
     let grid = Grid.new(sheet, usual, p.digit)
     let heights = {
         let v = s.view_of(index, grid, merges, setup)
-        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, limits)?
+        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, s.by_excel, limits)?
     }
     grid.set_heights(cells, heights)
 
     let objects: Vec<Floating> = []
+    let rels = s.package.rels_or_empty(sheet.part, mut p.kit.warnings)
+    let notes = if setup.comments == .None { Notes { items: [], strings: Strings.new() } } else { Notes.read(s.package, rels, s.workbook, limits, mut p.kit.warnings)? }
     if !setup.draft {
-        let rels = s.package.rels_or_empty(sheet.part, mut p.kit.warnings)
         if rels.by_id(t.attr(sheet.element("x:drawing"), "r:id") ?? "") is .Some(rel) {
             draw_drawing(mut p.kit, s.package, rel.target, s.workbook, s.all, grid, s.fonts, s.options, mut objects)?
         }
+        let v = s.view_of(index, grid, merges, setup)
+        let c = ControlContext { package: s.package, v, fonts: s.fonts, options: s.options }
+        if rels.by_id(t.attr(sheet.element("x:legacyDrawing"), "r:id") ?? "") is .Some(rel) {
+            draw_controls(c, rel.target, mut p.drawer.writer, mut p.kit, mut objects)?
+            if setup.comments == .InPlace { draw_visible_notes(c, rel.target, notes, mut p.drawer.writer, mut p.kit, mut objects)? }
+        } else { draw_previews(c, rels, mut p.kit, mut objects)? }
     }
 
     let areas = s.workbook.built_in(index, "_xlnm.Print_Area")
@@ -104,20 +132,28 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     }
     let last_row: u32 = 0
     for a in areas { last_row = std.num.max(last_row, a.bottom) }
-    let heading: (f64, f64) = if setup.headings { (("${last_row + 1}".len().to_f64() + 1.0) * p.digit.printed + 4.0, if usual > 0.0 { usual } else { 15.0 }) } else { (0.0, 0.0) }
+    let heading: (f64, f64) = if setup.headings { (std.num.max("${last_row + 1}".len(), 3).to_f64() * p.digit.printed + 4.0, if usual > 0.0 { usual } else { 15.0 }) } else { (0.0, 0.0) }
     let body = setup.body()
     let paging = Paging {
         width: body.w, height: body.h, heading_width: heading.0, heading_height: heading.1, title_rows, title_columns,
         row_breaks: read_breaks(t, sheet.element("x:rowBreaks")), column_breaks: read_breaks(t, sheet.element("x:colBreaks")),
         over_then_down: setup.over_then_down,
     }
-    let scale = if setup.fit is .Some((across, down)) { paging.fit_scale(grid, areas, across, down) } else { setup.scale }
+    let scale = setup.scale
+    if setup.fit is .Some((across, down)) {
+        scale = paging.fit_scale(grid, areas, across, down)
+        // Excel stores the scale it came to. Where it is about the same, the difference is one of fonts.
+        if setup.scale < scale && setup.scale >= scale * 0.93 { scale = setup.scale }
+    }
     let pages: Vec<PagePart> = []
     for a in areas { paging.pages(grid, a, scale, setup.fit.is_none(), mut pages) }
     if whole { drop_blank_pages(s.view_of(index, grid, merges, setup), mut formats, objects, mut pages, limits)? }
     limits.check_pages(pages.len())?
+    let extra = if setup.comments == .AtEnd {
+        note_pages(notes, setup, mut p.drawer.writer, mut p.kit, s.fonts, s.workbook.styles.normal_font, limits)?
+    } else { [] }
     let headers = Headers.read(s.package, t, sheet.part, s.workbook, mut p.kit, s.options)
-    .Some(.{ index, setup: move setup, grid: move grid, merges: move merges, formats: move formats, headers: move headers, objects: move objects, heading, scale, pages: move pages })
+    .Some(.{ index, setup: move setup, grid: move grid, merges: move merges, formats: move formats, headers: move headers, objects: move objects, heading, scale, pages: move pages, extra: move extra, links: read_links(sheet, rels) })
 }
 
 /// Leaves out the pages on which nothing shows.
@@ -201,12 +237,22 @@ fn Printer.print(mut p: Printer, s: Source, mut job: SheetJob, mut document: off
         page.translate(job.heading.0, job.heading.1)
         p.drawer.draw_parts(v, mut job.formats, mut p.kit, mut page, s.fonts, part, job.objects, job.heading, limits)?
         page.restore()
+        add_links(mut page, job.links, v.grid, part, .{ a: job.scale, d: job.scale, e: x + job.heading.0 * job.scale, f: y + job.heading.1 * job.scale })
         values.page = p.next
         job.headers.draw(mut p.drawer.writer, mut p.kit, mut page, s.package, v, s.fonts, s.options, number, job.scale, values)
         document.pages.push(page.finish())
         p.next += 1
     }
+    for i in 0..job.extra.len() {
+        let page = office.scene.PageBuilder.new(job.setup.width, job.setup.height)
+        page.append(job.extra[i])
+        values.page = p.next
+        job.headers.draw(mut p.drawer.writer, mut p.kit, mut page, s.package, v, s.fonts, s.options, job.pages.len() + i, job.scale, values)
+        document.pages.push(page.finish())
+        p.next += 1
+    }
     if document.pages.len() > first {
+        document.dests.insert(place_key("${sheet.name}!A1"), .{ page: first.to_u32() })
         document.bookmarks.push(.{ title: sheet.name.clone(), level: 0, dest: .{ page: first.to_u32() } })
     }
 }

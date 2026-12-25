@@ -22,7 +22,7 @@ fn Headers.read(
     package: office.opc.Package, t: office.opc.Tree, part: str, workbook: Workbook, mut kit: office.dml.DrawingKit, options: office.base.Options,
 ) -> Headers {
     let node = t.child(t.root(), "x:headerFooter")
-    let usual = workbook.styles.cell(0).font
+    let usual = workbook.styles.normal_font
     let out = Headers {
         texts: [header_pair(t, node, "x:oddHeader", "x:oddFooter", usual, workbook, mut kit.warnings)],
         even: t.attr_bool(node, "differentOddEven") ?? false, first: t.attr_bool(node, "differentFirst") ?? false,

@@ -20,24 +20,32 @@ pub fn convert(
         options.limits.check_time()?
         let cells = Cells.new()
         // A missing sheet has been reported with the workbook.
-        sheets.push(if e.part.is_empty() || e.kind != .Worksheet { Sheet.empty(e.name, e.part) } else { Sheet.load(package, e.part, e.name, mut cells, mut warnings)? })
+        sheets.push(if e.part.is_empty() { Sheet.empty(e.name, e.part) } else if e.kind == .Chartsheet {
+            Sheet { tree: package.tree_or_empty(e.part, mut warnings), ..Sheet.empty(e.name, e.part) }
+        } else { Sheet.load(package, e.part, e.name, mut cells, mut warnings)? })
         all.push(move cells)
     }
+    if sheets.is_empty() { sheets.push(Sheet.empty("", "")) }
     compute_missing(workbook, mut all, options, mut warnings)?
 
-    let source = Source { package, workbook, sheets, all, fonts, options }
+    let properties = package.properties()
+    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: properties.application.starts_with("Microsoft") }
     let printer = Printer.new(source)
     let jobs: Vec<SheetJob> = []
     let pages: u64 = 0
     for i in 0..workbook.sheets.len() {
         if workbook.sheets[i].hidden { continue }
-        if printer.plan(source, i)? is .Some(job) { pages += job.pages.len(); options.limits.check_pages(pages)?; jobs.push(move job) }
+        if printer.plan(source, i)? is .Some(job) { pages += job.pages.len() + job.extra.len(); options.limits.check_pages(pages)?; jobs.push(move job) }
     }
     let document = office.scene.Document.new()
     printer.total = pages
     for job in mut jobs { printer.print(source, mut job, mut document)? }
-    if document.pages.is_empty() { document.pages.push(office.scene.PageBuilder.new(612.0, 792.0).finish()) }
-    document.meta = package.properties().metadata()
+    if document.pages.is_empty() {
+        // An empty sheet of paper for an empty workbook.
+        let setup = PageSetup.read(sheets[0].tree, sheets[0].tree.root(), false)
+        document.pages.push(office.scene.PageBuilder.new(setup.width, setup.height).finish())
+    }
+    document.meta = properties.metadata()
     document.images = printer.finish(mut warnings)
     document
 }

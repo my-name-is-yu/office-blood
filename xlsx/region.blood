@@ -74,6 +74,8 @@ priv fn RegionDrawer.collect(mut d: RegionDrawer, v: SheetView, mut formats: She
     v.merges.inside(range, mut d.merged)
     let next = first_row_from(cells.rows, range.top)
     let plain = !formats.touches(range.top, range.bottom, range.left, range.right)
+    // What a cell without anything of its own shows.
+    let blank = formats.cell(v.workbook, v.all, v.index, range.top, range.left, 0)
     let row = range.top
     while row <= range.bottom {
         while next < cells.rows.len() && cells.rows[next].index < row { next += 1 }
@@ -87,7 +89,7 @@ priv fn RegionDrawer.collect(mut d: RegionDrawer, v: SheetView, mut formats: She
             let row_style: Option<u32> = if stored { cells.rows[next].style } else { .None }
             for c in d.columns {
                 while at < end && cells.cells[at].column.to_u32() < c { at += 1 }
-                let slot = RegionSlot { paint: CellPaint { look: 0 }, cell: 0, merge: 0 }
+                let slot = RegionSlot { paint: if plain { blank } else { CellPaint { look: blank.look } }, cell: 0, merge: 0 }
                 let style = if at < end && cells.cells[at].column.to_u32() == c {
                     slot.cell = at.to_u32() + 1
                     cells.cells[at].style

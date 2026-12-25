@@ -1,0 +1,115 @@
+namespace office.xlsx
+
+/// The notes of a sheet. Their texts are in `strings`.
+struct Notes { items: Vec<Note>, strings: Strings }
+struct Note { row: u32, column: u32, text: u32 }
+
+/// Reads the comments part of a sheet; none when it has no such part.
+fn Notes.read(
+    package: office.opc.Package, rels: office.opc.Rels, workbook: Workbook, limits: office.base.Limits, mut warnings: office.base.Warnings,
+) -> Notes fails { office.base.Error } {
+    let out = Notes { items: [], strings: Strings.with(workbook.styles.colors.clone(), workbook.styles.normal_font.clone()) }
+    let .Some(rel) = rels.by_kind("comments") else { return out }
+    let bytes = try { package.read_xml(rel.target)? } catch {
+        office.base.Error.LimitExceeded(limit) => fail .LimitExceeded(limit),
+        e => { warnings.add_in(.MissingPart, rel.target, e.message()); b"<x/>".to_vec() },
+    }
+    let r = office.opc.Reader.open(bytes, rel.target, limits)
+    let scratch = StringScratch.new()
+    let place = CellRange.cell(0, 0)
+    try {
+        while r.next()? != .Eof {
+            if r.starts("x:comment") { place = CellRange.parse(r.attr("ref") ?? "") ?? CellRange.cell(0, 0) }
+            if r.starts("x:text") {
+                limits.check_time()?
+                let text = out.strings.add_item(mut r, mut scratch)?
+                out.items.push(.{ row: place.top, column: place.left, text })
+            }
+        }
+    } catch {
+        office.base.Error.LimitExceeded(limit) => fail .LimitExceeded(limit),
+        e => warnings.add_in(.MalformedPart, rel.target, e.message()),
+    }
+    out
+}
+/// Shapes the text of a note.
+priv fn Notes.load(n: Notes, note: Note, mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db) {
+    let text = std.text.from_utf8_lossy(n.strings.get(note.text))
+    w.font = w.shelf.of(fonts, CellFont { name: "Tahoma", size: 9.0 }, mut kit.warnings)
+    w.color = office.base.BLACK
+    w.fill = .None
+    w.stacked = false
+    w.paints.clear()
+    w.marks.clear()
+    let runs = n.strings.runs(note.text)
+    if runs.len() > 0 { w.load_runs(mut kit, fonts, n.strings, runs, text, false, true, .None); return }
+    let f = w.shelf.fonts[w.font]
+    w.paints.push(f.paint(w.color))
+    w.marks.push(f.marks(w.color))
+    kit.shaper.shape(fonts, text, f.runs, .{}, mut w.shaped, mut kit.warnings)
+}
+
+/// Draws the notes that are always shown, as boxes beside their cells.
+fn draw_visible_notes(
+    c: ControlContext, part: str, notes: Notes, mut w: CellWriter, mut kit: office.dml.DrawingKit, mut out: Vec<Floating>,
+) fails { office.base.Error } {
+    let t = c.package.tree_or_empty(part, mut kit.warnings)
+    for s in read_vml_shapes(t, c.v.sheet, c.v.grid) {
+        c.options.limits.check_time()?
+        if s.kind != "Note" { continue }
+        let row = office.opc.parse_whole(t.text(t.child(s.data, "xvml:Row"))) ?? 0
+        let column = office.opc.parse_whole(t.text(t.child(s.data, "xvml:Column"))) ?? 0
+        for n in notes.items {
+            if n.row.to_i64() != row || n.column.to_i64() != column { continue }
+            let page = office.scene.PageBuilder.new(s.box.w.max(1.0), s.box.h.max(1.0))
+            let cell = c.v.grid.area(CellRange.cell(n.row, n.column))
+            let corner = office.base.Point { x: cell.right(), y: cell.y }
+            let ink = office.scene.Paint.solid(office.base.BLACK)
+            page.line(corner, .{ x: if s.box.x >= corner.x { s.box.x } else { s.box.right() }, y: s.box.y + (s.box.h / 2.0).min(6.0) }, .{ width: 0.75 }, ink)
+            page.fill_rect(s.box, .Solid(s.fill))
+            let path = office.base.Path.new()
+            path.rect(s.box)
+            page.stroke(path, .{ width: 0.75 }, ink)
+            let inner = s.box.inset(3.0, 2.0, 3.0, 2.0)
+            notes.load(n, mut w, mut kit, c.fonts)
+            w.break_lines(.Some(inner.w.max(1.0)))
+            page.push_clip_rect(s.box)
+            w.draw_lines(mut page, c.fonts, .{}, .Left, inner.x, inner.y, inner.w, 0.0, 1.0)
+            page.pop_clip()
+            out.push(.{ box: s.box, area: s.box.union(.{ x: corner.x, y: corner.y }).outset(2.0), page: page.finish() })
+            break
+        }
+    }
+}
+/// The notes as pages of text that follow the sheet: the name of the cell and the text below each other.
+fn note_pages(
+    notes: Notes, setup: PageSetup, mut w: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db, usual: CellFont, limits: office.base.Limits,
+) -> Vec<office.scene.Page> fails { office.base.Error } {
+    let out: Vec<office.scene.Page> = []
+    if notes.items.is_empty() { return out }
+    let body = setup.body()
+    let label: f64 = 54.0
+    let bold = CellFont { bold: true, ..usual.clone() }
+    let page = office.scene.PageBuilder.new(setup.width, setup.height)
+    let y = body.y
+    for n in notes.items {
+        limits.check_time()?
+        notes.load(n, mut w, mut kit, fonts)
+        w.break_lines(.Some((body.w - label).max(20.0)))
+        let line = usual.size * 1.3
+        let height = w.height
+        if y + line + height > body.bottom() && y > body.y {
+            out.push(page.finish())
+            page = office.scene.PageBuilder.new(setup.width, setup.height)
+            y = body.y
+        }
+        w.draw_lines(mut page, fonts, .{}, .Left, body.x + label, y + line, (body.w - label).max(20.0), 0.0, 1.0)
+        let name = office.base.Rect { x: body.x, y, w: label, h: line }
+        w.draw_block(mut kit, mut page, fonts, "Cell:", bold, office.base.BLACK, name, .Left, .Top)
+        w.draw_block(mut kit, mut page, fonts, cell_name(n.row, n.column), usual, office.base.BLACK, .{ x: name.x + label, w: 100.0, ..name }, .Left, .Top)
+        w.draw_block(mut kit, mut page, fonts, "Note:", bold, office.base.BLACK, .{ y: y + line, ..name }, .Left, .Top)
+        y += line + height + line
+    }
+    out.push(page.finish())
+    out
+}

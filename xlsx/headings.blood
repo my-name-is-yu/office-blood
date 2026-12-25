@@ -5,7 +5,7 @@ fn CellWriter.draw_headings(
     mut w: CellWriter, v: SheetView, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, fonts: office.font.Db,
     columns: [Span], rows: [Span], heading: (f64, f64),
 ) {
-    let i = w.shelf.of(fonts, v.workbook.styles.cell(0).font, mut kit.warnings)
+    let i = w.shelf.of(fonts, v.workbook.styles.normal_font, mut kit.warnings)
     w.font = i
     w.paints.clear()
     w.marks.clear()

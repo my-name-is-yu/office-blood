@@ -1,0 +1,47 @@
+namespace office.xlsx
+
+/// The hyperlink of a range of cells.
+struct CellLink { range: CellRange, target: LinkGoal, tooltip: str }
+enum LinkGoal {
+    Uri { uri: str }
+    /// A sheet and a cell of this workbook, such as `Sheet2!B5`, or a defined name.
+    Place { reference: str }
+}
+/// The hyperlinks of a sheet. Links that lead nowhere are left out.
+fn read_links(sheet: Sheet, rels: office.opc.Rels) -> Vec<CellLink> {
+    let out: Vec<CellLink> = []
+    let t = sheet.tree
+    for n in t.each(sheet.element("x:hyperlinks"), "x:hyperlink") {
+        let range = CellRange.parse(t.attr(n, "ref") ?? "") ?? continue
+        let place = (t.attr(n, "location") ?? "").to_owned()
+        let tooltip = (t.attr(n, "tooltip") ?? "").to_owned()
+        if rels.by_id(t.attr(n, "r:id") ?? "") is .Some(rel) {
+            if rel.target.is_empty() { continue }
+            let uri = rel.target.clone()
+            if !place.is_empty() { uri.push("#"); uri.push(place) }
+            out.push(.{ range, target: .Uri(move uri), tooltip: move tooltip })
+        } else if !place.is_empty() { out.push(.{ range, target: .Place(move place), tooltip: move tooltip }) }
+    }
+    out
+}
+/// Puts the links of the cells of a page over them. `m` maps the first cell of the page to its place, titles left out.
+fn add_links(mut page: office.scene.PageBuilder, links: [CellLink], grid: Grid, part: PagePart, m: office.base.Matrix) {
+    if links.is_empty() { return }
+    let origin = office.base.Point { x: grid.x(part.cells.left), y: grid.y(part.cells.top) }
+    if part.title_columns is .Some(s) { origin.x -= grid.x(s.last + 1) - grid.x(s.first) }
+    if part.title_rows is .Some(s) { origin.y -= grid.y(s.last + 1) - grid.y(s.first) }
+    for l in links {
+        let shown = l.range.intersect(part.cells) ?? continue
+        let box = m.apply_rect(grid.area(shown).translate(-origin.x, -origin.y))
+        if box.is_empty() { continue }
+        page.link(box, match l.target {
+            .Uri(uri) => .Uri(uri.clone()),
+            .Place(reference) => .Named(place_key(reference)),
+        }, l.tooltip)
+    }
+}
+/// The name under which `Document.dests` knows the sheet that a reference leads to.
+fn place_key(reference: str) -> str {
+    let (name, _) = split_reference(reference)
+    "sheet:${name.lower()}"
+}

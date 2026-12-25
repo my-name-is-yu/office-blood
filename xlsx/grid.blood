@@ -18,7 +18,7 @@ priv struct GridRow { index: u32, top: f64, height: f64 }
 /// The widths of the default font, on which column widths depend.
 @derive(Copy)
 pub struct DigitWidth {
-    /// In points, as the font has it: printed columns are this many times wide.
+    /// In whole twentieths of a point, as the font has it: printed columns are this many times wide.
     pub printed: f64
     /// In whole pixels at 96 per inch, as on the screen.
     pub pixels: f64
@@ -26,7 +26,7 @@ pub struct DigitWidth {
 }
 /// Measures the digits of the font of the default cell style.
 pub fn DigitWidth.measure(workbook: Workbook, fonts: office.font.Db) -> DigitWidth {
-    let font = workbook.styles.cell(0).font
+    let font = workbook.styles.normal_font
     let found = fonts.find_latin(font.name, .new(font.bold, font.italic))
     let face = fonts.face(found.id)
     let widest: f64 = 0.0
@@ -35,7 +35,7 @@ pub fn DigitWidth.measure(workbook: Workbook, fonts: office.font.Db) -> DigitWid
     let size = font.size.max(1.0)
     let scale = found.width_scale
     DigitWidth {
-        printed: ((widest * scale * size * 20.0).round() / 20.0).max(0.05),
+        printed: ((widest * scale * size * 20.0).floor() / 20.0).max(0.05),
         pixels: (widest * scale * size * 96.0 / 72.0).round().max(1.0),
         space: (face.advance(face.glyph(32)) * scale * size).max(0.05),
     }
