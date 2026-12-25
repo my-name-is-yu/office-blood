@@ -22,7 +22,7 @@ fn axis_sets(chart: Chart) -> Vec<AxisSet> {
     for secondary in [false, true] {
         let set = AxisSet {
             groups: [], x_axis: .missing(.Category, .Bottom), y_axis: .missing(.Value, .Left), named_by: .None, count: 0, swap: false,
-            percent: false, secondary,
+            percent: true, secondary,
         }
         for i in 0..chart.groups.len() {
             let g = chart.groups[i]
@@ -30,7 +30,8 @@ fn axis_sets(chart: Chart) -> Vec<AxisSet> {
             if set.groups.is_empty() { set.find_axes(chart, g) }
             set.groups.push(i)
             if g.horizontal { set.swap = true }
-            if g.grouping == .Percent { set.percent = true }
+            // Shares and plain values on one axis are both plain numbers.
+            if g.grouping != .Percent { set.percent = false }
             for k in 0..g.series.len() {
                 let s = g.series[k]
                 set.count = std.num.max(set.count, std.num.max(s.values.items.len(), s.categories.count))

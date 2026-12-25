@@ -92,7 +92,7 @@ fn draw_cartesian(
         let outer = room
         let first = true
         for p in mut placed {
-            p.arrange(mut pen, source, chart, room)
+            p.arrange(mut pen, source, chart, room, fixed.is_some())
             let b = p.x_view.bounds(p.set.x_axis, p.field).union(p.y_view.bounds(p.set.y_axis, p.field))
             outer = if first { b } else { outer.union(b) }
             first = false
@@ -115,7 +115,7 @@ fn draw_cartesian(
         if change < 0.05 { break }
     }
     if placed.is_empty() { return placed }
-    for p in mut placed { p.arrange(mut pen, source, chart, room) }
+    for p in mut placed { p.arrange(mut pen, source, chart, room, fixed.is_some()) }
 
     pen.shape_rect(source, placed[0].field.box, looks.of(.PlotArea, chart.plot_shape, mut pen.warnings))
     for minor in [true, false] {
@@ -142,7 +142,7 @@ fn draw_cartesian(
     placed
 }
 /// Picks the scales for the plot area as it is now and makes the labels for them.
-priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart: Chart, room: office.base.Rect) {
+priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart: Chart, room: office.base.Rect, fixed: bool) {
     let line = p.y_view.style.size * 1.2
     let across = chart.groups[p.set.groups[0]].has_values_across()
     let between = p.set.is_between(chart)
@@ -157,7 +157,8 @@ priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart:
     let range = p.set.value_range(chart)
     range.steps = steps_for(p.field.is_flat(.Up), p.field.length(.Up), p.y_view, line)
     p.field.y = value_scale(p.set.y_axis, range)
-    p.x_view.arrange(mut pen, source, p.set.x_axis, p.field, p.categories, chart.date_1904, room.w * 0.5)
+    let reach = if !p.field.is_flat(.Across) { room.w * 0.5 } else if fixed { (source.height - p.field.box.bottom() - LABEL_GAP * 2.0).max(room.h * 0.1) } else { room.h * 0.4 }
+    p.x_view.arrange(mut pen, source, p.set.x_axis, p.field, p.categories, chart.date_1904, reach)
     p.y_view.arrange(mut pen, source, p.set.y_axis, p.field, p.categories, chart.date_1904, room.w * 0.5)
 }
 /// How many labels go side by side on a value axis.

@@ -163,13 +163,19 @@ fn Trend.find(kind: TrendKind, degree: u64, points: [(f64, f64)], through: Optio
     if kind is .Exponential | .Power { terms[0] = terms[0].exp() }
     .Some(.{ kind, terms, fit: if whole > 0.0 { 1.0 - rest / whole } else { 1.0 } })
 }
+/// A number of a trend line: in the format of the file, or with four decimals at most.
+priv fn trend_number(look: Option<NumberLook>, v: f64) -> str {
+    if look is .Some(l) { return l.show(v, false) }
+    if v != 0.0 && v.abs() < 0.001 { return NumberLook.parse("0E+00").show(v, false) }
+    NumberLook.parse("General").show((v * 10000.0).round() / 10000.0, false)
+}
 /// The formula as Excel writes it under a trend line.
-fn Trend.formula(t: Trend, look: NumberLook) -> str {
+fn Trend.formula(t: Trend, look: Option<NumberLook>) -> str {
     let show = ""
     match t.kind {
-        .Exponential => return "y = ${look.show(t.terms[0], false)}e${superscript("${look.show(t.terms[1], false)}x")}",
-        .Power => return "y = ${look.show(t.terms[0], false)}x${superscript(look.show(t.terms[1], false))}",
-        .Logarithmic => show.push("y = ${look.show(t.terms[1], false)}ln(x)"),
+        .Exponential => return "y = ${trend_number(look, t.terms[0])}e${superscript("${trend_number(look, t.terms[1])}x")}",
+        .Power => return "y = ${trend_number(look, t.terms[0])}x${superscript(trend_number(look, t.terms[1]))}",
+        .Logarithmic => show.push("y = ${trend_number(look, t.terms[1])}ln(x)"),
         .Polynomial => {
             show.push("y = ")
             let i = t.terms.len()
@@ -177,12 +183,12 @@ fn Trend.formula(t: Trend, look: NumberLook) -> str {
                 i -= 1
                 let v = t.terms[i]
                 if i + 1 < t.terms.len() { show.push(if v < 0.0 { " - " } else { " + " }) } else if v < 0.0 { show.push("-") }
-                show.push("${look.show(v.abs(), false)}x${if i > 1 { superscript("$i") } else { "" }}")
+                show.push("${trend_number(look, v.abs())}x${if i > 1 { superscript("$i") } else { "" }}")
             }
         },
     }
     let v = t.terms[0]
-    if v != 0.0 { show.push(if v < 0.0 { " - " } else { " + " }); show.push(look.show(v.abs(), false)) }
+    if v != 0.0 { show.push(if v < 0.0 { " - " } else { " + " }); show.push(trend_number(look, v.abs())) }
     show
 }
 priv fn superscript(s: str) -> str {
@@ -246,10 +252,9 @@ priv fn draw_trend(
     let (equation, square) = (chart_flag(t, node, "c:dispEq", label.exists()), chart_flag(t, node, "c:dispRSqr", label.exists()))
     if !equation && !square { return }
     let format = t.attr(t.child(label, "c:numFmt"), "formatCode") ?? "General"
-    // The usual look of the numbers has four decimals.
-    let look = if format == "General" { NumberLook.parse("0.####") } else { NumberLook.parse(format) }
+    let look: Option<NumberLook> = if format == "General" { .None } else { .Some(NumberLook.parse(format)) }
     let text = if equation { trend.formula(look) } else { "" }
-    if square { if equation { text.push("\n") }; text.push("R\u{B2} = ${look.show(trend.fit, false)}") }
+    if square { if equation { text.push("\n") }; text.push("R\u{B2} = ${trend_number(look, trend.fit)}") }
     let style = looks.text_of(.Other, label, mut pen.warnings)
     let rich = t.child(t.child(label, "c:tx"), "c:rich")
     let paragraphs = if rich.exists() { rich_text(source, rich, style, { _ => .None }, mut pen.warnings) } else { plain_text(text, style, 0.5) }

@@ -22,7 +22,7 @@ struct AxisView {
 /// The scale that labels belong to: its ends, and the distance between them.
 @derive(Copy, Eq)
 priv struct LabelKey { min: f64, max: f64, step: f64 }
-struct AxisLabel { at: f64, block: TextBlock }
+struct AxisLabel { at: f64, text: str, style: TextStyle, block: TextBlock }
 /// A label of an outer category level, with the categories it stands over.
 struct GroupLabel { from: f64, to: f64, block: TextBlock }
 
@@ -39,8 +39,23 @@ fn AxisView.new(looks: Looks, axis: Axis, run: Run, format: str, mut warnings: o
 }
 
 /// Makes the labels of the axis for the scale of `field` and picks how they stand: broken into lines, turned, or some
-/// left out. `room` is how far they may reach away from the axis.
-fn AxisView.arrange(mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, field: Field, categories: Categories, date_1904: bool, room: f64) {
+/// left out. `room` is how far they may reach away from the axis; turned labels are cut where they are longer.
+fn AxisView.arrange(
+    mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, field: Field, categories: Categories, date_1904: bool, room: f64,
+) {
+    v.settle(mut pen, source, axis, field, categories, date_1904, room)
+    if v.turn == 0.0 || !field.is_flat(v.run) || field.scale(v.run).kind != .Category { return }
+    let sine = (v.turn * office.base.RADIANS).sin().abs()
+    if sine < 0.3 { return }
+    let limit = (room / sine).max(v.style.size * 3.0)
+    for l in mut v.labels {
+        if l.block.width <= limit * 1.02 || l.block.width <= 0.0 { continue }
+        let keep = (l.text.len().to_f64() * limit / l.block.width - 3.0).max(1.0).to_u64()
+        let cut = "${l.text[0..l.text.floor_char_boundary(std.num.min(keep, l.text.len()))]}..."
+        l.block = TextBlock.lay(mut pen, source, plain_text(cut, l.style, 0.5), 0.0)
+    }
+}
+priv fn AxisView.settle(mut v: AxisView, mut pen: Pen, source: Source, axis: Axis, field: Field, categories: Categories, date_1904: bool, room: f64) {
     if axis.deleted || axis.label_place == .None { v.labels.clear(); v.outer.clear(); return }
     let scale = field.scale(v.run)
     let length = field.length(v.run)
@@ -147,7 +162,7 @@ priv fn AxisView.make_labels(
         while scale.min + i <= scale.max {
             let at = scale.min + i
             let text = categories.label(at.to_u64() - 1, v.format, axis.format.is_some(), date_1904)
-            v.labels.push(.{ at, block: TextBlock.lay(mut pen, source, plain_text(text, v.style, 0.5), 0.0) })
+            v.labels.push(.{ at, block: TextBlock.lay(mut pen, source, plain_text(text, v.style, 0.5), 0.0), text, style: v.style.clone() })
             i += skip
         }
         if !axis.flat { v.make_groups(mut pen, source, categories) }
@@ -159,7 +174,7 @@ priv fn AxisView.make_labels(
         let shown = v.format.show(value, date_1904)
         let style = v.style.clone()
         if v.format.color(value) is .Some(c) { style.color = c }
-        v.labels.push(.{ at, block: TextBlock.lay(mut pen, source, plain_text(shown, style, 0.5), 0.0) })
+        v.labels.push(.{ at, block: TextBlock.lay(mut pen, source, plain_text(shown, style, 0.5), 0.0), text: shown, style })
     }
 }
 priv fn AxisView.make_groups(mut v: AxisView, mut pen: Pen, source: Source, categories: Categories) {

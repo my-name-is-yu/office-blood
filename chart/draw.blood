@@ -66,7 +66,18 @@ pub fn draw(
     result?
 }
 priv fn draw_in_place(mut pen: Pen, tree: office.opc.Tree, rels: office.opc.Rels, context: Context, rect: office.base.Rect) fails { office.base.Error } {
-    let source = Source { tree, theme: context.theme, palette: context.palette, rels, language: context.language.clone(), width: rect.w, height: rect.h }
+    // A chart that was pasted with its look brings its own theme, and may see it through its own map.
+    let theme = context.theme.to_owned()
+    let palette = context.palette.to_owned()
+    if rels.by_kind("themeOverride") is .Some(rel) {
+        if !rel.external {
+            theme = context.theme.with_override(pen.package.tree_or_empty(rel.target, mut pen.warnings), rel.target)
+            palette.colors = theme.colors
+        }
+    }
+    let map = tree.child(tree.root(), "c:clrMapOvr")
+    if map.exists() { palette = palette.with_map(office.dml.ColorMap.read(tree, map)) }
+    let source = Source { tree, theme, palette, rels, language: context.language.clone(), width: rect.w, height: rect.h }
     let root = tree.root()
     pen.page.save()
     pen.page.translate(rect.x, rect.y)
