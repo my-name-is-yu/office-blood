@@ -11,7 +11,7 @@ fn fill_geometry(
     if fill is .None { return }
     if fill is .Picture(p) {
         if p.embed.is_empty() && !p.link.is_empty() { kit.warnings.add(.ExternalContent, "picture"); return }
-        let picture = kit.picture(part, source, p.embed) ?? { return }
+        let picture = kit.picture(part, if p.from_theme { part.theme.part } else { source }, p.embed) ?? { return }
         for g in geometry.paths {
             if g.fill != .None { kit.fill_with_picture(mut page, part, picture, p, g.path, .EvenOdd, area.box, area.turn) }
         }
@@ -69,4 +69,18 @@ fn stroke_geometry(mut kit: DrawingKit, mut page: office.scene.PageBuilder, geom
 priv fn geometry_is_line(path: office.base.Path) -> bool {
     for v in path.verbs { if v == .Close { return false } }
     true
+}
+
+/// Fills `path`, whose box is `box`, with a fill read from the part `source` or from the theme.
+pub fn DrawingKit.paint_fill(
+    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, fill: Fill, source: str, path: office.base.Path, box: office.base.Rect,
+) {
+    if fill is .Picture(p) {
+        if p.embed.is_empty() && !p.link.is_empty() { kit.warnings.add(.ExternalContent, "picture"); return }
+        let picture = kit.picture(part, if p.from_theme { part.theme.part } else { source }, p.embed) ?? { return }
+        kit.fill_with_picture(mut page, part, picture, p, path, .EvenOdd, box, 0.0)
+    } else {
+        let paint = fill.paint(mut page, box, 0.0)
+        page.fill(path, .EvenOdd, paint)
+    }
 }

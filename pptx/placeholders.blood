@@ -1,0 +1,103 @@
+namespace office.pptx
+
+/// What a `p:ph` says.
+@derive(Copy)
+struct Placeholder { kind: PlaceholderKind, index: Option<i64> }
+/// The kinds as far as they lead to different places in a master.
+@derive(Copy, Eq, Show)
+enum PlaceholderKind { Title, Body, Date, Footer, SlideNumber, Header }
+
+fn Placeholder.of(t: office.opc.Tree, node: office.opc.Node) -> Option<Placeholder> {
+    let ph = placeholder_node(t, node)
+    if !ph.exists() { return .None }
+    .Some(.{
+        kind: match t.attr(ph, "type") ?? "obj" {
+            "title" | "ctrTitle" => .Title, "dt" => .Date, "ftr" => .Footer, "sldNum" => .SlideNumber, "hdr" => .Header, _ => .Body,
+        },
+        index: t.attr_i64(ph, "idx"),
+    })
+}
+/// The `p:ph` of a shape, picture or frame.
+fn placeholder_node(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {
+    for c in t.children(node) {
+        let own = t.child(c, "p:nvPr")
+        if own.exists() { return t.child(own, "p:ph") }
+    }
+    office.opc.NIL
+}
+/// The placeholder of a layout or master that stands for `ph` of the part below: the one with the same index, or else the
+/// first of the same kind.
+fn find_placeholder(t: office.opc.Tree, ph: Placeholder, by_index: bool) -> office.opc.Node {
+    let tree = t.child(t.child(t.root(), "p:cSld"), "p:spTree")
+    let alike = office.opc.NIL
+    for c in t.children(tree) {
+        let .Some(have) = Placeholder.of(t, c) else { continue }
+        if by_index && ph.index.is_some() && have.index == ph.index { return c }
+        if !alike.exists() && have.kind == ph.kind { alike = c }
+    }
+    alike
+}
+
+/// The part above `part` when that is a layout or master.
+priv fn above_of(part: office.dml.DrawingPart) -> Option<view office.dml.DrawingPart> from { part } {
+    let above = part.above?
+    match above.tree.name(above.tree.root()) { "p:sldLayout" | "p:sldMaster" => .Some(above), _ => .None }
+}
+priv fn is_master(part: office.dml.DrawingPart) -> bool { part.tree.is(part.tree.root(), "p:sldMaster") }
+
+/// The placeholders above `node`, from the master down.
+fn placeholder_bases(part: view office.dml.DrawingPart, node: office.opc.Node) -> Vec<office.dml.Element> from { part } {
+    let ph = Placeholder.of(part.tree, node) ?? { return [] }
+    let out: Vec<office.dml.Element> = []
+    let next = above_of(part)
+    while next is .Some(above) {
+        // Layouts are asked by index, masters by kind.
+        let found = find_placeholder(above.tree, ph, !is_master(above))
+        if found.exists() {
+            out.push(.{ part: above, node: found })
+            ph = Placeholder { kind: (Placeholder.of(above.tree, found) ?? ph).kind, index: ph.index }
+        }
+        next = above_of(above)
+    }
+    out.reverse()
+    out
+}
+
+/// What the text of a shape starts from: the style of the master for its kind of placeholder with the list styles of the
+/// placeholders above it, or the default text of the presentation for any other shape.
+fn slide_text_style(part: view office.dml.DrawingPart, node: office.opc.Node) -> office.dml.TextStyle from { part } {
+    let sources: Vec<office.dml.TextSource> = []
+    let master = part_above(part, true)
+    let top = part_above(part, false)
+    sources.push(.List(.{ part: top, node: top.tree.child(top.tree.root(), "p:defaultTextStyle") }))
+    if Placeholder.of(part.tree, node) is .Some(ph) {
+        let bases = placeholder_bases(part, node)
+        let styles = master.tree.child(master.tree.root(), "p:txStyles")
+        let list = match text_kind(ph, bases) {
+            .Title => master.tree.child(styles, "p:titleStyle"), .Body => master.tree.child(styles, "p:bodyStyle"), _ => office.opc.NIL,
+        }
+        sources.push(.List(.{ part: master, node: list }))
+        push_placeholder_lists(part, ph, mut sources)
+    }
+    office.dml.TextStyle { sources }
+}
+/// Adds the list styles of the placeholders above `part`, that of the master first.
+priv fn push_placeholder_lists(part: office.dml.DrawingPart, ph: Placeholder, mut sources: Vec<office.dml.TextSource>) {
+    let above = above_of(part) ?? { return }
+    let t = above.tree
+    let found = find_placeholder(t, ph, !is_master(above))
+    let next = Placeholder { kind: (Placeholder.of(t, found) ?? ph).kind, index: ph.index }
+    push_placeholder_lists(above, next, mut sources)
+    sources.push(.List(.{ part: above, node: t.child(t.child(found, "p:txBody"), "a:lstStyle") }))
+}
+/// The kind of a placeholder as the layout has it, which the shape on the slide may leave out.
+priv fn text_kind(ph: Placeholder, bases: [office.dml.Element]) -> PlaceholderKind {
+    if bases.is_empty() { return ph.kind }
+    let nearest = bases[bases.len() - 1]
+    (Placeholder.of(nearest.part.tree, nearest.node) ?? ph).kind
+}
+/// The master over `part`, or the uppermost part, which is the presentation; `part` itself when there is none.
+priv fn part_above(part: office.dml.DrawingPart, master: bool) -> view office.dml.DrawingPart from { part } {
+    if master && is_master(part) { return part }
+    match part.above { .Some(p) => part_above(p, master), .None => part }
+}

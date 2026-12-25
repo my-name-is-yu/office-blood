@@ -1,0 +1,50 @@
+namespace office.pptx
+
+/// A slide, layout or master with its relationships.
+struct LoadedPart {
+    name: str
+    tree: office.opc.Tree
+    rels: office.opc.Rels
+    /// Its place among the loaded layouts, masters or themes that it depends on.
+    above: u64 = 0
+}
+fn LoadedPart.open(package: office.opc.Package, name: str, mut warnings: office.base.Warnings) -> LoadedPart {
+    LoadedPart { name: name.clone(), tree: package.tree_or_empty(name, mut warnings), rels: package.rels_or_empty(name, mut warnings) }
+}
+fn LoadedPart.root(p: LoadedPart) -> office.opc.Node { p.tree.root() }
+/// The part of a kind that this one refers to, or an empty string.
+fn LoadedPart.target(p: LoadedPart, kind: str) -> str { if p.rels.by_kind(kind) is .Some(r) { r.target.clone() } else { "" } }
+
+/// What the slides of a presentation share.
+struct Shared {
+    layouts: Vec<LoadedPart>
+    masters: Vec<LoadedPart>
+    themes: Vec<office.dml.Theme>
+    priv numbers: Map<str, u64>
+}
+fn Shared.new() -> Shared { Shared { layouts: [], masters: [], themes: [], numbers: Map.new() } }
+
+/// The number of a layout, with its master and theme, loaded when it comes up for the first time. An empty name gives an
+/// empty layout under the first master of the presentation.
+fn Shared.layout(mut s: Shared, package: office.opc.Package, name: str, first_master: str, mut warnings: office.base.Warnings) -> u64 {
+    let key = "layout $name"
+    if s.numbers.get_view(key) is .Some(i) { return i.to_owned() }
+    let part = if name.is_empty() { LoadedPart { name: "", tree: office.opc.Tree.empty(), rels: office.opc.Rels.empty() } } else { LoadedPart.open(package, name, mut warnings) }
+    let master = part.target("slideMaster")
+    if master.is_empty() { master = first_master.clone() }
+    part.above = s.master(package, master, mut warnings)
+    s.layouts.push(move part)
+    s.numbers.insert(move key, s.layouts.len() - 1)
+    s.layouts.len() - 1
+}
+priv fn Shared.master(mut s: Shared, package: office.opc.Package, name: str, mut warnings: office.base.Warnings) -> u64 {
+    let key = "master $name"
+    if s.numbers.get_view(key) is .Some(i) { return i.to_owned() }
+    let part = if name.is_empty() { LoadedPart { name: "", tree: office.opc.Tree.empty(), rels: office.opc.Rels.empty() } } else { LoadedPart.open(package, name, mut warnings) }
+    let theme = part.target("theme")
+    s.themes.push(if theme.is_empty() { office.dml.Theme.standard() } else { office.dml.Theme.load(package, theme, mut warnings) })
+    part.above = s.themes.len() - 1
+    s.masters.push(move part)
+    s.numbers.insert(move key, s.masters.len() - 1)
+    s.masters.len() - 1
+}

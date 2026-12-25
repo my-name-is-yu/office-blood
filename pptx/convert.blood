@@ -10,5 +10,184 @@ pub fn convert(
     options: office.base.Options,
     mut warnings: office.base.Warnings,
 ) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
-    fail .Unsupported("PPTX layout is not written yet")
+    warnings.set_location(main)
+    let presentation = LoadedPart { name: main.clone(), tree: package.tree(main)?, rels: package.rels_or_empty(main, mut warnings) }
+    let document = office.scene.Document.new()
+    document.meta = package.properties().metadata()
+    let kit = office.dml.DrawingKit.new()
+    kit.warnings.set_location(main)
+    draw_slides(package, presentation, fonts, options, mut kit, mut document)?
+    document.images = office.dml.DrawingKit.finish(move kit, mut warnings)
+    document
+}
+
+/// A slide of the show.
+struct Slide {
+    part: LoadedPart
+    /// The number it shows, which counts hidden slides too.
+    number: i64
+}
+
+/// The parts of the slides in order, hidden ones left out unless all are.
+priv fn slide_names(package: office.opc.Package, presentation: LoadedPart, mut warnings: office.base.Warnings) -> Vec<str> {
+    let t = presentation.tree
+    let out: Vec<str> = []
+    for s in t.each(t.child(presentation.root(), "p:sldIdLst"), "p:sldId") {
+        let id = t.attr(s, "r:id") ?? ""
+        if presentation.rels.by_id(id) is .Some(rel) {
+            if !rel.external && package.has(rel.target) { out.push(rel.target.clone()); continue }
+        }
+        warnings.add(.MissingPart, "slide $id")
+    }
+    out
+}
+
+priv fn draw_slides(
+    package: office.opc.Package, presentation: LoadedPart, fonts: office.font.Db, options: office.base.Options,
+    mut kit: office.dml.DrawingKit, mut document: office.scene.Document,
+) fails { office.base.Error } {
+    let root = presentation.root()
+    let size = presentation.tree.child(root, "p:sldSz")
+    let width = office.base.emu(presentation.tree.attr_i64(size, "cx") ?? 9_144_000).max(1.0).min(20_000.0)
+    let height = office.base.emu(presentation.tree.attr_i64(size, "cy") ?? 6_858_000).max(1.0).min(20_000.0)
+    let first = presentation.tree.attr_i64(root, "firstSlideNum") ?? 1
+    let shared = Shared.new()
+    let slides: Vec<Slide> = []
+    let hidden: Vec<Slide> = []
+    let first_master = presentation.target("slideMaster")
+    let names = slide_names(package, presentation, mut kit.warnings)
+    options.limits.check_pages(names.len())?
+    for i in 0..names.len() {
+        options.limits.check_time()?
+        kit.warnings.set_location(names[i])
+        let part = LoadedPart.open(package, names[i], mut kit.warnings)
+        part.above = shared.layout(package, part.target("slideLayout"), first_master, mut kit.warnings)
+        let shown = part.tree.attr_bool(part.root(), "show") ?? true
+        let slide = Slide { part: move part, number: first + i.to_i64() }
+        if shown { slides.push(move slide) } else { hidden.push(move slide) }
+    }
+    if slides.is_empty() { slides = move hidden }
+    for i in 0..slides.len() {
+        kit.places.insert(slides[i].part.name.clone(), slides[i].part.name.clone())
+        document.dests.insert(slides[i].part.name.clone(), .{ page: i.to_u32() })
+    }
+    kit.slide_count = .Some(slides.len().to_i64())
+    let standard = office.dml.Theme.standard()
+    let base = office.dml.DrawingPart {
+        package, tree: presentation.tree, name: presentation.name.clone(), rels: presentation.rels, theme: standard,
+        palette: standard.palette(office.dml.ColorMap.standard()), fonts, options,
+    }
+    let styles_name = presentation.target("tableStyles")
+    let styles = if styles_name.is_empty() { office.dml.TableStyles.empty() } else { office.dml.TableStyles.load(package, styles_name, mut kit.warnings) }
+    let host = SlideHost { table_styles: move styles }
+    for i in 0..slides.len() {
+        options.limits.check_time()?
+        let page = office.scene.PageBuilder.new(width, height)
+        if (options.only_page ?? i) == i {
+            kit.page = .Some(i.to_i64())
+            kit.slide_number = .Some(slides[i].number)
+            draw_slide(mut kit, mut host, mut page, base, shared, slides[i])?
+        }
+        document.pages.push(page.finish())
+        let title = slide_title(slides[i].part)
+        document.bookmarks.push(.{ title: if title.is_empty() { "Slide ${i + 1}" } else { move title }, level: 0, dest: .{ page: i.to_u32() } })
+    }
+}
+
+/// Draws the background, the shapes of the master and the layout, and those of the slide.
+priv fn draw_slide(
+    mut kit: office.dml.DrawingKit, mut host: SlideHost, mut page: office.scene.PageBuilder, base: office.dml.DrawingPart, shared: Shared, slide: Slide,
+) fails { office.base.Error } {
+    let layout = shared.layouts[slide.part.above]
+    let master = shared.masters[layout.above]
+    let s = slide.part.tree
+    let l = layout.tree
+    let m = master.tree
+    let original = shared.themes[master.above]
+    let changed: Option<office.dml.Theme> = theme_override(base.package, slide.part, layout, original, mut kit.warnings)
+    let theme: view office.dml.Theme = if changed is .Some(c) { c } else { original }
+    let own_map = office.dml.ColorMap.read(m, m.child(m.root(), "p:clrMap"))
+    let map = own_map.overridden(l, l.child(l.root(), "p:clrMapOvr"))
+    // A slide that says nothing follows its layout; one that asks for the master's map gets it.
+    let over = s.child(s.root(), "p:clrMapOvr")
+    if s.has(over, "a:masterClrMapping") { map = own_map }
+    map = map.overridden(s, over)
+    let palette = theme.palette(map)
+
+    let master_part = office.dml.DrawingPart {
+        package: base.package, tree: m, name: master.name.clone(), rels: master.rels, theme, palette: palette.clone(), fonts: base.fonts, options: base.options, above: .Some(base),
+    }
+    let layout_part = office.dml.DrawingPart {
+        package: base.package, tree: l, name: layout.name.clone(), rels: layout.rels, theme, palette: palette.clone(), fonts: base.fonts, options: base.options, above: .Some(master_part),
+    }
+    let slide_part = office.dml.DrawingPart {
+        package: base.package, tree: s, name: slide.part.name.clone(), rels: slide.part.rels, theme, palette: palette.clone(), fonts: base.fonts, options: base.options, above: .Some(layout_part),
+    }
+    draw_background(mut kit, mut page, slide_part, layout_part, master_part)
+    if s.attr_bool(s.root(), "showMasterSp") ?? true {
+        if l.attr_bool(l.root(), "showMasterSp") ?? true { draw_scenery(mut kit, mut host, mut page, master_part)? }
+        draw_scenery(mut kit, mut host, mut page, layout_part)?
+    }
+    kit.warnings.set_location(slide_part.name)
+    let content = s.child(s.root(), "p:cSld")
+    office.dml.draw_tree(mut kit, mut host, mut page, slide_part, s.child(content, "p:spTree"))?
+    for c in s.children(s.child(content, "p:controls")) {
+        if s.has(c, "p:pic") { office.dml.draw_object(mut kit, mut host, mut page, slide_part, s.child(c, "p:pic"), .None)? } else { kit.warnings.add(.ActiveXControl, "control") }
+    }
+}
+/// The theme changed by an `a:themeOverride` of the slide or its layout.
+priv fn theme_override(
+    package: office.opc.Package, slide: LoadedPart, layout: LoadedPart, theme: office.dml.Theme, mut warnings: office.base.Warnings,
+) -> Option<office.dml.Theme> {
+    let name = slide.target("themeOverride")
+    if name.is_empty() { name = layout.target("themeOverride") }
+    if name.is_empty() { return .None }
+    .Some(theme.with_override(package.tree_or_empty(name, mut warnings), name))
+}
+/// Draws the shapes of a layout or master that are not placeholders: those only shape the text of slides.
+priv fn draw_scenery(
+    mut kit: office.dml.DrawingKit, mut host: SlideHost, mut page: office.scene.PageBuilder, part: office.dml.DrawingPart,
+) fails { office.base.Error } {
+    kit.warnings.set_location(part.name)
+    let t = part.tree
+    for c in t.children(t.child(t.child(t.root(), "p:cSld"), "p:spTree")) {
+        if placeholder_node(t, c).exists() { continue }
+        office.dml.draw_object(mut kit, mut host, mut page, part, c, .None)?
+    }
+}
+/// Fills the page with the background of the slide, or else that of its layout, or else that of its master.
+priv fn draw_background(
+    mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, slide: office.dml.DrawingPart, layout: office.dml.DrawingPart, master: office.dml.DrawingPart,
+) {
+    let box = office.base.Rect { w: page.width(), h: page.height() }
+    let parts: Vec<view office.dml.DrawingPart> = [slide, layout, master]
+    for part in parts {
+        let t = part.tree
+        let node = t.child(t.child(t.root(), "p:cSld"), "p:bg")
+        if !node.exists() { continue }
+        let fill = office.dml.read_background(t, node, part.theme, part.palette, mut kit.warnings) ?? continue
+        let path = office.base.Path.new()
+        path.rect(box)
+        page.fill_rect(box, .Solid(office.base.WHITE))
+        kit.paint_fill(mut page, part, fill, part.name, path, box)
+        return
+    }
+    page.fill_rect(box, .Solid(office.base.WHITE))
+}
+/// The text of the title of a slide on one line, for the bookmarks.
+priv fn slide_title(slide: LoadedPart) -> str {
+    let t = slide.tree
+    for c in t.children(t.child(t.child(t.root(), "p:cSld"), "p:spTree")) {
+        let .Some(ph) = Placeholder.of(t, c) else { continue }
+        if ph.kind != .Title { continue }
+        let out = ""
+        for p in t.each(t.child(c, "p:txBody"), "a:p") {
+            for r in t.children(p) {
+                if !out.is_empty() && (t.is(r, "a:br") || r == t.first_child(p)) { out.push(" ") }
+                out.push(office.dml.run_text(t.text(t.child(r, "a:t"))).replace("\n", " "))
+            }
+        }
+        return out.trim()
+    }
+    ""
 }

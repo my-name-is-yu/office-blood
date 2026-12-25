@@ -106,7 +106,7 @@ priv fn has_private(s: str) -> bool {
     false
 }
 /// The text of an `a:t`: line ends count as spaces, and `_x000B_` is how a line break is written inside a title.
-fn run_text(s: view str) -> str {
+pub fn run_text(s: view str) -> str {
     let out = s.to_owned()
     if out.contains("_x000") {
         for (code, means) in [("_x000B_", "\n"), ("_x000D_", ""), ("_x000A_", "\n"), ("_x0009_", "\t")] {

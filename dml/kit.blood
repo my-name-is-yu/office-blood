@@ -56,19 +56,19 @@ pub fn DrawingKit.finish(move kit: DrawingKit, mut warnings: office.base.Warning
 pub trait DrawingHost {
     /// The shapes that `node` takes missing properties from, such as the placeholders of the layout and the master:
     /// position, geometry, fill, line, effects and `bodyPr`. They stand in the parts above `part`. The weakest comes first.
-    fn bases(h: Self, part: DrawingPart, node: office.opc.Node) -> Vec<Element> from { part } { [] }
+    fn bases(h: Self, part: view DrawingPart, node: office.opc.Node) -> Vec<Element> from { part } { [] }
     /// The text properties that hold below the style, the list style and the paragraphs of the shape itself.
-    fn text_style(h: Self, part: DrawingPart, node: office.opc.Node) -> TextStyle from { part } { TextStyle.empty() }
+    fn text_style(h: Self, part: view DrawingPart, node: office.opc.Node) -> TextStyle from { part } { TextStyle.empty() }
     /// Draws the content of a graphic frame (`node` is the `p:graphicFrame`, `xdr:graphicFrame` or `wpg:graphicFrame`)
     /// into `box`, in the current coordinates of `page`.
     fn frame(
-        mut h: Self, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
+        mut h: Self, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: view DrawingPart, node: office.opc.Node,
         box: office.base.Rect,
     ) fails { office.base.Error } { kit.warnings.add(.UnknownElement, "graphic frame") }
     /// Draws a text body that is not DrawingML, such as `wps:txbx`, into `box`: the text area of the shape before the
     /// insets, already turned as `frame` asks. False when the shape has none; its `txBody` is drawn then.
     fn text(
-        mut h: Self, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
+        mut h: Self, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: view DrawingPart, node: office.opc.Node,
         frame: TextFrame, box: office.base.Rect,
     ) -> bool fails { office.base.Error } { false }
 }

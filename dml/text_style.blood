@@ -31,8 +31,8 @@ pub fn TextStyle.empty() -> TextStyle { TextStyle { sources: [] } }
 /// A style of one source.
 pub fn TextStyle.given(look: GivenLook) -> TextStyle { TextStyle { sources: [.Given(look.clone())] } }
 /// Adds a list style on top. A missing node adds nothing.
-pub fn TextStyle.push_list(mut s: TextStyle, list: Element) { if list.node.exists() { s.sources.push(.List(list)) } }
-pub fn TextStyle.push_paragraph(mut s: TextStyle, properties: Element) {
+pub fn TextStyle.push_list(mut s: TextStyle, move list: Element) { if list.node.exists() { s.sources.push(.List(list)) } }
+pub fn TextStyle.push_paragraph(mut s: TextStyle, move properties: Element) {
     if properties.node.exists() { s.sources.push(.Paragraph(properties)) }
 }
 pub fn TextStyle.push_given(mut s: TextStyle, move look: GivenLook) { s.sources.push(.Given(move look)) }
