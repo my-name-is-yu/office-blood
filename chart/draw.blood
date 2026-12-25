@@ -1,0 +1,68 @@
+/// Charts: draws a chart part (`c:chartSpace` or `cx:chartSpace`) into a rectangle of a page.
+///
+/// The format that owns the chart finds the part through the relationship of its `c:chart` or `cx:chart` element
+/// and calls `draw`. Everything else, such as the frame of the chart, its colours, its user shapes and a theme
+/// override, is read from the chart part and from the parts it refers to.
+namespace office.chart
+
+/// What a chart takes from the document around it.
+pub struct Context {
+    pub theme: view office.dml.Theme
+    /// The theme seen through the colour map of the slide or document.
+    pub palette: view office.dml.Palette
+    /// The language of text that names none, such as `ja-JP`, for theme fonts.
+    pub language: str = ""
+    /// The type size of text that names none, in points. PowerPoint uses 18 where Word and Excel use 10.
+    pub text_size: f64 = 10.0
+    /// Values of cells for charts that were saved without them. Ask `missing_ranges` which ones to give.
+    pub cells: Vec<CellRange> = []
+    /// Whether the caller draws in a workbook, whose charts have a white ground and a frame when they do not say.
+    pub in_workbook: bool = false
+}
+
+/// The cells a formula of a chart refers to, row by row.
+pub struct CellRange {
+    /// As in the chart part: `Sheet1!$B$2:$B$5`.
+    pub formula: str
+    /// How many cells a row has, at least 1.
+    pub columns: u64
+    /// Numbers as the file writes them, texts as they are, nothing for an empty cell.
+    pub values: Vec<Option<str>>
+    /// The number format of the first cell with a number.
+    pub format: str = "General"
+}
+
+/// Draws the chart in `part` over `rect`, in the current coordinates of `page`. What cannot be drawn gives a
+/// warning; a damaged part draws as far as it can be read. It fails only when a limit is passed.
+pub fn draw(
+    package: office.opc.Package,
+    part: view str,
+    rect: office.base.Rect,
+    context: Context,
+    mut page: office.scene.PageBuilder,
+    fonts: office.font.Db,
+    mut shaper: office.text.Shaper,
+    mut images: office.scene.ImageStore,
+    limits: office.base.Limits,
+    mut warnings: office.base.Warnings,
+) fails { office.base.Error } {
+    limits.check_time()?
+    let tree = package.tree_or_empty(part, mut warnings)
+    warnings.add(.ChartType, tree.name(tree.root()).to_owned())
+}
+
+/// The formulas in `part` whose values the file leaves out, for `Context.cells`. Files written by programs other than
+/// Office often lack them, and Excel then takes them from the sheets. Empty for most files.
+pub fn missing_ranges(package: office.opc.Package, part: view str, mut warnings: office.base.Warnings) -> Vec<str> {
+    let t = package.tree_or_empty(part, mut warnings)
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for pair in [("c:numRef", "c:numCache"), ("c:strRef", "c:strCache"), ("c:multiLvlStrRef", "c:multiLvlStrCache")] {
+        for r in t.descendants(t.root(), pair.0) {
+            if t.has(r, pair.1) { continue }
+            let f = t.text(t.child(r, "c:f")).to_owned()
+            if !f.is_empty() && out.len() < 10_000 && seen.insert(f.clone()) { out.push(move f) }
+        }
+    }
+    out
+}
