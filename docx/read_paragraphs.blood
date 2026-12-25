@@ -165,7 +165,9 @@ priv fn DocReader.hyperlink(mut r: DocReader, s: StoryPart, node: office.opc.Nod
 priv fn DocReader.read_run(mut r: DocReader, s: StoryPart, node: office.opc.Node, place: TextPlace, depth: u64, mut f: RunFlow) fails { office.base.Error } {
     let t = s.tree
     let rpr = t.child(node, "w:rPr")
+    r.in_contents = f.fields.any { x => x.in_result && x.code.trim().starts_with("TOC") }
     let props = r.resolve_run(t, rpr, place, "")
+    r.in_contents = false
     f.props = props
     let hidden = r.run_notes[props.to_u64()].hidden
     let custom_note: Option<RunKind> = .None

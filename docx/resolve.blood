@@ -45,6 +45,8 @@ struct DocReader {
     next_chain: u32
     /// The places in chains of VML text boxes, by part and id; a part itself is here once they are known.
     chain_places: Map<str, TextChain>
+    /// Reading the entries of a table of contents.
+    in_contents: bool = false
     /// Reading a cell that a vertical merge covers.
     covered: bool = false
     /// From `w:numPicBulletId` to an index in `Model.drawings`.
@@ -121,6 +123,7 @@ fn DocReader.base_state(mut r: DocReader, place: TextPlace) -> RunState {
 /// Runs of a character style and a `w:rPr` in a place. `symbol` is the font of a `w:sym`. Gives the index in `Model.runs`.
 fn DocReader.resolve_run(mut r: DocReader, t: office.opc.Tree, node: office.opc.Node, place: TextPlace, symbol: view str) -> u32 {
     let key = "${place.look}/${if place.style is .Some(s) { s.to_i64() } else { -1i64 }}/$symbol/"
+    if r.in_contents { key.push("contents/") }
     push_node_key(t, node, mut key)
     if r.run_ids.lookup_str(key) is .Some(i) { return i }
     let s = r.base_state(place)
@@ -141,9 +144,16 @@ fn DocReader.apply_character(r: DocReader, mut s: RunState, t: office.opc.Tree, 
         }
         if style != std.u32.MAX {
             s.props.style = .Some(style)
+            let (color, underline, underline_color) = (s.props.color, s.props.underline, s.props.underline_color)
             s.begin_level()
             for i in r.styles.chain(.Some(style)) { s.apply(r.styles.tree, r.styles.tree.child(r.styles.rows[i.to_u64()].node, "w:rPr"), false, r.themed) }
             s.end_level()
+            // Links in a table of contents look like the rest of the entry.
+            if r.in_contents && r.styles.rows[style.to_u64()].name == "hyperlink" {
+                s.props.color = color
+                s.props.underline = underline
+                s.props.underline_color = underline_color
+            }
         }
     }
     s.apply(t, node, true, r.themed)

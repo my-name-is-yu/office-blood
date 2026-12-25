@@ -209,6 +209,16 @@ test "text in a turned VML shape stays upright" {
     // The box is that of the shape as it lies: 20 by 40 about the same middle.
     assert (width - 20.0).abs() < 1e-6 && (height - 40.0).abs() < 1e-6 && (matrix.a - 1.0).abs() < 1e-6 && (matrix.e - 10.0).abs() < 1e-6 && (matrix.f + 10.0).abs() < 1e-6
 }
+test "links in a table of contents look like the rest of the entry" {
+    let styles = part("styles", "<w:style w:type='character' w:styleId='L'><w:name w:val='Hyperlink'/><w:rPr><w:color w:val='0000FF'/><w:u w:val='single'/></w:rPr></w:style>")
+    let link = "<w:hyperlink w:anchor='a'><w:r><w:rPr><w:rStyle w:val='L'/></w:rPr><w:t>x</w:t></w:r></w:hyperlink>"
+    let mark = "<w:r><w:fldChar w:fldCharType="
+    let contents = "$mark'begin'/></w:r><w:r><w:instrText>TOC</w:instrText></w:r>$mark'separate'/></w:r>$link$mark'end'/></w:r>"
+    let (m, _) = read("${p(link)}${p(contents)}", [("styles", styles)])?
+    let seen: Vec<bool> = []
+    for b in m.body { if b is .Paragraph(q) { seen.push(m.runs[q.runs[0].props.to_u64()].underline.is_some()) } }
+    assert seen == [true, false]
+}
 /// A VML text box called `id` that goes on in `next`.
 priv fn vml_chain_box(id: str, next: str) -> str {
     "<w:r><w:pict><v:shape id='$id' style='width:9pt;height:9pt'><v:textbox style='mso-next-textbox:#$next'><w:txbxContent/></v:textbox></v:shape></w:pict></w:r>"

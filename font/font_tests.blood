@@ -182,7 +182,7 @@ test "missing families get a stand-in with close widths and keep their own line 
         let db = Db.scan(["/nowhere", "/f"])
         assert db.face_count() == 6
         let calibri = db.find("Calibri", Style {})
-        assert db.face(calibri.id).names().family == "Carlito" && calibri.substituted && near(calibri.line.height(), 1.221)
+        assert db.face(calibri.id).names().family == "Carlito" && calibri.substituted && near(calibri.line.height(), 0.95215 + 0.26855)
         assert db.face(db.find("Arial, sans-serif", Style {}).id).names().family == "Liberation Sans"
         assert db.face(db.find("No Such Font", Style {}).id).names().family == "Liberation Sans"
         let yu = db.find("游ゴシック Light", Style {})

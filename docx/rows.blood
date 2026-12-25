@@ -466,6 +466,8 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
         if !force && e.room_with_objects(cx, c.story, room) <= c.story.items[0].y { return .None }
         let first: u64 = 0
         if !force { while first + 1 < c.story.items.len() && e.keeps_with_next(cx, c.story.items[first]) && !table_follows(c.story, c.story.items[first]) { first += 1 } }
+        // A single line at the top of a cell does not stay behind alone.
+        if !force && first == 0 && c.story.items.len() > 1 && c.story.items[0].kind is .Lines { para, from, to } && from == 0 && to == 1 && cx.para(e.boxes[para.to_u64()].props).widow_control { first = 1 }
         if first > 0 && c.story.items[first].y > room || !e.can_begin(cx, c.story, first, room) { return .None }
     }
     let over = false
@@ -541,7 +543,7 @@ priv fn Engine.can_begin(e: Engine, cx: Context, s: Story, i: u64, height: f64) 
             let b = e.boxes[para.to_u64()]
             let pp = cx.para(b.props)
             let (a, z) = (from.to_u64(), to.to_u64())
-            let least = if pp.keep_lines && a == 0 { z } else if pp.widow_control && a == 0 { if z - a <= 3 { if z - a == 3 { a + 3 } else { z } } else { a + 2 } } else { a + 1 }
+            let least = if pp.keep_lines && a == 0 { z } else if pp.widow_control && e.cuts_float && a == 0 { if z - a <= 3 { if z - a == 3 { a + 3 } else { z } } else { a + 2 } } else { a + 1 }
             it.y + b.span(a, std.num.min(least, z)) <= height + HAIR
         },
         .Row(r) => if r.height_needed() <= height - it.y + HAIR { true } else if r.cant_split { false } else {
@@ -632,7 +634,9 @@ fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFl
         let room = bottom - from
         let whole = cx.model.settings.compat.do_not_break_wrapped_tables || columns
         let can_move = r.y > f.margin.y + 1.0 && x.follows && f.late_floats.len() < 64
+        e.cuts_float = true
         if !whole && room > 0.0 { rest = e.split_story(cx, mut x.stories[0], room, false, !can_move) }
+        e.cuts_float = false
         let none = x.stories[0].items.is_empty()
         if rest.is_none() || none {
             if none { if std.mem.take(mut rest) is .Some(all) { x.stories[0] = move all } }
@@ -702,7 +706,10 @@ priv fn Engine.split_story_anyway(mut e: Engine, cx: Context, mut s: Story, room
     s.height -= less
     if s.items.len() < 2 { return .None }
     let h = s.items[0].y + s.items[0].height + (if s.items[0].kind is .Row(r) { (r.height_needed() - r.height).max(0.0) } else { 0.0 })
-    e.split_story(cx, mut s, h, false, true)
+    e.cuts_float = true
+    let rest = e.split_story(cx, mut s, h, false, true)
+    e.cuts_float = false
+    rest
 }
 /// A row whose text fits needs no more than the page has, whatever height the file asks for.
 priv fn RowBox.limit(mut r: RowBox, cx: Context, room: f64) {

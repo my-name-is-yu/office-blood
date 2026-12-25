@@ -90,3 +90,5 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX shapes of VML: text stays upright when the shape is turned, and automatic text colours stay black on a dark fill, as in PDFs that Word exported; LibreOffice turns the text and makes it white.
 - DOCX tables that are not fixed: columns widen for their longest word, and what the table is too wide is taken from the columns in proportion to what they have beyond theirs, as the grids that Word saved and its PDFs show; LibreOffice breaks the words.
 - DOCX rows of tables: the line below a row has to fit on the page with it, while the lower margin of a nested table at its end may reach over, as in PDFs that Word exported.
+- DOCX rows of tables: paragraphs in cells break after any line, whatever widow control says, and a paragraph of one line does not stay behind alone at the top of a row, as in PDFs that Word exported.
+- DOCX tables of contents: runs in the style Hyperlink take the color of the entry and no underline, as Word draws them.

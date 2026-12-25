@@ -50,6 +50,8 @@ struct Engine {
     /// Nesting of tables, boxes and notes.
     depth: u64 = 0
     in_table: bool = false
+    /// Cutting a floating table, whose cells keep widows and orphans together. Those of other tables do not.
+    cuts_float: bool = false
     /// The body is being drawn, so bookmarks and headings are noted.
     recording: bool = false
     found: Vec<Found> = []
