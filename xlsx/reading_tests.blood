@@ -35,6 +35,16 @@ test "cells of every type are read" {
     assert c.at(1, 5).is_none() && c.at(0, 0).is_none() && c.row(1).len() == 7 && c.row(9).is_empty()
     assert c.formulas.unsaved && c.formulas.items.len() == 2 && c.formulas.written(c.formulas.find(2, 1) ?? c.formulas.items[0]).formula == "1+1"
 }
+test "cells of a row that broken XML ends are put in order too" {
+    let c = Cells.new()
+    let bytes: [u8] = "<sheetData $X><row r='1'><c r='B1'><f>1</f><v>1</v></c><c r='A1'><v>2</v></c><c r='B1'><f>2</f><v>3</v></c><c r='A1'><v>4</v></broken>"
+    let r = office.opc.Reader.open(bytes, "t.xml", .{})
+    let _ = r.next()?
+    let w = office.base.Warnings.new()
+    assert (try c.read(mut r, .{}, mut w)).is_err()
+    let row = c.row(0)
+    assert row.len() == 2 && row[0].column == 0 && row[0].value == 2.0 && row[1].column == 1 && row[1].value == 3.0
+}
 test "rows and cells out of order are sorted, and those beyond the sheet are dropped" {
     let c = test_cells("<row r='5'><c r='C5'><v>3</v></c><c r='A5'><v>1</v></c><c r='C5'><v>4</v></c></row><row r='2'><c r='XFE2'><v>9</v></c><c r='B2'><v>2</v></c></row><row r='5'><c r='B5'><v>7</v></c></row><row r='1048577'><c><v>1</v></c></row><row r='0'><c><v>1</v></c></row>")?
     assert c.rows.len() == 2 && c.rows[0].index == 1 && c.rows[1].index == 4

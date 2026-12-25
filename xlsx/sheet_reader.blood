@@ -56,6 +56,8 @@ priv fn Cells.read_rows(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
         s.column = 0
         let out = try c.read_cells(mut r, mut s)
         row.count = c.cells.len().to_u32() - row.first
+        // Cells out of order within the row, also in one that broken XML ends.
+        for i in row.first.to_u64() + 1..c.cells.len() { if c.cells[i - 1].column >= c.cells[i].column { s.in_order = false } }
         c.rows.push(row)
         out?
         if c.rows.len() % 256 == 0 { limits.check_time()? }
@@ -103,7 +105,6 @@ priv fn read_row_start(r: office.opc.Reader, names: SheetNames, index: u32, firs
 }
 priv fn Cells.read_cells(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan) fails { office.base.Error } {
     let depth = r.depth
-    let first = c.cells.len()
     loop {
         match r.next()? {
             .Start => { if r.key == s.names.c { c.read_cell(mut r, mut s)? } else { r.skip()? } },
@@ -112,8 +113,6 @@ priv fn Cells.read_cells(mut c: Cells, mut r: office.opc.Reader, mut s: SheetSca
             .Text => {},
         }
     }
-    // Cells out of order within the row.
-    for i in first + 1..c.cells.len() { if c.cells[i - 1].column >= c.cells[i].column { s.in_order = false } }
 }
 @derive(Copy, Eq)
 priv enum ValueType { Number, Shared, Text, Inline, Bool, Error, Date }

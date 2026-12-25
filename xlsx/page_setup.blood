@@ -46,15 +46,14 @@ pub struct PageSetup {
 /// What to print in place of `#N/A` and the like.
 @derive(Copy, Eq, Show) pub enum ErrorMode { Displayed, Blank, Dash, NotAvailable }
 
-/// Reads the page setup of a worksheet or a chart sheet, whose paper lies on its side unless the file says otherwise.
-pub fn PageSetup.read(t: office.opc.Tree, root: office.opc.Node, chart: bool) -> PageSetup {
+/// Reads the page setup of a worksheet or a chart sheet, whose paper lies on its side unless the file says otherwise. `usual` is the paper of
+/// sheets that ask for none, held upright.
+pub fn PageSetup.read(t: office.opc.Tree, root: office.opc.Node, chart: bool, usual: (f64, f64)) -> PageSetup {
     let margins = t.child(root, "x:pageMargins")
     let options = t.child(root, "x:printOptions")
     let setup = t.child(root, "x:pageSetup")
-    // Excel no longer writes this attribute; programs that do mean that the settings do not count.
-    let valid = !(t.attr(setup, "usePrinterDefaults") is .Some("0"))
-    let (short, long) = paper_size(t, setup, valid)
-    let way: Option<view str> = if valid { t.attr(setup, "orientation") } else { .None }
+    let (short, long) = stated_paper(t, root) ?? usual
+    let way: Option<view str> = if counts(t, setup) { t.attr(setup, "orientation") } else { .None }
     let landscape = match way ?? "" { "landscape" => true, "portrait" => false, _ => chart }
     let (width, height) = if landscape { (long, short) } else { (short, long) }
     let fits = t.attr_bool(t.child(t.child(root, "x:sheetPr"), "x:pageSetUpPr"), "fitToPage") ?? false
@@ -84,18 +83,25 @@ priv fn margin_attr(t: office.opc.Tree, node: office.opc.Node, name: str, usual:
 priv fn pages_attr(t: office.opc.Tree, node: office.opc.Node, name: str) -> u32 {
     std.num.clamp(t.attr_i64(node, name) ?? 1, 0, 32767).to_u32()
 }
-/// The size of the paper held upright, in points: Letter for a page setup without a size, as the schema has it. Without
-/// any page setup, and for size 0 and numbers that only a printer knows, Excel takes the paper of the printer, which is A4
-/// in most places.
-priv fn paper_size(t: office.opc.Tree, setup: office.opc.Node, valid: bool) -> (f64, f64) {
-    if !setup.exists() || !valid { return (office.base.mm(210.0), office.base.mm(297.0)) }
+/// The size of the paper that a page setup asks for, held upright, in points: Letter without a size, as the schema has it. `.None` without
+/// a page setup that counts, and for size 0 and numbers that only a printer knows.
+priv fn stated_paper(t: office.opc.Tree, root: office.opc.Node) -> Option<(f64, f64)> {
+    let setup = t.child(root, "x:pageSetup")
+    if !setup.exists() || !counts(t, setup) { return .None }
     if paper_length(t.attr(setup, "paperWidth") ?? "") is .Some(w) {
-        if paper_length(t.attr(setup, "paperHeight") ?? "") is .Some(h) { return (w, h) }
+        if paper_length(t.attr(setup, "paperHeight") ?? "") is .Some(h) { return .Some((w, h)) }
     }
     let index = t.attr_i64(setup, "paperSize") ?? 1
     let (w, h) = if index > 0 && index.to_u64() < PAPER_SIZES.len() { PAPER_SIZES[index.to_u64()] } else { (0u16, 0u16) }
-    if w == 0 { return (office.base.mm(210.0), office.base.mm(297.0)) }
-    (office.base.mm(w.to_f64() / 10.0), office.base.mm(h.to_f64() / 10.0))
+    if w == 0 { .None } else { .Some((office.base.mm(w.to_f64() / 10.0), office.base.mm(h.to_f64() / 10.0))) }
+}
+/// Excel no longer writes this attribute; programs that do mean that the settings do not count.
+priv fn counts(t: office.opc.Tree, setup: office.opc.Node) -> bool { !(t.attr(setup, "usePrinterDefaults") is .Some("0")) }
+/// The paper of sheets that ask for none. Excel takes that of the printer, which the other sheets of the workbook tell; else it is A4, as in
+/// most places.
+pub fn printer_paper(sheets: [Sheet]) -> (f64, f64) {
+    for s in sheets { if stated_paper(s.tree, s.tree.root()) is .Some(p) { return p } }
+    (office.base.mm(210.0), office.base.mm(297.0))
 }
 /// An `ST_PositiveUniversalMeasure` such as `210mm`, in points.
 fn paper_length(s: view str) -> Option<f64> {

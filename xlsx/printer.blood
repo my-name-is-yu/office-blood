@@ -15,6 +15,8 @@ struct Source {
     told_heights: bool
     /// What cells hold beyond their values, as `read_rich_values` gives it.
     rich_values: view Vec<RichValue>
+    /// What sheets without a paper of their own are printed on: `printer_paper`.
+    paper: (f64, f64)
 }
 /// Turns sheets into pages, and keeps what is shared between sheets.
 struct Printer {
@@ -60,7 +62,7 @@ priv fn Source.view_of(s: Source, index: u64, grid: Grid, merges: Merges, setup:
 priv fn Printer.plan_chart(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails { office.base.Error } {
     let sheet = s.sheets[index]
     let t = sheet.tree
-    let setup = PageSetup.read(t, t.root(), true)
+    let setup = PageSetup.read(t, t.root(), true, s.paper)
     let rels = s.package.rels_or_empty(sheet.part, mut p.kit.warnings)
     let .Some(rel) = rels.by_id(t.attr(sheet.element("x:drawing"), "r:id") ?? "") else { return .None }
     let page = office.scene.PageBuilder.new(setup.width, setup.height)
@@ -98,7 +100,7 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     p.kit.warnings.set_location(sheet.part)
     let t = sheet.tree
     let root = t.root()
-    let setup = PageSetup.read(t, root, false)
+    let setup = PageSetup.read(t, root, false, s.paper)
     let formats = SheetFormats.new()
     for c in t.each(root, "x:conditionalFormatting") { formats.add_conditional(t, c, s.workbook, mut p.kit.warnings) }
     formats.add_extensions(t, sheet.element("x:extLst"), s.workbook, mut p.kit.warnings)

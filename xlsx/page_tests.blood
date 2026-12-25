@@ -167,14 +167,20 @@ test "rows of the standard font keep the usual height of the sheet" {
 test "paper sizes and lengths" {
     let read = "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'>"
     let t = office.opc.Tree.parse("$read<pageSetup paperSize='8' orientation='landscape' scale='400'/></worksheet>", "s", .{})?
-    let p = PageSetup.read(t, t.root(), false)
+    let p = PageSetup.read(t, t.root(), false, (595.28, 841.89))
     assert (p.width - 1190.55).abs() < 0.1 && (p.height - 841.89).abs() < 0.1 && p.scale == 4.0 && p.top == 72.0
     let u = office.opc.Tree.parse("$read<pageSetup paperWidth='100mm' paperHeight='5in'/></worksheet>", "s", .{})?
-    let q = PageSetup.read(u, u.root(), true)
+    let q = PageSetup.read(u, u.root(), true, (595.28, 841.89))
     assert q.width == 360.0 && (q.height - 283.46).abs() < 0.01
     assert paper_length("1\u{1F600}").is_none() && paper_length("\u{65E5}").is_none() && paper_length("in").is_none()
     let v = office.opc.Tree.parse("$read<pageSetup paperSize='0'/></worksheet>", "s", .{})?
-    assert (PageSetup.read(v, v.root(), false).width - 595.28).abs() < 0.01
+    assert (PageSetup.read(v, v.root(), false, (595.28, 841.89)).width - 595.28).abs() < 0.01
+    // The other sheets tell what the printer holds.
+    let sheets: Vec<Sheet> = []
+    for setup in ["", "<pageSetup paperSize='0'/>", "<pageSetup orientation='landscape'/>", "<pageSetup paperSize='9'/>"] {
+        sheets.push(Sheet { name: "s", part: "s", columns: [], merges: [], tree: office.opc.Tree.parse("$read$setup</worksheet>", "s", .{})? })
+    }
+    assert (printer_paper(sheets).1 - 792.0).abs() < 0.01 && (printer_paper(sheets[..2]).0 - 595.28).abs() < 0.01
 }
 
 test "the heavier of two borders shows, and lines that go on are one" {
