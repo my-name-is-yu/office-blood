@@ -43,7 +43,7 @@ fn DiagramModel.read(t: office.opc.Tree) -> DiagramModel {
             had.push(index)
             m.shown.insert(key, move had)
         }
-        m.ids.insert(id.clone(), index)
+        if !m.ids.contains(id) { m.ids.insert(id.clone(), index) }
         m.points.push(DiagramPoint { id: move id, kind, node: c })
     }
     let links: Vec<(i64, u32, u32, u32, u32)> = []

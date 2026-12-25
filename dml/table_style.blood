@@ -36,10 +36,10 @@ pub fn TableStyles.load(package: office.opc.Package, part: view str, mut warning
 /// From an `a:tblStyleLst` tree.
 pub fn TableStyles.read(move tree: office.opc.Tree) -> TableStyles { TableStyles { tree } }
 
-/// The style with the given id, from the presentation or built in. An unknown id gives a warning and a style that says nothing, and so
-/// does an empty one, without the warning.
+/// The style with the given id, from the presentation or built in. An unknown id gives a warning and a style that says
+/// nothing. A table without an id has a plain grid.
 pub fn TableStyles.find(s: TableStyles, id: view str, theme: Theme, palette: Palette, mut warnings: office.base.Warnings) -> TableStyle {
-    if id.is_empty() { return TableStyle.empty() }
+    if id.is_empty() { return s.find(PLAIN_GRID, theme, palette, mut warnings) }
     for style in s.tree.each(s.tree.root(), "a:tblStyle") {
         if s.tree.attr(style, "styleId") is .Some(known) && known == id { return TableStyle.read(s.tree, style, theme, palette, mut warnings) }
     }
@@ -50,6 +50,8 @@ pub fn TableStyles.find(s: TableStyles, id: view str, theme: Theme, palette: Pal
     let tree = (try office.opc.Tree.parse(text, "tableStyles.xml", office.base.Limits {})).ok() ?? office.opc.Tree.empty()
     TableStyle.read(tree, tree.root(), theme, palette, mut warnings)
 }
+/// `No Style, Table Grid`.
+priv const PLAIN_GRID: str = "{5940675A-B579-460E-94D1-54222C63F5DA}"
 /// A style that says nothing.
 pub fn TableStyle.empty() -> TableStyle {
     let parts: Vec<TablePartStyle> = []

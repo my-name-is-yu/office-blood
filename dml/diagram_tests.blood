@@ -1,0 +1,41 @@
+namespace office.dml
+
+priv const DIAGRAM: str = "xmlns:dgm='http://schemas.openxmlformats.org/drawingml/2006/diagram' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'"
+
+/// A data model with the children of every point given as `a:b,c`, points divided by `;`. The root is `r`.
+priv fn diagram_data(tree: str) -> office.opc.Tree fails { office.base.Error } {
+    let (points, links) = ("<dgm:pt modelId='r' type='doc'/>", "")
+    let count: u64 = 0
+    for part in tree.split(";") {
+    let sides = part.split(":")
+    for name in sides[1].split(",") {
+        points.push("<dgm:pt modelId='$name'><dgm:t><a:p><a:r><a:t>$name</a:t></a:r></a:p></dgm:t></dgm:pt><dgm:pt modelId='p$name' type='parTrans'/><dgm:pt modelId='s$name' type='sibTrans'/>")
+        links.push("<dgm:cxn modelId='c$count' srcId='${sides[0]}' destId='$name' srcOrd='$count' parTransId='p$name' sibTransId='s$name'/>")
+        count += 1
+    }
+    }
+    office.opc.Tree.parse("<dgm:dataModel $DIAGRAM><dgm:ptLst>$points</dgm:ptLst><dgm:cxnLst>$links</dgm:cxnLst></dgm:dataModel>", "data.xml", .{})?
+}
+/// The nodes that a definition makes, each with its point.
+priv fn diagram_nodes(data: office.opc.Tree, body: str) -> str fails { office.base.Error } {
+    let layout = office.opc.Tree.parse("<dgm:layoutDef $DIAGRAM><dgm:layoutNode name='root'>$body</dgm:layoutNode></dgm:layoutDef>", "layout.xml", .{})?
+    let d = Diagram.build(data, layout, .{})?
+    let out = ""
+    for n in d.nodes { out.push("${n.name}=${d.model.points[n.point.to_u64()].id} ") }
+    out
+}
+test "definitions are set for every point that they ask for" {
+    let data = diagram_data("r:a,b,c;b:d")?
+    let each = "<dgm:forEach axis='ch' ptType='node'><dgm:layoutNode name='box'/><dgm:forEach axis='followSib' ptType='sibTrans' cnt='1'><dgm:layoutNode name='gap'/></dgm:forEach></dgm:forEach>"
+    assert diagram_nodes(data, each)? == "root=r box=a gap=sa box=b gap=sb box=c "
+    let choice = "<dgm:choose><dgm:if func='cnt' axis='ch' ptType='node' op='gte' val='4'><dgm:layoutNode name='many'/></dgm:if><dgm:if func='maxDepth' axis='des' ptType='node' op='equ' val='2'><dgm:layoutNode name='deep'/></dgm:if><dgm:else><dgm:layoutNode name='flat'/></dgm:else></dgm:choose>"
+    assert diagram_nodes(data, choice)? == "root=r deep=r "
+    assert diagram_nodes(data, "<dgm:forEach axis='des' ptType='node' st='-1' step='-1'><dgm:layoutNode name='n'/></dgm:forEach>")? == "root=r n=c n=d n=b n=a "
+}
+test "broken data makes no endless walks" {
+    let data = diagram_data("r:a;a:b;b:a;b:r")?
+    let loops = "<dgm:forEach name='again' axis='ch' ptType='node'><dgm:layoutNode name='n'><dgm:forEach ref='again'/></dgm:layoutNode></dgm:forEach>"
+    assert diagram_nodes(data, loops)? == "root=r n=a n=b "
+    assert diagram_nodes(data, "<dgm:forEach name='x' axis='self'><dgm:layoutNode name='n'><dgm:forEach ref='x'/></dgm:layoutNode></dgm:forEach>")?.len() > 100
+    assert diagram_nodes(office.opc.Tree.empty(), "")? == ""
+}

@@ -8,7 +8,9 @@ pub fn draw_diagram<H: DrawingHost>(
 ) fails { office.base.Error } {
     let t = part.tree
     let ids = if t.is(node, "dgm:relIds") { node } else { t.child(node, "dgm:relIds") }
-    let drawing = diagram_drawing(part, ids, mut kit.warnings)
+    let model = part.package.tree_or_empty(diagram_part(part, ids, "r:dm"), mut kit.warnings)
+    draw_diagram_back(mut kit, mut page, part, model, box)
+    let drawing = diagram_drawing(part, ids, model)
     if !drawing.is_empty() {
         let tree = part.package.tree_or_empty(drawing, mut kit.warnings)
         let shapes = tree.child(tree.root(), "dsp:spTree")
@@ -39,6 +41,18 @@ pub fn draw_diagram<H: DrawingHost>(
     draw_tree(mut kit, mut host, mut page, inner, tree.child(tree.root(), "dsp:spTree"))?
     page.restore()
 }
+/// Draws the fill and the border behind the whole diagram. They stand in the data model alone.
+priv fn draw_diagram_back(
+    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, model: office.opc.Tree, box: office.base.Rect,
+) {
+    let path = office.base.Path.new()
+    path.rect(box)
+    if read_fill(model, model.child(model.root(), "dgm:bg"), part.palette, mut kit.warnings) is .Some(fill) {
+        kit.paint_fill(mut page, part, fill, part.name, path, box)
+    }
+    let line = LineStyle.read(model, model.child(model.child(model.root(), "dgm:whole"), "a:ln"), part.palette, mut kit.warnings)
+    if line.is_visible() { if line.fill is .Some(f) { page.stroke(path, line.stroke(), f.paint(mut page, box, 0.0)) } }
+}
 priv fn diagram_part(part: DrawingPart, ids: office.opc.Node, name: str) -> str {
     let id = part.tree.attr(ids, name) ?? ""
     if part.rels.by_id(id) is .Some(rel) { rel.target.clone() } else { "" }
@@ -60,18 +74,19 @@ pub fn lay_out_diagram(
     let source = DiagramSource { part, data, layout, colors, styles }
     d.settle(mut kit, source, w, h)?
     if d.nodes.is_empty() { kit.warnings.add(.SmartArtNotStored, "broken data") }
-    for n in d.nodes { if n.rough { kit.warnings.add(.SmartArtNotStored, n.algorithm.clone()) } }
-    d.drawing_xml(source)
+    for i in 0..d.nodes.len() {
+        let n = d.nodes[i]
+        // Arrows bent along a ring are drawn where their boxes are, not where they lead.
+        let bent = n.algorithm == "conn" && match layout.attr(n.shape, "type") ?? "" { "circularArrow" | "leftCircularArrow" | "blockArc" => true, _ => false }
+        if n.rough || bent { kit.warnings.add(.SmartArtNotStored, n.algorithm.clone()) } }
+    d.drawing_xml(mut kit, source)
 }
 /// The part with the shapes that PowerPoint saved for a diagram; empty when there is none. The data model names its
 /// relationship, and files without that name have one drawing at most.
-priv fn diagram_drawing(part: DrawingPart, ids: office.opc.Node, mut warnings: office.base.Warnings) -> str {
-    if part.rels.by_id(part.tree.attr(ids, "r:dm") ?? "") is .Some(data) {
-        let model = part.package.tree_or_empty(data.target, mut warnings)
-        for e in model.descendants(model.root(), "dsp:dataModelExt") {
-            if part.rels.by_id(model.attr(e, "relId") ?? "") is .Some(rel) {
-                if part.package.has(rel.target) { return rel.target.clone() }
-            }
+priv fn diagram_drawing(part: DrawingPart, ids: office.opc.Node, model: office.opc.Tree) -> str {
+    for e in model.descendants(model.root(), "dsp:dataModelExt") {
+        if part.rels.by_id(model.attr(e, "relId") ?? "") is .Some(rel) {
+            if part.package.has(rel.target) { return rel.target.clone() }
         }
     }
     let (found, count): (str, u64) = ("", 0)

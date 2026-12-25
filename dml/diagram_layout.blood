@@ -66,7 +66,7 @@ struct Diagram {
 }
 struct DiagramSqueeze { line: u32 = 0, kind: str = "", name: str = "", part: f64 = 1.0 }
 /// More nodes than that come only from broken definitions.
-priv const MAX_DIAGRAM_NODES: u64 = 10_000
+priv const MAX_DIAGRAM_NODES: u64 = 3_000
 
 /// Sets the definition `layout` for the points of `data`. No nodes when either is broken.
 fn Diagram.build(data: office.opc.Tree, layout: office.opc.Tree, limits: office.base.Limits) -> Diagram fails { office.base.Error } {

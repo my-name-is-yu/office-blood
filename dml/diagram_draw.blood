@@ -50,7 +50,21 @@ priv fn list_color(t: office.opc.Tree, list: office.opc.Node, index: u64, count:
     }
     let low = at.max(0.0).min(last).floor()
     let i = low.to_u64()
-    .Some(colors[i].lerp(colors[std.num.min(i + 1, size - 1)], at - low))
+    .Some(between_colors(colors[i], colors[std.num.min(i + 1, size - 1)], at - low, t.attr(list, "hueDir") is .Some("ccw")))
+}
+/// A colour on the way from one to another around the colour circle.
+priv fn between_colors(from: office.base.Color, to: office.base.Color, part: f64, backwards: bool) -> office.base.Color {
+    if part <= 0.0 { return from }
+    let (h0, s0, l0) = ColorValue.from(from).hsl()
+    let (h1, s1, l1) = ColorValue.from(to).hsl()
+    // Greys have no hue of their own.
+    if s0 < 0.02 { h0 = h1 } else if s1 < 0.02 { h1 = h0 }
+    let turn = h1 - h0
+    if turn.abs() < 0.03 { } else if backwards && turn > 0.0 { turn -= 1.0 } else if !backwards && turn < 0.0 { turn += 1.0 }
+    let h = h0 + turn * part
+    if h < 0.0 { h += 1.0 } else if h >= 1.0 { h -= 1.0 }
+    let alpha = (from.a.to_f64() + (to.a.to_f64() - from.a.to_f64()) * part) / 255.0
+    ColorValue.from_hsl(h, s0 + (s1 - s0) * part, l0 + (l1 - l0) * part, alpha).color()
 }
 priv fn named_style(t: office.opc.Tree, name: str) -> office.opc.Node {
     for c in t.each(t.root(), "dgm:styleLbl") { if t.attr(c, "name") is .Some(s) && s == name { return c } }
@@ -85,7 +99,7 @@ priv fn Diagram.style_xml(d: Diagram, s: DiagramSource, i: u32, index: u64, coun
 }
 
 /// The diagram as the drawing part that PowerPoint would have saved.
-fn Diagram.drawing_xml(d: Diagram, s: DiagramSource) -> str {
+fn Diagram.drawing_xml(d: Diagram, mut kit: DrawingKit, s: DiagramSource) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("<dsp:drawing $DIAGRAM_NAMESPACES><dsp:spTree>")
     // Places on the page, and how many shapes share a style.
@@ -101,7 +115,13 @@ fn Diagram.drawing_xml(d: Diagram, s: DiagramSource) -> str {
         counts.insert(n.style.clone(), (counts.lookup_str(n.style) ?? 0) + 1)
     }
     let order: Vec<(i64, u32)> = []
-    for k in 0..drawn.len() { order.push((k.to_i64() * 1000 + drawn[k].0 * 1000 + if drawn[k].0 < 0 { -1 } else { 0 }, drawn[k].1)) }
+    // `t` puts the first child on top. An offset moves a shape past that many others.
+    let ranks = d.ranks(s.layout)
+    drawn.sort_by { a, b => ranks[a.1.to_u64()].cmp(ranks[b.1.to_u64()]) }
+    for k in 0..drawn.len() {
+        let off = std.num.clamp(drawn[k].0, -100000, 100000)
+        order.push(((k.to_i64() + off) * 4 + if off < 0 { -1 } else if off > 0 { 1 } else { 0 }, drawn[k].1))
+    }
     order.sort_by { a, b => a.0.cmp(b.0) }
     let seen: Map<str, u64> = Map.new()
     let number: Map<u32, u64> = Map.new()
@@ -113,10 +133,25 @@ fn Diagram.drawing_xml(d: Diagram, s: DiagramSource) -> str {
     }
     for (_, i) in order {
         let n = d.nodes[i.to_u64()]
-        d.push_shape(s, i, places[i.to_u64()], number.lookup(i) ?? 0, counts.lookup_str(n.style) ?? 1, mut out)
+        d.push_shape(s, i, places[i.to_u64()], number.lookup(i) ?? 0, counts.lookup_str(n.style) ?? 1, mut out, mut kit)
     }
     out.push_str("</dsp:spTree></dsp:drawing>")
     out.into_str_lossy()
+}
+/// The place of each node in the order of drawing.
+priv fn Diagram.ranks(d: Diagram, t: office.opc.Tree) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(d.nodes.len(), 0)
+    let next: u64 = 0
+    let open: Vec<(u32, bool)> = [(0, false)]
+    while open.try_pop() is .Some((i, above)) {
+        let n = d.nodes[i.to_u64()]
+        out[i.to_u64()] = next
+        next += 1
+        let reversed = match t.attr(n.source, "chOrder") { .Some("t") => true, .Some(_) => false, .None => above }
+        // The last one put here comes out first.
+        for k in 0..n.children.len() { open.push((n.children[if reversed { k } else { n.children.len() - 1 - k }], reversed)) }
+    }
+    out
 }
 /// Whether node `i` has a shape, a line or text to draw.
 priv fn Diagram.is_drawn(d: Diagram, s: DiagramSource, i: u32) -> bool {
@@ -128,9 +163,18 @@ priv fn Diagram.is_drawn(d: Diagram, s: DiagramSource, i: u32) -> bool {
     if d.has_text(s, i) { return true }
     kind != "none" && !kind.is_empty() && !(s.layout.attr_bool(n.shape, "hideGeom") ?? false)
 }
+/// The colour of the line of node `i`, for themes whose lines have none of their own.
+priv fn Diagram.line_fill_xml(d: Diagram, s: DiagramSource, i: u32, index: u64, count: u64, mut kit: DrawingKit) -> str {
+    let label = if d.nodes[i.to_u64()].style.is_empty() { "node1" } else { d.nodes[i.to_u64()].style.clone() }
+    let from = s.styles.child(s.styles.child(named_style(s.styles, label), "dgm:style"), "a:lnRef")
+    let slot = std.num.max(s.styles.attr_i64(from, "idx") ?? 0, 0).to_u64()
+    if slot == 0 || s.part.theme.line(slot, s.part.palette, mut kit.warnings).fill.is_some() { return "" }
+    let color = list_color(s.colors, s.colors.child(named_style(s.colors, label), "dgm:linClrLst"), index, count, s.part.palette) ?? { return "" }
+    "<a:solidFill>${color_xml(color)}</a:solidFill>"
+}
 priv fn emu_text(v: f64) -> str { "${(v * 12700.0).round().max(-1e12).min(1e12).to_i64()}" }
 priv fn Diagram.push_shape(
-    d: Diagram, s: DiagramSource, i: u32, at: office.base.Point, index: u64, count: u64, mut out: std.bytes.Bytes,
+    d: Diagram, s: DiagramSource, i: u32, at: office.base.Point, index: u64, count: u64, mut out: std.bytes.Bytes, mut kit: DrawingKit,
 ) {
     let n = d.nodes[i.to_u64()]
     let shown = d.model.points[n.shown.to_u64()]
@@ -172,7 +216,7 @@ priv fn Diagram.push_shape(
         for g in ["a:prstGeom", "a:custGeom"] { push_xml(s.data, s.data.child(own, g), mut out, 0) }
     } else {
         let kind = s.layout.attr(n.shape, "type") ?? "rect"
-        if kind == "conn" { kind = if line { "line" } else { "rightArrow" } }
+        if kind == "conn" { kind = if line { "line" } else if n.param("begSty", "noArr") == "arr" { "leftRightArrow" } else { "rightArrow" } }
         if kind == "none" || kind.is_empty() { kind = "rect" }
         out.push_str("<a:prstGeom prst='$kind'><a:avLst>")
         for a in d.adjust_of(s, i) { out.push_str("<a:gd name='${a.name}' fmla='val ${a.value.round().to_i64()}'/>") }
@@ -186,7 +230,11 @@ priv fn Diagram.push_shape(
             if name != "a:xfrm" && name != "a:prstGeom" && name != "a:custGeom" && !(line && name.ends_with("Fill")) { push_xml(s.data, c, mut out, 0) }
         }
         let ends = n.param("endSty", "arr") == "arr" && n.route.is_empty()
-        if line && ends && !s.data.has(own, "a:ln") { out.push_str("<a:ln><a:tailEnd type='arrow'/></a:ln>") }
+        if !s.data.has(own, "a:ln") {
+            out.push_str("<a:ln>")
+            out.push_str(d.line_fill_xml(s, i, index, count, mut kit))
+            out.push_str(if line && ends { "<a:tailEnd type='arrow'/></a:ln>" } else { "</a:ln>" })
+        }
         out.push_str("</dsp:spPr>")
         out.push_str(d.style_xml(s, i, index, count))
     }

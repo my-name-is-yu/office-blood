@@ -36,6 +36,11 @@ fn Diagram.value(d: Diagram, i: u32, kind: str) -> Option<f64> {
 priv fn Diagram.derived(d: Diagram, i: u32, kind: str) -> Option<f64> {
     let n = d.nodes[i.to_u64()]
     let above = d.nodes[n.parent.to_u64()]
+    // Two edges make a size.
+    let (first, last) = if kind == "w" { ("l", "r") } else { ("t", "b") }
+    if i != 0 && (kind == "w" || kind == "h") {
+        if n.stated(first) is .Some(a) { if n.stated(last) is .Some(z) { return .Some(z + (n.stated("${last}Off") ?? 0.0) - a) } }
+    }
     match kind {
         "w" => .Some(if i == 0 { n.w } else { above.stated("w") ?? above.w }),
         "h" => .Some(if i == 0 { n.h } else { above.stated("h") ?? above.h }),
@@ -97,6 +102,11 @@ fn Diagram.apply(mut d: Diagram, i: u32, at: u64, fonts: bool) {
             let room = d.value(above, c.kind) ?? v
             if v > room && k != 0 && d.nodes[above.to_u64()].algorithm == "composite" { v = room; d.nodes[k.to_u64()].set(c.ref_kind, v / c.factor) }
         }
+        let sized = "${c.kind}Text"
+        if is_font_kind(c.ref_kind) && !fonts { d.nodes[k.to_u64()].set(sized, 1.0) } else if key != c.kind && d.nodes[k.to_u64()].stated(sized).is_some() {
+            // What follows from the text is not bounded by the size of other things.
+            continue
+        }
         d.nodes[k.to_u64()].set(key, v)
     }
 }
@@ -130,7 +140,7 @@ fn Diagram.evaluate(mut d: Diagram, i: u32, w: f64, h: f64) {
     d.nodes[at].set("w", w)
     d.nodes[at].set("h", h)
     let children = d.nodes[at].children.clone()
-    for _ in 0..3u64 {
+    for _ in 0..6u64 {
         for c in children {
             for k in 0..d.nodes[c.to_u64()].constraints.len() {
                 if d.nodes[c.to_u64()].constraints[k].scope == .Itself { d.apply(c, k, false) }

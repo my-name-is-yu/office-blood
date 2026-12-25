@@ -159,12 +159,12 @@ fn Diagram.settle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, w: f64,
     if d.nodes.is_empty() { return }
     d.start_fonts()
     d.free_columns()
+    let fresh: Vec<Vec<(str, f64)>> = []
+    for n in d.nodes { fresh.push(n.values.clone()) }
     let groups = d.font_groups()
     for round in 0..10u64 {
         for i in 0..d.nodes.len() { d.nodes[i].turn = (s.layout.attr_f64(d.nodes[i].shape, "rot") ?? 0.0) }
-        d.nodes[0].w = w
-        d.nodes[0].h = h
-        d.excess = 1.0
+        d.start_over(fresh, w, h)
         d.place(mut kit, s, 0, 0)?
         let changed = false
         let sizes: Vec<f64> = Vec.filled(d.nodes.len(), 1000.0)
@@ -185,12 +185,21 @@ fn Diagram.settle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, w: f64,
         for i in 0..d.nodes.len() {
             for q in 0..d.nodes[i].constraints.len() { if d.nodes[i].constraints[q].kind.ends_with("Marg") { d.apply(i.to_u32(), q, false) } }
         }
-        if d.excess > 1.005 { return d.shrink_text(mut kit, s, w, h)? }
+        if d.excess > 1.005 { return d.shrink_text(mut kit, s, fresh, w, h)? }
         if !changed { break }
     }
 }
+/// Forgets what an earlier round worked out, all but the fonts.
+priv fn Diagram.start_over(mut d: Diagram, fresh: [Vec<(str, f64)>], w: f64, h: f64) {
+    for i in 0..d.nodes.len() { d.nodes[i].values = fresh[i].clone() }
+    d.nodes[0].w = w
+    d.nodes[0].h = h
+    d.excess = 1.0
+}
 /// Finds the largest text with which everything has room.
-priv fn Diagram.shrink_text(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, w: f64, h: f64) fails { office.base.Error } {
+priv fn Diagram.shrink_text(
+    mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, fresh: [Vec<(str, f64)>], w: f64, h: f64,
+) fails { office.base.Error } {
     let most: Vec<f64> = []
     let top: f64 = 5.0
     for n in d.nodes { most.push(n.font); top = top.max(n.font) }
@@ -199,9 +208,7 @@ priv fn Diagram.shrink_text(mut d: Diagram, mut kit: DrawingKit, s: DiagramSourc
     loop {
         let size = if low <= high { ((low + high) / 2.0).floor() } else { answer }
         for i in 0..most.len() { d.nodes[i].font = most[i].min(size) }
-        d.excess = 1.0
-        d.nodes[0].w = w
-        d.nodes[0].h = h
+        d.start_over(fresh, w, h)
         d.place(mut kit, s, 0, 0)?
         if low > high { break }
         if d.excess <= 1.005 { answer = size; low = size + 1.0 } else { high = size - 1.0 }

@@ -81,3 +81,8 @@ Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. N
 - `oox/source/ppt/{pptshape,pptshapecontext}.cxx`: which placeholder a shape follows, and even line heights
 - `editeng/source/editeng/{impedit2,impedit3}.cxx`: height and baseline of lines with proportional and exact spacing, steps of shrinking text
 - `svx/source/svdraw/svdotext.cxx`: when saved scales of shrunk text hold
+## dml diagrams
+
+- `oox/source/drawingml/diagram/{datamodel_oox,layoutatomvisitors,layoutnodecontext}.cxx`: what the parts of a data model and
+  of a layout definition refer to. The layout itself follows ECMA-376 and the drawings that PowerPoint saves beside its diagrams;
+  `tools/check_diagrams.py` compares the two

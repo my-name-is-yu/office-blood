@@ -74,6 +74,13 @@ priv fn Diagram.line_length(d: Diagram, children: [u32], along: str) -> f64 {
     for c in children { sum += d.value(c, along) ?? 0.0 }
     sum
 }
+/// The ratio of width to height that a composite keeps.
+priv fn Diagram.ratio_of(d: Diagram, c: u32) -> Option<f64> {
+    let n = d.nodes[c.to_u64()]
+    if n.algorithm != "composite" { return .None }
+    let ratio = (try std.num.parse_f64(n.param("ar", ""))).ok()?
+    if ratio > 0.01 && ratio < 100.0 { .Some(ratio) } else { .None }
+}
 /// Whether a node has a shape that shows, for its own sake.
 fn Diagram.is_shape(d: Diagram, s: DiagramSource, c: u32) -> bool {
     let shape = d.nodes[c.to_u64()].shape
@@ -114,7 +121,8 @@ priv fn Diagram.place_line(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource
         d.evaluate(i, w, h)
     }
     if by_text && d.squeeze.kind.is_empty() { d.evaluate(i, w, h) }
-    for _ in 0..if (by_text && !across) || !d.squeeze.kind.is_empty() { 0u64 } else { 8 } {
+    let first_fit: f64 = 1.0
+    for pass in 0..if (by_text && !across) || !d.squeeze.kind.is_empty() { 0u64 } else { 9 } {
         d.unit = scale / room.max(0.001)
         if across { d.evaluate(i, scale, h) } else { d.evaluate(i, w, scale) }
         let (total, widest): (f64, f64) = (0.0, 0.0)
@@ -129,18 +137,32 @@ priv fn Diagram.place_line(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource
         let fit = (if total > 0.0 { room / total } else { 1.0 }).min(if widest > side && widest > 0.0 && !by_text { side / widest } else { 1.0 })
         if fit >= 0.9995 { shrunk = 1.0; break }
         shrunk = fit
+        if pass == 0 {
+            // Sizes that nothing states take that of the line, whatever scale is tried.
+            first_fit = fit
+            for c in children { if d.nodes[c.to_u64()].stated(along).is_none() && !d.is_space(c) { d.nodes[c.to_u64()].set(along, room) } }
+        }
+        if pass == 8 || (pass >= 4 && fit < 0.97) {
+            // The sizes do not follow: make all of them smaller alike.
+            scale = room
+            d.unit = 1.0
+            d.evaluate(i, w, h)
+            shrunk = first_fit
+            // Lines in lines share out the room in some other way.
+            if d.nodes[d.nodes[at].parent.to_u64()].algorithm == "lin" && i != 0 { d.nodes[at].rough = true }
+            break
+        }
         scale *= fit
     }
     d.unit = 1.0
     d.squeeze = DiagramSqueeze {}
     let total: f64 = 0.0
     for c in children {
-        d.take_size(mut kit, s, c, depth)?
-        if shrunk < 0.9995 {
+        if shrunk >= 0.9995 || d.grows(s.layout, c) { d.take_size(mut kit, s, c, depth)? } else {
             // Sizes that do not follow the length of the line are made smaller one by one.
             let k = c.to_u64()
-            d.nodes[k].w *= shrunk
-            d.nodes[k].h *= shrunk
+            d.nodes[k].w = (d.value(c, "w") ?? 0.0) * shrunk
+            d.nodes[k].h = (d.value(c, "h") ?? 0.0) * shrunk
             d.nodes[k].set("w", d.nodes[k].w)
             d.nodes[k].set("h", d.nodes[k].h)
             d.place(mut kit, s, c, depth + 1)?
@@ -181,27 +203,21 @@ priv fn Diagram.place_line(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource
         d.nodes[k].y = if across { cross } else { place }
         pen += long
     }
+    d.connect_siblings(mut kit, s, i, false, depth)?
 }
 
 priv fn Diagram.place_composite(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource, i: u32, depth: u64) fails { office.base.Error } {
     let at = i.to_u64()
     let (w, h, left, top): (f64, f64, f64, f64) = (d.nodes[at].w, d.nodes[at].h, 0.0, 0.0)
-    if (try std.num.parse_f64(d.nodes[at].param("ar", ""))).ok() is .Some(ratio) {
+    if d.ratio_of(i) is .Some(ratio) {
         // Width to height, in the middle of the room there is.
-        if ratio > 0.01 && ratio < 100.0 && h > 0.0 {
+        if h > 0.0 {
             if w / h > ratio { left = (w - h * ratio) / 2.0; w = h * ratio } else { top = (h - w / ratio) / 2.0; h = w / ratio }
         }
     }
     d.evaluate(i, w, h)
     for c in d.nodes[at].children.clone() {
         let k = c.to_u64()
-        // Two edges make a size when none is stated.
-        for (size, start, end) in [("w", "l", "r"), ("h", "t", "b")] {
-            if d.nodes[k].stated(size).is_none() && d.nodes[k].stated(end).is_some() && d.nodes[k].stated(start).is_some() {
-                let v = (d.nodes[k].stated(end) ?? 0.0) - (d.nodes[k].stated(start) ?? 0.0)
-                d.nodes[k].set(size, v)
-            }
-        }
         d.take_size(mut kit, s, c, depth)?
         d.nodes[k].x = left + (d.value(c, "l") ?? 0.0)
         d.nodes[k].y = top + (d.value(c, "t") ?? 0.0)
@@ -232,6 +248,7 @@ priv fn Diagram.place_snake(mut d: Diagram, mut kit: DrawingKit, s: DiagramSourc
     d.evaluate(i, w, h)
     let (iw, ih): (f64, f64) = (0.0, 0.0)
     for c in items { iw = iw.max(d.value(c, "w") ?? 0.0); ih = ih.max(d.value(c, "h") ?? 0.0) }
+    if d.ratio_of(items[0]) is .Some(ratio) { if iw / ih.max(0.001) > ratio { iw = ih * ratio } else { ih = iw / ratio } }
     let gap = if spaces.is_empty() { 0.0 } else { d.value(spaces[0], if by_row { "w" } else { "h" }) ?? 0.0 }
     let sp = d.nodes[at].stated("sp") ?? 0.0
     let count = items.len()
@@ -308,15 +325,17 @@ priv fn Diagram.place_cycle(mut d: Diagram, mut kit: DrawingKit, s: DiagramSourc
     let gap = d.nodes[at].stated("sibSp") ?? 0.0
     let radius = (d.nodes[at].stated("diam") ?? 0.0).abs() / 2.0
     if count > 1 {
-        let (a, b) = (ring_place(start, span, count, 0), ring_place(start, span, count, 1))
-        let chord = a.distance(b)
-        if chord > 1e-6 {
+        let along_ring = n.param("rotPath", "none") == "alongPath"
+        for q in 1..=if span.abs() >= 360.0 { count } else { count - 1 } {
+            let (a, b) = (ring_place(start, span, count, q - 1), ring_place(start, span, count, q % count))
+            let chord = a.distance(b)
+            if chord <= 1e-6 { continue }
             // Boxes meet along the line between them.
             let (dx, dy) = ((a.x - b.x).abs() / chord, (a.y - b.y).abs() / chord)
             let reach = (if dx > 1e-6 { nw / dx } else { 1e9 }).min(if dy > 1e-6 { nh / dy } else { 1e9 })
-            let round = (nw - nh).abs() < 0.01 * nw
+            let round = along_ring || (nw - nh).abs() < 0.01 * nw
             let need = ((if round { nw } else { reach }) + gap) / chord
-            if d.nodes[at].stated("diam").is_none() { radius = need }
+            if d.nodes[at].stated("diam").is_none() { radius = radius.max(need) }
         }
     }
     if middle is .Some(c) {

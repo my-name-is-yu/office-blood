@@ -14,7 +14,11 @@ fn Diagram.place_hierarchy(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource
     let inner: Vec<u32> = []
     for k in i + 1..d.nodes[at].end { if is_hierarchy(d.nodes[k.to_u64()].algorithm) { inner.push(k) } }
     for k in inner {
-        for q in 0..d.nodes[k.to_u64()].constraints.len() { d.apply(k, q, false) }
+        for q in 0..d.nodes[k.to_u64()].constraints.len() {
+            // The top states the size of the boxes; repeated below, it would grow from level to level.
+            let kind = d.nodes[k.to_u64()].constraints[q].kind.clone()
+            if kind != "w" && kind != "h" { d.apply(k, q, false) }
+        }
     }
     let size = d.branch(s, i, 0)?
     let k = (w / size.w.max(0.001)).min(h / size.h.max(0.001)).min(1.0)

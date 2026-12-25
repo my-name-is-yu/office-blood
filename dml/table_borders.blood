@@ -92,8 +92,7 @@ priv fn draw_border(mut page: office.scene.PageBuilder, line: LineStyle, from: o
     let path = office.base.Path.new()
     path.move_to(from)
     path.line_to(to)
-    let m = page.transform()
-    let paint = fill.paint(mut page, m.apply_rect(office.base.Rect.from_corners(from, to)), 0.0)
+    let paint = fill.paint(mut page, office.base.Rect.from_corners(from, to), 0.0)
     let stroke = line.stroke()
     for band in compound_line(path, stroke.width, line.compound ?? .Single) {
         page.stroke(band.path, office.scene.StrokeStyle { width: band.width, ..stroke.clone() }, paint)

@@ -142,6 +142,8 @@ fn TablePlace.cell(p: TablePlace, c: TableCell) -> office.base.Rect { p.rect(c.r
 
 priv fn fill_box(mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, fill: Fill, box: office.base.Rect) {
     if box.is_empty() { return }
-    let m = page.transform()
-    page.fill_rect(box, fill.paint(mut page, m.apply_rect(box), m.b.atan2(m.a) / office.base.RADIANS))
+    if fill is .Solid(c) { page.fill_rect(box, .Solid(c)); return }
+    let path = office.base.Path.new()
+    path.rect(box)
+    kit.paint_fill(mut page, part, fill, part.name, path, box)
 }
