@@ -63,3 +63,5 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX sections with vertical text: full-width characters are one type size apart; LibreOffice sets them wider with some fonts.
 - XLSX formulas: results that depend on today are computed again, and all of them when the file asks for it (`fullCalcOnLoad`, as Python libraries write), as Excel does on opening.
 - DOCX lists: a level of a list belongs to one paragraph style, a level without a paragraph of its own counts as given once a lower one shows it, and headers count for themselves, as in Word 2010 and later; LibreOffice 24.2 does so in part.
+- DOCX files without a type size in the document defaults: text has 10 pt, as the format says; LibreOffice starts from 11 pt.
+- DOCX lines in a font that a similar one stands in for are as high as the font that the file names makes them, such as Cambria; LibreOffice takes the height of the similar font.
