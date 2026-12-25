@@ -261,6 +261,7 @@ pub struct Frame {
     pub drop_cap: DropCap = .None
     /// How many lines a drop cap is high.
     pub lines: u32 = 1
+    pub direction: TextDirection = .Horizontal
 }
 @derive(Copy, Eq, Show)
 pub enum FrameWrap { Around, NotBeside, None }

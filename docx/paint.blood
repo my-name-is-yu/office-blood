@@ -28,6 +28,9 @@ fn Engine.draw_floats(mut e: Engine, cx: Context, mut page: office.scene.PageBui
                 }
                 e.draw_object(cx, mut page, cx.model.drawings[index.to_u64()], size, f.stories)?
             },
+            .Frame if f.direction != .Horizontal => for s in f.stories {
+                e.draw_turned(cx, mut page, s, .{ x: 0.0, y: 0.0, w: f.rect.w, h: f.rect.h }, f.direction, .Top)?
+            },
             .Frame | .Table => for s in f.stories { e.draw_items(cx, mut page, s.items, s.width)?; e.draw_floats(cx, mut page, s.floats, false)? },
         }
         page.restore()

@@ -108,6 +108,8 @@ priv fn Engine.compose_runs(
         let lift = props.lift()
         match r.kind {
             .Text => text.push(own),
+            // A table is not broken by them.
+            .PageBreak | .ColumnBreak if within.in_table => continue,
             .PageBreak => { text.push("\u{2028}"); kind = .PageBreak },
             .ColumnBreak => { text.push("\u{2028}"); kind = .ColumnBreak },
             .ClearBreak { side } => { text.push("\u{2028}"); kind = .ClearBreak { side } },

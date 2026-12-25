@@ -254,13 +254,33 @@ test "header rows stay together" {
 test "space above the first paragraph of a page counts as far as the space before the break did not cover it" {
     provide { std.tasks.PoolTasks } {
         let m = sample(lines(2, 0))
-        m.paras = [ParaProps { space_after: 10.0, ..even_lines() }, ParaProps { style: 1, space_before: 25.0, page_break_before: true, ..even_lines() }]
+        m.paras = [ParaProps { space_after: 10.0, ..even_lines() }, ParaProps { style: 1, space_before: 25.0, ..even_lines() }]
         m.body[1] = .Paragraph(words("next", 1))
+        let next = Section { end: 2, width: 200.0, height: 200.0, margins: .{ left: 20.0, top: 20.0, right: 20.0, bottom: 20.0 } }
+        m.sections[0].end = 1
+        m.sections.push(move next)
         assert page_texts(lay(m)?.pages[1])[0].2 == 51.0
         m.paras[1].contextual_spacing = true
         assert page_texts(lay(m)?.pages[1])[0].2 == 51.0
         m.paras[1].style = 0
         assert page_texts(lay(m)?.pages[1])[0].2 == 36.0
+    }
+}
+test "no space above a paragraph that begins a page inside a section" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample(lines(2, 0))
+        m.paras = [even_lines(), ParaProps { style: 1, space_before: 25.0, page_break_before: true, ..even_lines() }]
+        m.body[1] = .Paragraph(words("next", 1))
+        assert page_texts(lay(m)?.pages[1])[0].2 == 36.0
+    }
+}
+test "a right tab in the right indent takes the text there" {
+    provide { std.tasks.PoolTasks } {
+        let m = sample([.Paragraph(words("a\tb", 0))])
+        m.paras[0].indent_end = 40.0
+        m.paras[0].tabs = [.{ at: 155.0, kind: .End }]
+        let t = page_texts(lay(m)?.pages[0])
+        assert t[1].1 > 160.0 && t[1].1 < 175.0
     }
 }
 test "an odd page section leaves the back of the sheet before it empty" {
@@ -377,5 +397,30 @@ test "frames that ask for the same height follow each other, and text goes on be
         let at: [f64; 3] = [0.0, 0.0, 0.0]
         for (text, _, y) in page_texts(lay(m)?.pages[0]) { at[match text { "one" => 0u64, "two" => 1u64, _ => 2u64 }] = y }
         assert at[1] >= at[0] + 20.0 && at[2] >= at[1] + 20.0
+    }
+}
+test "what line spacing adds may stick out at the foot of a page" {
+    provide { std.tasks.PoolTasks } {
+        // Lines of 12 points of text at a triple distance: 36 points each, and 160 on the page.
+        let m = sample(lines(6, 0))
+        m.paras[0].line = .Multiple(3.0)
+        m.paras[0].widow_control = false
+        let whole = page_texts(lay(m)?.pages[0]).len()
+        m.sections[0].height = 200.0 - 160.0 + 36.0 * 2.0 + 13.0
+        assert whole >= 4 && page_texts(lay(m)?.pages[0]).len() == 3
+    }
+}
+test "a table whose paragraphs name a frame stands in it" {
+    provide { std.tasks.PoolTasks } {
+        let frame = Frame { width: .Some(80.0), horizontal: .{ from: .Page, at: .Offset(100.0) }, vertical: .{ from: .Page, at: .Offset(100.0) } }
+        let rows: Vec<Row> = [.{ cells: [Cell { width: .Points(80.0), blocks: lines(1, 1) }] }]
+        let body = lines(1, 1)
+        body.push(.Table(Table { grid: [80.0], rows: move rows }))
+        body.push(.Paragraph(words("after", 0)))
+        let m = sample(move body)
+        m.paras = [even_lines(), ParaProps { frame: .Some(frame), ..even_lines() }]
+        let t = page_texts(lay(m)?.pages[0])
+        for (text, x, y) in t { if text == "after" { assert x == 20.0 && y == 36.0 } else { assert x >= 100.0 && y >= 100.0 } }
+        assert t.len() == 3
     }
 }

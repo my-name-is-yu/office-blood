@@ -11,6 +11,8 @@ struct ParaState {
     /// Something set `w:vAnchor` of a frame, and the last `w:y`.
     frame_anchored: bool = false
     frame_y: Option<f64> = .None
+    /// Counts in frames only.
+    direction: TextDirection = .Horizontal
 }
 @derive(Copy, Eq, Show)
 struct ListRef {
@@ -68,6 +70,7 @@ fn ParaState.apply(mut s: ParaState, t: office.opc.Tree, node: office.opc.Node, 
             "w:tabs" => s.apply_tabs(t, c),
             "w:pBdr" => s.apply_borders(t, c, themed),
             "w:shd" => s.props.shade = read_shade(t, c, themed),
+            "w:textDirection" => s.direction = text_direction(t.attr(c, "w:val") ?? ""),
             "w:framePr" => {
                 s.props.frame = .Some(read_frame(t, c, s.props.frame))
                 if t.attr(c, "w:vAnchor").is_some() { s.frame_anchored = true }
@@ -85,6 +88,7 @@ fn ParaState.settle_frame(mut s: ParaState) {
     let aligned = match f.vertical.at { .Offset { .. } => false, _ => true }
     if s.frame_anchored { if aligned && f.vertical.from == .Paragraph && f.vertical.at != .Inline { f.vertical.at = .Offset(0.0) } }
     else if f.drop_cap == .None { f.vertical.from = if aligned || (s.frame_y ?? 0.0) != 0.0 { .Margin } else { .Paragraph } }
+    f.direction = s.direction
     s.props.frame = .Some(f)
 }
 fn para_align(v: view str) -> Align {

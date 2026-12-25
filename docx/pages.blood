@@ -83,9 +83,9 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
         if stop == .PageBreak && pos.block + 1 == end && pos.para.is_none() && s + 1 < sections.len() && sections[s + 1].start != .Continuous
             && cx.model.body[pos.block] is .Paragraph(p) && p.only_section_break { stop = .End }
         if stop != .End {
-            let (number, hard) = (page.number + 1, stop == .PageBefore)
+            let number = page.number + 1
             let more = e.close_page(cx, move page, mut out)?
-            page = e.open_page(cx, s, false, number, hard, pos, out.len())?
+            page = e.open_page(cx, s, false, number, false, pos, out.len())?
             page = e.take_over(cx, move page, move more, pos, mut out)?
             continue
         }
@@ -544,7 +544,7 @@ priv fn Engine.endnotes(mut e: Engine, cx: Context, move page: OpenPage, section
                 if stop == .Refill { page.f.refill = false; pos = Pos {}; if page.f.known.len() >= MAX_REFILLS { break }; continue }
                 let number = page.number + 1
                 let more = e.close_page(cx, move page, mut out)?
-                page = e.open_page(cx, section, false, number, stop == .PageBefore, pos, out.len())?
+                page = e.open_page(cx, section, false, number, false, pos, out.len())?
                 page = e.take_over(cx, move page, move more, pos, mut out)?
             }
         }

@@ -77,6 +77,8 @@ struct Line {
     /// Of the text, for highlights and borders of runs.
     ascent: f64
     descent: f64
+    /// What line spacing adds below the text. It may stick out at the foot of a column.
+    spare: f64 = 0.0
     ends: LineEnding
 }
 @derive(Copy, Eq)
@@ -140,6 +142,8 @@ struct PlacedFloat {
     follows: bool = false
     /// How the lines run around a drawing that keeps upright.
     turn: TextDirection = .Horizontal
+    /// How the lines of a frame run.
+    direction: TextDirection = .Horizontal
 }
 @derive(Copy, Eq)
 enum FloatKind { Drawing { index: u32 }, Frame, Table }

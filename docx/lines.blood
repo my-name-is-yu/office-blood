@@ -130,7 +130,8 @@ priv fn Engine.fill_line(
                 b.segs[last].width = whole
                 pen = text_x + whole
             }
-            let (stop, leader) = e.next_stop(cx, b, pp, pen, right, at, first)
+            let (stop, leader, reach) = e.next_stop(cx, b, pp, pen, right, at, first)
+            right = right.max(reach)
             if stop > right + 0.01 && at > from {
                 // A default stop beyond the edge goes to the next line.
                 ends = .Wrap
@@ -226,7 +227,7 @@ priv fn Engine.place_label(mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaP
         .Space => shifted + e.space_width(cx, b),
         .Tab => {
             if legacy is .Some(old) { (start + old.indent).max(end + old.space) } else {
-                let (stop, _) = e.next_stop(cx, b, pp, end, right, b.shaped.len(), true)
+                let (stop, _, _) = e.next_stop(cx, b, pp, end, right, b.shaped.len(), true)
                 stop
             }
         },
@@ -242,8 +243,10 @@ priv fn Engine.space_width(mut e: Engine, cx: Context, b: ParaBox) -> f64 {
 }
 
 /// The next tab stop after `pen` and what fills the way there. Stops count from the edge of the container. The text after the
-/// tab at cluster `tab` decides where centred and right-aligned stops leave the pen.
-priv fn Engine.next_stop(mut e: Engine, cx: Context, b: ParaBox, pp: ParaProps, pen: f64, right: f64, tab: u64, first: bool) -> (f64, TabLeader) {
+/// tab at cluster `tab` decides where centred and right-aligned stops leave the pen. The last value is how far to the right text may go now.
+priv fn Engine.next_stop(
+    mut e: Engine, cx: Context, b: ParaBox, pp: ParaProps, pen: f64, right: f64, tab: u64, first: bool,
+) -> (f64, TabLeader, f64) {
     let after = tab + 1
     if tab < b.shaped.len() {
         let run = b.shaped.pieces[b.shaped.clusters[tab].piece.to_u64()].run.to_u64()
@@ -251,7 +254,7 @@ priv fn Engine.next_stop(mut e: Engine, cx: Context, b: ParaBox, pp: ParaProps, 
             let lo = if to_indent { b.indent_start } else { 0.0 }
             let hi = if to_indent { right } else { b.width }
             let at = match align { .Center => (lo + hi) / 2.0, .End | .Decimal => hi, _ => lo }
-            return (aligned_stop(b.shaped, after, pen, at, hi, align), leader)
+            return (aligned_stop(b.shaped, after, pen, at, hi, align), leader, right)
         }
     }
     let found: Option<TabStop> = .None
@@ -260,18 +263,20 @@ priv fn Engine.next_stop(mut e: Engine, cx: Context, b: ParaBox, pp: ParaProps, 
     }
     // The text of a hanging paragraph starts at an implied stop.
     let hang = first && b.first_line < 0.0 && pen < b.indent_start - 0.05 && !cx.model.settings.compat.no_tab_hanging_indent
-    if hang && (found is .Some(t) && t.at > b.indent_start || found.is_none()) { return (b.indent_start, .None) }
+    if hang && (found is .Some(t) && t.at > b.indent_start || found.is_none()) { return (b.indent_start, .None, right) }
     if found is .Some(t) {
-        if t.kind == .Start { return (if t.at > right && t.at <= b.width.max(right) + 0.05 { right } else { t.at }, t.leader) }
-        // Beyond the edge every other kind works as a right-aligned one at the edge.
-        if t.at > right + 0.05 { return (aligned_stop(b.shaped, after, pen, right, right, .End), t.leader) }
-        return (aligned_stop(b.shaped, after, pen, t.at, right, t.kind), t.leader)
+        if t.kind == .Start { return (if t.at > right && t.at <= b.width.max(right) + 0.05 { right } else { t.at }, t.leader, right) }
+        // Every other kind works in the right indent as well. Beyond the edge it is a right-aligned one at the edge.
+        let edge = if right >= b.width - b.indent_end - 0.05 { right.max(b.width) } else { right }
+        if t.at > edge + 0.05 { return (aligned_stop(b.shaped, after, pen, right, right, .End), t.leader, right) }
+        let reach = right.max(t.at)
+        return (aligned_stop(b.shaped, after, pen, t.at, reach, t.kind), t.leader, reach)
     }
     let step = cx.model.settings.default_tab
     // Word lets tabs without any length be.
-    if !(step > 0.05) { return (pen, .None) }
+    if !(step > 0.05) { return (pen, .None, right) }
     let k = ((pen + 0.05) / step).floor() + 1.0
-    (k * step, .None)
+    (k * step, .None, right)
 }
 /// Where the text after a tab starts, so that it stands about `at` without going back or over `right`.
 priv fn aligned_stop(s: office.text.Shaped, from: u64, pen: f64, at: f64, right: f64, kind: TabKind) -> f64 {
@@ -377,10 +382,11 @@ priv fn Engine.size_line(
             }
         }
     }
-    // Line spacing multiplies the text beside a picture, but not the mark behind it.
-    let spaced = if ascent > text_ascent { text_ascent + text_descent } else { -1.0 }
+    // Line spacing multiplies the text beside a picture. Alone, a picture has below it what spacing adds to the mark, or the descent of the mark.
+    let beside = text_ascent + text_descent
+    let pictures = ascent > text_ascent
     // Word looks at the format of the mark only where it stands alone or behind a picture.
-    if !any {
+    if !any || ends == .Last && pictures && beside <= 0.0 {
         text_ascent = text_ascent.max(b.mark_line.ascent + b.mark_line.line_gap)
         text_descent = text_descent.max(b.mark_line.descent)
     }
@@ -388,6 +394,7 @@ priv fn Engine.size_line(
     descent = descent.max(text_descent)
     let natural = ascent + descent
     let (height, baseline) = (natural, ascent)
+    let spare: f64 = 0.0
     match pp.line {
         .Exact { height: h } => { height = h; baseline = h * 0.8 },
         .AtLeast { height: h } => {
@@ -406,13 +413,15 @@ priv fn Engine.size_line(
                 height = natural * of
                 baseline = if descent > text_descent || ascent > text_ascent { ascent - (natural - height) } else { height * 0.8 }
             } else if of > 1.0 {
-                height = natural + (if spaced >= 0.0 { spaced } else { text_ascent + text_descent }) * (of - 1.0)
+                let own = text_ascent + text_descent
+                spare = if !pictures { own * (of - 1.0) } else if beside > 0.0 { beside * (of - 1.0) } else { (own * (of - 1.0) - text_descent).max(0.0) }
+                height = natural + spare
             }
         },
     }
     Line {
         from: from.to_u32(), to: to.to_u32(), seg: seg.to_u32(), seg_end: b.segs.len().to_u32(), top, height: height.max(0.01), baseline,
-        ascent: text_ascent, descent: text_descent, ends,
+        ascent: text_ascent, descent: text_descent, spare, ends,
     }
 }
 priv fn office.text.Shaped.is_blank(s: office.text.Shaped, from: u64, to: u64) -> bool {

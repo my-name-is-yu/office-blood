@@ -64,7 +64,7 @@ enum Stop {
     /// No room.
     Full
     PageBreak
-    /// The next paragraph asks for a page of its own; unlike after a break in the text, the space before it counts.
+    /// The next paragraph asks for a page of its own.
     PageBefore
     ColumnBreak
     /// A floating object stands over text that is placed already.
@@ -128,6 +128,12 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
                     if f.refill { return .Refill }
                     // The text after a table that goes on stands on the page where it ends.
                     if cut && !cx.model.settings.compat.text_after_floating_table_break { return .Full }
+                    continue
+                }
+                if f.table.is_none() && !f.in_cell && frame_of(cx, blocks[pos.block]).is_some() {
+                    let n = e.place_frame(cx, mut f, blocks, pos.block, end)?
+                    if f.refill { return .Refill }
+                    pos = .{ block: pos.block + n, broken: pos.broken }
                     continue
                 }
                 e.place_table(cx, mut f, t, blocks, mut pos)?
@@ -252,7 +258,7 @@ priv fn Engine.place_box(
     let ends: LineEnding = .Wrap
     let height = f.notes_height
     while k < n {
-        let bottom = y + b.span(start, k + 1)
+        let bottom = y + b.span(start, k + 1) - b.lines[k].spare
         let more: Option<f64> = if f.body { e.notes_of_line(cx, f, b, k, f.foot - bottom - height, f.at_top && k == start, mut notes)? } else { .Some(0.0) }
         let .Some(extra) = more else { break }
         if (bottom > f.bottom + 0.1 || bottom + height + extra > f.foot + 0.1) && !(f.at_top && k == start) { break }
@@ -518,28 +524,29 @@ priv fn stands_at_text(f: Frame) -> bool { f.vertical.from == .Paragraph && matc
 const FRAME_SOURCE: u32 = 0x80000000
 /// Places neighbouring paragraphs that share a frame. Returns how many there are.
 priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], from: u64, end: u64) -> u64 fails { office.base.Error } {
-    let .Paragraph(first) = blocks[from] else { return 1 }
-    let pp = cx.para(first.props)
+    let .Some(first) = first_paragraph(blocks[from]) else { return 1 }
+    let pp = cx.para(first)
     let .Some(frame) = pp.frame else { return 1 }
     let to = from + 1
-    while to < end && frame.drop_cap == .None && blocks[to] is .Paragraph(p) && cx.para(p.props).frame == pp.frame { to += 1 }
+    while to < end && frame.drop_cap == .None && frame_of(cx, blocks[to]) == pp.frame { to += 1 }
     let own = f.width
     // The width that the file gives leaves out the borders, but the height holds them.
     let lines = pp.borders ?? ParaBorders {}
     let (left, sides) = (border_room(lines.left), border_room(lines.left) + border_room(lines.right))
-    let story = e.lay_frame(cx, blocks[from..to], frame.width ?? own, f.margin.h)?
+    let turned = frame.direction != .Horizontal
+    let story = e.lay_frame(cx, blocks[from..to], if turned { frame.height ?? f.margin.h } else { frame.width ?? own }, f.margin.h, frame.direction)?
     let w = frame.width ?? own
-    if frame.width.is_none() {
+    if turned { w = frame.width ?? story.height } else if frame.width.is_none() {
         w = e.used_width(cx, story)
         e.release_story(story)
-        story = e.lay_frame(cx, blocks[from..to], w + 0.05, f.margin.h)?
+        story = e.lay_frame(cx, blocks[from..to], w + 0.05, f.margin.h, .Horizontal)?
     }
-    let h = if frame.height is .Some(x) { if frame.exact { x } else { x.max(story.height) } } else { story.height }
+    let h = if turned { frame.height ?? e.used_width(cx, story) } else if frame.height is .Some(x) { if frame.exact { x } else { x.max(story.height) } } else { story.height }
     let after = if f.prev is .Some(p) { p.after } else { 0.0 }
     let top = f.y + after
     let frames = f.frames(top)
     let last = story.items.len()
-    if last > 0 && story.items[last - 1].kind is .Lines { .. } { story.items[last - 1].height += (h - story.height).max(0.0) }
+    if !turned && last > 0 && story.items[last - 1].kind is .Lines { .. } { story.items[last - 1].height += (h - story.height).max(0.0) }
     for i in mut story.items { i.x += left }
     let rect = office.base.Rect.new(frames.place_x(frame.horizontal, w + sides), frames.place_y(frame.vertical, h), w + sides, h)
     if frame.drop_cap == .InMargin { rect.x = f.left - w - frame.space_x }
@@ -548,7 +555,7 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
     if rect.y < f.page.y && f.body { rect.y = f.page.y }
     let source = FRAME_SOURCE | from.to_u32()
     // Frames that follow each other and ask for the same height stand below each other. Others may overlap.
-    if frame.drop_cap == .None && from > 0 && stands_at_text(frame) && blocks[from - 1] is .Paragraph(p) && (cx.para(p.props).frame is .Some(q) && stands_at_text(q) && q.vertical == frame.vertical) {
+    if frame.drop_cap == .None && from > 0 && stands_at_text(frame) && (frame_of(cx, blocks[from - 1]) is .Some(q) && stands_at_text(q) && q.vertical == frame.vertical) {
         for x in f.outs { if x.source >= FRAME_SOURCE && x.source != source && (x.object ?? x.rect).intersect(rect).is_some() { rect.y = x.rect.bottom() } }
     }
     if f.is_known(source) is .Some(r) { rect = r }
@@ -562,20 +569,34 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
         if full { out.x = f.page.x; out.w = f.page.w }
         f.keep_clear(.{ rect: out, side: .Both, full, source }, rect, top)
     }
-    f.floats.push(.{ kind: .Frame, rect, behind: false, order: -1, stories: [move story], source, follows: frame.vertical.from is .Paragraph | .Line })
+    f.floats.push(.{ kind: .Frame, rect, behind: false, order: -1, stories: [move story], source, follows: frame.vertical.from is .Paragraph | .Line, direction: frame.direction })
     to - from
 }
-priv fn Engine.lay_frame(mut e: Engine, cx: Context, blocks: [Block], width: f64, height: f64) -> Story fails { office.base.Error } {
+/// The first paragraph of a block: that of a table says which frame the table is in.
+priv fn first_paragraph(b: Block) -> Option<u32> {
+    match b {
+        .Paragraph(p) => .Some(p.props),
+        .Table(t) => if t.float.is_none() && t.rows.len() > 0 && t.rows[0].cells.len() > 0 && t.rows[0].cells[0].blocks.len() > 0 && t.rows[0].cells[0].blocks[0] is .Paragraph(p) { .Some(p.props) } else { .None },
+    }
+}
+priv fn frame_of(cx: Context, b: Block) -> Option<Frame> { if first_paragraph(b) is .Some(p) { cx.para(p).frame } else { .None } }
+priv fn Engine.lay_frame(
+    mut e: Engine, cx: Context, blocks: [Block], width: f64, height: f64, direction: TextDirection,
+) -> Story fails { office.base.Error } {
     // Inside, the paragraphs are ordinary ones.
     let f = Flow.box(width, height)
+    let was = std.mem.replace(mut e.vertical, stands_upright(direction))
     for i in 0..blocks.len() {
-        let .Paragraph(p) = blocks[i] else { continue }
         let pos = Pos { block: i }
         loop {
-            let stop = e.place_para(cx, mut f, p, cx.para(p.props), blocks, mut pos)?
+            let stop = match blocks[i] {
+                .Paragraph(p) => e.place_para(cx, mut f, p, cx.para(p.props), blocks, mut pos)?,
+                .Table(t) => e.place_table(cx, mut f, t, blocks, mut pos)?,
+            }
             if stop.is_none() || pos.block > i { break }
         }
     }
+    e.vertical = was
     let height = f.y + (if f.prev is .Some(p) { p.after + p.edge } else { 0.0 })
     Story { items: std.mem.take(mut f.items), floats: std.mem.take(mut f.floats), width, height }
 }
