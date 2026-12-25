@@ -193,6 +193,14 @@ test "rows of the standard font keep the usual height of the sheet" {
     assert low.pages[0].runs[1].matrix.f - low.pages[0].runs[0].matrix.f > 11.0
 }
 
+test "a sheet that hides all other rows shows the rows that the file holds" {
+    let d = pages_of("<sheetFormatPr defaultRowHeight='15' zeroHeight='1'/><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c></row><row r='2'><c r='A2' t='str'><v>b</v></c></row><row r='5'><c r='A5' t='str'><v>c</v></c></row></sheetData>$A4", "")?
+    let runs = d.pages[0].runs
+    assert runs.len() == 3
+    let (first, second) = (runs[1].matrix.f - runs[0].matrix.f, runs[2].matrix.f - runs[1].matrix.f)
+    assert first > 10.0 && (first - second).abs() < 0.2
+}
+
 test "paper sizes and lengths" {
     let read = "<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'>"
     let t = office.opc.Tree.parse("$read<pageSetup paperSize='8' orientation='landscape' scale='400'/></worksheet>", "s", .{})?

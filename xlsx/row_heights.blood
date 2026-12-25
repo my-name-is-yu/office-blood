@@ -15,8 +15,12 @@ fn row_pixels(pixels: f64, ratio: f64) -> f64 {
 priv const HIGHEST: f64 = 409.5
 /// The height of rows that say nothing else.
 fn default_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db, pixel: f64) -> f64 {
+    if sheet.tree.attr_bool(sheet.element("x:sheetFormatPr"), "zeroHeight") ?? false { return 0.0 }
+    shown_row_height(sheet, workbook, fonts, pixel)
+}
+/// The same for rows that the file holds: a sheet may hide all others.
+priv fn shown_row_height(sheet: Sheet, workbook: Workbook, fonts: office.font.Db, pixel: f64) -> f64 {
     let format = sheet.element("x:sheetFormatPr")
-    if sheet.tree.attr_bool(format, "zeroHeight") ?? false { return 0.0 }
     if sheet.tree.attr_f64(format, "defaultRowHeight") is .Some(h) { if h > 0.0 { return h.min(HIGHEST) } }
     normal_row_height(workbook, fonts, pixel)
 }
@@ -30,9 +34,10 @@ priv fn normal_row_height(workbook: Workbook, fonts: office.font.Db, pixel: f64)
 /// asks, as when Excel opens the file; text that wraps in merged cells does not count. `told` says that they have the usual height.
 fn stored_row_heights(
     v: SheetView, mut formats: SheetFormats, mut writer: CellWriter, mut kit: office.dml.DrawingKit, fonts: office.font.Db,
-    usual: f64, told: bool, m: Measures, limits: office.base.Limits,
+    move usual: f64, told: bool, m: Measures, limits: office.base.Limits,
 ) -> Vec<f64> fails { office.base.Error } {
     let cells = v.all[v.index]
+    if usual <= 0.0 { usual = shown_row_height(v.sheet, v.workbook, fonts, m.pixel) }
     let out = Vec.with_capacity<f64>(cells.rows.len())
     // By look: the height of one line, measured once.
     let single: Map<u32, f64> = Map.new()
