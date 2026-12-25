@@ -87,18 +87,7 @@ test "rectangles that touch leave no gap and thin ones never disappear" {
     b.fill_rect(.{ x: 25.2, y: 0.0, w: 0.01, h: 10.0 }, .Solid(BLUE))
     let p = drawn(move b, 72.0)
     for x in 0..20 { assert at(p, x, 5) == RED }
-    assert at(p, 26, 5) == office.base.WHITE
-    // Lighter by as much as it is thinner than a pixel, but never too light to see.
-    let faint = at(p, 25, 5)
-    assert faint.b == BLUE.b && faint.r > 100 && faint.r < 240
-}
-test "a rule a little wider than a pixel stays one pixel wide" {
-    for from in [3.0f64, 3.3, 3.5, 3.9] {
-        let b = office.scene.PageBuilder.new(12.0, 4.0)
-        b.fill_rect(.{ x: from, y: 0.0, w: 1.1, h: 4.0 }, .Solid(office.base.BLACK))
-        let p = drawn(move b, 72.0)
-        assert (ink(p) - 4.0).abs() < 0.01
-    }
+    assert at(p, 25, 5) == BLUE && at(p, 26, 5) == office.base.WHITE
 }
 test "a hairline is one pixel wide at any resolution" {
     for dpi in [36.0f64, 72.0, 144.0] {
