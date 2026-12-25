@@ -51,11 +51,11 @@ fn Measures.of(advance: f64, line: f64, size: f64, zoom: f64) -> Measures {
 /// Letters of the screen are fitted to its pixels; without rounding the size first this gives the 7, 9, 11 and 15 pixels of
 /// Calibri 11 at 100, 125, 150 and 200%.
 priv fn digit_on_screen(advance: f64, size: f64, zoom: f64) -> f64 { (advance * size * zoom / 0.75).round().max(1.0) }
-/// The height that the printer gives a row with a line of a font. Measured for Calibri and Arial of 10 and 11 points. For
+/// The height that the printer gives a row with a line of a font. Measured for Calibri 11 (121 dots) and Arial 8, 10 and 11 (85, 103 and 114). For
 /// fonts of much lower or higher lines, such as MS Gothic and Yu Gothic, the 4% that rows lose with those is a guess.
 fn printed_row(line: f64, size: f64) -> f64 {
     if line <= 1.02 || line >= 1.5 { return row_height_for(line, size, 0.75) * 0.96 }
-    ((size / DOT).round() * line * 1.07 + 1.25).floor() * DOT
+    ((size / DOT).round() * line * 1.02 + 6.5).floor() * DOT
 }
 
 /// The scaling at which the widths of columns and the usual heights of rows come to whole pixels. Excel stores a width as

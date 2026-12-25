@@ -8,7 +8,7 @@ fn row_height_for(line: f64, size: f64, pixel: f64) -> f64 { row_pixels((size / 
 /// Roman, MS Gothic and Yu Gothic in common sizes, but for a pixel here and there.
 fn row_pixels(pixels: f64, ratio: f64) -> f64 {
     let whole = if ratio >= 1.5 { (pixels - 0.1).ceil() } else if ratio <= 1.02 { (pixels * 1.11 + 1.7).floor() }
-        else if ratio <= 1.17 { (pixels * 1.07 + 1.25).floor() } else { (pixels * 1.055 + 1.0).floor() }
+        else if ratio <= 1.17 { (pixels * 1.07 + 1.25).floor().max(if pixels > 12.0 { 15.0 } else { 1.0 }) } else { (pixels * 1.055 + 1.0).floor() }
     whole.max(1.0)
 }
 /// Excel makes no row higher.
