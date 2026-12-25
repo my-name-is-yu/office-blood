@@ -26,8 +26,8 @@ struct AbstractList {
     levels: [office.opc.Node; 9]
     /// The style that holds the levels in place of this one.
     style_link: str = ""
-    /// Paragraph styles by level: `w:pStyle`.
-    styles: [str; 9]
+    /// The style that these levels belong to: `w:styleLink`.
+    linked_style: str = ""
 }
 struct ListNum {
     list: u64
@@ -43,8 +43,8 @@ fn Numbering.read(move tree: office.opc.Tree, styles: Styles) -> Numbering {
     for n in tree.children(root) {
         match tree.name(n) {
             "w:abstractNum" => {
-                let list = AbstractList { levels: read_levels(tree, n), styles: ["", "", "", "", "", "", "", "", ""] }
-                for i in 0..LEVELS { list.styles[i] = (tree.child_val(list.levels[i], "w:pStyle") ?? "").to_owned() }
+                let list = AbstractList { levels: read_levels(tree, n) }
+                list.linked_style = (tree.child_val(n, "w:styleLink") ?? "").to_owned()
                 if tree.child_val(n, "w:numStyleLink") is .Some(s) { list.style_link = s.to_owned() }
                 out.list_ids.insert(tree.attr_i64(n, "w:abstractNumId") ?? 0, out.lists.len())
                 out.lists.push(move list)
@@ -71,10 +71,13 @@ fn Numbering.read(move tree: office.opc.Tree, styles: Styles) -> Numbering {
         for _ in 0..8 {
             let link = out.lists[out.nums[i].list].style_link.clone()
             if link.is_empty() { break }
-            let style = styles.find(link, .Numbering) ?? break
-            let list = read_list_ref(styles.tree, styles.tree.child(styles.rows[style.to_u64()].node, "w:pPr")) ?? break
-            let target = out.num_ids.lookup(list.num) ?? break
-            out.nums[i].list = out.nums[target].list
+            let target: Option<u64> = if styles.find(link, .Numbering) is .Some(style) {
+                if read_list_ref(styles.tree, styles.tree.child(styles.rows[style.to_u64()].node, "w:pPr")) is .Some(r) { out.num_ids.lookup(r.num) } else { .None }
+            } else { .None }
+            if target is .Some(k) { out.nums[i].list = out.nums[k].list; continue }
+            // Without the style, the list that claims to belong to it will do.
+            for k in 0..out.lists.len() { if out.lists[k].linked_style == link { out.nums[i].list = k; break } }
+            break
         }
     }
     out
@@ -94,11 +97,10 @@ fn Numbering.level(n: Numbering, num: u64, level: u64) -> office.opc.Node {
     let own = n.nums[num].levels[level]
     if own.exists() { own } else { n.lists[n.nums[num].list].levels[level] }
 }
-/// The level of a list that belongs to a paragraph style.
-fn Numbering.level_of_style(n: Numbering, num: u64, style: view str) -> Option<u64> {
-    for i in 0..LEVELS { if !style.is_empty() && n.lists[n.nums[num].list].styles[i] == style { return .Some(i) } }
-    .None
-}
+/// What holds the level of a number: the number itself, when it replaces the level, or its list.
+fn Numbering.owner(n: Numbering, num: u64, level: u64) -> (u64, bool) { if n.nums[num].levels[level].exists() { (num, true) } else { (n.nums[num].list, false) } }
+/// The paragraph style that a level names, or an empty string.
+fn Numbering.style_of_level(n: Numbering, num: u64, level: u64) -> str { (n.tree.child_val(n.level(num, level), "w:pStyle") ?? "").to_owned() }
 /// The format of a level, a custom one included when it is a run of zeros and a 1: `001`.
 priv fn Numbering.format(n: Numbering, node: office.opc.Node, mut warnings: office.base.Warnings) -> (NumberFormat, u64) {
     let f = n.tree.child(node, "w:numFmt")
@@ -131,6 +133,8 @@ fn Numbering.next(mut n: Numbering, num: u64, level: u64, language: view str, mu
     c.counts[level] = if n.nums[num].starts[level] is .Some(start) && !used[level] { start } else if c.started[level] { c.counts[level].saturating_add(1) } else { n.start(num, level) }
     c.started[level] = true
     used[level] = true
+    // Higher levels that no paragraph had yet have given their first number away now.
+    for i in 0..level { if !c.started[i] { c.counts[i] = n.nums[num].starts[i] ?? n.start(num, i); c.started[i] = true; used[i] = true } }
     for i in level + 1..LEVELS {
         // `w:lvlRestart` 0 never starts again, and another number only below that level.
         let node = n.level(num, i)
@@ -171,7 +175,6 @@ fn Numbering.label_text(n: Numbering, num: u64, level: u64, language: view str, 
             i += 2
             if k > level { continue }
             let (format, digits) = n.format(n.level(num, k), mut warnings)
-            // A level that no paragraph had yet shows its first number, and the first paragraph there has it as well.
             let c: ListCount = if n.counters[n.story.index()].lists.is_empty() { .{} } else { n.counters[n.story.index()].lists[list] }
             let count = if c.started[k] { c.counts[k] } else { n.nums[num].starts[k] ?? n.start(num, k) }
             out.push(if legal && k < level && format != .None { "$count" } else if digits > 0 { zero_padded(count, digits) } else { number_or_decimal(format, count, language, mut warnings) })

@@ -25,6 +25,7 @@ pub fn read_model(
     }
     let styles = Styles.read(side_part(package, rels, "styles", mut warnings))
     let numbering = Numbering.read(side_part(package, rels, "numbering", mut warnings), styles)
+    styles.claim_levels(numbering)
     let r = DocReader {
         package, options, fonts, styles: move styles, numbering: move numbering, themed: move themed,
         data: DataStore.load(package, main, mut warnings), properties: package.properties(),

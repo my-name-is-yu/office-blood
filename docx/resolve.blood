@@ -184,17 +184,27 @@ fn DocReader.resolve_para(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.
     let chain = r.styles.chain(place.style)
     let direct = read_list_ref(t, ppr)
     let from_style = r.styles.list_of(chain)
-    let list = r.choose_list(direct, from_style, place.style)
+    let list = r.choose_list(direct, from_style)
+    let own_number = direct is .Some(d) && d.num >= 0
     for i in chain {
         let node = st.child(r.styles.rows[i.to_u64()].node, "w:pPr")
         // The indents of a list hold from the style on that names it, and not at all when the paragraph leaves the list.
-        if list is .Some(l) && from_style is .Some(f) && f.1 == i && direct.is_none() { s.apply(r.numbering.tree, r.level_para(l), r.themed) }
+        if list is .Some(l) && from_style is .Some(f) && f.1 == i && !own_number { s.apply(r.numbering.tree, r.level_para(l), r.themed) }
         s.apply(st, node, r.themed)
     }
     if table_aligned && s.aligned && place.style == r.styles.paragraph && s.props.align == .Start && !r.model.settings.compat.override_table_style_font_size {
         s.props.align = table_align
     }
-    if direct.is_some() { if list is .Some(l) { s.apply(r.numbering.tree, r.level_para(l), r.themed) } }
+    if own_number {
+        if list is .Some(l) { s.apply(r.numbering.tree, r.level_para(l), r.themed) }
+        else if direct is .Some(d) && r.numbering.num(d.num).is_none() {
+            // Taking a paragraph out of its list takes the indents of its styles away too.
+            s.props.indent_start = 0.0
+            s.props.first_line = 0.0
+            s.props.start_chars = .None
+            s.props.first_line_chars = .None
+        }
+    }
     s.apply(t, ppr, r.themed)
     s.settle_frame()
     s.props.style = if place.style is .Some(i) { i } else { std.u32.MAX }
@@ -205,19 +215,13 @@ fn DocReader.resolve_para(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.
 }
 priv fn DocReader.level_para(r: DocReader, list: (u64, u64)) -> office.opc.Node { r.numbering.tree.child(r.numbering.level(list.0, list.1), "w:pPr") }
 /// The number and level that hold, from what the paragraph and its styles say.
-priv fn DocReader.choose_list(r: DocReader, direct: Option<ListRef>, from_style: Option<(ListRef, u32)>, style: Option<u32>) -> Option<(u64, u64)> {
-    if direct is .Some(d) {
-        let id = if d.num < 0 { (from_style ?? { return .None }).0.num } else { d.num }
-        let num = r.numbering.num(id)?
-        return .Some((num, d.level ?? 0))
-    }
-    let (l, holder) = from_style?
-    let num = r.numbering.num(l.num)?
-    // The level that names the style of the paragraph, or the style that brings the list.
-    let own: Option<u64> = if style is .Some(i) { r.numbering.level_of_style(num, r.style_id(i)) } else { .None }
-    .Some((num, own ?? r.numbering.level_of_style(num, r.style_id(holder)) ?? l.level ?? 0))
+priv fn DocReader.choose_list(r: DocReader, direct: Option<ListRef>, from_style: Option<(ListRef, u32)>) -> Option<(u64, u64)> {
+    let none = ListRef { num: -1, level: .None }
+    let (own, below) = (direct ?? none, if from_style is .Some(f) { f.0 } else { none })
+    let num = r.numbering.num(if own.num >= 0 { own.num } else { below.num })?
+    let level = own.level ?? below.level ?? 0
+    if level >= 9 { .None } else { .Some((num, level)) }
 }
-priv fn DocReader.style_id(r: DocReader, i: u32) -> view str { r.styles.tree.attr(r.styles.rows[i.to_u64()].node, "w:styleId") ?? "" }
 
 /// Counts the paragraph in its list and makes the label. `ppr` holds the format of the paragraph mark.
 fn DocReader.make_label(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.Node, list: (u64, u64), place: TextPlace) -> Option<Label> {

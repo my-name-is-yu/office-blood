@@ -21,7 +21,7 @@ test "levels count and start again below a higher one" {
     assert labels(list, "", [(1, 0), (1, 1), (1, 1), (1, 0), (1, 1)]) == "1. 1a) 1b) 2. 2a)"
     // Two numbers of one list share the counters; one with a start of its own begins there once.
     assert labels(list, "", [(1, 0), (2, 0), (3, 0), (3, 0), (1, 0)]) == "1. 2. 5. 6. 7."
-    assert labels(list, "", [(1, 1), (1, 0), (0, 0), (9, 0)]) == "1a) 1. none none"
+    assert labels(list, "", [(1, 1), (1, 0), (0, 0), (9, 0)]) == "1a) 2. none none"
 }
 test "a level that replaces another goes on counting, and other stories count for themselves" {
     let list = "<w:abstractNum w:abstractNumId='7'>${level(0, "decimal", "%1.", "")}</w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='7'/></w:num><w:num w:numId='2'><w:abstractNumId w:val='7'/><w:lvlOverride w:ilvl='0'>${level(0, "decimal", "%1)", "")}</w:lvlOverride></w:num>"
@@ -34,6 +34,19 @@ test "a level that replaces another goes on counting, and other stories count fo
     assert n.enter(body) == .Running && n.next(0, 0, "en", mut w) == "2."
     let _ = n.enter(.Running)
     assert n.next(0, 0, "en", mut w) == "1."
+}
+priv fn list_style(id: str, base: str, level: u64) -> str {
+    "<w:style w:styleId='$id'><w:basedOn w:val='$base'/><w:pPr><w:numPr><w:ilvl w:val='$level'/><w:numId w:val='1'/></w:numPr></w:pPr></w:style>"
+}
+test "a level of a list belongs to one paragraph style" {
+    let list = "<w:abstractNum w:abstractNumId='7'>${level(0, "decimal", "%1.", "")}${level(1, "decimal", "%2)", "<w:pStyle w:val='D'/>")}</w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='7'/></w:num>"
+    let s = Styles.read(test_tree("styles", "${list_style("A", "", 0)}${list_style("B", "", 0)}${list_style("C", "", 1)}${list_style("D", "", 1)}<w:style w:styleId='E'><w:basedOn w:val='A'/></w:style>"))
+    s.claim_levels(Numbering.read(test_tree("numbering", list), s))
+    let level_of = [0u64, 9, 9, 1, 0]
+    for i in 0..5u64 {
+        let .Some((l, _)) = s.list_of(s.chain(.Some(i.to_u32()))) else { assert false; return }
+        assert l.num == 1 && l.level == .Some(level_of[i])
+    }
 }
 test "legal numbering, restarts and custom zeros" {
     let list = "<w:abstractNum w:abstractNumId='0'>${level(0, "upperRoman", "%1", "")}${level(1, "decimal", "%1.%2", "<w:lvlRestart w:val='0'/><w:isLgl/>")}<w:lvl w:ilvl='2'><w:start w:val='3'/><w:numFmt w:val='custom' w:format='001, 002, 003, ...'/><w:lvlText w:val='%3%9'/></w:lvl></w:abstractNum><w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num>"

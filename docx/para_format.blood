@@ -13,7 +13,12 @@ struct ParaState {
     frame_y: Option<f64> = .None
 }
 @derive(Copy, Eq, Show)
-struct ListRef { num: i64, level: Option<u64> }
+struct ListRef {
+    /// Negative when only the level is given.
+    num: i64
+    /// Level 9 is that of the body text, which has no number.
+    level: Option<u64>
+}
 
 fn read_list_ref(t: office.opc.Tree, ppr: office.opc.Node) -> Option<ListRef> {
     let n = t.child(ppr, "w:numPr")
@@ -21,7 +26,7 @@ fn read_list_ref(t: office.opc.Tree, ppr: office.opc.Node) -> Option<ListRef> {
     let level = t.attr_i64(t.child(n, "w:ilvl"), "w:val")
     .Some(.{
         num: t.attr_i64(t.child(n, "w:numId"), "w:val") ?? -1,
-        level: if level is .Some(v) { .Some(std.num.clamp(v, 0, 8).to_u64()) } else { .None },
+        level: if level is .Some(v) { .Some(std.num.clamp(v, 0, 9).to_u64()) } else { .None },
     })
 }
 priv fn para_flag(t: office.opc.Tree, n: office.opc.Node) -> bool { t.attr_bool(n, "w:val") ?? true }

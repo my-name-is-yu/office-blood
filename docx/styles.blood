@@ -21,6 +21,8 @@ struct StyleRow {
     node: office.opc.Node
     based_on: Option<u32> = .None
     linked: Option<u32> = .None
+    /// Its level in a list belongs to another style.
+    claims_no_level: bool = false
 }
 priv const MAX_STYLE_DEPTH: u64 = 100
 
@@ -93,16 +95,37 @@ priv fn heading_number(name: str) -> Option<u64> {
     }
     .None
 }
-/// The number a paragraph style asks for, from the last style of the chain that has one. The level of a style comes from the list, unless none
-/// of its levels names the style.
+/// The number a paragraph style asks for, from the last style of the chain that has one, and that style. The level can come from another
+/// style, and stays open when none has it.
 fn Styles.list_of(s: Styles, chain: [u32]) -> Option<(ListRef, u32)> {
-    let found: Option<(ListRef, u32)> = .None
+    let (num, level): (i64, Option<u64>) = (-1, .None)
+    let holder: Option<u32> = .None
     for i in chain {
         if read_list_ref(s.tree, s.tree.child(s.rows[i.to_u64()].node, "w:pPr")) is .Some(l) {
-            // A style can change only the level.
-            let num = if l.num < 0 && found is .Some(f) { f.0.num } else { l.num }
-            found = .Some((.{ num, level: l.level }, i))
+            if l.num >= 0 { num = l.num; holder = .Some(i) }
+            if s.rows[i.to_u64()].claims_no_level { level = .Some(9) } else if l.level.is_some() { level = l.level }
         }
     }
-    found
+    if num < 0 && level.is_none() { return .None }
+    .Some((.{ num, level }, holder ?? std.u32.MAX))
+}
+/// Two paragraph styles cannot have the same level of a list: since Word 2010 the second one shows no number. A level that names
+/// a style belongs to that one.
+fn Styles.claim_levels(mut s: Styles, numbering: Numbering) {
+    let taken: Map<(u64, bool, u64), u32> = Map.new()
+    for i in 0..s.rows.len() {
+        if s.rows[i].kind != .Paragraph { continue }
+        let own = read_list_ref(s.tree, s.tree.child(s.rows[i].node, "w:pPr")) ?? continue
+        if own.num <= 0 { continue }
+        let .Some((l, _)) = s.list_of(s.chain(.Some(i.to_u32()))) else { continue }
+        let (num, level) = (numbering.num(own.num) ?? continue, l.level ?? continue)
+        if level >= 9 { continue }
+        let (at, replaced) = numbering.owner(num, level)
+        let holder = taken.lookup((at, replaced, level)) ?? {
+            let named = numbering.style_of_level(num, level)
+            if named.is_empty() { i.to_u32() } else { s.by_id.lookup_str(named) ?? std.u32.MAX }
+        }
+        taken.insert((at, replaced, level), holder)
+        if holder != i.to_u32() { s.rows[i].claims_no_level = true }
+    }
 }
