@@ -24,6 +24,14 @@ pub fn TextLayout.draw(l: TextLayout, mut kit: DrawingKit, mut page: office.scen
         .EastAsian | .StackedRightToLeft => page.translate(inner.right(), inner.y),
         .Mongolian | .Stacked => page.translate(inner.x, inner.y),
     }
+    if f.view_turn != 0.0 {
+        // Turned about its own middle, wherever that is in the shape.
+        let middle = (l.from_edge + l.to_edge + along - l.along) / 2.0 + right
+        let deep = down + l.depth / 2.0
+        page.concat(office.base.Matrix.rotation_about(f.view_turn, match f.flow {
+            .EastAsian | .StackedRightToLeft => .{ x: -deep, y: middle }, .Mongolian | .Stacked => .{ x: deep, y: middle }, _ => .{ x: middle, y: deep },
+        }))
+    }
     let column_width = if f.columns > 1 { (l.along - f.column_gap * (f.columns - 1).to_f64()) / f.columns.to_f64() } else { 0.0 }
     for line in l.lines {
         if cut && line.top > 0.0 && line.top + line.height > across + 0.5 { continue }

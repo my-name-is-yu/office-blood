@@ -17,7 +17,7 @@ pub struct TextFrame {
     pub autofit: Autofit = .None
     /// Turns the text against the shape, clockwise.
     pub turn: f64 = 0.0
-    /// The turn of the finished text as a flat picture, which its area does not follow: that of `a:scene3d`.
+    /// The turn of the finished text as a flat picture about its middle, which its area does not follow: that of `a:scene3d`.
     pub view_turn: f64 = 0.0
     /// Made by the WordArt of old: text along a line is stretched to its whole length.
     pub word_art: bool = false

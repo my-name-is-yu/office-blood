@@ -151,6 +151,32 @@ pub fn Recolor.apply(r: Recolor, mut pixels: [u8]) {
         pixels[i + 3] = p.a
     }
 }
+/// Recolours one colour as a pixel of it would be.
+pub fn Recolor.color(r: Recolor, c: office.base.Color) -> office.base.Color {
+    let p: Vec<u8> = [c.r, c.g, c.b, c.a]
+    r.apply(mut p.slice_mut(0, 4))
+    office.base.Color.rgba(p[0], p[1], p[2], p[3])
+}
+/// Recolours everything on a page: paints, gradients, patterns and images that have no changes of their own.
+pub fn Page.recolor(mut page: Page, r: Recolor) {
+    if r.is_identity() { return }
+    for op in mut page.ops {
+        op = match op {
+            .Fill { path, rule, paint } => .Fill { path, rule, paint: r.paint(paint) },
+            .FillRect { rect, paint } => .FillRect { rect, paint: r.paint(paint) },
+            .Stroke { path, style, paint } => .Stroke { path, style, paint: r.paint(paint) },
+            _ => op,
+        }
+    }
+    for g in mut page.gradients { for s in mut g.stops { s.color = r.color(s.color) } }
+    for q in mut page.patterns { q.foreground = r.color(q.foreground); q.background = r.color(q.background) }
+    for t in mut page.runs {
+        t.paint = r.paint(t.paint)
+        if t.outline is .Some(o) { t.outline = .Some(.{ paint: r.paint(o.paint), ..o }) }
+    }
+    for i in mut page.images { if i.recolor.is_identity() { i.recolor = r } }
+}
+priv fn Recolor.paint(r: Recolor, p: Paint) -> Paint { match p { .Solid(c) => .Solid(r.color(c)), _ => p } }
 priv fn scene_luma(c: office.base.Color) -> u8 { (c.luma() + 0.5).to_u8() }
 
 /// Pixels per inch from a PNG `pHYs`, JFIF or BMP header, or 96 when the file does not say.

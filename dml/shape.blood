@@ -328,7 +328,6 @@ priv fn TextPlace.new(
         more = frame.turn - turn
         if is_on_side(turn) { area = on_side(box) }
     } else if is_on_side(frame.turn) { area = on_side(box) }
-    if frame.view_turn != 0.0 { shape = shape.concat(office.base.Matrix.rotation_about(frame.view_turn, .{ x: w / 2.0, y: h / 2.0 })) }
     if more == 0.0 { return .{ box: area, matrix: shape } }
     .{ box: area, matrix: shape.concat(office.base.Matrix.rotation_about(more, box.center())) }
 }

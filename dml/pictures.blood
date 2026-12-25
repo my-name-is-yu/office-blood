@@ -81,7 +81,6 @@ pub fn DrawingKit.fill_with_picture(
         .Metafile(index) => {
             if box.is_empty() || fill.opacity <= 0.0 { return }
             let to = match fill.mode { .Stretch(to) => to.apply(box), .Tile(_) => { kit.warnings.add(.ImageEffect, "tiled metafile"); box } }
-            if !fill.recolor.is_identity() { kit.warnings.add(.ImageEffect, "recoloured metafile") }
             let (cw, ch) = (1.0 - fill.crop.left - fill.crop.right, 1.0 - fill.crop.top - fill.crop.bottom)
             if !(cw > 0.0001 && ch > 0.0001) || to.is_empty() { return }
             // The whole picture, of which the box shows a part.
@@ -90,24 +89,28 @@ pub fn DrawingKit.fill_with_picture(
             if fill.opacity < 1.0 { page.push_layer(.{ opacity: fill.opacity }) }
             page.save()
             page.translate(to.x - fill.crop.left * w, to.y - fill.crop.top * h)
-            kit.append_metafile(mut page, part, index.to_u64(), w, h)
+            kit.append_metafile(mut page, part, index.to_u64(), w, h, fill.recolor)
             page.restore()
             if fill.opacity < 1.0 { page.pop_layer() }
             page.pop_clip()
         },
     }
 }
-priv fn DrawingKit.append_metafile(mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, index: u64, w: f64, h: f64) {
+priv fn DrawingKit.append_metafile(
+    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, index: u64, w: f64, h: f64, recolor: office.scene.Recolor,
+) {
     // Drawn once at the first size it has, and stretched where it stands later: a logo comes back on every page.
-    if kit.pictures.metafiles[index].drawn is .Some(p) {
-        page.save()
-        page.concat(office.base.Matrix.scaling(w / p.width, h / p.height))
-        page.append(p)
-        page.restore()
-        return
+    if kit.pictures.metafiles[index].drawn.is_none() {
+        let bytes = std.mem.take(mut kit.pictures.metafiles[index].bytes)
+        kit.pictures.metafiles[index].drawn = office.emf.render(bytes, w, h, part.fonts, mut kit.images, part.options.limits, mut kit.warnings)
     }
-    let bytes = std.mem.take(mut kit.pictures.metafiles[index].bytes)
-    let drawn = office.emf.render(bytes, w, h, part.fonts, mut kit.images, part.options.limits, mut kit.warnings)
-    if drawn is .Some(p) { page.append(p) }
-    kit.pictures.metafiles[index].drawn = drawn.clone()
+    let .Some(p) = kit.pictures.metafiles[index].drawn else { return }
+    page.save()
+    page.concat(office.base.Matrix.scaling(w / p.width, h / p.height))
+    if recolor.is_identity() { page.append(p) } else {
+        let own = p.clone()
+        own.recolor(recolor)
+        page.append(own)
+    }
+    page.restore()
 }

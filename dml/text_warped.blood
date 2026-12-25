@@ -19,6 +19,7 @@ fn draw_warped(
     if letters.is_empty() { return }
     let rows = baselines(letters)
     page.save()
+    if frame.view_turn != 0.0 { page.concat(office.base.Matrix.rotation_about(frame.view_turn, box.center())) }
     page.translate(inner.x, inner.y)
     let area = office.base.Rect { w: inner.w, h: inner.h }
     let shapes = if warp.follows { set.along_line(warp, letters, rows, part) } else { in_bands(warp, letters, rows, part.fonts) }

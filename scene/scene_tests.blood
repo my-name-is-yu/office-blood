@@ -184,3 +184,13 @@ test "a store takes only so many unpacked pixels" {
     // What is there already is found again.
     assert s.add_rgba(1, 1, [1, 2, 3, 255]) == .Some(.{ index: 0 })
 }
+test "a page is recoloured as its pixels would be" {
+    let b = PageBuilder.new(10.0, 10.0)
+    b.fill_rect(.{ w: 10.0, h: 10.0 }, .Solid(office.base.WHITE))
+    b.fill_rect(.{ w: 5.0, h: 5.0 }, .Solid(office.base.BLACK))
+    let page = b.finish()
+    page.recolor(.{ replace: .Some((office.base.WHITE, .{ a: 0, ..office.base.WHITE })) })
+    let paints: Vec<Paint> = []
+    for op in page.ops { if op is .FillRect { paint, .. } { paints.push(paint) } }
+    assert paints[0].is_invisible() && paints[1] == .Solid(office.base.BLACK)
+}
