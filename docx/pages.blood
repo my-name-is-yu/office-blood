@@ -209,6 +209,7 @@ fn Engine.lay_on_page(mut e: Engine, cx: Context, area: PageArea, story: u32, to
         left: area.margin.x, width: area.margin.w, top, bottom: NO_BOTTOM, y: top, page: .{ x: 0.0, y: 0.0, w: area.width, h: area.height },
         margin: area.margin, even: area.even,
     }
+    e.sheet = .{ page: f.page, margin: f.margin }
     let pos = Pos {}
     loop { if e.fill(cx, mut f, blocks, mut pos, blocks.len())? == .End { break } }
     e.grid = grid
@@ -241,6 +242,7 @@ priv fn Engine.open_page(
         }
     }
     let kept = f.outs.len()
+    e.sheet = .{ page: f.page, margin: f.margin }
     OpenPage { f: move f, area, section, kept, first, number, region_top: b.y, start_section: section, start: pos, hard_top: hard, line_number: e.line_number }
 }
 /// Takes everything off the page but what is known about its floating objects.

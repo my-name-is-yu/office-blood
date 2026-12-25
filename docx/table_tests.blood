@@ -42,3 +42,22 @@ test "an object of the text that goes on keeps nothing away on the page before" 
         assert page_texts(d.pages[0]).len() == 8 && page_texts(d.pages[0])[7].2 == 176.0
     }
 }
+test "objects in cells know the page: as a part of it, and in old documents by their place on it" {
+    provide { std.tasks.PoolTasks } {
+        let anchor = Anchor {
+            horizontal: .{ from: .Page, at: .Offset(100.0) }, vertical: .{ from: .Page, at: .Offset(150.0) }, layout_in_cell: false,
+            part_width: .Some(.{ from: .Page, part: 0.2 }),
+        }
+        let p = Paragraph { props: 0, mark: 0, text: "*", runs: [.{ end: 1, props: 0, kind: .Drawing(0) }] }
+        let m = sample([.Table(Table { grid: [50.0], rows: [.{ cells: [Cell { width: .Points(50.0), blocks: [.Paragraph(move p)] }] }] })])
+        m.paras[0] = even_lines()
+        let frame = TextBox { blocks: [.Paragraph(words("abc def", 0))], margins: .{} }
+        m.drawings = [Drawing { width: 100.0, height: 30.0, anchor: .Some(move anchor), parts: [.Text { frame: move frame, width: 100.0, height: 30.0, matrix: .{} }] }]
+        m.settings.mode = 14
+        let t = page_texts(lay(m)?.pages[0])
+        // A box of 40 points holds one word in each line.
+        assert t.len() == 2 && t[0].1 == 100.0 && t[0].2 == 166.0
+        m.settings.mode = 15
+        assert page_texts(lay(m)?.pages[0])[0].1 == 120.0
+    }
+}

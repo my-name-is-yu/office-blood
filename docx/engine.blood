@@ -37,6 +37,8 @@ struct Engine {
     /// The size of the default font, for lengths in characters.
     char_size: f64
     page: PageNow
+    /// The page that is being filled and what lies between its margins, for objects in cells and boxes that refer to them.
+    sheet: Sheet = Sheet {}
     /// The number that `RunKind.NoteMark` shows.
     note_mark: str = ""
     /// Behind the text that is drawn: automatic colours turn white on a dark one.
@@ -72,6 +74,9 @@ struct Scratch {
     text: str = ""
     runs: Vec<office.text.Run> = []
 }
+/// The size of a page and the room between its margins.
+@derive(Copy)
+struct Sheet { page: office.base.Rect = office.base.Rect {}, margin: office.base.Rect = office.base.Rect {} }
 /// The page that fields show.
 struct PageNow {
     number: i64 = 1

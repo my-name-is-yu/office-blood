@@ -23,6 +23,8 @@ struct Flow {
     /// Text of the body, which may go on in another column.
     body: bool = false
     in_cell: bool = false
+    /// A cell or a box, whose `page` and `margin` are only its own size.
+    boxed: bool = false
     in_note: bool = false
     prev: Option<Previous> = .None
     /// Nothing is in this column yet.
@@ -74,7 +76,7 @@ const NO_BOTTOM: f64 = 1.0e12
 
 fn Flow.box(width: f64, height: f64) -> Flow {
     let r = office.base.Rect.new(0.0, 0.0, width, height)
-    Flow { left: 0.0, width, top: 0.0, bottom: NO_BOTTOM, y: 0.0, page: r, margin: r }
+    Flow { left: 0.0, width, top: 0.0, bottom: NO_BOTTOM, y: 0.0, page: r, margin: r, boxed: true }
 }
 
 /// Lays out all blocks in a box without a bottom.
@@ -102,6 +104,7 @@ fn Engine.lay_story(mut e: Engine, cx: Context, blocks: [Block], within: Within)
 
 /// Whether an object keeps the text away and so belongs to the size of its container.
 fn holds_open(cx: Context, x: PlacedFloat) -> bool {
+    if x.page_x || x.page_y { return false }
     match x.kind {
         .Drawing { index } => if cx.model.drawings[index.to_u64()].anchor is .Some(a) { a.wrap != .None } else { false },
         .Frame | .Table => true,
@@ -440,10 +443,23 @@ priv fn Engine.place_anchors(
         let known = f.is_known(a.drawing)
         let (width, height) = (f.page.h, f.page.w)
         if f.turn != .Horizontal { frames = frames.on_page(f.turn) }
-        let size = frames.size_of(d, anchor)
+        // Parts of the page are those of the page in cells and boxes too.
+        let sheet = if f.boxed && e.sheet.page.w > 0.0 { Frames { page: e.sheet.page, margin: e.sheet.margin, ..frames } } else { frames }
+        let size = sheet.size_of(d, anchor)
+        // Up to Word 2010, an object can stand outside the cell that its text is in.
+        let (page_x, page_y) = if f.in_cell && !anchor.layout_in_cell && cx.model.settings.mode < 15 {
+            (sheet.is_of_page(anchor.horizontal.from), sheet.is_of_page(anchor.vertical.from))
+        } else { (false, false) }
         let (stories, tall) = e.object_stories(cx, d, size)?
         size.1 = tall
         let rect = office.base.Rect.new(frames.place_x(anchor.horizontal, size.0), frames.place_y(anchor.vertical, size.1), size.0, size.1)
+        if page_x { rect.x = sheet.place_x(anchor.horizontal, size.0) }
+        if page_y { rect.y = sheet.place_y(anchor.vertical, size.1) }
+        if page_x || page_y {
+            let behind = anchor.behind && anchor.wrap is .None | .Through
+            f.floats.push(.{ kind: .Drawing(a.drawing), rect, behind, order: anchor.order, stories: move stories, source: a.drawing, page_x, page_y })
+            continue
+        }
         if known is .Some(r) { rect = .{ x: r.x, y: r.y, ..rect } } else {
             if f.turn == .Horizontal { rect = f.keep_apart(anchor, rect) }
             if exclusion_of(anchor, d, rect, a.drawing, frames.page) is .Some(own) {

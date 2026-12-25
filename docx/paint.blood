@@ -19,7 +19,9 @@ fn Engine.draw_floats(mut e: Engine, cx: Context, mut page: office.scene.PageBui
         cx.options.limits.check_time()?
         let f = floats[i]
         page.save()
-        page.translate(f.rect.x, f.rect.y)
+        let m = page.transform()
+        let upright = m.a == 1.0 && m.b == 0.0 && m.c == 0.0 && m.d == 1.0
+        page.translate(f.rect.x - (if f.page_x && upright { m.e } else { 0.0 }), f.rect.y - (if f.page_y && upright { m.f } else { 0.0 }))
         match f.kind {
             .Drawing { index } => {
                 let size = if f.turn == .Horizontal { (f.rect.w, f.rect.h) } else {

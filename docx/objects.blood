@@ -206,6 +206,10 @@ struct Frames {
     /// Inside and outside change sides on even pages.
     even: bool = false
 }
+/// Whether a place counts from the page and not from the text.
+fn Frames.is_of_page(f: Frames, from: RelativeFrom) -> bool {
+    match from { .Page | .Margin | .LeftMargin | .RightMargin | .TopMargin | .BottomMargin | .InsideMargin | .OutsideMargin => true, _ => false }
+}
 /// The left edge of something `size` wide.
 fn Frames.place_x(f: Frames, p: Place, size: f64) -> f64 {
     let (at, span) = match p.from {
