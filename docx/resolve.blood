@@ -94,6 +94,7 @@ fn DocReader.base_state(mut r: DocReader, place: TextPlace) -> RunState {
     let t = r.styles.tree
     s.props.color = r.look_colors[place.look.to_u64()]
     s.apply(t, r.styles.default_run, true, r.themed)
+    s.defaults = s.toggles
     s.sized = false
     s.begin_level()
     for node in r.table_looks[place.look.to_u64()] { s.apply(t, t.child(node, "w:rPr"), false, r.themed) }

@@ -20,11 +20,23 @@ test "toggles of styles cancel each other and direct ones hold" {
     assert run_after(["<w:b/>"], "").bold && !run_after(["<w:b/>", "<w:b/>"], "").bold
     assert run_after(["<w:b/>", "<w:b/>", "<w:b/>"], "").bold && run_after(["<w:b/>", "<w:b/>"], "<w:b/>").bold
     assert !run_after(["<w:b/>"], "<w:b w:val='0'/>").bold && run_after(["<w:strike/>"], "<w:dstrike/>").strike == .Double
+    let (s, look, off) = (RunState.new(), themed(), test_tree("rPr", "<w:caps w:val='0'/>"))
+    s.apply(test_tree("rPr", "<w:caps/><w:b/>"), test_tree("rPr", "<w:caps/><w:b/>").root(), true, look)
+    s.defaults = s.toggles
+    s.begin_level()
+    s.apply(off, off.root(), false, look)
+    s.end_level()
+    assert !s.has(ALL_CAPS) && s.has(BOLD)
     assert run_after([], "<w:caps/><w:smallCaps/>").caps == .All && run_after(["<w:bCs/><w:iCs/>"], "").complex_italic
 }
 test "theme fonts and colours" {
     let p = run_after(["<w:rFonts w:asciiTheme='minorHAnsi' w:eastAsiaTheme='minorEastAsia' w:cs='Arial'/>"], "<w:rFonts w:hAnsi='Cambria;Times'/><w:color w:val='123456' w:themeColor='accent1' w:themeShade='BF'/>")
     assert p.fonts.latin == "Calibri" && p.fonts.east_asian == "游ゴシック" && p.fonts.complex == "Arial" && p.fonts.high_ansi == "Cambria"
+    let viet = Themed { latin_language: "vi-VN", ..themed() }
+    viet.theme.minor.scripts.push(("Viet", "Times New Roman"))
+    let (s, t) = (RunState.new(), test_tree("rPr", "<w:rFonts w:asciiTheme='minorHAnsi'/>"))
+    s.apply(t, t.root(), true, viet)
+    assert s.props.fonts.latin == "Times New Roman"
     assert p.color == .Some(office.base.Color.rgb(47, 84, 150))
     assert run_after([], "<w:color w:val='FF'/>").color == .Some(office.base.Color.rgb(0, 0, 255))
     assert run_after(["<w:color w:val='FF0000'/>"], "<w:color w:val='auto'/>").color.is_none()

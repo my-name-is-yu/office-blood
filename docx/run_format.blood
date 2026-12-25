@@ -36,6 +36,8 @@ struct RunState {
     /// The toggles of the levels done so far, and of the one being read.
     toggles: u32 = 0
     level: u32 = 0
+    /// Those of `toggles` that only the document defaults set. A style that switches one off ends it.
+    defaults: u32 = 0
     /// The size from which kerning applies; 0 is never.
     kern_from: f64 = 0.0
     /// A size, or a complex size, was given by something other than the document defaults.
@@ -64,6 +66,7 @@ fn RunState.apply(mut s: RunState, t: office.opc.Tree, node: office.opc.Node, di
         if toggle_index(name) is .Some(i) {
             let on = t.attr_bool(c, "w:val") ?? true
             let bit = 1u32 << i.to_u32()
+            if !direct && !on && s.defaults & bit != 0 { s.set(bit, false); s.defaults = s.defaults & (bit ^ 0xFFFFFFFF) }
             if direct { s.set(bit, on) } else { s.level = if on { s.level | bit } else { s.level & (bit ^ 0xFFFFFFFF) } }
             // Of the pairs that exclude each other the later one wins.
             if on && (bit == STRIKE || bit == DOUBLE_STRIKE) {

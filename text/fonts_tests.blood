@@ -23,7 +23,10 @@ test "Japanese lines with real fonts" {
         let fonts = office.font.Db.scan(["/usr/share/fonts"])
         let b = bench(fonts)
 
-        // Punctuation that meets shares its blank.
+        // Punctuation that meets shares its blank, when kerning is on.
+        b.shape(fonts, "あ」「い", .{ compress_punctuation: true })
+        if b.real { assert near(b.shaped.width(0, 4, .{}), 40.0) }
+        b.style.kern = true
         b.shape(fonts, "あ」「い。）う", .{ compress_punctuation: true })
         if b.real {
             assert near(b.shaped.width(0, 7, .{}), 60.0)
@@ -32,6 +35,16 @@ test "Japanese lines with real fonts" {
             let f = b.shaped.fit(0, 57.0, true)
             assert f.end == 7 && near(f.width, 57.0) && f.squeeze > 0.0
             assert near(b.shaped.width(0, 7, .{ squeeze: f.squeeze }), 57.0)
+        }
+
+        // One more character comes in only when that changes the line less than leaving its room empty.
+        b.shape(fonts, "あ、い、うえ", .{ compress_punctuation: true })
+        if b.real {
+            assert b.shaped.fit(0, 45.5, true).end == 5 && b.shaped.fit(0, 44.0, true).end == 4
+            // What cannot begin a line comes in with what stands before it, all giving way alike.
+            b.shape(fonts, "あ、い、う、え", .{ compress_punctuation: true, hanging_punctuation: true })
+            let f = b.shaped.fit(0, 48.0, true)
+            assert f.end == 6 && near(f.squeeze, 0.8) && near(f.width, 48.0) && f.hanging == 0.0
         }
 
         // A closing bracket may lose its blank half at the end of a line.

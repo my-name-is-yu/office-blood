@@ -331,6 +331,8 @@ priv fn Engine.size_line(
     // Of runs of spaces and tabs, which count only in a line without anything else.
     let (blank_ascent, blank_descent): (f64, f64) = (0.0, 0.0)
     let any = false
+    // The line of the text that the pictures would be.
+    let object_line = office.font.LineMetrics { ascent: 0.0, descent: 0.0, line_gap: 0.0 }
     if s.pieces.len() > 0 && to > from {
         let first = std.num.min(s.clusters[std.num.min(from, s.len())].piece.to_u64(), s.pieces.len() - 1)
         for k in first..s.pieces.len() {
@@ -343,6 +345,7 @@ priv fn Engine.size_line(
                     let o = b.objects[index.to_u64()]
                     ascent = ascent.max(o.height - o.descent + r.lift)
                     descent = descent.max(o.descent - r.lift)
+                    if p.line.height() > object_line.height() { object_line = p.line }
                     any = true
                 },
                 .Mini { index } => {
@@ -359,7 +362,9 @@ priv fn Engine.size_line(
                     let scale = if script { 1.5 } else { 1.0 }
                     let lift = if script { cx.run(r.props).raise } else { r.lift }
                     let lead = if loose && cx.fonts.face(p.font).metrics().east_asian { EAST_ASIAN_LEADING * p.line.height() } else { 0.0 }
-                    let (up, down) = ((p.line.ascent + p.line.line_gap + lead) * scale + lift, p.line.descent * scale - lift)
+                    // The line around text makes room for itself.
+                    let edge = if cx.run(r.props).border is .Some(x) { x.extent() + x.space } else { 0.0 }
+                    let (up, down) = ((p.line.ascent + p.line.line_gap + lead) * scale + lift + edge, p.line.descent * scale - lift + edge)
                     let end = if k + 1 < s.pieces.len() { std.num.min(s.pieces[k + 1].cluster.to_u64(), to) } else { to }
                     if s.is_blank(std.num.max(p.cluster.to_u64(), from), end) {
                         blank_ascent = blank_ascent.max(up)
@@ -389,13 +394,13 @@ priv fn Engine.size_line(
             }
         }
     }
-    // Line spacing multiplies the text beside a picture. Alone, a picture has below it what spacing adds to the mark, or the descent of the mark.
+    // Line spacing multiplies the text beside a picture. Alone, a picture has below it what spacing adds to text in its format.
     let beside = text_ascent + text_descent
     let pictures = ascent > text_ascent
-    // Word looks at the format of the mark only where it stands alone or behind a picture.
-    if !any || ends == .Last && pictures && beside <= 0.0 {
+    // Word looks at the format of the mark only where it stands alone.
+    if !any {
         text_ascent = text_ascent.max(b.mark_line.ascent + b.mark_line.line_gap)
-        if !any { text_descent = text_descent.max(b.mark_line.descent) }
+        text_descent = text_descent.max(b.mark_line.descent)
     }
     ascent = ascent.max(text_ascent)
     descent = descent.max(text_descent)
@@ -421,7 +426,7 @@ priv fn Engine.size_line(
                 baseline = if descent > text_descent || ascent > text_ascent { ascent - (natural - height) } else { height * 0.8 }
             } else if of > 1.0 {
                 let own = text_ascent + text_descent
-                spare = if !pictures { own * (of - 1.0) } else if beside > 0.0 { beside * (of - 1.0) } else { (own * (of - 1.0) - text_descent).max(0.0) }
+                spare = (of - 1.0) * if !pictures { own } else if beside > 0.0 { beside } else { object_line.height() }
                 height = natural + spare
             }
         },

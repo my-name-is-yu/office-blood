@@ -317,12 +317,13 @@ priv fn Shaper.join(
 }
 
 /// Adds the glue that belongs between the last cluster and the one just added, which `info` starts.
-priv fn Shaper.glue(mut s: Shaper, options: ShapeOptions, info: CharInfo, size: f64, full_width: bool, mut out: Shaped) {
+priv fn Shaper.glue(mut s: Shaper, options: ShapeOptions, style: RunStyle, info: CharInfo, size: f64, full_width: bool, mut out: Shaped) {
     let k = out.clusters.len() - 1
     if k == 0 { return }
     s.space_scripts(options, info, size, k, mut out)
     let e = s.edge
-    if options.compress_punctuation && e.full_width && full_width {
+    // Like other kerning, this needs `w:kern`.
+    if options.compress_punctuation && e.full_width && full_width && style.kern {
         let (a, b) = (e.info.blank_side(), info.blank_side())
         if a == .After && b != .None {
             out.clusters[k - 1].glue = -out.clusters[k - 1].blank
@@ -365,7 +366,7 @@ priv fn Shaper.single(
         let half = (0.5 * scale).to_f32()
         out.clusters[k].blank = match info.blank_side() { .Before => -half, .After => half, .None => 0.0 }
     }
-    s.glue(options, info, how.size, full, mut out)
+    s.glue(options, style, info, how.size, full, mut out)
     s.edge = Edge {
         info, size: how.size, font: how.font.id, gid: look.gid, kerned: style.kern && how.level % 2 == 0 && !column,
         full_width: full,

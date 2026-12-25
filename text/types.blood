@@ -65,7 +65,7 @@ pub struct ShapeOptions {
     pub space_digits: bool = false
     /// As a part of the size of the East Asian side.
     pub script_gap: f64 = 0.25
-    /// Sets full-width punctuation closer where two meet, and lets `fit` take blank out of the rest of it.
+    /// Sets full-width punctuation closer where two meet in runs with kerning, and lets `fit` take blank out of the rest of it.
     pub compress_punctuation: bool = false
     /// Lets a full stop or comma stick out of the end of a line: Word's `overflowPunct`.
     pub hanging_punctuation: bool = false
