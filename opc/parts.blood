@@ -119,10 +119,16 @@ pub fn Package.size(p: Package, part: view str) -> u64 {
 }
 /// Parses a part. Fails when it is missing or not well formed.
 pub fn Package.tree(p: Package, part: view str) -> Tree fails { office.base.Error } {
+    p.check_tree_size(part)?
     Tree.parse(p.read_xml(part)?, part.to_owned(), p.limits)?
+}
+/// Fails before anything is unpacked when a part is too large for a tree.
+priv fn Package.check_tree_size(p: Package, part: view str) fails { office.base.Error } {
+    if p.size(part) > MAX_TREE_BYTES { fail .LimitExceeded(.InflatedBytes) }
 }
 /// Like `read`, with the peculiar VML of Office made well formed.
 pub fn Package.read_xml(p: Package, part: view str) -> Vec<u8> fails { office.base.Error } {
+    if p.size(part) > MAX_PART_BYTES { fail .LimitExceeded(.InflatedBytes) }
     let bytes = p.read(part)?
     if part.ends_with(".vml") { clean_vml(bytes) } else { bytes }
 }
@@ -130,6 +136,7 @@ pub fn Package.read_xml(p: Package, part: view str) -> Vec<u8> fails { office.ba
 /// before the error, or nothing.
 pub fn Package.tree_or_empty(p: Package, part: view str, mut warnings: office.base.Warnings) -> Tree {
     try {
+        p.check_tree_size(part)?
         let (tree, problem) = Tree.parse_prefix(p.read_xml(part)?, part.to_owned(), p.limits)
         if problem is .Some(e) { warnings.add_in(.MalformedPart, part.to_owned(), e.message()) }
         tree
@@ -288,8 +295,13 @@ pub struct Properties {
 pub fn Package.properties(p: Package) -> Properties {
     let out = Properties {}
     let rels = (try p.rels("")).ok() ?? Rels.empty()
+    let left: u64 = 4
     for rel in rels.items {
         if rel.external || !(rel.kind == "core-properties" || rel.kind == "extended-properties" || rel.kind == "extendedProperties") { continue }
+        // There is one of each kind. A list of thousands would read the same part over and over.
+        if left == 0 { break }
+        left -= 1
+        if (try p.check_tree_size(rel.target)).is_err() { continue }
         let .Some(bytes) = (try p.read(rel.target)).ok() else { continue }
         let (t, _) = Tree.parse_prefix(bytes, rel.target, p.limits)
         for c in t.children(t.root()) {

@@ -431,6 +431,8 @@ fn Canvas.draw(mut c: Canvas, shared: Shared, from: u64, end: u64) {
     let page = shared.page
     let i = from
     while i < end {
+        if i % 256 == 255 { if (try shared.options.limits.check_time()) is .Err(e) { c.failure = .Some(e) } }
+        if c.failure.is_some() { return }
         let op = page.ops[i]
         i += 1
         match op {

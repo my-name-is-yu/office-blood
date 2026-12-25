@@ -40,16 +40,17 @@ pub fn write(
         let item = document.images.get(plan.pictures[i].image)
         if item.width.to_u64() * item.height.to_u64() > LARGE_PICTURE { large.push(.Picture(i)) } else { parts.push(.Picture(i)) }
     }
-    let done = std.tasks.par_map_dynamic(parts, 1) { part => build_part(part, plan, document.images, fonts) }
+    let done = std.tasks.par_map_dynamic(parts, 1) { part => build_part(part, plan, document.images, fonts, options.limits) }
     options.limits.check_time()?
     let i: u64 = 0
     for f in move done {
+        if f is .Face(face) && face.cut { warnings.add(.LimitReached, "outlines of ${fonts.face(plan.faces[i].font).names().family}") }
         file.put_part(parts[i], move f, mut faces, mut pictures)
         i += 1
     }
     for part in large {
         options.limits.check_time()?
-        file.put_part(part, build_part(part, plan, document.images, fonts), mut faces, mut pictures)
+        file.put_part(part, build_part(part, plan, document.images, fonts, options.limits), mut faces, mut pictures)
     }
     warnings.set_location("")
     for i in 0..pictures.len() {
@@ -98,17 +99,17 @@ pub fn write(
     file.finish(root, info)
 }
 
-priv fn build_part(part: Part, plan: Plan, images: office.scene.ImageStore, fonts: office.font.Db) -> PartFile {
+priv fn build_part(part: Part, plan: Plan, images: office.scene.ImageStore, fonts: office.font.Db, limits: office.base.Limits) -> PartFile {
     let packer = Packer.new()
     match part {
-        .Face(i) => .Face(build_face(plan.faces[i], plan.strings, fonts.face(plan.faces[i].font), mut packer)),
+        .Face(i) => .Face(build_face(plan.faces[i], plan.strings, fonts.face(plan.faces[i].font), limits, mut packer)),
         .Picture(i) => .Picture(build_picture(plan.pictures[i], images, mut packer)),
     }
 }
 priv fn File.put_part(mut file: File, part: Part, move done: PartFile, mut faces: Vec<FaceUse>, mut pictures: Vec<u32>) {
     match (part, move done) {
         (.Face(i), .Face(f)) => {
-            let FaceFile { objects, horizontal, vertical, drawn, codes } = move f
+            let FaceFile { objects, horizontal, vertical, drawn, codes, .. } = move f
             let numbers = file.put_objects(move objects)
             faces[i] = .{
                 codes: move codes,

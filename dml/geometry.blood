@@ -405,14 +405,14 @@ priv fn GuideReader.attr(mut r: GuideReader, tree: office.opc.Tree, n: office.op
     let .Some(text) = tree.attr(n, name) else { return .Number(0.0) }
     r.operand(text)
 }
-/// The most guides and path commands that are read from one shape.
-priv const MAX_GEOMETRY_ITEMS: u64 = 1_000_000
+/// The most guides and the most path commands that are read from one shape.
+priv const MAX_GEOMETRY_ITEMS: u64 = 200_000
 
 priv fn GuideReader.read(mut r: GuideReader, tree: office.opc.Tree, node: office.opc.Node) -> GuideProgram {
     let steps: Vec<GuideStep> = []
     for list in ["a:avLst", "a:gdLst"] {
         for g in tree.each(tree.child(node, list), "a:gd") {
-            if steps.len() >= MAX_GEOMETRY_ITEMS { break }
+            if steps.len() >= MAX_GEOMETRY_ITEMS { r.bad += 1; break }
             steps.push(r.step(tree.attr(g, "fmla") ?? ""))
             r.names.insert((tree.attr(g, "name") ?? "").to_owned(), r.count)
             r.count += 1
@@ -425,13 +425,18 @@ priv fn GuideReader.read(mut r: GuideReader, tree: office.opc.Tree, node: office
     let sites: Vec<SiteProgram> = []
     for c in tree.each(tree.child(node, "a:cxnLst"), "a:cxn") {
         let pos = tree.child(c, "a:pos")
+        if sites.len() >= MAX_GEOMETRY_ITEMS { break }
         sites.push(.{ angle: r.attr(tree, c, "ang"), x: r.attr(tree, pos, "x"), y: r.attr(tree, pos, "y") })
     }
     let paths: Vec<PathProgram> = []
+    let count: u64 = 0
     for p in tree.each(tree.child(node, "a:pathLst"), "a:path") {
         let commands: Vec<u8> = []
         let operands: Vec<Operand> = []
+        count += 1
         for c in tree.children(p) {
+            if count >= MAX_GEOMETRY_ITEMS { r.bad += 1; break }
+            count += 1
             let code: u8 = if tree.is(c, "a:moveTo") { 'M' } else if tree.is(c, "a:lnTo") { 'L' }
                 else if tree.is(c, "a:arcTo") { 'A' } else if tree.is(c, "a:quadBezTo") { 'Q' }
                 else if tree.is(c, "a:cubicBezTo") { 'C' } else if tree.is(c, "a:close") { 'Z' } else { continue }

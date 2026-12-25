@@ -268,3 +268,38 @@ test "document properties are read from both parts" {
     let m = Package.open(zip.Archive.to_bytes(a), .{})?.properties().metadata()
     assert m.title == "報告" && m.author == "A & B" && m.created == "2024-05-01T09:30:00Z" && m.creator == "Writer"
 }
+
+test "entries on top of each other do not multiply the file" {
+    // 2,000 names in the directory for one entry of empty blocks.
+    let raw = std.bytes.Bytes.new()
+    for _ in 0..200 { raw.push_bytes(b"\x00\x00\x00\xFF\xFF") }
+    raw.push_bytes(b"\x01\x00\x00\xFF\xFF")
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"PK\x03\x04")
+    for v in [20u16, 0, 8, 0, 0, 0, 0, raw.len().to_u16(), 0, 0, 0, 1, 0] { data.push_u16_le(v) }
+    data.push_byte('x')
+    data.push_bytes(raw)
+    let start = data.len()
+    for i in 0..2000u64 {
+        data.push_bytes(b"PK\x01\x02")
+        for v in [20u16, 20, 0, 8, 0, 0, 0, 0, raw.len().to_u16(), 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0] { data.push_u16_le(v) }
+        data.push_u64(10000 + i)
+    }
+    let size = data.len() - start
+    data.push_bytes(b"PK\x05\x06")
+    for v in [0u16, 0, 2000, 2000] { data.push_u16_le(v) }
+    data.push_u32_le(size.to_u32())
+    data.push_u32_le(start.to_u32())
+    data.push_u16_le(0)
+    assert (try Package.open(data, .{})) is .Err(.LimitExceeded { limit: .InflatedBytes })
+}
+
+test "parts and namespace lists have a limit" {
+    let big: Vec<u8> = Vec.filled(MAX_TREE_BYTES + 1, ' ')
+    assert (try Tree.parse(big, "a.xml", .{})) is .Err(.LimitExceeded { limit: .InflatedBytes })
+    let text = "<a"
+    for i in 0..MAX_BINDINGS { text.push(" xmlns:n$i='u'"); if i % 100 == 99 { text.push("><a") } }
+    text.push("/>")
+    let (_, problem) = Tree.parse_prefix(text, "a.xml", .{})
+    assert problem is .Some(.LimitExceeded { limit: .Items })
+}

@@ -33,6 +33,8 @@ pub struct Reader {
     /// The element closed by the last event still has to leave the stack.
     priv leave_due: bool
     priv seen_root: bool
+    /// The part is too large to be read; `next` says so.
+    priv too_large: bool
 }
 
 @derive(Copy)
@@ -47,11 +49,19 @@ priv const NO_PREFIX: u32 = 0
 priv const UNKNOWN_PREFIX: u32 = 1
 priv const DEFAULT_NAMESPACE: u64 = 0
 
+/// The most bytes of XML in a part, and in one that becomes a tree. A few kilobytes can unpack to any size, and the
+/// reader holds the text twice, a tree up to ten times.
+const MAX_PART_BYTES: u64 = 400_000_000
+const MAX_TREE_BYTES: u64 = 150_000_000
+/// The most namespace declarations in force at a time: every name is looked up among them.
+priv const MAX_BINDINGS: u64 = 1024
+
 /// Takes UTF-8 and UTF-16, and Latin-1 where the XML declaration says so. `part` names the part in errors; in
-/// one that ends in `.vml` an element may repeat an attribute.
+/// one that ends in `.vml` an element may repeat an attribute. A part that is too large fails with the first `next`.
 pub fn Reader.open(bytes: [u8], part: str, limits: office.base.Limits) -> Reader {
     let scanner = xml.Scanner.with_options(.{ max_token_bytes: std.u64.MAX / 4, max_buffer_bytes: std.u64.MAX, reject_duplicate_attrs: !part.ends_with(".vml") })
-    push_decoded(bytes, mut scanner)
+    let too_large = bytes.len() > MAX_PART_BYTES
+    if !too_large { push_decoded(bytes, mut scanner) }
     scanner.finish()
     let prefixes: Vec<Prefix> = []
     for text in ["", "?:", "xml:"] { prefixes.push(new_prefix(text)) }
@@ -72,6 +82,7 @@ pub fn Reader.open(bytes: [u8], part: str, limits: office.base.Limits) -> Reader
         end_due: false,
         leave_due: false,
         seen_root: false,
+        too_large,
     }
 }
 priv fn new_prefix(text: str) -> Prefix {
@@ -93,6 +104,7 @@ pub fn Reader.next(mut r: Reader) -> Event fails { office.base.Error } {
         r.leave()
         if r.depth == 0 { r.event = .Eof }
     }
+    if r.too_large { fail .LimitExceeded(.InflatedBytes) }
     if r.seen_root && r.depth == 0 { return .Eof }
     loop {
         let step = r.scanner.next() catch { e => fail r.scan_error(e) }
@@ -138,6 +150,7 @@ priv fn Reader.enter(mut r: Reader) fails { office.base.Error } {
     let bindings = r.bindings.len().to_u32()
     let t = r.token
     if t.attr_count > 0 { r.bind() }
+    if r.bindings.len() > MAX_BINDINGS { fail .LimitExceeded(.Items) }
     let buf = r.scanner.buffer()
     let prefix = r.lookup(extend_key(DEFAULT_NAMESPACE, t.prefix(buf)))
     r.key = Key { hash: extend_key(r.prefixes[prefix].hash, t.local(buf)) }

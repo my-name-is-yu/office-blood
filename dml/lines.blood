@@ -363,6 +363,8 @@ pub fn offset_path(path: office.base.Path, distance: f64) -> office.base.Path {
     for line in flatten_path(path, 0.05) { offset_polyline(line, distance, mut out) }
     out
 }
+/// About how many points a whole path may become.
+priv const MAX_FLAT_POINTS: u64 = 2_000_000
 /// A subpath as points. The last point of a closed one is not the first again.
 struct Polyline { points: Vec<office.base.Point>, closed: bool }
 fn flatten_path(path: office.base.Path, tolerance: f64) -> Vec<Polyline> {
@@ -370,18 +372,20 @@ fn flatten_path(path: office.base.Path, tolerance: f64) -> Vec<Polyline> {
     let now: Vec<office.base.Point> = []
     let from = office.base.Point {}
     let first = from
+    // Paths of very many curves get fewer points for each.
+    let most = std.num.clamp(MAX_FLAT_POINTS / std.num.max(path.verbs.len(), 1), 1, 256)
     for s in path.segs() {
         match s {
             .Move { p } => { push_polyline(mut out, std.mem.take(mut now), false); now.push(p); from = p; first = p },
             .Line { p } => { if now.len() == 0 { now.push(from) }; push_apart(mut now, p); from = p },
             .Quad { c, p } => {
                 if now.len() == 0 { now.push(from) }
-                flatten_bend(.{ a: from, b: from.lerp(c, 2.0 / 3.0), c: p.lerp(c, 2.0 / 3.0), d: p, curved: true }, tolerance, mut now)
+                flatten_bend(.{ a: from, b: from.lerp(c, 2.0 / 3.0), c: p.lerp(c, 2.0 / 3.0), d: p, curved: true }, tolerance, most, mut now)
                 from = p
             },
             .Cubic { c1, c2, p } => {
                 if now.len() == 0 { now.push(from) }
-                flatten_bend(.{ a: from, b: c1, c: c2, d: p, curved: true }, tolerance, mut now)
+                flatten_bend(.{ a: from, b: c1, c: c2, d: p, curved: true }, tolerance, most, mut now)
                 from = p
             },
             .Close => { push_polyline(mut out, std.mem.take(mut now), true); from = first },
@@ -399,12 +403,12 @@ priv fn push_apart(mut points: Vec<office.base.Point>, p: office.base.Point) {
     let n = points.len()
     if n == 0 || points[n - 1].distance(p) > 1e-6 { points.push(p) }
 }
-/// Adds points along the curve, its start left out, that stay within `tolerance` of it.
-priv fn flatten_bend(b: Bend, tolerance: f64, mut out: Vec<office.base.Point>) {
+/// Adds points along the curve, its start left out, that stay within `tolerance` of it, but no more than `most`.
+priv fn flatten_bend(b: Bend, tolerance: f64, most: u64, mut out: Vec<office.base.Point>) {
     // The bound on the second difference of a cubic gives the number of equal steps.
     let ddx = (b.a.x - 2.0 * b.b.x + b.c.x).abs().max((b.b.x - 2.0 * b.c.x + b.d.x).abs())
     let ddy = (b.a.y - 2.0 * b.b.y + b.c.y).abs().max((b.b.y - 2.0 * b.c.y + b.d.y).abs())
-    let n = (0.75 * ddx.hypot(ddy) / tolerance).sqrt().ceil().max(1.0).min(256.0).to_u64()
+    let n = (0.75 * ddx.hypot(ddy) / tolerance).sqrt().ceil().max(1.0).min(most.to_f64()).to_u64()
     for i in 1..=n { push_apart(mut out, b.at(i.to_f64() / n.to_f64())) }
 }
 priv fn offset_polyline(line: Polyline, d: f64, mut out: office.base.Path) {

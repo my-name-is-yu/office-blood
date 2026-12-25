@@ -412,6 +412,8 @@ priv fn gsub_rule(
     let count = n
     let end = at[n - 1] + 1
     for a in 0..actions {
+        if r.budget == 0 { break }
+        r.budget -= 1
         let which = u16_at(d, p + 4 * a)
         if which >= count { continue }
         let nested = Lookup.at(d, r.table, u16_at(d, p + 4 * a + 2), 7)

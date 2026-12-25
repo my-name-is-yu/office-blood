@@ -2,22 +2,27 @@ namespace office.font
 
 /// Writes a CID-keyed CFF table with the glyphs in the order given. Subroutines are written out in place, which
 /// compresses about as well and leaves nothing unused behind.
-fn cff_subset(f: Face, c: CffFont, glyphs: [u16]) -> Vec<u8> {
+fn cff_subset(f: Face, c: CffFont, glyphs: [u16]) -> Vec<u8> fails { office.base.Error } {
     let d = f.data
     // The font dictionaries in use, in order of first use.
     let used: Vec<u64> = []
     let select: Vec<u64> = []
     let codes: Vec<std.bytes.Bytes> = []
+    let (size, steps): (u64, u64) = (0, 0)
     for g in glyphs {
+        if size > MAX_SUBSET_BYTES || steps > MAX_SUBSET_STEPS { fail .LimitExceeded(.Memory) }
         let p = if c.cff2 { 0 } else { c.private_of(d, g.to_u64()) }
         let k = used.find_index({ x => x == p }) ?? used.len()
         if k == used.len() { used.push(p) }
         select.push(k)
         let code = std.bytes.Bytes.new()
-        if c.cff2 || !cff_flatten(d, c, g.to_u64(), c.privates[p], mut code) {
+        if c.cff2 || !cff_flatten(d, c, g.to_u64(), c.privates[p], mut steps, mut code) {
             code.clear()
+            // About what running the glyph once more costs.
+            steps += 1000
             cff_encode_outline(f, c, g, if c.cff2 { 0.0 } else { c.privates[p].nominal_width }, mut code)
         }
+        size += code.len()
         codes.push(move code)
     }
 
@@ -196,15 +201,19 @@ priv fn cff_copy_private(d: [u8], s: Span, mut out: std.bytes.Bytes) {
     }
 }
 
+/// The most bytes and operators read for a subset. 65,535 real glyphs need less than a tenth.
+priv const MAX_SUBSET_STEPS: u64 = 300_000_000
 priv struct CffFlat { starts: Vec<u64> = [], stems: u64 = 0, done: bool = false, steps: u64 = 0 }
 
 /// Copies a charstring with its subroutines written out. False when it holds something that cannot be copied:
 /// arithmetic, or an accented letter that names its parts.
-priv fn cff_flatten(d: [u8], c: CffFont, gid: u64, p: CffPrivate, mut out: std.bytes.Bytes) -> bool {
+priv fn cff_flatten(d: [u8], c: CffFont, gid: u64, p: CffPrivate, mut steps: u64, mut out: std.bytes.Bytes) -> bool {
     let code = c.glyphs.get(d, gid)
     if !code.is_some() { return false }
     let run = CffFlat {}
-    if !cff_flatten_into(d, c, p, code, 0, mut run, mut out) { return false }
+    let whole = cff_flatten_into(d, c, p, code, 0, mut run, mut out)
+    steps += run.steps
+    if !whole { return false }
     if !run.done { out.push_byte(14) }
     out.len() < 65536
 }

@@ -10,7 +10,12 @@ struct FaceFile {
     drawn: Vec<u32>
     /// By glyph id.
     codes: Vec<GlyphCode>
+    /// The bytes of the outlines in Type 3 fonts, and whether there were too many: the glyphs after that are empty.
+    outlines: u64
+    cut: bool
 }
+/// The most bytes of outlines in the Type 3 fonts of a face. Glyphs of a hostile font can all share one long outline.
+priv const MAX_OUTLINE_BYTES: u64 = 64_000_000
 
 /// Glyphs in one Type 3 font. Code 0 stays free, because some readers take it for the end of the text.
 priv const DRAWN_PER_FONT: u64 = 255
@@ -19,8 +24,8 @@ priv const BITMAP_PPEM: f64 = 136.0
 
 /// Cuts the font down to the used glyphs and builds its objects. Glyphs with colour bitmaps, and all glyphs of
 /// a face that must not or cannot be embedded, become drawings in Type 3 fonts.
-fn build_face(plan: FacePlan, strings: [str], face: office.font.Face, mut packer: Packer) -> FaceFile {
-    let f = FaceFile { objects: [], horizontal: .None, vertical: .None, drawn: [], codes: Vec.filled(plan.glyphs.len(), .None) }
+fn build_face(plan: FacePlan, strings: [str], face: office.font.Face, limits: office.base.Limits, mut packer: Packer) -> FaceFile {
+    let f = FaceFile { objects: [], horizontal: .None, vertical: .None, drawn: [], codes: Vec.filled(plan.glyphs.len(), .None), outlines: 0, cut: false }
     let embedded: Vec<u16> = []
     let drawn: Vec<u16> = []
     let can_embed = face.can_embed()
@@ -40,7 +45,7 @@ fn build_face(plan: FacePlan, strings: [str], face: office.font.Face, mut packer
     let from: u64 = 0
     while from < drawn.len() {
         let end = std.num.min(from + DRAWN_PER_FONT, drawn.len())
-        f.draw(plan, strings, face, drawn[from..end], mut packer)
+        f.draw(plan, strings, face, drawn[from..end], limits, mut packer)
         from = end
     }
     f
@@ -339,7 +344,7 @@ priv fn to_unicode(texts: [u32], strings: [str], bytes: u64) -> Option<Vec<u8>> 
 }
 
 /// Adds a Type 3 font that draws `ids`, at most `DRAWN_PER_FONT` of them, as pictures or outlines.
-priv fn FaceFile.draw(mut f: FaceFile, plan: FacePlan, strings: [str], face: office.font.Face, ids: [u16], mut packer: Packer) {
+priv fn FaceFile.draw(mut f: FaceFile, plan: FacePlan, strings: [str], face: office.font.Face, ids: [u16], limits: office.base.Limits, mut packer: Packer) {
     let font = f.drawn.len().to_u16()
     let procs: Vec<u32> = []
     let pictures: Vec<(u64, u32)> = []
@@ -368,7 +373,9 @@ priv fn FaceFile.draw(mut f: FaceFile, plan: FacePlan, strings: [str], face: off
         }
         if !drawn {
             outline.clear()
-            let known = face.outline(ids[i], office.base.Matrix.scaling(1000.0, 1000.0), mut outline)
+            // When time is over the writer sees it by itself.
+            f.cut = f.cut || f.outlines > MAX_OUTLINE_BYTES || (try limits.check_time()).is_err()
+            let known = !f.cut && face.outline(ids[i], office.base.Matrix.scaling(1000.0, 1000.0), mut outline)
             let box = if known { outline.bounds() ?? office.base.Rect {} } else { office.base.Rect {} }
             for v in [0.0f64, box.x, box.y, box.right(), box.bottom()] {
                 separate(mut body)
@@ -378,6 +385,7 @@ priv fn FaceFile.draw(mut f: FaceFile, plan: FacePlan, strings: [str], face: off
             if known {
                 put_path(mut body, outline.segs(), .{})
                 body.push_byte('f')
+                f.outlines += body.len()
             }
         }
         procs.push(f.objects.len().to_u32())

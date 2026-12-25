@@ -4,7 +4,7 @@
 ///     ./out/fuzz TARGET LIST FIRST COUNT          prints the number of each case before it starts, and in the end how much came out
 ///     ./out/fuzz TARGET LIST CASE save FILE       writes the damaged bytes of one case
 ///     ./out/fuzz TARGET LIST 0 plain              every file of the list as it is
-///     ./out/fuzz TARGET LIST NUMBER one           one file of the list as it is, with its time and memory
+///     ./out/fuzz TARGET LIST NUMBER pdf|png       one file of the list as it is, with its time and memory
 ///
 /// TARGET is `opc`, `xml`, `image`, `emf`, `metafile` or `font`, and LIST a file with a path on each line. `metafile` makes
 /// its files up and does not look at them. A case number always gives the same bytes. A trap ends the program: `tools/fuzz.py` starts it again after the case and collects traps, slow
@@ -19,13 +19,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     provide { std.tasks.PoolTasks } { run(std.os.args()) }
 }
 fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
-    if args.len() < 4 { std.sys.Stdio.eprintln("usage: fuzz TARGET LIST FIRST COUNT|plain|one|save FILE"); return 2 }
+    if args.len() < 4 { std.sys.Stdio.eprintln("usage: fuzz TARGET LIST FIRST COUNT|plain|pdf|png|save FILE"); return 2 }
     let text = std.sys.Fs.read_text(args[1]) catch { std.sys.IoError { .. } | std.Malformed { .. } => { std.sys.Stdio.eprintln("cannot read the list"); return 2 } }
     let files: Vec<str> = []
     for line in text.lines() { if !line.is_empty() { files.push(line.clone()) } }
     if files.is_empty() { return 2 }
     let first = std.num.parse_u64(args[2]) ?? 0
-    let one = args[3] == "one"
+    let one = args[3] == "pdf" || args[3] == "png"
     let plain = args[3] == "plain" || one
     let save = args[3] == "save"
     let count = if one { 1u64 } else if plain { files.len() - std.num.min(first, files.len()) } else if save { 1u64 } else { std.num.parse_u64(args[3]) ?? 0 }
@@ -45,9 +45,10 @@ fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         say("$i\n")
         let _ = (try office.cli.write_file("/proc/self/clear_refs", b"5")).is_ok()
         let start = std.perf.now_ns()
+        if one { x = if args[3] == "png" { 0 } else { 1 } }
         made += match args[0] {
             "opc" => fuzz_opc(data),
-            "xml" => fuzz_xml(data, path),
+            "xml" => fuzz_xml(data, path, x),
             "image" => fuzz_image(move data, x),
             "emf" | "metafile" => fuzz_emf(data, fonts, x),
             "font" => fuzz_font(move data, x),
@@ -231,7 +232,7 @@ fn fuzz_opc(data: [u8]) -> u64 {
     let _ = w.to_json()
     p.part_names().len()
 }
-fn fuzz_xml(data: [u8], path: str) -> u64 needs { std.tasks.Tasks } {
+fn fuzz_xml(data: [u8], path: str, x: u64) -> u64 needs { std.tasks.Tasks } {
     let part = if path.ends_with(".vml") { "a.vml" } else { "a.xml" }
     let limits = office.base.Limits.starting_now(SECONDS)
     let r = office.opc.Reader.open(data, part, limits)
@@ -284,7 +285,7 @@ fn fuzz_xml(data: [u8], path: str) -> u64 needs { std.tasks.Tasks } {
     let document = office.scene.Document.new()
     document.pages.push(page.finish())
     let fonts = office.font.Db.empty()
-    let done = finish(document, fonts, limits, data.len() % 2 == 0)
+    let done = finish(document, fonts, limits, x % 2 == 0)
     fonts.close()
     done
 }

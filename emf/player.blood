@@ -54,7 +54,11 @@ fn Player.new(page: (f64, f64), fonts: view office.font.Db, move images: office.
 fn Player.step(mut p: Player) -> bool {
     if p.stopped { return false }
     if p.page.byte_size() > p.room { p.warnings.add(.LimitReached, "size of a metafile"); p.stopped = true }
-    if (try p.limits.check_time()).is_err() { p.stopped = true }
+    if (try p.limits.check_time()) is .Err(e) {
+        // Time that is over the caller sees by itself; memory may be free again by then.
+        if e == .LimitExceeded(.Memory) { p.warnings.add(.LimitReached, "memory") }
+        p.stopped = true
+    }
     !p.stopped
 }
 fn Player.set_clip(mut p: Player, move r: Region) {

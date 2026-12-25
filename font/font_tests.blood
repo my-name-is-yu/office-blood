@@ -270,3 +270,128 @@ test "ligatures, kerning pairs and vertical forms" {
     assert near(f.kern(1, 2), -0.08) && f.kern(2, 1) == 0.0
     db.close()
 }
+
+priv fn cff_index(items: [std.bytes.Bytes], mut out: std.bytes.Bytes) {
+    out.push_u16_be(items.len().to_u16())
+    if items.len() == 0 { return }
+    out.push_byte(2)
+    let at: u16 = 1
+    out.push_u16_be(at)
+    for i in items { at += i.len().to_u16(); out.push_u16_be(at) }
+    for i in items { out.push_bytes(i) }
+}
+/// A `CFF ` table of four glyphs, all with the same charstring, one global subroutine that ends a glyph, and `private` as
+/// the operands of the private dictionary.
+priv fn cff_fixture(charstring: [u8], private: [u8]) -> std.bytes.Bytes {
+    let code = std.bytes.Bytes.new()
+    code.push_bytes(charstring)
+    let subroutine = std.bytes.Bytes.new()
+    subroutine.push_byte(14)
+    let name = std.bytes.Bytes.new()
+    name.push_byte('A')
+    let glyphs = std.bytes.Bytes.new()
+    cff_index([code.clone(), code.clone(), code.clone(), code.clone()], mut glyphs)
+    let out = std.bytes.Bytes.new()
+    for pass in 0..2u64 {
+        // The first pass finds where the glyphs come to lie.
+        let at = if pass == 0 { 0u64 } else { out.len() - glyphs.len() }
+        out.clear()
+        out.push_bytes([1u8, 0, 4, 4])
+        cff_index([name.clone()], mut out)
+        let top = std.bytes.Bytes.new()
+        top.push_byte(29)
+        top.push_u32_be(at.to_u32())
+        top.push_byte(17)
+        top.push_bytes(private)
+        top.push_byte(18)
+        cff_index([top], mut out)
+        cff_index([], mut out)
+        cff_index([subroutine.clone()], mut out)
+        out.push_bytes(glyphs)
+    }
+    move out
+}
+priv fn draw_cff(table: std.bytes.Bytes) -> bool {
+    let db = Db.empty()
+    let drawn = false
+    for id in db.add(test_font(.{ family: "Test Sans", boxes: [0x3042], more: [(TAG_CFF, table.clone())] })) {
+        let f = db.face(id)
+        let path = office.base.Path.new()
+        drawn = f.outline(1, .{}, mut path)
+        assert (try f.subset([1u16, 2, 3])).is_ok()
+    }
+    db.close()
+    drawn
+}
+
+test "numbers in a CFF table that no integer holds do not trap" {
+    let zero = [0x8Bu8, 0x8B]
+    // A square, moved to and drawn with three lines, then the subroutine.
+    let square = [0x8Bu8, 0x8B, 21, 0xEF, 0x8B, 0x8B, 0xEF, 0x27, 0x8B, 5, 0x20, 29]
+    assert draw_cff(cff_fixture(square, zero))
+    // 1E300 as the size and as the place of the private dictionary.
+    let (one, vast) = ([0x8Cu8], [0x1Eu8, 0x1B, 0x30, 0x0F])
+    let size = std.bytes.Bytes.new()
+    size.push_bytes(vast)
+    size.push_bytes(one)
+    let place = std.bytes.Bytes.new()
+    place.push_bytes(one)
+    place.push_bytes(vast)
+    assert draw_cff(cff_fixture(square, size)) && draw_cff(cff_fixture(square, place))
+    // 32767 to the fifth as the number of a subroutine, of an argument and of turns.
+    for op in [[29u8, 14], [10u8, 14], [12u8, 29], [12u8, 30], [12u8, 21], [16u8, 14]] {
+        let code = std.bytes.Bytes.new()
+        code.push_bytes([0x8Bu8, 0x8B, 21])
+        for _ in 0..5 { code.push_bytes([28u8, 0x7F, 0xFF]) }
+        for _ in 0..4 { code.push_bytes([12u8, 24]) }
+        code.push_bytes(op)
+        let _ = draw_cff(cff_fixture(code, zero))
+    }
+}
+
+test "glyphs that share one long outline do not make a subset of any size" {
+    // A thousand glyphs, and every second of them the same outline.
+    for (length, fits) in [(1000u64, true), (140_000, false)] {
+        let glyf = std.bytes.Bytes.new()
+        put16(mut glyf, [1, 0, 0, 600, 700, 3, 0])
+        glyf.push_bytes([1u8, 1, 1, 1])
+        put16(mut glyf, [0, 0, 600, 0, 0, 700, 0, -700])
+        while glyf.len() < length { glyf.push_byte(0) }
+        let boxes: Vec<u32> = []
+        for i in 0..1000u32 { boxes.push(0x4E00 + i) }
+        let loca = std.bytes.Bytes.new()
+        for i in 0..1004u64 { loca.push_u32_be(if i % 2 == 0 { 0 } else { length.to_u32() }) }
+        let db = Db.empty()
+        let ids = db.add(test_font(.{ family: "Test Sans", boxes: move boxes, more: [(TAG_GLYF, move glyf), (TAG_LOCA, move loca)] }))
+        let f = db.face(ids[0])
+        let gids: Vec<u16> = []
+        for i in 1..1003u16 { gids.push(i) }
+        assert near(outline_box(f, 2).w, 600.0) && (try f.subset([1u16, 2])).is_ok()
+        assert (try f.subset(gids)).is_ok() == fits
+        db.close()
+    }
+}
+
+test "a rule of the font with thousands of actions ends" {
+    let g = std.bytes.Bytes.new()
+    // One script, one feature `ccmp` with three lookups; each lookup but the last calls the next 2,000 times.
+    put16(mut g, [1, 0, 10, 30, 50])
+    put16(mut g, [1, 0x4446, 0x4C54, 8, 4, 0, 0, -1, 1, 0])
+    put16(mut g, [1, 0x6363, 0x6D70, 8, 0, 3, 0, 1, 2, 0])
+    let lookup = 8 + 8 + 4 * 2000 + 10
+    put16(mut g, [4, 10, 10 + lookup, 10 + 2 * lookup, 10 + 3 * lookup])
+    for next in 1..4i64 {
+        put16(mut g, [5, 0, 1, 8, 3, 1, 2000, 8 + 4 * 2000])
+        for _ in 0..2000 { put16(mut g, [0, next]) }
+        put16(mut g, [2, 1, 0, -1, 0])
+    }
+    put16(mut g, [1, 0, 0])
+    let db = Db.empty()
+    let f = db.face(db.add(test_font(.{ family: "Test Sans", more: [(TAG_GSUB, move g)] }))[0])
+    let glyphs: Vec<GlyphRef> = [.{ gid: 1, cluster: 0 }, .{ gid: 2, cluster: 1 }]
+    let start = std.perf.now_ns()
+    f.substitute(.{ ligatures: true }, "latn", mut glyphs)
+    // Eight thousand million calls without the limit.
+    assert glyphs.len() == 2 && std.perf.now_ns() - start < 5_000_000_000
+    db.close()
+}

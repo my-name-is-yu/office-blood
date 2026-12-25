@@ -105,7 +105,7 @@ fn Canvas.draw(
                 let shade = c.shade(source, paint, mut warnings)
                 c.stroke(page.geometry, page.range(path), office.base.Matrix {}, page.strokes[style.index.to_u64()], shade, 1.0)
             },
-            .Glyphs { run } => if !hidden { c.draw_glyphs(source, page.runs[run.to_u64()], fonts, mut warnings) },
+            .Glyphs { run } => if !hidden { c.draw_glyphs(source, page.runs[run.to_u64()], fonts, limits, mut warnings)? },
             .Image { draw } => if !hidden {
                 let d = page.images[draw.to_u64()]
                 c.draw_image(source, d, mut warnings)
@@ -403,7 +403,9 @@ priv fn Canvas.stroke(
 
 // Text
 
-priv fn Canvas.draw_glyphs(mut c: Canvas, source: Source, run: office.scene.GlyphRun, fonts: office.font.Db, mut warnings: office.base.Warnings) {
+priv fn Canvas.draw_glyphs(
+    mut c: Canvas, source: Source, run: office.scene.GlyphRun, fonts: office.font.Db, limits: office.base.Limits, mut warnings: office.base.Warnings,
+) fails { office.base.Error } {
     let page = source.page
     let visible = !run.paint.is_invisible()
     if !visible && run.outline.is_none() { return }
@@ -422,7 +424,10 @@ priv fn Canvas.draw_glyphs(mut c: Canvas, source: Source, run: office.scene.Glyp
     let upright = to_device.b == 0.0 && to_device.c == 0.0
     let sideways = to_device.a == 0.0 && to_device.d == 0.0
     let strike = if cached && visible { c.glyphs.strike(run.font, run.synthetic_bold, linear) } else { 0 }
+    let count: u64 = 0
     for g in page.glyphs_of(run) {
+        count += 1
+        if count % 256 == 0 { limits.check_time()? }
         let p = to_device.apply(.{ x: g.x.to_f64(), y: g.y.to_f64() })
         if !window.contains(p) { continue }
         let at = office.base.Matrix { e: p.x, f: p.y, ..linear }

@@ -10,8 +10,13 @@ pub enum SubsetFormat {
 /// A font program that holds only some glyphs. They are renumbered: glyph and CID `i` is `glyphs[i]` of the face.
 pub struct Subset { pub format: SubsetFormat, pub data: Vec<u8>, pub glyphs: Vec<u16> }
 
+/// The most bytes of outlines in a subset. The largest fonts for Chinese have about 20 MB, but the glyphs of a hostile
+/// one can all share the same long outline.
+const MAX_SUBSET_BYTES: u64 = 64_000_000
+
 /// Cuts the face down to `gids` and the glyphs they are built from. `glyphs[0]` is always 0; `gids` keep their
-/// order after it, without repeats. Fails for a face without usable outlines.
+/// order after it, without repeats. Fails for a face without usable outlines or with
+/// too many.
 pub fn Face.subset(f: Face, gids: [u16]) -> Subset fails { office.base.Error } {
     let glyphs: Vec<u16> = [0]
     let numbers: Map<u16, u16> = Map.new()
@@ -22,13 +27,13 @@ pub fn Face.subset(f: Face, gids: [u16]) -> Subset fails { office.base.Error } {
         glyphs.push(g)
     }
     if f.info.cff is .Some(c) {
-        let data = cff_subset(f, c, glyphs)
+        let data = cff_subset(f, c, glyphs)?
         return Subset { format: .Cff, data: move data, glyphs: move glyphs }
     }
     if !f.info.tables.glyf.is_some() || !f.info.tables.loca.is_some() {
         fail .Unsupported("the font ${f.info.names.family} has no outlines")
     }
-    let data = glyf_subset(f, mut glyphs, mut numbers)
+    let data = glyf_subset(f, mut glyphs, mut numbers)?
     Subset { format: .TrueType, data: move data, glyphs: move glyphs }
 }
 
@@ -81,7 +86,7 @@ fn sfnt_checksum(d: [u8]) -> u32 {
 /// Fonts whose instructions put the parts of characters in place, so that they must stay.
 priv const NEED_INSTRUCTIONS: [str; 9] = ["dfkaisb", "dfkaishosb", "mingliu", "pmingliu", "mingliuhkscs", "mingli43", "dlcliming", "dlchayming", "cpop"]
 
-priv fn glyf_subset(f: Face, mut glyphs: Vec<u16>, mut numbers: Map<u16, u16>) -> Vec<u8> {
+priv fn glyf_subset(f: Face, mut glyphs: Vec<u16>, mut numbers: Map<u16, u16>) -> Vec<u8> fails { office.base.Error } {
     let d = f.data
     let t = f.info.tables
     let key = name_key(f.info.names.family)
@@ -99,6 +104,7 @@ priv fn glyf_subset(f: Face, mut glyphs: Vec<u16>, mut numbers: Map<u16, u16>) -
         if i16_at(d, s.at) < 0.0 { glyf_put_composite(d, t, s, hints, mut glyf, mut glyphs, mut numbers) }
         else { glyf_put_simple(d, s, hints, mut glyf) }
         while glyf.len() % 4 != 0 { glyf.push_byte(0) }
+        if glyf.len() > MAX_SUBSET_BYTES { fail .LimitExceeded(.Memory) }
     }
     offsets.push(glyf.len())
     let short = glyf.len() < 131_072

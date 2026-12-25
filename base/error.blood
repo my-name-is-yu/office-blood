@@ -39,16 +39,29 @@ pub struct Limits {
     pub depth: u64 = 256
     /// `std.perf.now_ns()` time after which `check_time` fails.
     pub deadline_ns: u64 = std.u64.MAX
+    /// The bytes of memory the process may hold before `check_time` fails, where the system tells.
+    pub memory_bytes: u64 = std.u64.MAX
 }
+/// How much a conversion may add to what the process holds at its start, fonts and earlier files included.
+priv const CONVERSION_BYTES: u64 = 1_000_000_000
 
-/// The default limits with the deadline `seconds` from now.
+/// The default limits with the deadline `seconds` from now, and 1 GB of memory more than the process has now.
 pub fn Limits.starting_now(seconds: u64) -> Limits {
-    Limits { deadline_ns: std.perf.now_ns() + std.num.min(seconds, 1_000_000) * 1_000_000_000 }
+    let memory_bytes = if std.perf.rss_bytes() is .Some(now) { now + CONVERSION_BYTES } else { std.u64.MAX }
+    Limits { deadline_ns: std.perf.now_ns() + std.num.min(seconds, 1_000_000) * 1_000_000_000, memory_bytes }
 }
-/// Fails once the deadline has passed. Call it from every loop whose length the input decides, about once per
-/// page, table row or thousand steps: it reads the clock and needs no service.
+/// Fails once the deadline has passed or the process holds too much memory. Call it from every loop whose length the
+/// input decides, about once per page, table row or thousand steps: it reads the clock and needs no service.
 pub fn Limits.check_time(l: Limits) fails { Error } {
-    if std.perf.now_ns() > l.deadline_ns { fail Error.LimitExceeded { limit: .Time } }
+    let now = std.perf.now_ns()
+    if now > l.deadline_ns { fail Error.LimitExceeded { limit: .Time } }
+    // Asking for the memory takes 50 times as long as the clock, so only one call in 16 does, as the clock picks it.
+    if l.memory_bytes != std.u64.MAX && now >> 6 & 15 == 0 { l.check_memory()? }
+}
+/// Fails when the process holds more memory than the limits allow. `check_time` does this now and then; call it after
+/// a step that alone can take hundreds of megabytes.
+pub fn Limits.check_memory(l: Limits) fails { Error } {
+    if (std.perf.rss_bytes() ?? 0) > l.memory_bytes { fail Error.LimitExceeded { limit: .Memory } }
 }
 /// Fails when `count` pages are over the limit.
 pub fn Limits.check_pages(l: Limits, count: u64) fails { Error } {

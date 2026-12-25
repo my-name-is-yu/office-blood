@@ -184,6 +184,8 @@ priv fn cff_private(d: [u8], s: Span, base: u64, cff2: bool, mut args: Vec<f64>)
     let p = CffPrivate {}
     if !cff_find(d, s, 18, mut args) || args.len() < 2 { return p }
     if args[0] <= 0.0 || args[1] <= 0.0 { return p }
+    // Beyond any file, a real number would not even fit the sum.
+    if args[0] > 4e9 || args[1] > 4e9 { return p }
     let at = base + args[1].to_u64()
     if at >= d.len() { return p }
     p.dict = Span { at, end: std.num.min(at + args[0].to_u64(), d.len()) }
@@ -342,7 +344,7 @@ priv fn CffFont.exec(
             }
             10 | 29 => {
                 let list = if b == 10 { p.subrs } else { f.subrs }
-                let i = r.pop().to_i64() + cff_bias(list.count)
+                let i = std.num.clamp(r.pop(), -1e6, 1e6).to_i64() + cff_bias(list.count)
                 if i < 0 || i.to_u64() >= list.count { return false }
                 if !f.exec(d, list.get(d, i.to_u64()), p, depth + 1, mut r, mut out) { return false }
             }

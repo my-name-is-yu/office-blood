@@ -62,7 +62,10 @@ fn read_names(d: [u8], t: Tables) -> FaceNames {
     }
 }
 
+/// The most names of one kind that a face is found by.
+priv const MAX_ALIASES: u64 = 128
 priv fn name_add(mut list: Vec<str>, text: str) {
+    if list.len() >= MAX_ALIASES { return }
     for x in list { if x == text { return } }
     list.push(text.clone())
 }
