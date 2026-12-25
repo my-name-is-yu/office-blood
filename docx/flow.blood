@@ -254,8 +254,9 @@ priv fn Engine.place_box(
     let edge = if start == 0 { border_gap(cx, f, pp) } else { 0.0 }
     let top = f.y + gap + edge
     if start == 0 && f.body && b.before > 0.0 && !f.at_top {
-        // A paragraph that an object leaves no room beside begins below it, with its space above it whole.
-        if blocked_until(f.outs, top, b.mark_line.height()) is .Some(y) { top = y + b.before + edge }
+        // A paragraph that objects leave no room beside begins below them, with its space above it whole. Below tables it does not.
+        let y = line_place(.{ left: f.left, top, width: f.width, outs: f.outs }, b.mark_line.height())
+        if y > top + 0.01 && !(f.outs.any { x => x.source >= FRAME_SOURCE && x.rect.y < y && x.rect.bottom() > top }) { top = y + b.before + edge }
     }
     let floats = f.floats.len()
     let outs = f.outs.len()
@@ -328,6 +329,8 @@ priv fn Engine.place_box(
     }
     if k < n && ends != .PageBreak && ends != .ColumnBreak {
         let found = k
+        let hyphens = cx.model.settings.hyphenation
+        if k > start && f.body && hyphens.moves_line && !hyphens.at_column_end && b.is_divided(k - 1) && !(at_top && k == start + 1) { k -= 1 }
         // Lines before a page break stay together with it only as far as the break.
         if pp.keep_lines && start == 0 { k = start }
         else if pp.widow_control {
@@ -357,7 +360,7 @@ priv fn Engine.place_box(
         }
         return .Some(.Full)
     }
-    if k < n && ends == .Wrap && f.body && !cx.model.settings.hyphenation.at_column_end && b.is_divided(k - 1) {
+    if k < n && ends == .Wrap && f.body && !cx.model.settings.hyphenation.at_column_end && !cx.model.settings.hyphenation.moves_line && b.is_divided(k - 1) {
         // The last word of a column is not divided.
         b.whole_line = .Some((k - 1).to_u32())
         e.break_lines(cx, mut b, k - 1, .{ left: f.left, top: y + b.span(start, k - 1), width: f.width, outs: f.outs })?
@@ -389,12 +392,6 @@ priv fn ParaBox.cluster_below(b: ParaBox, start: u64, height: f64) -> u64 {
         if b.span(start, k + 1) > height + 0.1 || b.lines[k - 1].ends is .PageBreak | .ColumnBreak { return b.lines[k].from.to_u64() }
     }
     std.u64.MAX
-}
-/// Where the objects end that leave no room beside them and take some of the `height` points below `y`.
-priv fn blocked_until(outs: [Exclusion], y: f64, height: f64) -> Option<f64> {
-    let end: Option<f64> = .None
-    for x in outs { if x.full && x.rect.y < y + height - 0.01 && x.rect.bottom() > (end ?? y) + 0.01 { end = .Some(x.rect.bottom()) } }
-    end
 }
 priv fn touches(outs: [Exclusion], y: f64) -> bool {
     for x in outs { if x.rect.bottom() > y { return true } }

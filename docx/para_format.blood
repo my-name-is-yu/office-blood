@@ -33,6 +33,14 @@ fn read_list_ref(t: office.opc.Tree, ppr: office.opc.Node) -> Option<ListRef> {
 }
 priv fn para_flag(t: office.opc.Tree, n: office.opc.Node) -> bool { t.attr_bool(n, "w:val") ?? true }
 
+/// Taking a paragraph or a style out of its list takes away the indents that came from the styles below it too.
+fn ParaState.clear_indents(mut s: ParaState) {
+    s.props.indent_start = 0.0
+    s.props.first_line = 0.0
+    s.props.start_chars = .None
+    s.props.first_line_chars = .None
+}
+
 /// Lays the children of a `w:pPr` over the state, `w:numPr` left out: the caller knows what the list brings.
 fn ParaState.apply(mut s: ParaState, t: office.opc.Tree, node: office.opc.Node, themed: Themed) {
     for c in t.children(node) {

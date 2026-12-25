@@ -601,6 +601,8 @@ pub struct Hyphenation {
     pub capitals: bool = true
     /// Also at the end of a column or page.
     pub at_column_end: bool = false
+    /// The whole line goes to the next column where its last word may not be divided, and not that word alone: as Word 2013 did it.
+    pub moves_line: bool = false
 }
 /// Flags of `w:compat`, all off in new documents.
 @derive(Copy, Eq, Show)

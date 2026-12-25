@@ -173,7 +173,14 @@ fn script_size(size: f64) -> f64 { ((size * 2.0 / 3.0 + 0.001) * 2.0).floor() / 
 /// How far a run stands above the baseline.
 fn RunProps.lift(r: RunProps) -> f64 {
     let size = if r.all_complex { r.complex_size } else { r.size }
-    r.raise + match r.vertical_align { .Baseline => 0.0, .Superscript => size * 0.33, .Subscript => size * -0.14 }
+    r.raise + match r.vertical_align { .Baseline => 0.0, .Superscript => half_points(size * superscript_rise(r.fonts.latin)), .Subscript => -half_points(size * 0.1) }
+}
+priv fn half_points(x: f64) -> f64 { (x * 2.0).round() / 2.0 }
+/// How high superscripts stand, as a part of the type size: read off PDFs that Word 2013 to 365 exported (240 places in 25 documents).
+priv fn superscript_rise(family: str) -> f64 {
+    let name = std.text.ascii_lower_str(family)
+    if name.starts_with("arial") || name.starts_with("helvetica") { 0.32 } else if name.starts_with("cambria") || name.starts_with("garamond") { 0.235 }
+    else if name.starts_with("calibri") { 0.348 } else { 0.358 }
 }
 
 /// Stores a box and returns its number.

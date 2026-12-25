@@ -70,3 +70,20 @@ test "a word comes into a justified line behind a tab as well" {
     let text = page_texts(lay(m)?.pages[0])
     assert text[0].0.contains("bbbbbb") && text[text.len() - 1].0 == "cc"
 }
+test "a tab goes to a stop that is just ahead of the text" {
+    // Four letters of 5 points end less than a tenth before the stop.
+    let m = sample([.Paragraph(words("aaaa\tb", 0))])
+    m.settings.default_tab = 20.04
+    let text = page_texts(lay(m)?.pages[0])
+    assert (text[text.len() - 1].1 - 40.04).abs() < 0.001
+}
+test "superscripts and subscripts stand whole half points off the line" {
+    let p = RunProps { fonts: .{ latin: "Times New Roman" }, size: 12.0, vertical_align: .Superscript }
+    assert p.lift() == 4.5
+    p.vertical_align = .Subscript
+    assert p.lift() == -1.0
+    p.fonts.latin = "Arial"
+    p.vertical_align = .Superscript
+    p.raise = 1.0
+    assert p.lift() == 5.0
+}

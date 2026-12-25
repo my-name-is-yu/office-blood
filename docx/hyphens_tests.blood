@@ -52,6 +52,8 @@ test "the last word of a page stays whole unless the file allows otherwise" {
         m.paras[0].widow_control = false
         let d = lay(m)?
         assert page_lines(d.pages[0])[7].trim() == "one two three four five" && page_lines(d.pages[1])[0].replace("\u{AD}", "").starts_with("associate")
+        m.settings.hyphenation.moves_line = true
+        assert page_lines(lay(m)?.pages[0]).len() == 7
         m.settings.hyphenation.at_column_end = true
         assert page_lines(lay(m)?.pages[0])[7].ends_with("\u{AD}")
     }
@@ -70,4 +72,19 @@ test "a file that asks for automatic hyphenation gets a warning for languages wi
 }
 test "places in the text move with the hyphens put before them" {
     assert moved([4, 8], 4) == 4 && moved([4, 8], 5) == 7 && moved([4, 8], 20) == 24
+}
+test "words in justified text are divided when the spaces would grow by half" {
+    provide { std.tasks.PoolTasks } {
+        // Letters and spaces of 5 points in 160: spaces of 8 without the word, and of 4.2 with a part of it.
+        let m = divided("aaaa aaaa aaaa aaaa aaaa aaaa associate and so on and on")
+        m.paras[0].align = .Both
+        assert page_lines(lay(m)?.pages[0])[0].ends_with("as\u{AD}")
+        // Spaces of 7 are not wide enough.
+        let full = divided("aaaaa aaaa aaaa aaaa aaaa aaaa associate and so on and on")
+        full.paras[0].align = .Both
+        assert !page_lines(lay(full)?.pages[0])[0].contains("as")
+        // Up to Word 2010 no space becomes narrower.
+        m.settings.mode = 14
+        assert !page_lines(lay(m)?.pages[0])[0].contains("as")
+    }
 }

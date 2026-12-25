@@ -636,7 +636,7 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
     let story = Story { items: std.mem.take(mut own.items), width: w, height: own.y }
     let after = if f.prev is .Some(q) { q.after } else { 0.0 }
     // The place in the text is where a line can stand: below what leaves no room beside it.
-    let frames = f.frames(line_place(.{ left: f.left, top: f.y + after, width: f.width, outs: f.outs }))
+    let frames = f.frames(line_place(.{ left: f.left, top: f.y + after, width: f.width, outs: f.outs }, 1.0))
     let rect = office.base.Rect.new(frames.place_x(p.horizontal, w), frames.place_y(p.vertical, story.height), w, story.height)
     // Up to Word 2010 the text of the first column lines up with the place, later the border does.
     if p.horizontal.at is .Offset { .. } { rect.x -= if cx.model.settings.mode < 15 { t.margins.left } else { -left_line(t) / 2.0 } }

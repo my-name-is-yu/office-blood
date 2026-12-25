@@ -214,6 +214,7 @@ fn DocReader.resolve_para(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.
         let node = st.child(r.styles.rows[i.to_u64()].node, "w:pPr")
         // The indents of a list hold from the style on that names it, and not at all when the paragraph leaves the list.
         if list is .Some(l) && from_style is .Some(f) && f.1 == i && !own_number { s.apply(r.numbering.tree, r.level_para(l), r.themed) }
+        if read_list_ref(st, node) is .Some(l) && l.num >= 0 && r.numbering.num(l.num).is_none() { s.clear_indents() }
         s.apply(st, node, r.themed)
     }
     if table_aligned && s.aligned && place.style == r.styles.paragraph && s.props.align == .Start && !r.model.settings.compat.override_table_style_font_size {
@@ -222,11 +223,7 @@ fn DocReader.resolve_para(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.
     if own_number {
         if list is .Some(l) { s.apply(r.numbering.tree, r.level_para(l), r.themed) }
         else if direct is .Some(d) && r.numbering.num(d.num).is_none() {
-            // Taking a paragraph out of its list takes the indents of its styles away too.
-            s.props.indent_start = 0.0
-            s.props.first_line = 0.0
-            s.props.start_chars = .None
-            s.props.first_line_chars = .None
+            s.clear_indents()
         }
     }
     s.apply(t, ppr, r.themed)

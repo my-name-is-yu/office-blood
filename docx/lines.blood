@@ -125,7 +125,7 @@ priv fn Engine.fill_line(
             let room = right - pen
             let force = !narrow && at == from && pen <= start + 0.01 || !narrow && at == from && b.lines.is_empty() && b.label.is_some()
             let fit = if pp.align == .Both && cx.model.settings.mode >= 15 { fit_shrunk(b.shaped, at, room, force) } else { b.shaped.fit(at, room, force) }
-            if b.may_divide(cx.model.settings.hyphenation, at, fit, room) { if b.divide(at, fit, room, pp.align == .Both && cx.model.settings.mode >= 15) is .Some(part) { fit = part } }
+            if b.divisions.len() > 0 { if b.divide(cx.model.settings.hyphenation, at, fit, room, pp.align == .Both && cx.model.settings.mode >= 15) is .Some(part) { fit = part } }
             text_from = at
             text_x = pen
             stretch = .Some(fit)
@@ -148,7 +148,6 @@ priv fn Engine.fill_line(
             right = right.max(reach)
             if (stop > right + 0.01 || stop < pen - 0.05) && at > from {
                 // A default stop beyond the edge goes to the next line, and so does a placed tab to somewhere before the pen.
-                ends = .Wrap
                 stretch = .None
                 break
             }
@@ -297,7 +296,7 @@ priv fn Engine.next_stop(
     }
     let found: Option<TabStop> = .None
     for t in pp.tabs {
-        if t.kind != .Bar && t.at > pen + 0.05 { found = .Some(t); break }
+        if t.kind != .Bar && t.at > pen + AT_STOP { found = .Some(t); break }
     }
     // The text of a hanging paragraph starts at an implied stop.
     let hang = first && b.first_line < 0.0 && pen < b.indent_start - 0.05 && !cx.model.settings.compat.no_tab_hanging_indent
@@ -313,9 +312,11 @@ priv fn Engine.next_stop(
     let step = cx.model.settings.default_tab
     // Word lets tabs without any length be.
     if !(step > 0.05) { return (pen, .None, right) }
-    let k = ((pen + 0.05) / step).floor() + 1.0
+    let k = ((pen + AT_STOP) / step).floor() + 1.0
     (k * step, .None, right)
 }
+/// Text that ends this close before a stop is at it already. Word goes to a stop a twentieth of a point away.
+priv const AT_STOP: f64 = 0.005
 /// Where the text after a tab starts, so that it stands about `at` without going back or over `right`.
 priv fn aligned_stop(s: office.text.Shaped, from: u64, pen: f64, at: f64, right: f64, kind: TabKind) -> f64 {
     if from >= s.len() { return at.max(pen) }
@@ -487,12 +488,12 @@ priv fn office.text.Shaped.is_blank(s: office.text.Shaped, from: u64, to: u64) -
 /// The least number of grid lines that hold `natural`.
 priv fn grid_height(natural: f64, grid: f64) -> f64 { ((natural - 0.05) / grid).ceil().max(1.0) * grid }
 
-/// The first height from the top of `room` on where a line of text finds a free stretch.
-fn line_place(room: Room) -> f64 {
+/// The first height from the top of `room` on where a line `height` points high finds a free stretch.
+fn line_place(room: Room, height: f64) -> f64 {
     let y = room.top
     let spans: Vec<(f64, f64)> = []
     for _ in 0..room.outs.len() + 1 {
-        let next = free_spans(room, false, 0.0, room.width, y, 1.0, mut spans)
+        let next = free_spans(room, false, 0.0, room.width, y, height, mut spans)
         if !spans.is_empty() { break }
         y = next.max(y + 0.1)
     }

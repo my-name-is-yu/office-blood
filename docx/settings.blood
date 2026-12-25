@@ -37,6 +37,7 @@ fn read_settings(t: office.opc.Tree) -> Settings {
             .Some("compatibilityMode") => s.mode = std.num.clamp(t.attr_i64(c, "w:val") ?? 12, 11, 15).to_u32(),
             .Some("allowTextAfterFloatingTableBreak") => s.compat.text_after_floating_table_break = t.attr_bool(c, "w:val") ?? false,
             .Some("allowHyphenationAtTrackBottom") => s.hyphenation.at_column_end = t.attr_bool(c, "w:val") ?? false,
+            .Some("useWord2013TrackBottomHyphenation") => s.hyphenation.moves_line = t.attr_bool(c, "w:val") ?? false,
             .Some("overrideTableStyleFontSizeAndJustification") => s.compat.override_table_style_font_size = t.attr_bool(c, "w:val") ?? false,
             _ => {},
         }

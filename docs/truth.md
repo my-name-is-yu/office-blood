@@ -136,6 +136,9 @@ From the metafiles, which our lines match to about half a point where the fonts 
 - **Justified lines** (compatibility mode 15): Word takes one more word in, or its part before a hyphen, when the spaces keep three quarters of their width and
   would grow at least twice as much without it. This tells what Word did in 2217 of 2242 lines of 20 exported documents, the rule of
   LibreOffice in 2210. In mode 14 Word never narrows spaces (57 lines of one document).
+- **Divided words** (`w:autoHyphenation`; 100 divisions in four documents of Word 2016 to 365): in justified text of mode 15 Word divides the next word when the spaces would
+  become half as wide again without it (all at 1.50 or more, no word left whole above 1.47 that its dictionary divides), whatever `w:hyphenationZone` says. A part of a word comes in
+  under the rule for whole words, and a longer part has to pass it against the shorter one. TeX's patterns allow 43 of 46 English and Russian divisions seen.
 - **Widths of text** are those of the nominal size: 234 lines of Calibri 11 are 1.0013 times as wide as the sum of the advances, though the PDF gives the size
   as 11.04, a whole number of dots at 600 dpi. PowerPoint sets Calibri about 0.4% narrower: it kerns.
 - **Lines are as far apart** in exports as we set them: in 60 pairs of font and size the distance agrees to 0.05 pt (Word writes multiples of 0.12 pt).
@@ -145,7 +148,12 @@ From the metafiles, which our lines match to about half a point where the fonts 
 From PDFs that Word exported (`tools/truth` pairs), which our lines match to about 0.1 pt where the fonts are known:
 
 - **A number or bullet** raises its line by what it has above the baseline and never lowers it: `Symbol` bullets do, those in `Courier New` and
-  `Wingdings` do not.
+  `Wingdings` do not. Line spacing in percent does not multiply what it adds: Times New Roman 12 at 150% is 20.7 pt high, and 21.6 with such a bullet.
+- **Superscripts and subscripts** stand a number of half points off the line: subscripts 0.1 sizes, superscripts 0.36 in Times New Roman (12 pt: 4.5), 0.35 in
+  Calibri, 0.32 in Arial and 0.24 in Cambria and Garamond (25 documents of Word 2013 to 365). Word 2010 raises them by what the font says, 0.45 to 0.48.
+- **Leaders** of tabs are letters of a whole number of printer dots, at multiples of that width from the left edge of the page.
+- **A tab** goes to a stop 0.05 pt away; one whose default stop lies beyond the right edge begins the next line (two documents).
+- **A paragraph below an object** that leaves no room beside it begins there with its space above it, also when that space would fit above the object (2 documents), but not below a floating table (1).
 - **A line that holds only a picture** ends at the lower edge of the picture; the descent of the paragraph mark adds nothing.
 - **What spacing in percent adds** to such a line follows from the format of the run that holds the picture, not from the mark.
 - **A line around text** (`w:bdr`) makes the line of text higher by its width at both sides.
