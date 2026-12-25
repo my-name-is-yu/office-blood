@@ -1,0 +1,203 @@
+namespace office.raster
+
+/// A paint ready to give pixels: `fill` writes them for any part of a row.
+enum Shade {
+    None
+    Solid { color: u32 }
+    Gradient { ramp: Ramp }
+    Tile { tile: TileShade }
+    Pattern { pattern: PatternShade }
+}
+/// The colours of a gradient at even steps, premultiplied, and the way from a pixel to its offset.
+struct Ramp { colors: Vec<u32>, shape: office.scene.GradientShape, spread: office.scene.Spread, to_shape: office.base.Matrix }
+/// `texture` once per unit square; `to_unit` maps pixels to units.
+struct TileShade { texture: Texture, to_unit: office.base.Matrix, mirror_x: bool, mirror_y: bool }
+struct PatternShade {
+    bits: u64
+    foreground: u32
+    background: u32
+    /// The side of a cell and a corner of the pattern, in pixels.
+    cell_x: f64
+    cell_y: f64
+    x: f64
+    y: f64
+}
+
+priv const RAMP: u64 = 1024
+
+fn Ramp.new(g: office.scene.Gradient, to_device: office.base.Matrix) -> Option<Ramp> {
+    let .Some(to_shape) = to_device.concat(g.matrix).invert() else { return .None }
+    let n = g.stops.len()
+    if n == 0 { return .None }
+    let colors: Vec<u32> = Vec.with_capacity(RAMP)
+    let k: u64 = 0
+    for i in 0..RAMP {
+        let t = i.to_f64() / (RAMP - 1).to_f64()
+        while k < n && g.stops[k].offset <= t { k += 1 }
+        let c = if k == 0 { g.stops[0].color } else if k == n { g.stops[n - 1].color } else {
+            let (a, b) = (g.stops[k - 1], g.stops[k])
+            a.color.lerp(b.color, (t - a.offset) / (b.offset - a.offset))
+        }
+        colors.push(premultiply(c))
+    }
+    .Some(.{ colors: move colors, shape: g.shape, spread: g.spread, to_shape })
+}
+
+/// Writes the pixels from `(x, y)` on into `out`, four bytes each. `scratch` is only memory to work in.
+fn Shade.fill(s: Shade, x: i64, y: i64, mut out: [u8], mut scratch: Vec<f32>) {
+    match s {
+        .None => std.slice.fill(mut out, 0u8),
+        .Solid(color) => {
+            let c = color
+            for i in 0..out.len() / 4 { std.bytes.store_u32_le_slice(mut out, i * 4, c) }
+        },
+        .Gradient(ramp) => ramp.fill(x, y, mut out, mut scratch),
+        .Tile(tile) => tile.fill(x, y, mut out),
+        .Pattern(pattern) => pattern.fill(x, y, mut out),
+    }
+}
+
+priv fn Ramp.fill(r: Ramp, x: i64, y: i64, mut out: [u8], mut scratch: Vec<f32>) {
+    let n = out.len() / 4
+    if scratch.len() < n { scratch = Vec.filled(n, 0.0f32) }
+    let t = scratch.slice_mut(0, n)
+    let m = r.to_shape
+    // The first pixel in the space of the shape, and the step from one to the next.
+    let p = m.apply(.{ x: x.to_f64() + 0.5, y: y.to_f64() + 0.5 })
+    let (dx, dy) = (m.a, m.b)
+    match r.shape {
+        .Linear { from, to } => {
+            let d = to.sub(from)
+            let square = d.x * d.x + d.y * d.y
+            if square > 0.0 {
+                let first = ((p.x - from.x) * d.x + (p.y - from.y) * d.y) / square
+                let step = (dx * d.x + dy * d.y) / square
+                fill_linear(mut t, first, step)
+            } else { std.slice.fill(mut t, 1.0f32) }
+        },
+        .Radial { from, from_radius, to, to_radius } => fill_radial(mut t, p.sub(from), dx, dy, to.sub(from), from_radius, to_radius),
+        .Rect { inner, outer } => fill_rect_shape(mut t, p, dx, dy, inner, outer),
+    }
+    let colors = r.colors.view_of()
+    if colors.len() < RAMP { return }
+    let top = (RAMP - 1).to_f32()
+    match r.spread {
+        .Pad => {
+            for i in 0..n {
+                let k = (t[i].max(0.0f32).min(1.0f32) * top + 0.5f32).to_u32().to_u64() & (RAMP - 1)
+                std.bytes.store_u32_le_slice(mut out, i * 4, colors[k])
+            }
+        },
+        .Repeat => {
+            for i in 0..n {
+                let k = ((t[i] - t[i].floor()) * top + 0.5f32).to_u32().to_u64() & (RAMP - 1)
+                std.bytes.store_u32_le_slice(mut out, i * 4, colors[k])
+            }
+        },
+        .Reflect => {
+            for i in 0..n {
+                let u = t[i] * 0.5f32
+                let v = (u - u.floor()) * 2.0f32
+                let k = ((if v > 1.0f32 { 2.0f32 - v } else { v }) * top + 0.5f32).to_u32().to_u64() & (RAMP - 1)
+                std.bytes.store_u32_le_slice(mut out, i * 4, colors[k])
+            }
+        },
+    }
+}
+priv fn fill_linear(mut t: [f32], first: f64, step: f64) {
+    let n = t.len()
+    if step == 0.0 { std.slice.fill(mut t, first.to_f32()); return }
+    for i in 0..n { t[i] = (first + step * i.to_f64()).to_f32() }
+}
+/// The larger offset at which a circle between the two passes through each point. Points no circle reaches take
+/// the offset of the first circle.
+priv fn fill_radial(mut t: [f32], p: office.base.Point, dx: f64, dy: f64, d: office.base.Point, r0: f64, r1: f64) {
+    let dr = r1 - r0
+    let a = d.x * d.x + d.y * d.y - dr * dr
+    let n = t.len()
+    if a < 0.0 && (dr > 0.0 && d.x * d.x + d.y * d.y < dr * dr) {
+        // One circle holds the other: every point has one offset with a positive radius.
+        let k = 1.0 / a
+        for i in 0..n {
+            let (x, y) = (p.x + dx * i.to_f64(), p.y + dy * i.to_f64())
+            let b = x * d.x + y * d.y + r0 * dr
+            let c = x * x + y * y - r0 * r0
+            t[i] = ((b - (b * b - a * c).max(0.0).sqrt()) * k).to_f32()
+        }
+        return
+    }
+    for i in 0..n {
+        let (x, y) = (p.x + dx * i.to_f64(), p.y + dy * i.to_f64())
+        let b = x * d.x + y * d.y + r0 * dr
+        let c = x * x + y * y - r0 * r0
+        let v: f64 = 0.0
+        if a.abs() < 1e-12 { if b != 0.0 { v = c / (2.0 * b) } } else {
+            let disc = b * b - a * c
+            if disc >= 0.0 {
+                let root = disc.sqrt()
+                let (u, w) = ((b + root) / a, (b - root) / a)
+                v = u.max(w)
+                if r0 + v * dr < 0.0 { v = u.min(w) }
+                if r0 + v * dr < 0.0 { v = 0.0 }
+            }
+        }
+        t[i] = v.to_f32()
+    }
+}
+priv fn fill_rect_shape(mut t: [f32], p: office.base.Point, dx: f64, dy: f64, inner: office.base.Rect, outer: office.base.Rect) {
+    let (l, u) = (rect_slope(inner.x - outer.x), rect_slope(inner.y - outer.y))
+    let (r, b) = (rect_slope(outer.right() - inner.right()), rect_slope(outer.bottom() - inner.bottom()))
+    for i in 0..t.len() {
+        let (x, y) = (p.x + dx * i.to_f64(), p.y + dy * i.to_f64())
+        let h = ((inner.x - x) * l).max((x - inner.right()) * r)
+        let v = ((inner.y - y) * u).max((y - inner.bottom()) * b)
+        t[i] = h.max(v).max(0.0).min(1e6).to_f32()
+    }
+}
+priv fn rect_slope(width: f64) -> f64 { if width > 1e-9 { 1.0 / width } else { 1e9 } }
+
+/// Averages the pattern over every pixel, so that it stays even at any size.
+priv fn PatternShade.fill(p: PatternShade, x: i64, y: i64, mut out: [u8]) {
+    // How much of the pixel row each pattern column has in the foreground.
+    let share: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let v = pattern_phase(y.to_f64() - p.y, p.cell_y)
+    let left = 1.0 / p.cell_y
+    let whole = left
+    // Pixels many patterns high see the average of all rows.
+    if left > 64.0 { left = 64.0; whole = 64.0 }
+    while left > 1e-9 {
+        let row = v.floor()
+        let part = (row + 1.0 - v).min(left)
+        let bits = p.bits >> ((7 - row.to_u64() % 8) * 8) & 255
+        for c in 0..8 { if bits >> (7 - c) & 1 == 1 { share[c] += part / whole } }
+        left -= part
+        v = row + 1.0
+    }
+    let sum: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for c in 0..8 { sum[c + 1] = sum[c] + share[c] }
+    let step = 1.0 / p.cell_x
+    let u = pattern_phase(x.to_f64() - p.x, p.cell_x)
+    for i in 0..out.len() / 4 {
+        let area = pattern_area(share, sum, u + step) - pattern_area(share, sum, u)
+        let k = (area * p.cell_x * 255.0 + 0.5).max(0.0).min(255.0).to_u32()
+        let c = if k == 255 { p.foreground } else if k == 0 { p.background }
+            else { scale_pixel(p.foreground, k) + scale_pixel(p.background, 255 - k) }
+        std.bytes.store_u32_le_slice(mut out, i * 4, c)
+        u += step
+        if u >= 8.0 { u -= (u / 8.0).floor() * 8.0 }
+    }
+}
+priv fn pattern_phase(at: f64, cell: f64) -> f64 {
+    let u = at / cell
+    let v = u - (u / 8.0).floor() * 8.0
+    // A hair below a cell border is the border.
+    let v = if v.ceil() - v < 1e-6 { v.ceil() } else { v }
+    if v >= 8.0 || !v.is_finite() { 0.0 } else { v }
+}
+/// The foreground from the pattern's left side to `u`, in cells.
+priv fn pattern_area(share: [f64; 8], sum: [f64; 9], u: f64) -> f64 {
+    let turns = (u / 8.0).floor()
+    let v = (u - turns * 8.0).max(0.0)
+    let c = std.num.min(v.to_u64(), 7)
+    turns * sum[8] + sum[c] + share[c] * (v - c.to_f64())
+}

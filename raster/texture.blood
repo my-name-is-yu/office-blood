@@ -1,0 +1,303 @@
+namespace office.raster
+
+/// Premultiplied RGBA pixels to draw from.
+struct Texture { width: u64, height: u64, pixels: Vec<u8>, opaque: bool }
+
+/// Takes straight RGBA pixels. `.None` unless there are four bytes for every pixel, and at least one pixel.
+fn Texture.from_straight(width: u64, height: u64, move pixels: Vec<u8>) -> Option<Texture> {
+    if width == 0 || height == 0 || width > 0xFFFF_FFFF || height > 0xFFFF_FFFF || pixels.len() != width * height * 4 { return .None }
+    let opaque = premultiply_all(mut pixels)
+    .Some(.{ width, height, pixels: move pixels, opaque })
+}
+/// Whether every pixel was opaque.
+priv fn premultiply_all(mut p: [u8]) -> bool {
+    let alpha = std.simd.u32x8.splat(0xFF00_0000)
+    let opaque = true
+    let at: u64 = 0
+    let n = p.len()
+    while at + 32 <= n {
+        if ((std.simd.u32x8.load(p, at) & alpha) != alpha).bitmask() != 0 {
+            opaque = false
+            for i in 0..8 { premultiply_at(mut p, at + i * 4) }
+        }
+        at += 32
+    }
+    while at + 4 <= n {
+        if p[at + 3] != 255 { opaque = false; premultiply_at(mut p, at) }
+        at += 4
+    }
+    opaque
+}
+@inline
+priv fn premultiply_at(mut p: [u8], at: u64) {
+    let v = std.bytes.load_u32_le(p, at)
+    std.bytes.store_u32_le_slice(mut p, at, scale_pixel(v | 0xFF00_0000, v >> 24))
+}
+
+/// Averages blocks of `fx` by `fy` pixels. The last block of a row or column may be smaller.
+fn Texture.reduce(t: Texture, fx: u64, fy: u64) -> Texture {
+    let (w, h) = ((t.width + fx - 1) / fx, (t.height + fy - 1) / fy)
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0)
+    let sums: Vec<u32> = Vec.filled(w * 4, 0)
+    let stride = t.width * 4
+    for y in 0..h {
+        std.slice.fill(mut sums, 0u32)
+        let rows = std.num.min(fy, t.height - y * fy)
+        for r in 0..rows {
+            let from = (y * fy + r) * stride
+            add_blocks(mut sums, t.pixels[from..from + stride], fx)
+        }
+        let row = out.slice_mut(y * w * 4, (y + 1) * w * 4)
+        for x in 0..w {
+            let count = (rows * std.num.min(fx, t.width - x * fx)).to_u32()
+            for c in 0..4 { row[x * 4 + c] = ((sums[x * 4 + c] + count / 2) / count).to_u8() }
+        }
+    }
+    .{ width: w, height: h, pixels: move out, opaque: t.opaque }
+}
+@overflow(wrap)
+priv fn add_blocks(mut sums: [u32], row: [u8], fx: u64) {
+    let at: u64 = 0
+    let block: u64 = 0
+    while at + 4 <= row.len() && block + 4 <= sums.len() {
+        let end = std.num.min(at + fx * 4, row.len())
+        let (r, g, b, a) = (0u32, 0u32, 0u32, 0u32)
+        while at + 4 <= end {
+            r += row[at].to_u32()
+            g += row[at + 1].to_u32()
+            b += row[at + 2].to_u32()
+            a += row[at + 3].to_u32()
+            at += 4
+        }
+        sums[block] += r
+        sums[block + 1] += g
+        sums[block + 2] += b
+        sums[block + 3] += a
+        block += 4
+    }
+}
+
+/// Rows and columns swapped.
+fn Texture.transpose(t: Texture) -> Texture {
+    let out: Vec<u8> = Vec.filled(t.pixels.len(), 0)
+    let (w, h) = (t.width, t.height)
+    // In blocks, so that both sides stay in the cache.
+    let top: u64 = 0
+    while top < h {
+        let bottom = std.num.min(top + 32, h)
+        for x in 0..w {
+            for y in top..bottom {
+                std.bytes.store_u32_le_slice(mut out, (x * h + y) * 4, std.bytes.load_u32_le(t.pixels, (y * w + x) * 4))
+            }
+        }
+        top = bottom
+    }
+    .{ width: h, height: w, pixels: move out, opaque: t.opaque }
+}
+
+/// Which source samples make up each pixel along one axis: `taps` weights from `start[i]` on, 1 being 16384.
+priv struct Axis { taps: u64, start: Vec<u32>, weights: Vec<i32> }
+
+/// `count` pixels, the centre of the first at `first` in the source and `step` between them. Samples outside
+/// `low..high` are taken from its edge. Enlarging interpolates; reducing averages the area of each pixel.
+priv fn Axis.new(count: u64, first: f64, step: f64, low: u64, high: u64) -> Axis {
+    let size = step.abs().max(1.0)
+    let taps = std.num.min(size.ceil().to_u64() + 1, high - low)
+    let start: Vec<u32> = Vec.with_capacity(count)
+    let weights: Vec<i32> = Vec.filled(count * taps, 0)
+    let (lo, hi) = (low.to_f64(), high.to_f64())
+    for i in 0..count {
+        let center = first + step * i.to_f64()
+        let (a, b) = (center - size / 2.0, center + size / 2.0)
+        let from = (a.max(lo).min(hi - 1.0).floor().to_u64())
+        let from = std.num.min(from, high - taps)
+        start.push(from.to_u32())
+        let row = weights.slice_mut(i * taps, (i + 1) * taps)
+        let total: i32 = 0
+        let (best, best_weight) = (0u64, 0i32)
+        for k in 0..taps {
+            let s = (from + k).to_f64()
+            // Everything beyond the edge samples belongs to them.
+            let l = if from + k == low { -1e30 } else { s }
+            let r = if from + k + 1 == high { 1e30 } else { s + 1.0 }
+            let w = ((b.min(r) - a.max(l)).max(0.0) / size * 16384.0 + 0.5).to_i32()
+            row[k] = w
+            total += w
+            if w > best_weight { best = k; best_weight = w }
+        }
+        row[best] += 16384 - total
+    }
+    .{ taps, start: move start, weights: move weights }
+}
+
+/// Where a pixel grid lies in a texture: the centre of its first pixel and the steps from pixel to pixel, in
+/// samples, and the part of the texture that may be used.
+@derive(Copy)
+struct Window { x: f64, y: f64, step_x: f64, step_y: f64, left: u64, top: u64, right: u64, bottom: u64 }
+
+/// The texture seen through `width` by `height` pixels.
+fn Texture.resample(t: Texture, width: u64, height: u64, at: Window) -> Texture {
+    let (fx, fy) = (reduction(at.step_x), reduction(at.step_y))
+    if fx > 1 || fy > 1 {
+        let small = t.reduce(fx, fy)
+        let (kx, ky) = (fx.to_f64(), fy.to_f64())
+        return small.resample_near(width, height, .{
+            x: at.x / kx, y: at.y / ky, step_x: at.step_x / kx, step_y: at.step_y / ky,
+            left: at.left / fx, top: at.top / fy, right: (at.right + fx - 1) / fx, bottom: (at.bottom + fy - 1) / fy,
+        })
+    }
+    t.resample_near(width, height, at)
+}
+/// The whole factor to reduce by first when there are at least four samples to a pixel.
+priv fn reduction(step: f64) -> u64 { if step.abs() >= 4.0 { (step.abs() / 2.0).min(65536.0).to_u64() } else { 1 } }
+
+priv fn Texture.resample_near(t: Texture, width: u64, height: u64, at: Window) -> Texture {
+    let right = std.num.min(at.right, t.width)
+    let bottom = std.num.min(at.bottom, t.height)
+    let out: Vec<u8> = Vec.filled(width * height * 4, 0)
+    if at.left >= right || at.top >= bottom || width == 0 || height == 0 {
+        return .{ width, height, pixels: move out, opaque: false }
+    }
+    let across = Axis.new(width, at.x, at.step_x, at.left, right)
+    let down = Axis.new(height, at.y, at.step_y, at.top, bottom)
+    // Only the columns some pixel needs.
+    let (first, last) = (across.start[0].to_u64(), across.start[0].to_u64())
+    for s in across.start { first = std.num.min(first, s.to_u64()); last = std.num.max(last, s.to_u64()) }
+    let columns = last + across.taps - first
+    for s in mut across.start { s -= first.to_u32() }
+    let sums: Vec<i32> = Vec.filled(columns * 4, 0)
+    let stride = t.width * 4
+    let drawn: Option<(u32, u64)> = .None
+    for y in 0..height {
+        let weights = down.weights[y * down.taps..(y + 1) * down.taps]
+        // An enlarged picture repeats rows with the same weights at its edges.
+        let same = if drawn is .Some(d) {
+            let (s, r) = d
+            s == down.start[y] && std.slice.eq(weights, down.weights[r * down.taps..(r + 1) * down.taps])
+        } else { false }
+        if same {
+            out.copy_within(y * width * 4, (y - 1) * width * 4, width * 4)
+            continue
+        }
+        for k in 0..down.taps {
+            let from = (down.start[y].to_u64() + k) * stride + first * 4
+            weigh_row(mut sums, t.pixels[from..from + columns * 4], weights[k], k == 0)
+        }
+        for v in mut sums { v = v + 32 >> 6 }
+        gather_row(mut out.slice_mut(y * width * 4, (y + 1) * width * 4), sums, across)
+        drawn = .Some((down.start[y], y))
+    }
+    .{ width, height, pixels: move out, opaque: t.opaque }
+}
+@overflow(wrap)
+priv fn weigh_row(mut sums: [i32], row: [u8], weight: i32, first: bool) {
+    let n = sums.len()
+    if row.len() < n || (weight == 0 && !first) { return }
+    let i: u64 = 0
+    let w = std.simd.i32x8.splat(weight)
+    while i + 16 <= n {
+        let v = std.simd.i16x16.widen_u8(std.simd.u8x16.load(row, i))
+        let (a, b) = halves(v)
+        let (a, b) = (a * w, b * w)
+        if first { a.store_slice(mut sums, i); b.store_slice(mut sums, i + 8) } else {
+            std.simd.i32x8.store_slice(a + std.simd.i32x8.load_slice(sums, i), mut sums, i)
+            std.simd.i32x8.store_slice(b + std.simd.i32x8.load_slice(sums, i + 8), mut sums, i + 8)
+        }
+        i += 16
+    }
+    while i < n {
+        sums[i] = (if first { 0 } else { sums[i] }) + row[i].to_i32() * weight
+        i += 1
+    }
+}
+@inline(always)
+@overflow(wrap)
+priv fn halves(v: simd<i16, 16>) -> (simd<i32, 8>, simd<i32, 8>) {
+    let a = v.to_array()
+    (
+        std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]])),
+        std.simd.i32x8.widen_i16(std.simd.i16x8.from_array([a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]])),
+    )
+}
+@overflow(wrap)
+priv fn gather_row(mut out: [u8], sums: [i32], across: Axis) {
+    let taps = across.taps
+    for x in 0..out.len() / 4 {
+        let from = across.start[x].to_u64() * 4
+        let acc = std.simd.i32x4.splat(1 << 21)
+        let weights = across.weights[x * taps..(x + 1) * taps]
+        if from + taps * 4 > sums.len() { return }
+        for k in 0..taps { acc = acc + std.simd.i32x4.load_slice(sums, from + k * 4) * std.simd.i32x4.splat(weights[k]) }
+        let v = acc.to_array()
+        out[x * 4] = (v[0] >> 22).to_u8()
+        out[x * 4 + 1] = (v[1] >> 22).to_u8()
+        out[x * 4 + 2] = (v[2] >> 22).to_u8()
+        out[x * 4 + 3] = (v[3] >> 22).to_u8()
+    }
+}
+
+/// The colour between four samples, `x` and `y` counted in samples from the middle of the first one. Samples
+/// outside the texture are those of its edge.
+@inline
+fn Texture.between(t: Texture, x: f64, y: f64) -> u32 {
+    let (fx, fy) = (x.floor(), y.floor())
+    let (x0, y0) = (texture_index(fx, t.width), texture_index(fy, t.height))
+    let (x1, y1) = (texture_index(fx + 1.0, t.width), texture_index(fy + 1.0, t.height))
+    let (kx, ky) = (((x - fx) * 256.0).to_u32(), ((y - fy) * 256.0).to_u32())
+    blend_four(t.at(x0, y0), t.at(x1, y0), t.at(x0, y1), t.at(x1, y1), kx, ky)
+}
+@inline
+priv fn texture_index(v: f64, size: u64) -> u64 { v.max(0.0).min((size - 1).to_f64()).to_u64() }
+@inline
+fn Texture.at(t: Texture, x: u64, y: u64) -> u32 { std.bytes.load_u32_le(t.pixels, (y * t.width + x) * 4) }
+/// Weights are parts of 256.
+@inline
+@overflow(wrap)
+fn blend_four(a: u32, b: u32, c: u32, d: u32, kx: u32, ky: u32) -> u32 {
+    let k11 = kx * ky
+    let k10 = (kx << 8) - k11
+    let k01 = (ky << 8) - k11
+    let k00 = 65536 - k11 - k10 - k01
+    let out: u32 = 0
+    for i in 0..4u32 {
+        let s = i * 8
+        let v = (a >> s & 255) * k00 + (b >> s & 255) * k10 + (c >> s & 255) * k01 + (d >> s & 255) * k11 + 32768
+        out |= (v >> 16) << s
+    }
+    out
+}
+
+/// Writes the pixels of a repeated texture from `(x, y)` on.
+fn TileShade.fill(t: TileShade, x: i64, y: i64, mut out: [u8]) {
+    let m = t.to_unit
+    let p = m.apply(.{ x: x.to_f64() + 0.5, y: y.to_f64() + 0.5 })
+    let (w, h) = (t.texture.width, t.texture.height)
+    let (fw, fh) = (w.to_f64(), h.to_f64())
+    for i in 0..out.len() / 4 {
+        let (u, v) = (p.x + m.a * i.to_f64(), p.y + m.b * i.to_f64())
+        let (sx, sy) = (u.floor(), v.floor())
+        let (fu, fv) = ((u - sx) * fw - 0.5, (v - sy) * fh - 0.5)
+        // Snap to a sample when the pixels match, so that nothing is blurred by rounding.
+        let (cx, cy) = (tile_floor(fu), tile_floor(fv))
+        let (kx, ky) = (((fu - cx) * 256.0).max(0.0).to_u32(), ((fv - cy) * 256.0).max(0.0).to_u32())
+        let (x0, x1) = (tile_index(cx, sx, w, t.mirror_x), tile_index(cx + 1.0, sx, w, t.mirror_x))
+        let (y0, y1) = (tile_index(cy, sy, h, t.mirror_y), tile_index(cy + 1.0, sy, h, t.mirror_y))
+        let s = t.texture
+        let c = if kx == 0 && ky == 0 { s.at(x0, y0) } else { blend_four(s.at(x0, y0), s.at(x1, y0), s.at(x0, y1), s.at(x1, y1), kx, ky) }
+        std.bytes.store_u32_le_slice(mut out, i * 4, c)
+    }
+}
+@inline
+priv fn tile_floor(v: f64) -> f64 {
+    let near = (v + 0.5).floor()
+    if (v - near).abs() < 0.004 { near } else { v.floor() }
+}
+/// The sample at `at` of tile number `tile`, where one before or after the texture belongs to its neighbour.
+@inline
+priv fn tile_index(at: f64, tile: f64, size: u64, mirror: bool) -> u64 {
+    let n = size.to_f64()
+    let (k, tile) = if at < 0.0 { (at + n, tile - 1.0) } else if at >= n { (at - n, tile + 1.0) } else { (at, tile) }
+    let k = k.max(0.0).min(n - 1.0)
+    let odd = mirror && tile - (tile / 2.0).floor() * 2.0 >= 1.0
+    (if odd { n - 1.0 - k } else { k }).to_u64()
+}

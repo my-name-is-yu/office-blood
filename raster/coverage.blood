@@ -1,0 +1,360 @@
+namespace office.raster
+
+/// A run of pixels with the same coverage, 1 to 255.
+@derive(Copy)
+struct Span { x: i32, y: i32, len: u32, cover: u32 }
+
+/// An edge in 1/256 pixels relative to the area, going down (`up` false) or up.
+@derive(Copy)
+priv struct Edge { x0: i32, y0: i32, x1: i32, y1: i32, up: bool }
+
+/// Turns closed outlines into anti-aliased spans by exact area coverage.
+///
+/// `begin` sets the pixels wanted, `line` and `add` give edges in device pixels, and `finish` leaves the spans in
+/// `spans`, by rows and then from left to right, in device pixels. Where edges of one path cross inside a
+/// pixel the coverage is that of the summed windings, as in FreeType and AGG. The buffers are kept between paths.
+struct Coverage {
+    area: Area
+    /// The size of `area` in pixels.
+    width: f64
+    height: f64
+    edges: Vec<Edge>
+    cells: Vec<i32>
+    /// The first and last touched cell of each row of the band; first past last when there is none.
+    touched: Vec<RowReach>
+    spans: Vec<Span>
+}
+@derive(Copy)
+priv struct RowReach { from: u32, to: u32 }
+
+priv const NO_REACH: RowReach = RowReach { from: 0xFFFF_FFFF, to: 0 }
+/// Cells swept at once: they stay in the second level cache.
+priv const BAND_CELLS: u64 = 262_144
+/// The summed area of a covered cell: 256 rows of twice 256 columns.
+priv const FULL_CELL: i32 = 131_072
+
+fn Coverage.new() -> Coverage {
+    Coverage {
+        area: .{ x0: 0, y0: 0, x1: 0, y1: 0 }, width: 0.0, height: 0.0,
+        edges: [], cells: [], touched: [], spans: [],
+    }
+}
+
+/// Starts a path that may only touch `area`.
+fn Coverage.begin(mut c: Coverage, area: Area) {
+    c.area = area
+    c.width = area.width().to_f64()
+    c.height = area.height().to_f64()
+    c.edges.clear()
+    c.spans.clear()
+}
+
+/// Adds the edge from `(ax, ay)` to `(bx, by)` in device pixels. Edges in any order make up the outlines, as long
+/// as every outline is closed.
+fn Coverage.line(mut c: Coverage, ax: f64, ay: f64, bx: f64, by: f64) {
+    let (x0, y0) = (ax - c.area.x0.to_f64(), ay - c.area.y0.to_f64())
+    let (x1, y1) = (bx - c.area.x0.to_f64(), by - c.area.y0.to_f64())
+    let (w, h) = (c.width, c.height)
+    if x0 >= 0.0 && x1 >= 0.0 && x0 <= w && x1 <= w && y0 >= 0.0 && y1 >= 0.0 && y0 <= h && y1 <= h {
+        c.push_edge(x0, y0, x1, y1)
+        return
+    }
+    c.clip_line(x0, y0, x1, y1)
+}
+/// The part of the edge above and below the area goes; the parts to the left and right move onto its sides.
+@cold
+priv fn Coverage.clip_line(mut c: Coverage, x0: f64, y0: f64, x1: f64, y1: f64) {
+    let (w, h) = (c.width, c.height)
+    if !(x0.abs() + y0.abs() + x1.abs() + y1.abs()).is_finite() || y0 == y1 { return }
+    let (ta, tb) = ((0.0 - y0) / (y1 - y0), (h - y0) / (y1 - y0))
+    let (from, to) = (ta.min(tb).max(0.0), ta.max(tb).min(1.0))
+    if from >= to { return }
+    let cuts: [f64; 4] = [from, to, to, to]
+    let count: u64 = 1
+    if x0 != x1 {
+        let (l, r) = ((0.0 - x0) / (x1 - x0), (w - x0) / (x1 - x0))
+        for t in [l.min(r), l.max(r)] {
+            if t > from && t < to { cuts[count] = t; count += 1 }
+        }
+    }
+    cuts[count] = to
+    let (px, py) = (x0 + (x1 - x0) * from, y0 + (y1 - y0) * from)
+    for i in 1..=count {
+        let t = cuts[i]
+        let (qx, qy) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
+        c.push_edge(px.max(0.0).min(w), py.max(0.0).min(h), qx.max(0.0).min(w), qy.max(0.0).min(h))
+        px = qx
+        py = qy
+    }
+}
+@inline
+priv fn Coverage.push_edge(mut c: Coverage, x0: f64, y0: f64, x1: f64, y1: f64) {
+    let (ax, ay) = ((x0 * 256.0 + 0.5).to_i32(), (y0 * 256.0 + 0.5).to_i32())
+    let (bx, by) = ((x1 * 256.0 + 0.5).to_i32(), (y1 * 256.0 + 0.5).to_i32())
+    if ay < by { c.edges.push(.{ x0: ax, y0: ay, x1: bx, y1: by, up: false }) }
+    else if by < ay { c.edges.push(.{ x0: bx, y0: by, x1: ax, y1: ay, up: true }) }
+}
+
+/// Adds the outlines of a path mapped to device pixels by `m`, each closed when it is not. Curves are cut into
+/// lines that stay within `tolerance` pixels.
+fn Coverage.add(mut c: Coverage, segs: office.base.Segs, m: office.base.Matrix, tolerance: f64) {
+    let start = office.base.Point {}
+    let at = office.base.Point {}
+    for s in segs {
+        match s {
+            .Move { p } => {
+                c.line(at.x, at.y, start.x, start.y)
+                start = m.apply(p)
+                at = start
+            },
+            .Line { p } => {
+                let q = m.apply(p)
+                c.line(at.x, at.y, q.x, q.y)
+                at = q
+            },
+            .Quad { c: k, p } => {
+                let (k, q) = (m.apply(k), m.apply(p))
+                let n = if c.misses(at, k, k, q) { 1u64 } else { quad_steps(at, k, q, tolerance) }
+                let from = at
+                for i in 1..n {
+                    let next = quad_at(from, k, q, i.to_f64() / n.to_f64())
+                    c.line(at.x, at.y, next.x, next.y)
+                    at = next
+                }
+                c.line(at.x, at.y, q.x, q.y)
+                at = q
+            },
+            .Cubic { c1, c2, p } => {
+                let (k1, k2, q) = (m.apply(c1), m.apply(c2), m.apply(p))
+                let n = if c.misses(at, k1, k2, q) { 1u64 } else { cubic_steps(at, k1, k2, q, tolerance) }
+                let from = at
+                for i in 1..n {
+                    let next = cubic_at(from, k1, k2, q, i.to_f64() / n.to_f64())
+                    c.line(at.x, at.y, next.x, next.y)
+                    at = next
+                }
+                c.line(at.x, at.y, q.x, q.y)
+                at = q
+            },
+            .Close => {
+                c.line(at.x, at.y, start.x, start.y)
+                at = start
+            },
+        }
+    }
+    c.line(at.x, at.y, start.x, start.y)
+}
+/// Whether a curve lies wholly beyond one side of the area, where a straight line does the same.
+priv fn Coverage.misses(c: Coverage, a: office.base.Point, b: office.base.Point, d: office.base.Point, e: office.base.Point) -> bool {
+    let (x0, y0) = (c.area.x0.to_f64(), c.area.y0.to_f64())
+    let (x1, y1) = (x0 + c.width, y0 + c.height)
+    (a.x < x0 && b.x < x0 && d.x < x0 && e.x < x0) || (a.x > x1 && b.x > x1 && d.x > x1 && e.x > x1)
+        || (a.y < y0 && b.y < y0 && d.y < y0 && e.y < y0) || (a.y > y1 && b.y > y1 && d.y > y1 && e.y > y1)
+}
+
+/// How many lines keep a quadratic within `tolerance`, at most `MAX_STEPS`.
+fn quad_steps(a: office.base.Point, b: office.base.Point, c: office.base.Point, tolerance: f64) -> u64 {
+    curve_steps((a.x - 2.0 * b.x + c.x).hypot(a.y - 2.0 * b.y + c.y) * 0.25 / tolerance)
+}
+/// The same for a cubic.
+fn cubic_steps(a: office.base.Point, b: office.base.Point, c: office.base.Point, d: office.base.Point, tolerance: f64) -> u64 {
+    let u = (a.x - 2.0 * b.x + c.x).hypot(a.y - 2.0 * b.y + c.y)
+    let v = (b.x - 2.0 * c.x + d.x).hypot(b.y - 2.0 * c.y + d.y)
+    curve_steps(u.max(v) * 0.75 / tolerance)
+}
+priv fn curve_steps(squared: f64) -> u64 {
+    if !(squared > 1.0) { return 1 }
+    squared.sqrt().ceil().min(MAX_STEPS).to_u64()
+}
+priv const MAX_STEPS: f64 = 500.0
+@inline
+fn quad_at(a: office.base.Point, b: office.base.Point, c: office.base.Point, t: f64) -> office.base.Point {
+    let s = 1.0 - t
+    let (k0, k1, k2) = (s * s, 2.0 * s * t, t * t)
+    .{ x: k0 * a.x + k1 * b.x + k2 * c.x, y: k0 * a.y + k1 * b.y + k2 * c.y }
+}
+@inline
+fn cubic_at(a: office.base.Point, b: office.base.Point, c: office.base.Point, d: office.base.Point, t: f64) -> office.base.Point {
+    let s = 1.0 - t
+    let (k0, k1, k2, k3) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t)
+    .{ x: k0 * a.x + k1 * b.x + k2 * c.x + k3 * d.x, y: k0 * a.y + k1 * b.y + k2 * c.y + k3 * d.y }
+}
+
+/// Fills `spans` from the edges given since `begin`.
+fn Coverage.finish(mut c: Coverage, rule: office.scene.FillRule) {
+    if c.edges.len() == 0 || c.area.is_empty() { return }
+    let (low, high) = (0x7FFF_FFFFi32, 0i32)
+    for e in c.edges { low = std.num.min(low, e.y0); high = std.num.max(high, e.y1) }
+    let (top, bottom) = ((low >> 8).to_u64(), ((high + 255) >> 8).to_u64())
+    let stride = c.area.width() + 2
+    let rows = std.num.min(std.num.max(BAND_CELLS / stride, 1), bottom - top)
+    // Both are all clear between paths: a sweep undoes what its band drew.
+    if c.cells.len() < stride * rows { c.cells = Vec.filled(stride * rows, 0) }
+    if c.touched.len() < rows { c.touched = Vec.filled(rows, NO_REACH) }
+    let y = top
+    while y < bottom {
+        let end = std.num.min(y + rows, bottom)
+        c.draw_band(y, end, stride)
+        c.sweep_band(y, end - y, stride, rule)
+        y = end
+    }
+}
+/// Adds what every edge covers in the rows `from` up to `end` to the cells.
+priv fn Coverage.draw_band(mut c: Coverage, from: u64, end: u64, stride: u64) {
+    let (top, bottom) = ((from << 8).to_i32(), (end << 8).to_i32())
+    let cells = c.cells.view_of_mut()
+    let touched = c.touched.view_of_mut()
+    for e in c.edges {
+        if e.y1 <= top || e.y0 >= bottom { continue }
+        draw_edge(e, top, bottom, stride, mut cells, mut touched)
+    }
+}
+@overflow(wrap)
+priv fn draw_edge(e: Edge, top: i32, bottom: i32, stride: u64, mut cells: [i32], mut touched: [RowReach]) {
+    let y = std.num.max(e.y0, top)
+    let end = std.num.min(e.y1, bottom)
+    let row = ((y - top) >> 8).to_u64()
+    if e.x0 == e.x1 {
+        let (col, f) = ((e.x0 >> 8).to_u64(), e.x0 & 255)
+        while y < end {
+            let next = std.num.min((y & -256) + 256, end)
+            let h = next - y
+            let base = row * stride + col
+            if base + 1 >= cells.len() || row >= touched.len() { return }
+            let (a, b) = (h * (512 - 2 * f), h * 2 * f)
+            cells[base] += if e.up { -a } else { a }
+            cells[base + 1] += if e.up { -b } else { b }
+            touch(mut touched[row], col, col + 1)
+            y = next
+            row += 1
+        }
+        return
+    }
+    let (dx, dy) = ((e.x1 - e.x0).to_i64(), (e.y1 - e.y0).to_i64())
+    // x where the edge meets a row boundary, rounded down, kept exact by carrying the remainder.
+    let reach = floor_div((y - e.y0).to_i64() * dx, dy)
+    let (x, rest) = (e.x0.to_i64() + reach, (y - e.y0).to_i64() * dx - reach * dy)
+    let step = floor_div(256 * dx, dy)
+    let step_rest = 256 * dx - step * dy
+    while y < end {
+        let next = std.num.min((y & -256) + 256, end)
+        let h = next - y
+        let (nx, nr) = if h == 256 { (x + step, rest + step_rest) } else {
+            let d = floor_div(h.to_i64() * dx + rest, dy)
+            (x + d, h.to_i64() * dx + rest - d * dy)
+        }
+        if nr >= dy { nr -= dy; nx += 1 }
+        let base = row * stride
+        if base + stride > cells.len() || row >= touched.len() { return }
+        let (l, r) = if nx >= x { (x.to_i32(), nx.to_i32()) } else { (nx.to_i32(), x.to_i32()) }
+        draw_row(l, r, h, e.up, mut cells[base..base + stride])
+        touch(mut touched[row], (l >> 8).to_u64(), (r >> 8).to_u64() + 1)
+        x = nx
+        rest = nr
+        y = next
+        row += 1
+    }
+}
+@inline
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+@inline
+priv fn touch(mut r: RowReach, from: u64, to: u64) {
+    if from.to_u32() < r.from { r.from = from.to_u32() }
+    if to.to_u32() > r.to { r.to = to.to_u32() }
+}
+/// An edge inside one row that comes down `h` while it moves from `l` to `r`.
+@inline
+@overflow(wrap)
+priv fn draw_row(l: i32, r: i32, h: i32, up: bool, mut cells: [i32]) {
+    let sign: i32 = if up { -1 } else { 1 }
+    let (col, last) = ((l >> 8).to_u64(), (r >> 8).to_u64())
+    let (fl, fr) = (l & 255, r & 255)
+    if last + 1 >= cells.len() || col > last { return }
+    if col == last {
+        let a = h * (fl + fr)
+        cells[col] += sign * (512 * h - a)
+        cells[col + 1] += sign * a
+        return
+    }
+    let dx = r - l
+    let used = (256 - fl) * h / dx
+    let rest = (256 - fl) * h - used * dx
+    let a = used * (fl + 256)
+    cells[col] += sign * (512 * used - a)
+    cells[col + 1] += sign * a
+    col += 1
+    if col < last {
+        let (step, step_rest) = (256 * h / dx, 256 * h % dx)
+        while col < last {
+            let d = step
+            rest += step_rest
+            if rest >= dx { rest -= dx; d += 1 }
+            cells[col] += sign * 256 * d
+            cells[col + 1] += sign * 256 * d
+            used += d
+            col += 1
+        }
+    }
+    let d = h - used
+    let a = d * fr
+    cells[last] += sign * (512 * d - a)
+    cells[last + 1] += sign * a
+}
+
+/// Sums the cells of each row into spans and clears them.
+@overflow(wrap)
+priv fn Coverage.sweep_band(mut c: Coverage, first: u64, rows: u64, stride: u64, rule: office.scene.FillRule) {
+    let (left, top) = (c.area.x0.to_i32(), c.area.y0.to_i32())
+    let width = stride - 2
+    let nonzero = rule == .NonZero
+    for row in 0..rows {
+        let reach = c.touched[row]
+        if reach.from > reach.to { continue }
+        c.touched[row] = NO_REACH
+        let cells = c.cells.slice_mut(row * stride, row * stride + stride)
+        let y = top + (first + row).to_i32()
+        let (x, end) = (reach.from.to_u64(), std.num.min(reach.to.to_u64() + 1, stride))
+        let sum: i32 = 0
+        // The open run: where it began and its coverage.
+        let (from, cover) = (x, 0u32)
+        while x < end {
+            let v = cells[x]
+            if v == 0 {
+                while x + 8 <= end && (std.simd.i32x8.load_slice(cells, x) != 0i32).bitmask() == 0 { x += 8 }
+                while x < end && cells[x] == 0 { x += 1 }
+                if x >= end { break }
+                v = cells[x]
+            }
+            cells[x] = 0
+            sum += v
+            let now = if nonzero { cover_nonzero(sum) } else { cover_evenodd(sum) }
+            if now != cover {
+                let to = std.num.min(x, width)
+                if cover != 0 && to > from {
+                    c.spans.push(.{ x: left + from.to_i32(), y, len: (to - from).to_u32(), cover })
+                }
+                from = x
+                cover = now
+            }
+            x += 1
+        }
+        // A closed outline sums to nothing past its last cell, except beyond the right side of the area.
+        if cover != 0 && width > from { c.spans.push(.{ x: left + from.to_i32(), y, len: (width - from).to_u32(), cover }) }
+    }
+}
+@inline
+@overflow(wrap)
+priv fn cover_nonzero(sum: i32) -> u32 {
+    let a = (if sum < 0 { -sum } else { sum }) >> 9
+    if a > 255 { 255 } else { a.to_u32() }
+}
+@inline
+@overflow(wrap)
+priv fn cover_evenodd(sum: i32) -> u32 {
+    let a = sum & (2 * FULL_CELL - 1)
+    let a = (if a > FULL_CELL { 2 * FULL_CELL - a } else { a }) >> 9
+    if a > 255 { 255 } else { a.to_u32() }
+}

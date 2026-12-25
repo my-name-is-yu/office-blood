@@ -1,0 +1,429 @@
+namespace office.raster
+
+/// A line seen as the outline of its area, given edge by edge to a `Coverage`. All of its parts turn the same
+/// way, so that the non-zero rule joins them and no overlap can open a hole.
+struct Stroker {
+    line: Vec<Vertex>
+    /// The dash being built, and the first one of a closed line whose end may join it.
+    dash: Vec<Vertex>
+    first: Vec<Vertex>
+}
+/// A corner of a flattened line in device pixels. `smooth` ones lie inside a curve and are never drawn as corners.
+@derive(Copy)
+priv struct Vertex { p: office.base.Point, smooth: bool }
+
+/// The style in device pixels.
+@derive(Copy)
+struct Pen {
+    /// Half the width.
+    reach: f64
+    cap: office.scene.LineCap
+    join: office.scene.LineJoin
+    miter_limit: f64
+}
+/// How far a flattened curve may stray, in pixels.
+priv const STROKE_TOLERANCE: f64 = 0.1
+/// Dashes of one path, at most. The subpath that reaches it ends there, and those after it are drawn solid.
+priv const MAX_DASHES: u64 = 200_000
+
+fn Stroker.new() -> Stroker { Stroker { line: [], dash: [], first: [] } }
+
+/// The pen for `style` at `scale` pixels per point. No line is thinner than one pixel.
+fn Pen.of(style: office.scene.StrokeStyle, scale: f64) -> Pen {
+    Pen { reach: (style.width * scale).max(1.0).min(1e7) / 2.0, cap: style.cap, join: style.join, miter_limit: style.miter_limit }
+}
+/// How far the line can reach from its path.
+fn Pen.margin(p: Pen) -> f64 { p.reach * if p.join == .Miter { p.miter_limit.max(1.5).min(1000.0) } else { 1.5 } }
+
+/// Adds the area of a stroked path to `out`, mapped to device pixels by `m`. `dash` and `phase` are in pixels.
+fn Stroker.stroke(
+    mut s: Stroker,
+    mut out: Coverage,
+    segs: office.base.Segs,
+    m: office.base.Matrix,
+    pen: Pen,
+    dash: [f64],
+    phase: f64,
+) {
+    let window = out.area.to_rect().outset(pen.margin() + 2.0)
+    let dashes: u64 = 0
+    s.line.clear()
+    let start = office.base.Point {}
+    let at = office.base.Point {}
+    for seg in segs {
+        match seg {
+            .Move { p } => {
+                s.end_line(mut out, false, pen, dash, phase, window, mut dashes)
+                start = m.apply(p)
+                at = start
+                s.line.push(.{ p: at, smooth: false })
+            },
+            .Line { p } => {
+                at = m.apply(p)
+                s.line_to(at, false)
+            },
+            .Quad { c, p } => {
+                let (k, q) = (m.apply(c), m.apply(p))
+                let turn = turn_between(at, k, q)
+                let n = stroke_steps(quad_steps(at, k, q, STROKE_TOLERANCE), turn, pen.reach)
+                for i in 1..n { s.line_to(quad_at(at, k, q, i.to_f64() / n.to_f64()), true) }
+                s.line_to(q, false)
+                at = q
+            },
+            .Cubic { c1, c2, p } => {
+                let (k1, k2, q) = (m.apply(c1), m.apply(c2), m.apply(p))
+                let turn = turn_between(at, k1, k2) + turn_between(k1, k2, q)
+                let n = stroke_steps(cubic_steps(at, k1, k2, q, STROKE_TOLERANCE), turn, pen.reach)
+                for i in 1..n { s.line_to(cubic_at(at, k1, k2, q, i.to_f64() / n.to_f64()), true) }
+                s.line_to(q, false)
+                at = q
+            },
+            .Close => {
+                s.line_to(start, false)
+                s.end_line(mut out, true, pen, dash, phase, window, mut dashes)
+                at = start
+                s.line.push(.{ p: at, smooth: false })
+            },
+        }
+    }
+    s.end_line(mut out, false, pen, dash, phase, window, mut dashes)
+}
+/// A turn at a corner takes two equal points as no turn at all.
+priv fn turn_between(a: office.base.Point, b: office.base.Point, c: office.base.Point) -> f64 {
+    let (ux, uy, vx, vy) = (b.x - a.x, b.y - a.y, c.x - b.x, c.y - b.y)
+    let cross = ux * vy - uy * vx
+    let dot = ux * vx + uy * vy
+    if cross == 0.0 && dot == 0.0 { 0.0 } else { cross.atan2(dot).abs() }
+}
+/// More steps where a wide line follows a tight curve, for the outer side is longer than the path.
+priv fn stroke_steps(steps: u64, turn: f64, reach: f64) -> u64 {
+    let wide = turn * (reach / (8.0 * STROKE_TOLERANCE)).sqrt()
+    if wide.is_finite() { std.num.max(steps, wide.min(500.0).ceil().to_u64()) } else { steps }
+}
+/// Points closer than this are one: their direction would be noise.
+priv const SAME_POINT: f64 = 0.005
+priv fn Stroker.line_to(mut s: Stroker, p: office.base.Point, smooth: bool) {
+    let n = s.line.len()
+    if n > 0 && s.line[n - 1].p.distance(p) < SAME_POINT {
+        if n > 1 && !smooth { s.line[n - 1].smooth = false }
+        return
+    }
+    s.line.push(.{ p, smooth })
+}
+
+/// Draws the flattened line and empties it.
+priv fn Stroker.end_line(
+    mut s: Stroker,
+    mut out: Coverage,
+    closed: bool,
+    pen: Pen,
+    dash: [f64],
+    phase: f64,
+    window: office.base.Rect,
+    mut dashes: u64,
+) {
+    let n = s.line.len()
+    if n == 0 { return }
+    if n == 1 {
+        // A path that only moves draws nothing; one that goes nowhere draws its caps.
+        if closed { dot(mut out, s.line[0].p, pen) }
+        s.line.clear()
+        return
+    }
+    let joined = closed && s.line[0].p.distance(s.line[n - 1].p) < SAME_POINT && n > 2
+    if joined { s.line.truncate(n - 1) }
+    let period: f64 = 0.0
+    for d in dash { period += d }
+    // Dashes too fine to see come out as a solid line.
+    if dash.len() == 0 || !(period > 0.05) || !period.is_finite() || dashes >= MAX_DASHES {
+        outline(mut out, s.line, joined, pen)
+    } else {
+        s.cut(mut out, joined, pen, dash, period, phase, window, mut dashes)
+    }
+    s.line.clear()
+}
+priv fn dot(mut out: Coverage, p: office.base.Point, pen: Pen) {
+    match pen.cap {
+        .Butt => {},
+        .Round => arc(mut out, p, pen.reach, 0.0, 360.0 * office.base.RADIANS, false),
+        .Square => {
+            let r = pen.reach
+            let (l, t, e, b) = (p.x - r, p.y - r, p.x + r, p.y + r)
+            out.line(l, t, e, t); out.line(e, t, e, b); out.line(e, b, l, b); out.line(l, b, l, t)
+        },
+    }
+}
+
+/// Cuts the line into dashes. Parts outside `window` are counted but not drawn.
+priv fn Stroker.cut(
+    mut s: Stroker,
+    mut out: Coverage,
+    closed: bool,
+    pen: Pen,
+    dash: [f64],
+    period: f64,
+    phase: f64,
+    window: office.base.Rect,
+    mut dashes: u64,
+) {
+    let count = dash.len()
+    let whole = if count % 2 == 1 { period * 2.0 } else { period }
+    let (index, left) = dash_at(dash, whole, phase)
+    let started_on = index % 2 == 0
+    s.dash.clear()
+    s.first.clear()
+    let holding = closed && started_on
+    let n = s.line.len()
+    if started_on { s.dash_to(s.line[0]) }
+    for i in 0..if closed { n } else { n - 1 } {
+        let a = s.line[i].p
+        let next = s.line[(i + 1) % n]
+        let b = next.p
+        let length = a.distance(b)
+        let (from, to) = inside(a, b, window)
+        let done = 0.0
+        if from >= to || from * length > whole * 4.0 {
+            // Jump over the part that cannot be seen, breaking the dash it is in.
+            let skip = if from >= to { length } else { from * length }
+            let was_on = index % 2 == 0
+            let (k, l) = dash_at(dash, whole, dash_position(dash, index, left) + skip)
+            if was_on { s.flush(mut out, pen, mut holding) }
+            index = k
+            left = l
+            done = skip
+            if index % 2 == 0 { s.dash_to(.{ p: a.lerp(b, if length > 0.0 { done / length } else { 1.0 }), smooth: false }) }
+        }
+        let end = if to < 1.0 && (1.0 - to) * length > whole * 4.0 { to * length } else { length }
+        while length - done > left && done < end {
+            done += left
+            let p = a.lerp(b, done / length)
+            if index % 2 == 0 {
+                s.dash_to(.{ p, smooth: false })
+                s.flush(mut out, pen, mut holding)
+                dashes += 1
+                if dashes >= MAX_DASHES { return }
+            } else {
+                s.dash_to(.{ p, smooth: false })
+            }
+            index = (index + 1) % (count * 2)
+            left = dash[index % count]
+            // Entries of no length change nothing but the turn.
+            let empty: u64 = 0
+            while left <= 0.0 && empty < count * 2 {
+                if index % 2 == 0 {
+                    // A dash without length is a dot when the caps reach out.
+                    s.dash_to(.{ p: a.lerp(b, std.num.min(done / length + 1e-3 / length, 1.0)), smooth: false })
+                    s.flush(mut out, pen, mut holding)
+                } else { s.dash_to(.{ p, smooth: false }) }
+                index = (index + 1) % (count * 2)
+                left = dash[index % count]
+                empty += 1
+            }
+        }
+        if done >= end && end < length {
+            let (k, l) = dash_at(dash, whole, dash_position(dash, index, left) + (length - done))
+            if index % 2 == 0 { s.flush(mut out, pen, mut holding) }
+            index = k
+            left = l
+            if index % 2 == 0 { s.dash_to(next) }
+            continue
+        }
+        left -= length - done
+        if index % 2 == 0 { s.dash_to(next) }
+    }
+    if closed && index % 2 == 0 && s.first.len() > 0 && s.dash.len() > 0 {
+        // The last dash runs into the first over the closing corner.
+        for v in s.first[1..] { s.dash_to(v) }
+        s.first.clear()
+    }
+    if s.first.len() > 0 { outline(mut out, s.first, false, pen) }
+    holding = false
+    s.flush(mut out, pen, mut holding)
+}
+priv fn Stroker.dash_to(mut s: Stroker, v: Vertex) {
+    let n = s.dash.len()
+    if n > 0 && s.dash[n - 1].p.distance(v.p) < 1e-4 { return }
+    s.dash.push(v)
+}
+priv fn Stroker.flush(mut s: Stroker, mut out: Coverage, pen: Pen, mut holding: bool) {
+    if holding {
+        holding = false
+        std.mem.swap(mut s.first, mut s.dash)
+    } else if s.dash.len() > 1 { outline(mut out, s.dash, false, pen) }
+    s.dash.clear()
+}
+/// The entry that holds at `at` along the pattern, twice through for an odd count, and how much of it is left.
+priv fn dash_at(dash: [f64], whole: f64, at: f64) -> (u64, f64) {
+    let x = at - (at / whole).floor() * whole
+    if !x.is_finite() { return (0, dash[0]) }
+    let n = dash.len()
+    for i in 0..n * 2 {
+        let d = dash[i % n]
+        if x < d { return (i, d - x) }
+        x -= d
+    }
+    (0, dash[0])
+}
+priv fn dash_position(dash: [f64], index: u64, left: f64) -> f64 {
+    let at = 0.0 - left
+    for i in 0..=index { at += dash[i % dash.len()] }
+    at
+}
+/// The part of `a` to `b` in the window, as fractions; from is not below to when there is none.
+priv fn inside(a: office.base.Point, b: office.base.Point, r: office.base.Rect) -> (f64, f64) {
+    let (from, to): (f64, f64) = (0.0, 1.0)
+    for side in [(a.x, b.x, r.x, r.right()), (a.y, b.y, r.y, r.bottom())] {
+        let (p, q, low, high) = side
+        if p == q {
+            if p < low || p > high { return (1.0, 0.0) }
+            continue
+        }
+        let (t, u) = ((low - p) / (q - p), (high - p) / (q - p))
+        from = from.max(t.min(u))
+        to = to.min(t.max(u))
+    }
+    (from, to)
+}
+
+/// Where the two sides of a line leave one segment and enter the next. Left is the side of `(dy, -dx)`.
+@derive(Copy)
+priv struct Corner { left_in: office.base.Point, left_out: office.base.Point, right_in: office.base.Point, right_out: office.base.Point }
+
+/// The outline of a line through `points`, at least two of them and no two neighbours equal.
+priv fn outline(mut out: Coverage, points: [Vertex], closed: bool, pen: Pen) {
+    let n = points.len()
+    if n < 2 { return }
+    let r = pen.reach
+    let count = if closed { n } else { n - 1 }
+    let (first, _) = direction(points[0].p, points[1].p)
+    let (l, e): (office.base.Point, office.base.Point) = if closed {
+        let (last, back) = direction(points[n - 1].p, points[0].p)
+        let c = corner(mut out, points[0], last, first, back, points[0].p.distance(points[1].p), pen)
+        (c.left_out, c.right_out)
+    } else {
+        cap(mut out, points[0].p, first.scale(-1.0), pen)
+        (side(points[0].p, first, r), side(points[0].p, first, -r))
+    }
+    let (dir, length) = direction(points[0].p, points[1].p)
+    for i in 0..count {
+        let q = points[(i + 1) % n]
+        if i + 1 == count && !closed {
+            let (lq, eq) = (side(q.p, dir, r), side(q.p, dir, -r))
+            out.line(l.x, l.y, lq.x, lq.y)
+            out.line(eq.x, eq.y, e.x, e.y)
+            cap(mut out, q.p, dir, pen)
+            return
+        }
+        let (next, next_length) = direction(q.p, points[(i + 2) % n].p)
+        // The corner at the start of a closed line has given its edges already.
+        let c = if i + 1 == count { corner_of(q, dir, next, length, next_length, pen) }
+            else { corner(mut out, q, dir, next, length, next_length, pen) }
+        out.line(l.x, l.y, c.left_in.x, c.left_in.y)
+        out.line(c.right_in.x, c.right_in.y, e.x, e.y)
+        l = c.left_out
+        e = c.right_out
+        dir = next
+        length = next_length
+    }
+}
+priv fn direction(a: office.base.Point, b: office.base.Point) -> (office.base.Point, f64) {
+    let d = a.distance(b)
+    if d > 0.0 { (.{ x: (b.x - a.x) / d, y: (b.y - a.y) / d }, d) } else { (.{ x: 1.0, y: 0.0 }, 0.0) }
+}
+/// The point `r` to the left of `p` for a line that runs along `d`.
+@inline
+priv fn side(p: office.base.Point, d: office.base.Point, r: f64) -> office.base.Point { .{ x: p.x + d.y * r, y: p.y - d.x * r } }
+
+/// What a corner looks like, without drawing it.
+priv fn corner_of(v: Vertex, d0: office.base.Point, d1: office.base.Point, before: f64, after: f64, pen: Pen) -> Corner {
+    let r = pen.reach
+    let plain = Corner { left_in: side(v.p, d0, r), left_out: side(v.p, d1, r), right_in: side(v.p, d0, -r), right_out: side(v.p, d1, -r) }
+    let dot = d0.x * d1.x + d0.y * d1.y
+    let cross = d0.x * d1.y - d0.y * d1.x
+    // The two sides meet at the ends of this vector, `k` times as long as half the width.
+    let half = (1.0 + dot) / 2.0
+    if half < 1e-9 { return plain }
+    let k = r / (2.0 * half)
+    let m = office.base.Point { x: (d0.y + d1.y) * k, y: -(d0.x + d1.x) * k }
+    let tan = cross.abs() / (1.0 + dot)
+    let inner_fits = tan * r <= before.min(after) * 0.5
+    let sharp = if v.smooth { dot > 0.94 } else { pen.join == .Miter && 1.0 / half <= pen.miter_limit * pen.miter_limit }
+    let turns_right = cross > 0.0
+    let (left_meets, right_meets) = if turns_right { (sharp, inner_fits) } else { (inner_fits, sharp) }
+    let c = plain
+    if left_meets { c.left_in = v.p.add(m); c.left_out = c.left_in }
+    if right_meets { c.right_in = v.p.sub(m); c.right_out = c.right_in }
+    c
+}
+/// Draws the edges that close a corner on both sides, and says where the segments meet it.
+priv fn corner(mut out: Coverage, v: Vertex, d0: office.base.Point, d1: office.base.Point, before: f64, after: f64, pen: Pen) -> Corner {
+    let c = corner_of(v, d0, d1, before, after, pen)
+    let cross = d0.x * d1.y - d0.y * d1.x
+    let round = v.smooth || pen.join == .Round
+    let left_outside = cross > 0.0
+    if c.left_in != c.left_out {
+        if !left_outside { through(mut out, c.left_in, v.p, c.left_out) }
+        else if round { fan(mut out, v.p, c.left_in, c.left_out, pen.reach, false) }
+        else { out.line(c.left_in.x, c.left_in.y, c.left_out.x, c.left_out.y) }
+    }
+    if c.right_in != c.right_out {
+        if left_outside { through(mut out, c.right_out, v.p, c.right_in) }
+        else if round { fan(mut out, v.p, c.right_in, c.right_out, pen.reach, true) }
+        else { out.line(c.right_out.x, c.right_out.y, c.right_in.x, c.right_in.y) }
+    }
+    c
+}
+priv fn through(mut out: Coverage, a: office.base.Point, v: office.base.Point, b: office.base.Point) {
+    out.line(a.x, a.y, v.x, v.y)
+    out.line(v.x, v.y, b.x, b.y)
+}
+/// The round edge from `a` to `b` about `v`, the short way, or from `b` to `a` when `back` is set.
+priv fn fan(mut out: Coverage, v: office.base.Point, a: office.base.Point, b: office.base.Point, r: f64, back: bool) {
+    let (ux, uy, wx, wy) = (a.x - v.x, a.y - v.y, b.x - v.x, b.y - v.y)
+    let sweep = (ux * wy - uy * wx).atan2(ux * wx + uy * wy)
+    let steps = arc_steps(sweep, r)
+    let from = uy.atan2(ux)
+    let p = a
+    for i in 1..=steps {
+        let q = if i == steps { b } else {
+            let (s, c) = (from + sweep * i.to_f64() / steps.to_f64()).sin_cos()
+            office.base.Point { x: v.x + r * c, y: v.y + r * s }
+        }
+        if back { out.line(q.x, q.y, p.x, p.y) } else { out.line(p.x, p.y, q.x, q.y) }
+        p = q
+    }
+}
+priv fn arc_steps(sweep: f64, r: f64) -> u64 {
+    (sweep.abs() * (r / (8.0 * STROKE_TOLERANCE)).sqrt()).min(500.0).ceil().max(2.0).to_u64()
+}
+/// Part of a circle from the angle `from` over `sweep`, both in radians.
+priv fn arc(mut out: Coverage, v: office.base.Point, r: f64, from: f64, sweep: f64, back: bool) {
+    let steps = arc_steps(sweep, r) + 2
+    let (s, c) = from.sin_cos()
+    let p = office.base.Point { x: v.x + r * c, y: v.y + r * s }
+    for i in 1..=steps {
+        let (s, c) = (from + sweep * i.to_f64() / steps.to_f64()).sin_cos()
+        let q = office.base.Point { x: v.x + r * c, y: v.y + r * s }
+        if back { out.line(q.x, q.y, p.x, p.y) } else { out.line(p.x, p.y, q.x, q.y) }
+        p = q
+    }
+}
+/// The end of a line that runs along `d` up to `p`.
+priv fn cap(mut out: Coverage, p: office.base.Point, d: office.base.Point, pen: Pen) {
+    let r = pen.reach
+    let (l, e) = (side(p, d, r), side(p, d, -r))
+    match pen.cap {
+        .Butt => out.line(l.x, l.y, e.x, e.y),
+        .Square => {
+            let (dx, dy) = (d.x * r, d.y * r)
+            out.line(l.x, l.y, l.x + dx, l.y + dy)
+            out.line(l.x + dx, l.y + dy, e.x + dx, e.y + dy)
+            out.line(e.x + dx, e.y + dy, e.x, e.y)
+        },
+        .Round => {
+            let tip = p.add(d.scale(r))
+            fan(mut out, p, l, tip, r, false)
+            fan(mut out, p, tip, e, r, false)
+        },
+    }
+}

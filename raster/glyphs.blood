@@ -1,0 +1,111 @@
+namespace office.raster
+
+/// Coverage of small glyphs, kept for as long as a page is drawn. Glyphs of one face, size and slant form a
+/// strike; each is kept at up to four positions within a pixel in each direction.
+struct GlyphCache {
+    strikes: Map<StrikeKey, u32>
+    slots: Map<u64, GlyphSlot>
+    data: Vec<u8>
+    path: office.base.Path
+    pictures: Map<u64, Option<Texture>>
+}
+@derive(Copy, Eq, Hash)
+struct StrikeKey { font: u32, bold: bool, a: u32, b: u32, c: u32, d: u32 }
+/// Where the bytes of a glyph start in `data`, its size, and its corner from the pixel of its origin.
+@derive(Copy)
+struct GlyphSlot { at: u64, width: u32, height: u32, left: i32, top: i32 }
+
+/// Glyphs up to this many pixels per em are cached; larger ones are drawn as paths.
+const CACHED_SIZE: f64 = 160.0
+/// The cache starts again when it holds this many bytes.
+priv const CACHE_BYTES: u64 = 24_000_000
+const GLYPH_TOLERANCE: f64 = 0.06
+
+fn GlyphCache.new() -> GlyphCache {
+    GlyphCache { strikes: Map.new(), slots: Map.new(), data: [], path: .{}, pictures: Map.new() }
+}
+/// The strike for a face under the linear map `m` from the em square, y up, to pixels.
+fn GlyphCache.strike(mut g: GlyphCache, font: office.base.FontId, bold: bool, m: office.base.Matrix) -> u64 {
+    if g.data.len() > CACHE_BYTES {
+        g.slots.clear()
+        g.data.clear()
+    }
+    let key = StrikeKey {
+        font: font.index, bold,
+        a: m.a.to_f32().to_bits(), b: m.b.to_f32().to_bits(), c: m.c.to_f32().to_bits(), d: m.d.to_f32().to_bits(),
+    }
+    if g.strikes.lookup(key) is .Some(i) { return i.to_u64() }
+    let i = g.strikes.len()
+    g.strikes.insert(key, i.to_u32())
+    i
+}
+/// The glyph with its origin `phase_x`, `phase_y` quarters into a pixel. `m` and `bold` are those of the strike.
+fn GlyphCache.glyph(
+    mut g: GlyphCache,
+    strike: u64,
+    face: office.font.Face,
+    gid: u16,
+    phase_x: u64,
+    phase_y: u64,
+    m: office.base.Matrix,
+    bold: bool,
+    mut coverage: Coverage,
+    mut stroker: Stroker,
+) -> GlyphSlot {
+    let key = strike << 20 | gid.to_u64() << 4 | phase_y << 2 | phase_x
+    if g.slots.lookup(key) is .Some(s) { return s }
+    let at = office.base.Matrix { e: phase_x.to_f64() / 4.0, f: phase_y.to_f64() / 4.0, ..m }
+    g.path.clear()
+    let slot = GlyphSlot { at: 0, width: 0, height: 0, left: 0, top: 0 }
+    if face.outline(gid, at, mut g.path) {
+        let mask = glyph_mask(g.path, office.base.Matrix {}, bold_reach(m, bold), GLYPH_WINDOW, mut coverage, mut stroker)
+        if !mask.area.is_empty() {
+            slot = .{
+                at: g.data.len(),
+                width: mask.area.width().to_u32(),
+                height: mask.area.height().to_u32(),
+                left: mask.area.x0.to_i32(),
+                top: mask.area.y0.to_i32(),
+            }
+            g.data.push_bytes(mask.data)
+        }
+    }
+    g.slots.insert(key, slot)
+    slot
+}
+/// Outlines of a cached glyph that reach further from its origin than this are cut off.
+priv const GLYPH_WINDOW: Area = Area { x0: -2000, y0: -2000, x1: 2000, y1: 2000 }
+
+/// Half the width of the line that thickens a glyph, in pixels, or 0.
+fn bold_reach(m: office.base.Matrix, bold: bool) -> f64 {
+    if bold { m.determinant().abs().sqrt() * office.scene.SYNTHETIC_BOLD / 2.0 } else { 0.0 }
+}
+/// The coverage inside `within` of an outline mapped by `m` and thickened by `reach` pixels on both sides.
+fn glyph_mask(
+    path: office.base.Path,
+    m: office.base.Matrix,
+    reach: f64,
+    within: Area,
+    mut coverage: Coverage,
+    mut stroker: Stroker,
+) -> Mask {
+    let .Some(box) = path.bounds() else { return Mask.empty() }
+    let area = Area.around(m.apply_rect(box).outset(reach * 2.0 + 0.01)).intersect(within)
+    if area.is_empty() { return Mask.empty() }
+    coverage.begin(area)
+    coverage.add(path.segs(), m, GLYPH_TOLERANCE)
+    coverage.finish(.NonZero)
+    let fill = span_area(coverage.spans)
+    if reach <= 0.0 {
+        let out = Mask.zeroed(fill)
+        out.add_spans(coverage.spans)
+        return move out
+    }
+    let out = Mask.zeroed(area)
+    out.add_spans(coverage.spans)
+    coverage.begin(area)
+    stroker.stroke(mut coverage, path.segs(), m, .{ reach, cap: .Butt, join: .Miter, miter_limit: 4.0 }, [], 0.0)
+    coverage.finish(.NonZero)
+    out.add_spans(coverage.spans)
+    out
+}

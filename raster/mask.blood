@@ -1,0 +1,263 @@
+namespace office.raster
+
+/// One byte of coverage for each pixel of `area`; nothing outside it.
+struct Mask { area: Area, data: Vec<u8> }
+
+fn Mask.empty() -> Mask { Mask { area: .{ x0: 0, y0: 0, x1: 0, y1: 0 }, data: [] } }
+fn Mask.zeroed(area: Area) -> Mask { Mask { area, data: Vec.filled(area.width() * area.height(), 0) } }
+/// The coverage of row `y` between two columns, all inside `area`.
+@inline
+fn Mask.row(m: Mask, y: i64, from: i64, to: i64) -> [u8] {
+    let start = (y - m.area.y0).to_u64() * m.area.width()
+    m.data[start + (from - m.area.x0).to_u64()..start + (to - m.area.x0).to_u64()]
+}
+/// The smallest area that holds the spans.
+fn span_area(spans: [Span]) -> Area {
+    if spans.len() == 0 { return .{ x0: 0, y0: 0, x1: 0, y1: 0 } }
+    let (x0, x1) = (std.i32.MAX, std.i32.MIN)
+    for s in spans { x0 = std.num.min(x0, s.x); x1 = std.num.max(x1, s.x + s.len.to_i32()) }
+    .{ x0: x0.to_i64(), x1: x1.to_i64(), y0: spans[0].y.to_i64(), y1: spans[spans.len() - 1].y.to_i64() + 1 }
+}
+/// Raises the mask to the coverage of spans, which must lie inside its area.
+fn Mask.add_spans(mut m: Mask, spans: [Span]) { draw_spans(mut m.data, m.area, spans) }
+/// The same on bytes that hold `area` row by row.
+fn draw_spans(mut data: [u8], area: Area, spans: [Span]) {
+    let width = area.width()
+    for s in spans {
+        let at = (s.y.to_i64() - area.y0).to_u64() * width + (s.x.to_i64() - area.x0).to_u64()
+        let cover = s.cover.to_u8()
+        if s.len == 1 { data[at] = std.num.max(data[at], cover) } else {
+            for i in at..at + s.len.to_u64() { data[i] = std.num.max(data[i], cover) }
+        }
+    }
+}
+
+/// The alpha of a surface.
+fn Mask.of_surface(s: Surface) -> Mask {
+    let n = s.pixels.len() / 4
+    let data: Vec<u8> = Vec.filled(n, 0)
+    for i in 0..n { data[i] = s.pixels[i * 4 + 3] }
+    .{ area: s.area, data: move data }
+}
+/// Whether the mask is zero everywhere.
+fn Mask.is_blank(m: Mask) -> bool {
+    for v in m.data { if v != 0 { return false } }
+    true
+}
+
+/// The mask moved by `m`, a map of device pixels, as far as it falls into `within`.
+fn Mask.transformed(src: Mask, m: office.base.Matrix, within: Area) -> Mask {
+    let .Some(back) = m.invert() else { return Mask.empty() }
+    let area = Area.around(m.apply_rect(src.area.to_rect()).outset(1.0)).intersect(within)
+    if area.is_empty() || src.area.is_empty() { return Mask.empty() }
+    let out = Mask.zeroed(area)
+    let (w, h) = (src.area.width().to_i64(), src.area.height().to_i64())
+    let width = area.width()
+    for y in 0..area.height() {
+        let row = out.data.slice_mut(y * width, (y + 1) * width)
+        let p = back.apply(.{ x: area.x0.to_f64() + 0.5, y: area.y0.to_f64() + y.to_f64() + 0.5 })
+        for x in 0..width {
+            // Both in 1/256 pixels from the middle of the first one.
+            let u = ((p.x + back.a * x.to_f64() - src.area.x0.to_f64() - 0.5) * 256.0).floor().max(-1e9).min(1e9).to_i64()
+            let v = ((p.y + back.b * x.to_f64() - src.area.y0.to_f64() - 0.5) * 256.0).floor().max(-1e9).min(1e9).to_i64()
+            let (sx, sy) = (u >> 8, v >> 8)
+            if sx < -1 || sy < -1 || sx >= w || sy >= h { continue }
+            let (kx, ky) = ((u & 255).to_u32(), (v & 255).to_u32())
+            let top = src.pick(sx, sy, w, h) * (256 - kx) + src.pick(sx + 1, sy, w, h) * kx
+            let bottom = src.pick(sx, sy + 1, w, h) * (256 - kx) + src.pick(sx + 1, sy + 1, w, h) * kx
+            row[x] = ((top * (256 - ky) + bottom * ky + 32768) >> 16).to_u8()
+        }
+    }
+    out
+}
+@inline
+priv fn Mask.pick(m: Mask, x: i64, y: i64, w: i64, h: i64) -> u32 {
+    if x < 0 || y < 0 || x >= w || y >= h { return 0 }
+    m.data[(y * w + x).to_u64()].to_u32()
+}
+
+/// A Gaussian blur with the deviation `sigma` in pixels. The mask grows by three deviations, but not past
+/// `within`.
+fn Mask.blurred(move m: Mask, sigma: f64, within: Area) -> Mask {
+    if !(sigma > 0.05) || m.area.is_empty() { return move m }
+    if sigma >= 8.0 {
+        // A wide blur looks the same at a lower resolution.
+        let f = (sigma / 4.0).to_u64()
+        let grown = m.area.outset((sigma * 3.0).ceil().to_i64()).intersect(within)
+        return m.reduced(f).gaussian(sigma / f.to_f64()).enlarged(f, m.area, grown)
+    }
+    let grown = m.area.outset((sigma * 3.0).ceil().to_i64()).intersect(within)
+    let out = m.gaussian(sigma)
+    if grown == out.area { out } else { out.cropped(grown) }
+}
+fn Area.outset(a: Area, by: i64) -> Area { Area { x0: a.x0 - by, y0: a.y0 - by, x1: a.x1 + by, y1: a.y1 + by } }
+/// The part inside `area`.
+fn Mask.cropped(m: Mask, area: Area) -> Mask {
+    let area = area.intersect(m.area)
+    if area.is_empty() { return Mask.empty() }
+    let data: Vec<u8> = Vec.with_capacity(area.width() * area.height())
+    for y in area.y0..area.y1 { data.push_bytes(m.row(y, area.x0, area.x1)) }
+    .{ area, data: move data }
+}
+/// Blocks of `f` by `f` pixels averaged, counted from the corner of the mask. Its area counts blocks from 0.
+priv fn Mask.reduced(m: Mask, f: u64) -> Mask {
+    let (w, h) = (m.area.width(), m.area.height())
+    let (cols, rows) = ((w + f - 1) / f, (h + f - 1) / f)
+    let sums: Vec<u32> = Vec.filled(cols, 0)
+    let data: Vec<u8> = Vec.with_capacity(cols * rows)
+    let all = (f * f).to_u32()
+    for r in 0..rows {
+        std.slice.fill(mut sums, 0u32)
+        for y in r * f..std.num.min((r + 1) * f, h) {
+            let row = m.data[y * w..(y + 1) * w]
+            for c in 0..cols {
+                let sum: u32 = 0
+                for v in row[c * f..std.num.min((c + 1) * f, w)] { sum += v.to_u32() }
+                sums[c] += sum
+            }
+        }
+        for s in sums { data.push(((s + all / 2) / all).to_u8()) }
+    }
+    .{ area: .{ x0: 0, y0: 0, x1: cols.to_i64(), y1: rows.to_i64() }, data: move data }
+}
+/// Undoes `reduced` for a mask that was at `origin`: the pixels of `area`, interpolated.
+priv fn Mask.enlarged(m: Mask, f: u64, origin: Area, area: Area) -> Mask {
+    let k = f.to_f64()
+    let back = office.base.Matrix.translation(origin.x0.to_f64(), origin.y0.to_f64()).concat(office.base.Matrix.scaling(k, k))
+    m.transformed(back, area)
+}
+/// The full convolution, three deviations larger on every side.
+priv fn Mask.gaussian(m: Mask, sigma: f64) -> Mask {
+    let r = (sigma * 3.0).ceil().to_u64()
+    let kernel: Vec<u32> = Vec.with_capacity(2 * r + 1)
+    let total: f64 = 0.0
+    for i in 0..=2 * r { total += bell(i, r, sigma) }
+    for i in 0..=2 * r { kernel.push((bell(i, r, sigma) / total * 65536.0).to_u32()) }
+    let sum: u32 = 0
+    for k in kernel { sum += k }
+    kernel[r] += 65536 - sum
+    let (w, h) = (m.area.width(), m.area.height())
+    let (w2, h2) = (w + 2 * r, h + 2 * r)
+    let acc: Vec<u32> = Vec.filled(w2, 0)
+    let wide: Vec<u8> = Vec.filled(w2 * h, 0)
+    for y in 0..h {
+        std.slice.fill(mut acc, 32768u32)
+        let src = m.data[y * w..(y + 1) * w]
+        for i in 0..kernel.len() { add_weighted(mut acc.slice_mut(i, i + w), src, kernel[i]) }
+        store_high(mut wide.slice_mut(y * w2, (y + 1) * w2), acc)
+    }
+    let out: Vec<u8> = Vec.filled(w2 * h2, 0)
+    for y in 0..h2 {
+        std.slice.fill(mut acc, 32768u32)
+        // Row `y` of the result is `r` rows above row `y` of the source.
+        for i in 0..kernel.len() {
+            if y < i || y - i >= h { continue }
+            let from = (y - i) * w2
+            add_weighted(mut acc, wide[from..from + w2], kernel[i])
+        }
+        store_high(mut out.slice_mut(y * w2, (y + 1) * w2), acc)
+    }
+    .{ area: m.area.outset(r.to_i64()), data: move out }
+}
+priv fn bell(i: u64, middle: u64, sigma: f64) -> f64 {
+    let d = (i.to_f64() - middle.to_f64()) / sigma
+    (-0.5 * d * d).exp()
+}
+@overflow(wrap)
+priv fn add_weighted(mut acc: [u32], src: [u8], k: u32) {
+    let n = acc.len()
+    if src.len() < n { return }
+    for i in 0..n { acc[i] += src[i].to_u32() * k }
+}
+@overflow(wrap)
+priv fn store_high(mut out: [u8], acc: [u32]) {
+    let n = out.len()
+    if acc.len() < n { return }
+    for i in 0..n { out[i] = (acc[i] >> 16).to_u8() }
+}
+
+/// Grows what is more than half covered by `by` pixels, or shrinks it when `by` is negative. The result keeps
+/// the area, so give the mask room to grow first.
+fn Mask.grown(m: Mask, by: f64) -> Mask {
+    let (w, h) = (m.area.width(), m.area.height())
+    if w == 0 || h == 0 { return m.clone() }
+    let growing = by >= 0.0
+    // Squared distances to the nearest pixel that is in, or out when shrinking: down the columns, then along rows.
+    let near: Vec<f32> = Vec.with_capacity(w * h)
+    for v in m.data { near.push(if (v >= 128) == growing { 0.0f32 } else { FAR }) }
+    for y in 1..h {
+        for x in 0..w {
+            let up = near[(y - 1) * w + x] + 1.0f32
+            if up < near[y * w + x] { near[y * w + x] = up }
+        }
+    }
+    for k in 1..h {
+        let y = h - 1 - k
+        for x in 0..w {
+            let up = near[(y + 1) * w + x] + 1.0f32
+            if up < near[y * w + x] { near[y * w + x] = up }
+        }
+    }
+    let data: Vec<u8> = Vec.with_capacity(w * h)
+    let (centers, borders): (Vec<u64>, Vec<f64>) = (Vec.filled(w, 0), Vec.filled(w + 1, 0.0))
+    for y in 0..h {
+        let row = near[y * w..(y + 1) * w]
+        nearest_along(row, mut centers, mut borders)
+        let k: u64 = 0
+        for x in 0..w {
+            while borders[k + 1] < x.to_f64() { k += 1 }
+            let c = centers[k]
+            let d = (x.to_f64() - c.to_f64()).hypot(row[c].to_f64())
+            // The edge itself runs half a pixel from the centre of the nearest pixel.
+            let cover = if growing { by - d + 1.0 } else { d + by }
+            data.push(office.base.unit_to_byte(cover))
+        }
+    }
+    .{ area: m.area, data: move data }
+}
+priv const FAR: f32 = 1.0e6
+/// The lower envelope of the parabolas over a row of distances: which one is lowest, up to which border.
+priv fn nearest_along(row: [f32], mut centers: Vec<u64>, mut borders: Vec<f64>) {
+    let k: u64 = 0
+    centers[0] = 0
+    borders[0] = -1e30
+    borders[1] = 1e30
+    for q in 1..row.len() {
+        let height = parabola(row, q)
+        loop {
+            let s = (height - parabola(row, centers[k])) / (2.0 * (q.to_f64() - centers[k].to_f64()))
+            if s > borders[k] || k == 0 {
+                k += 1
+                centers[k] = q
+                borders[k] = s
+                borders[k + 1] = 1e30
+                break
+            }
+            k -= 1
+        }
+    }
+}
+@inline
+priv fn parabola(row: [f32], q: u64) -> f64 { row[q].to_f64() * row[q].to_f64() + q.to_f64() * q.to_f64() }
+
+/// The mask with an empty border, `by` pixels wide, that stays inside `within`.
+fn Mask.padded(m: Mask, by: i64, within: Area) -> Mask {
+    let out = Mask.zeroed(m.area.outset(by).intersect(within))
+    let common = out.area.intersect(m.area)
+    if common.is_empty() { return move out }
+    let width = out.area.width()
+    for y in common.y0..common.y1 {
+        let at = (y - out.area.y0).to_u64() * width + (common.x0 - out.area.x0).to_u64()
+        let _ = std.slice.copy_bytes(mut out.data.slice_mut(at, at + common.width()), m.row(y, common.x0, common.x1))
+    }
+    out
+}
+
+/// The silhouette of a glow: solid up to half its radius around the content and gone at the whole of it.
+fn Mask.glow(m: Mask, radius: f64, within: Area) -> Mask {
+    m.padded(radius.ceil().to_i64() + 1, within).grown(radius / 2.0).blurred(radius / 4.0, within)
+}
+/// What is left of the content under a soft edge: nothing at its outline and all of it `radius` inside.
+fn Mask.softened(m: Mask, radius: f64) -> Mask {
+    m.padded(1, m.area.outset(1)).grown(-radius / 2.0).blurred(radius / 4.0, m.area)
+}

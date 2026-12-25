@@ -1,0 +1,737 @@
+namespace office.raster
+
+/// Draws the operations of one page. Everything is in device pixels: page points times `scale_x`, `scale_y`.
+struct Canvas {
+    surface: Surface
+    scale_x: f64
+    scale_y: f64
+    /// The clips in force, innermost last. The first one is the whole surface.
+    clips: Vec<Clip>
+    /// The masks of the clips that have one, in the same order.
+    masks: Vec<Mask>
+    /// The surfaces below the open layers.
+    frames: Vec<Frame>
+    /// Memory of closed layers, for the next one.
+    spare: Vec<Vec<u8>>
+    coverage: Coverage
+    stroker: Stroker
+    glyphs: GlyphCache
+    /// Paints of the page made ready so far, and where those of each gradient and tile are, counted from 1.
+    shades: Vec<Shade>
+    gradient_shades: Map<u32, u64>
+    tile_shades: Map<u32, u64>
+    textures: Vec<StoredTexture>
+    row: Rows
+}
+/// Work space for one row of pixels.
+priv struct Rows { cover: Vec<u8>, colors: Vec<u8>, numbers: Vec<f32> }
+
+/// What may be painted: the pixels of `area`, through the mask with this index when there is one.
+@derive(Copy)
+priv struct Clip { area: Area, mask: Option<u64> }
+/// An open layer: what lies below it and how many clips there were outside.
+priv struct Frame { below: Surface, clips: u64, layer: u64 }
+
+/// A decoded image after its colour changes. `uses` counts the draws still to come.
+priv struct StoredTexture { image: office.base.ImageId, recolor: office.scene.Recolor, texture: Option<Texture> }
+
+/// Paths with curves flattened to this, in pixels.
+priv const FILL_TOLERANCE: f64 = 0.1
+
+/// What a page is drawn from.
+@derive(Copy)
+struct Source { page: view office.scene.Page, images: view office.scene.ImageStore }
+
+fn Canvas.new(area: Area, fill: u8, scale_x: f64, scale_y: f64) -> Canvas {
+    Canvas {
+        surface: Surface.new(area, fill),
+        scale_x,
+        scale_y,
+        clips: [.{ area, mask: .None }],
+        masks: [],
+        frames: [],
+        spare: [],
+        coverage: Coverage.new(),
+        stroker: Stroker.new(),
+        glyphs: GlyphCache.new(),
+        shades: [],
+        gradient_shades: Map.new(),
+        tile_shades: Map.new(),
+        textures: [],
+        row: .{ cover: [], colors: [], numbers: [] },
+    }
+}
+priv fn Canvas.device(c: Canvas) -> office.base.Matrix { office.base.Matrix { a: c.scale_x, d: c.scale_y } }
+priv fn Canvas.scale(c: Canvas) -> f64 { (c.scale_x * c.scale_y).sqrt() }
+priv fn Canvas.clip(c: Canvas) -> Clip { c.clips[c.clips.len() - 1] }
+
+/// Draws the operations `from` up to `end`, which must balance their clips and layers.
+fn Canvas.draw(
+    mut c: Canvas,
+    source: Source,
+    fonts: office.font.Db,
+    from: u64,
+    end: u64,
+    limits: office.base.Limits,
+    mut warnings: office.base.Warnings,
+) fails { office.base.Error } {
+    let page = source.page
+    let i = from
+    while i < std.num.min(end, page.ops.len()) {
+        if i % 256 == 255 { limits.check_time()? }
+        let op = page.ops[i]
+        i += 1
+        let hidden = c.clip().area.is_empty()
+        match op {
+            .Fill { path, rule, paint } => if !hidden {
+                let shade = c.shade(source, paint, mut warnings)
+                c.fill(page, path, rule, shade)
+            },
+            .FillRect { rect, paint } => if !hidden {
+                let shade = c.shade(source, paint, mut warnings)
+                c.fill_area(Area.snapped(c.device().apply_rect(rect.to_rect())), shade)
+            },
+            .Stroke { path, style, paint } => if !hidden {
+                let shade = c.shade(source, paint, mut warnings)
+                c.stroke(page.geometry, page.range(path), office.base.Matrix {}, page.strokes[style.index.to_u64()], shade)
+            },
+            .Glyphs { run } => if !hidden { c.draw_glyphs(source, page.runs[run.to_u64()], fonts, mut warnings) },
+            .Image { draw } => if !hidden {
+                let d = page.images[draw.to_u64()]
+                c.draw_image(source, d, mut warnings)
+                limits.check_time()?
+            },
+            .PushClip { path, rule } => c.push_clip(page, path, rule),
+            .PushClipRect { rect } => {
+                let r = rect.to_rect()
+                let area = if r.is_empty() { Area { x0: 0, y0: 0, x1: 0, y1: 0 } } else { Area.around(c.device().apply_rect(r)) }
+                let now = c.clip()
+                c.clips.push(.{ area: now.area.intersect(area), ..now })
+            },
+            .PopClip => c.pop_clip(),
+            .PushLayer { layer } => {
+                let l = page.layers[layer.to_u64()]
+                if !c.push_layer(l, layer.to_u64()) { i = after_layer(page.ops, i) }
+            },
+            .PopLayer => {
+                c.pop_layer(page)
+                limits.check_time()?
+            },
+        }
+    }
+}
+/// The operation after the end of the layer that `i` is inside of.
+priv fn after_layer(ops: [office.scene.Op], i: u64) -> u64 {
+    let depth: u64 = 1
+    let k = i
+    while k < ops.len() {
+        if ops[k] is .PushLayer { .. } { depth += 1 }
+        if ops[k] is .PopLayer { depth -= 1 }
+        k += 1
+        if depth == 0 { break }
+    }
+    k
+}
+
+// Paints
+
+/// Where a paint lies in `shades`, or the paint itself when it needs no preparation.
+@derive(Copy)
+priv enum Ink { Flat { color: u32 }, Kept { index: u64 } }
+
+priv fn Canvas.shade(mut c: Canvas, source: Source, paint: office.scene.Paint, mut warnings: office.base.Warnings) -> Ink {
+    match paint {
+        .None => .Flat(0),
+        .Solid { color } => .Flat(premultiply(color)),
+        .Gradient { index } => {
+            if c.gradient_shades.lookup(index) is .Some(at) { return .Kept(at) }
+            let g = source.page.gradients[index.to_u64()]
+            c.make_room()
+            let shade: Shade = if Ramp.new(g, c.device()) is .Some(ramp) { .Gradient(ramp) }
+                else if g.stops.len() > 0 { .Solid(premultiply(g.stops[g.stops.len() - 1].color)) } else { .None }
+            c.shades.push(move shade)
+            c.gradient_shades.insert(index, c.shades.len() - 1)
+            .Kept(c.shades.len() - 1)
+        },
+        .Tile { index } => {
+            if c.tile_shades.lookup(index) is .Some(at) { return .Kept(at) }
+            c.make_room()
+            let shade = c.tile_shade(source, source.page.tiles[index.to_u64()], mut warnings)
+            c.shades.push(move shade)
+            c.tile_shades.insert(index, c.shades.len() - 1)
+            .Kept(c.shades.len() - 1)
+        },
+        .Pattern { index } => {
+            c.make_room()
+            let shade = c.pattern_shade(source.page.patterns[index.to_u64()])
+            c.shades.push(move shade)
+            .Kept(c.shades.len() - 1)
+        },
+    }
+}
+priv fn Canvas.pattern_shade(c: Canvas, p: office.scene.Pattern) -> Shade {
+    let origin = c.device().apply(p.origin)
+    .Pattern(.{
+        bits: p.bits,
+        foreground: premultiply(p.foreground),
+        background: premultiply(p.background),
+        cell_x: p.cell * c.scale_x,
+        cell_y: p.cell * c.scale_y,
+        x: origin.x,
+        y: origin.y,
+    })
+}
+/// Pages with a gradient on every cell must not keep them all.
+priv fn Canvas.make_room(mut c: Canvas) {
+    if c.shades.len() < 512 { return }
+    c.shades.clear()
+    c.gradient_shades.clear()
+    c.tile_shades.clear()
+}
+priv fn Canvas.tile_shade(mut c: Canvas, source: Source, t: office.scene.Tile, mut warnings: office.base.Warnings) -> Shade {
+    let to_device = c.device().concat(t.matrix)
+    let .Some(to_unit) = to_device.invert() else { return .None }
+    let at = c.texture(source, t.image, .{}, mut warnings)
+    let .Some(texture) = c.textures[at].texture else { return .None }
+    // Reduced to the size of a tile on the page, so that sampling between four pixels is enough.
+    let (w, h) = (texture.width, texture.height)
+    let wide = to_device.a.hypot(to_device.b).round().max(1.0).min(w.to_f64()).to_u64()
+    let high = to_device.c.hypot(to_device.d).round().max(1.0).min(h.to_f64()).to_u64()
+    let (sx, sy) = (w.to_f64() / wide.to_f64(), h.to_f64() / high.to_f64())
+    let small = texture.resample(wide, high, .{
+        x: sx / 2.0, y: sy / 2.0, step_x: sx, step_y: sy, left: 0, top: 0, right: w, bottom: h,
+    })
+    let k = office.base.unit_to_byte(t.opacity).to_u32()
+    if k != 255 {
+        for i in 0..small.pixels.len() / 4 {
+            let v = scale_pixel(std.bytes.load_u32_le(small.pixels, i * 4), k)
+            std.bytes.store_u32_le_slice(mut small.pixels, i * 4, v)
+        }
+    }
+    .Tile(.{ texture: move small, to_unit, mirror_x: t.mirror_x, mirror_y: t.mirror_y })
+}
+
+/// Paints the spans of the last path.
+priv fn Canvas.paint(mut c: Canvas, ink: Ink) {
+    let clip = c.clip()
+    let spans = c.coverage.spans.view_of()
+    let mask: Option<view Mask> = if clip.mask is .Some(m) { .Some(c.masks[m]) } else { .None }
+    match ink {
+        .Flat { color } => if color != 0 {
+            if mask.is_none() { paint_spans(mut c.surface, spans, color); return }
+            let shade = Shade.Solid(color)
+            shade_spans(mut c.surface, spans, mask, shade, mut c.row)
+        },
+        .Kept { index } => shade_spans(mut c.surface, spans, mask, c.shades[index], mut c.row),
+    }
+}
+@overflow(wrap)
+priv fn paint_spans(mut surface: Surface, spans: [Span], color: u32) {
+    let (x0, y0) = (surface.area.x0.to_i32(), surface.area.y0.to_i32())
+    let stride = surface.area.width()
+    let pixels = surface.pixels.view_of_mut()
+    for s in spans {
+        let at = ((s.y - y0).to_u64() * stride + (s.x - x0).to_u64()) * 4
+        let src = if s.cover == 255 { color } else { scale_pixel(color, s.cover) }
+        if s.len == 1 { std.bytes.store_u32_le_slice(mut pixels, at, over(src, std.bytes.load_u32_le(pixels, at))) }
+        else { paint_solid(mut pixels[at..at + s.len.to_u64() * 4], src) }
+    }
+}
+/// Spans at least this long are painted by themselves, shorter ones together with their neighbours.
+priv const LONG_SPAN: u32 = 16
+priv fn shade_spans(mut surface: Surface, spans: [Span], mask: Option<view Mask>, shade: Shade, mut row: Rows) {
+    let i: u64 = 0
+    while i < spans.len() {
+        let s = spans[i]
+        if s.len >= LONG_SPAN {
+            paint_even(mut surface, s.x.to_i64(), s.y.to_i64(), s.len.to_u64(), s.cover, mask, shade, mut row)
+            i += 1
+            continue
+        }
+        row.cover.clear()
+        let end = s.x
+        while i < spans.len() && spans[i].y == s.y && spans[i].x == end && spans[i].len < LONG_SPAN {
+            for _ in 0..spans[i].len { row.cover.push(spans[i].cover.to_u8()) }
+            end += spans[i].len.to_i32()
+            i += 1
+        }
+        paint_cover(mut surface, s.x.to_i64(), s.y.to_i64(), mask, shade, mut row)
+    }
+}
+/// Paints `len` pixels with the same coverage.
+priv fn paint_even(mut surface: Surface, x: i64, y: i64, len: u64, cover: u32, mask: Option<view Mask>, shade: Shade, mut row: Rows) {
+    if mask.is_some() {
+        row.cover.clear()
+        for _ in 0..len { row.cover.push(cover.to_u8()) }
+        paint_cover(mut surface, x, y, mask, shade, mut row)
+        return
+    }
+    let at = surface.offset(x, y)
+    let dst = surface.pixels.slice_mut(at, at + len * 4)
+    if shade is .Solid { color } { paint_solid(mut dst, scale_pixel(color, cover)); return }
+    if row.colors.len() < len * 4 { row.colors = Vec.filled(len * 4, 0) }
+    shade.fill(x, y, mut row.colors.slice_mut(0, len * 4), mut row.numbers)
+    paint_row(mut dst, row.colors[0..len * 4], cover)
+}
+/// Paints the pixels from `(x, y)` on that `row.cover` holds the coverage of. It is used up.
+priv fn paint_cover(mut surface: Surface, x: i64, y: i64, mask: Option<view Mask>, shade: Shade, mut row: Rows) {
+    let len = row.cover.len()
+    if mask is .Some(m) { multiply_mask(mut row.cover, m.row(y, x, x + len.to_i64())) }
+    let at = surface.offset(x, y)
+    let dst = surface.pixels.slice_mut(at, at + len * 4)
+    if shade is .Solid { color } { paint_masked(mut dst, color, row.cover); return }
+    if row.colors.len() < len * 4 { row.colors = Vec.filled(len * 4, 0) }
+    shade.fill(x, y, mut row.colors.slice_mut(0, len * 4), mut row.numbers)
+    paint_row_masked(mut dst, row.colors[0..len * 4], row.cover)
+}
+/// Paints through bytes of coverage that hold `area`, times `opacity`.
+priv fn Canvas.paint_mask(mut c: Canvas, data: [u8], area: Area, ink: Ink) {
+    let clip = c.clip()
+    let common = area.intersect(clip.area)
+    if common.is_empty() { return }
+    let mask: Option<view Mask> = if clip.mask is .Some(m) { .Some(c.masks[m]) } else { .None }
+    let width = area.width()
+    let len = common.width()
+    for y in common.y0..common.y1 {
+        let from = (y - area.y0).to_u64() * width + (common.x0 - area.x0).to_u64()
+        let cover = data[from..from + len]
+        if ink is .Flat { color } && mask.is_none() {
+            let at = c.surface.offset(common.x0, y)
+            paint_masked(mut c.surface.pixels.slice_mut(at, at + len * 4), color, cover)
+            continue
+        }
+        c.row.cover.clear()
+        c.row.cover.push_bytes(cover)
+        match ink {
+            .Flat { color } => paint_cover(mut c.surface, common.x0, y, mask, .Solid(color), mut c.row),
+            .Kept { index } => paint_cover(mut c.surface, common.x0, y, mask, c.shades[index], mut c.row),
+        }
+    }
+}
+
+// Shapes
+
+priv fn Canvas.fill_area(mut c: Canvas, area: Area, ink: Ink) {
+    let clip = c.clip()
+    let area = area.intersect(clip.area)
+    if area.is_empty() { return }
+    let mask: Option<view Mask> = if clip.mask is .Some(m) { .Some(c.masks[m]) } else { .None }
+    let len = area.width()
+    for y in area.y0..area.y1 {
+        match ink {
+            .Flat { color } => {
+                if color == 0 { return }
+                paint_even(mut c.surface, area.x0, y, len, 255, mask, .Solid(color), mut c.row)
+            },
+            .Kept { index } => paint_even(mut c.surface, area.x0, y, len, 255, mask, c.shades[index], mut c.row),
+        }
+    }
+}
+priv fn Canvas.fill(mut c: Canvas, page: office.scene.Page, path: office.scene.PathId, rule: office.scene.FillRule, ink: Ink) {
+    let range = page.range(path)
+    let m = c.device()
+    if upright_rect(page.geometry, range) is .Some(r) { c.fill_area(Area.snapped(m.apply_rect(r)), ink); return }
+    let .Some(box) = page.geometry.range_bounds(range) else { return }
+    let area = Area.around(m.apply_rect(box)).intersect(c.clip().area)
+    if area.is_empty() { return }
+    c.coverage.begin(area)
+    c.coverage.add(page.geometry.segs_in(range), m, FILL_TOLERANCE)
+    c.coverage.finish(rule)
+    c.paint(ink)
+}
+/// The rectangle a path draws when it is one with upright sides, and nothing more.
+priv fn upright_rect(p: office.base.Path, r: office.base.PathRange) -> Option<office.base.Rect> {
+    let n = r.point_end - r.point
+    let v = r.verb_end - r.verb
+    if n < 4 || n > 5 || v < 4 || v > 6 || p.verbs[r.verb] != .Move { return .None }
+    for i in 1..n { if p.verbs[r.verb + i] != .Line { return .None } }
+    if v > n + 1 || (v == n + 1 && p.verbs[r.verb_end - 1] != .Close) { return .None }
+    let q = p.points[r.point..r.point_end]
+    if n == 5 && q[4] != q[0] { return .None }
+    let across = q[0].y == q[1].y && q[1].x == q[2].x && q[2].y == q[3].y && q[3].x == q[0].x
+    let down = q[0].x == q[1].x && q[1].y == q[2].y && q[2].x == q[3].x && q[3].y == q[0].y
+    if !across && !down { return .None }
+    .Some(office.base.Rect.from_corners(q[0].to_point(), q[2].to_point()))
+}
+/// `m` maps the path to the page; the style is in page points.
+priv fn Canvas.stroke(
+    mut c: Canvas,
+    path: office.base.Path,
+    range: office.base.PathRange,
+    m: office.base.Matrix,
+    style: office.scene.StrokeStyle,
+    ink: Ink,
+) {
+    let scale = c.scale()
+    let pen = Pen.of(style, scale)
+    let m = c.device().concat(m)
+    let .Some(box) = path.range_bounds(range) else { return }
+    let area = Area.around(m.apply_rect(box).outset(pen.margin() + 1.0)).intersect(c.clip().area)
+    if area.is_empty() { return }
+    c.coverage.begin(area)
+    let dash: Vec<f64> = [d * scale for d in style.dash]
+    c.stroker.stroke(mut c.coverage, path.segs_in(range), m, pen, dash, style.dash_phase * scale)
+    c.coverage.finish(.NonZero)
+    c.paint(ink)
+}
+
+// Text
+
+priv fn Canvas.draw_glyphs(mut c: Canvas, source: Source, run: office.scene.GlyphRun, fonts: office.font.Db, mut warnings: office.base.Warnings) {
+    let page = source.page
+    let visible = !run.paint.is_invisible()
+    if !visible && run.outline.is_none() { return }
+    let face = fonts.face(run.font)
+    let to_device = c.device().concat(run.matrix)
+    let slant = if run.synthetic_italic { office.scene.SYNTHETIC_SLANT } else { 0.0 }
+    // From the em square, y up, to run space.
+    let em = office.base.Matrix { a: run.size, c: run.size * slant, d: -run.size }
+    let shape = to_device.concat(em)
+    let linear = office.base.Matrix { e: 0.0, f: 0.0, ..shape }
+    let ppem = shape.a.hypot(shape.b).max(shape.c.hypot(shape.d))
+    if !(ppem > 0.01) || !ppem.is_finite() { return }
+    let ink = c.shade(source, run.paint, mut warnings)
+    let window = c.clip().area.to_rect().outset(ppem * 4.0)
+    let cached = ppem <= CACHED_SIZE
+    let upright = to_device.b == 0.0 && to_device.c == 0.0
+    let sideways = to_device.a == 0.0 && to_device.d == 0.0
+    let strike = if cached && visible { c.glyphs.strike(run.font, run.synthetic_bold, linear) } else { 0 }
+    for g in page.glyphs_of(run) {
+        let p = to_device.apply(.{ x: g.x.to_f64(), y: g.y.to_f64() })
+        if !window.contains(p) { continue }
+        let at = office.base.Matrix { e: p.x, f: p.y, ..linear }
+        if visible {
+            if c.draw_picture(face, g.id, at, ppem) { continue }
+            if cached {
+                // Along the line glyphs sit on quarter pixels, across it on whole ones, so that they stay sharp.
+                let (x, phase_x) = quarter(p.x, sideways)
+                let (y, phase_y) = quarter(p.y, upright)
+                let slot = c.glyphs.glyph(strike, face, g.id, phase_x, phase_y, linear, run.synthetic_bold, mut c.coverage, mut c.stroker)
+                if slot.width > 0 { c.paint_slot(slot, x, y, ink) }
+            } else { c.draw_big_glyph(face, g.id, at, run.synthetic_bold, ink) }
+        }
+        if run.outline is .Some(o) {
+            let path = std.mem.replace(mut c.glyphs.path, .{})
+            path.clear()
+            if face.outline(g.id, at, mut path) {
+                let line = c.shade(source, o.paint, mut warnings)
+                // The outline is in pixels already.
+                let back = office.base.Matrix.scaling(1.0 / c.scale_x, 1.0 / c.scale_y)
+                c.stroke(path, office.base.PathRange.all(path), back, page.strokes[o.style.index.to_u64()], line)
+            }
+            c.glyphs.path = move path
+        }
+    }
+}
+/// A coordinate as a whole pixel and quarters of one, or the nearest whole pixel.
+@inline
+priv fn quarter(v: f64, whole: bool) -> (i64, u64) {
+    if whole { return ((v + 0.5).floor().to_i64(), 0) }
+    let q = (v * 4.0 + 0.5).floor().to_i64()
+    (q >> 2, (q & 3).to_u64())
+}
+priv fn Canvas.paint_slot(mut c: Canvas, slot: GlyphSlot, x: i64, y: i64, ink: Ink) {
+    let (x0, y0) = (x + slot.left.to_i64(), y + slot.top.to_i64())
+    let area = Area { x0, y0, x1: x0 + slot.width.to_i64(), y1: y0 + slot.height.to_i64() }
+    let data = std.mem.take(mut c.glyphs.data)
+    c.paint_mask(data[slot.at..slot.at + slot.width.to_u64() * slot.height.to_u64()], area, ink)
+    c.glyphs.data = move data
+}
+priv fn Canvas.draw_big_glyph(mut c: Canvas, face: office.font.Face, gid: u16, m: office.base.Matrix, bold: bool, ink: Ink) {
+    c.glyphs.path.clear()
+    if !face.outline(gid, m, mut c.glyphs.path) { return }
+    let area = c.clip().area
+    if bold {
+        let mask = glyph_mask(c.glyphs.path, .{}, bold_reach(m, true), area, mut c.coverage, mut c.stroker)
+        c.paint_mask(mask.data, mask.area, ink)
+        return
+    }
+    let .Some(box) = c.glyphs.path.bounds() else { return }
+    let area = Area.around(box).intersect(area)
+    if area.is_empty() { return }
+    c.coverage.begin(area)
+    c.coverage.add(c.glyphs.path.segs(), .{}, GLYPH_TOLERANCE)
+    c.coverage.finish(.NonZero)
+    c.paint(ink)
+}
+/// Draws a glyph that is a colour picture. False when it is not.
+priv fn Canvas.draw_picture(mut c: Canvas, face: office.font.Face, gid: u16, m: office.base.Matrix, ppem: f64) -> bool {
+    let .Some(b) = face.bitmap(gid, ppem) else { return false }
+    let key = face.id.index.to_u64() << 40 ^ b.at
+    if !c.glyphs.pictures.contains(key) {
+        let caps = image.Caps { max_pixels: 4_000_000, max_chunks: 10_000 }
+        let texture: Option<Texture> = if (try image.decode(face.data_at(b.at, b.end), caps)).ok() is .Some(p) {
+            let image.Image { w, h, pixels } = move p
+            Texture.from_straight(w.to_u64(), h.to_u64(), move pixels)
+        } else { .None }
+        c.glyphs.pictures.insert(key, move texture)
+    }
+    // The unit square, y down, to the box of the picture, y up.
+    let box = m.concat(.{ a: b.width, d: -b.height, e: b.left, f: b.top })
+    let kept = c.glyphs.pictures.remove(key) ?? .None
+    let drawn = kept.is_some()
+    if kept is .Some(t) { c.draw_texture(t, box, .{ x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, 1.0) }
+    c.glyphs.pictures.insert(key, move kept)
+    drawn
+}
+
+// Images
+
+/// Where the image is in `textures`, decoded and recoloured.
+priv fn Canvas.texture(mut c: Canvas, source: Source, id: office.base.ImageId, recolor: office.scene.Recolor, mut warnings: office.base.Warnings) -> u64 {
+    for i in 0..c.textures.len() {
+        if c.textures[i].image == id && c.textures[i].recolor == recolor { return i }
+    }
+    let texture: Option<Texture> = if source.images.decode(id) is .Some(p) {
+        let image.Image { w, h, pixels } = move p
+        recolor.apply(mut pixels)
+        Texture.from_straight(w.to_u64(), h.to_u64(), move pixels)
+    } else { .None }
+    if texture.is_none() { warnings.add(.ImageMalformed, "an image could not be decoded") }
+    c.textures.push(.{ image: id, recolor, texture: move texture })
+    c.textures.len() - 1
+}
+priv fn Canvas.draw_image(mut c: Canvas, source: Source, d: office.scene.ImageDraw, mut warnings: office.base.Warnings) {
+    let m = c.device().concat(d.matrix)
+    if Area.around(m.apply_rect(.{ x: 0.0, y: 0.0, w: 1.0, h: 1.0 })).intersect(c.clip().area).is_empty() { return }
+    let at = c.texture(source, d.image, d.recolor, mut warnings)
+    let kept = std.mem.replace(mut c.textures[at].texture, .None)
+    if kept is .Some(t) { c.draw_texture(t, m, d.crop, d.opacity) }
+    // Decoded pictures are large: keep one only when the page draws it again.
+    let uses: u64 = 0
+    for x in source.page.images { if x.image == d.image && x.recolor == d.recolor { uses += 1 } }
+    for t in source.page.tiles { if t.image == d.image { uses += 1 } }
+    if uses > 1 { c.textures[at].texture = move kept } else { let _ = c.textures.swap_remove(at) ?? StoredTexture { image: d.image, recolor: d.recolor, texture: .None } }
+}
+/// Draws the part `crop`, in fractions of the texture, on the parallelogram that `m` makes of the unit square.
+priv fn Canvas.draw_texture(mut c: Canvas, t: Texture, m: office.base.Matrix, crop: office.base.Rect, opacity: f64) {
+    let whole = office.base.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+    let .Some(shown) = crop.intersect(whole) else { return }
+    let k = office.base.unit_to_byte(opacity).to_u32()
+    if k == 0 { return }
+    // From fractions of the texture to pixels.
+    let m = m.concat(office.base.Matrix.rect_to_rect(crop, whole))
+    if m.b.abs() + m.c.abs() < 1e-6 * (m.a.abs() + m.d.abs()) { c.draw_upright(t, m, shown, k); return }
+    if m.a.abs() + m.d.abs() < 1e-6 * (m.b.abs() + m.c.abs()) {
+        let turned = t.transpose()
+        c.draw_upright(turned, .{ a: m.c, b: 0.0, c: 0.0, d: m.b, e: m.e, f: m.f }, .{ x: shown.y, y: shown.x, w: shown.h, h: shown.w }, k)
+        return
+    }
+    c.draw_turned(t, m, shown, k)
+}
+priv fn Canvas.draw_upright(mut c: Canvas, t: Texture, m: office.base.Matrix, shown: office.base.Rect, k: u32) {
+    let (w, h) = (t.width.to_f64(), t.height.to_f64())
+    let box = m.apply_rect(shown)
+    let area = Area.around(box)
+    // Even the thinnest picture shows.
+    if area.x1 <= area.x0 { area.x1 = area.x0 + 1 }
+    if area.y1 <= area.y0 { area.y1 = area.y0 + 1 }
+    let clip = c.clip()
+    let area = area.intersect(clip.area)
+    if area.is_empty() || m.a == 0.0 || m.d == 0.0 { return }
+    let (width, height) = (area.width(), area.height())
+    let row = t.resample(width, height, .{
+        x: (area.x0.to_f64() + 0.5 - m.e) / m.a * w,
+        y: (area.y0.to_f64() + 0.5 - m.f) / m.d * h,
+        step_x: w / m.a,
+        step_y: h / m.d,
+        left: (shown.x * w + 0.001).floor().max(0.0).to_u64(),
+        top: (shown.y * h + 0.001).floor().max(0.0).to_u64(),
+        right: std.num.min((shown.right() * w - 0.001).ceil().max(1.0).to_u64(), t.width),
+        bottom: std.num.min((shown.bottom() * h - 0.001).ceil().max(1.0).to_u64(), t.height),
+    })
+    c.paint_pixels(row.pixels, area, k)
+}
+/// Paints premultiplied pixels that hold `area`, times `k / 255`.
+priv fn Canvas.paint_pixels(mut c: Canvas, pixels: [u8], area: Area, k: u32) {
+    let clip = c.clip()
+    let common = area.intersect(clip.area)
+    if common.is_empty() { return }
+    let len = common.width()
+    for y in common.y0..common.y1 {
+        let from = ((y - area.y0).to_u64() * area.width() + (common.x0 - area.x0).to_u64()) * 4
+        let src = pixels[from..from + len * 4]
+        let at = c.surface.offset(common.x0, y)
+        let dst = c.surface.pixels.slice_mut(at, at + len * 4)
+        if clip.mask is .Some(m) {
+            c.row.cover.clear()
+            c.row.cover.push_bytes(c.masks[m].row(y, common.x0, common.x1))
+            if k != 255 { for v in mut c.row.cover { v = multiply_bytes(v, k.to_u8()) } }
+            paint_row_masked(mut dst, src, c.row.cover)
+        } else { paint_row(mut dst, src, k) }
+    }
+}
+/// Any other position: reduced to about the size on the page, then interpolated for each pixel of the
+/// parallelogram, whose edges are smooth.
+priv fn Canvas.draw_turned(mut c: Canvas, t: Texture, m: office.base.Matrix, shown: office.base.Rect, k: u32) {
+    let (w, h) = (t.width.to_f64(), t.height.to_f64())
+    let wide = m.a.hypot(m.b).ceil().max(1.0).min(w)
+    let high = m.c.hypot(m.d).ceil().max(1.0).min(h)
+    let small: Option<Texture> = if wide < w || high < h {
+        .Some(t.resample(wide.to_u64(), high.to_u64(), .{
+            x: w / wide / 2.0, y: h / high / 2.0, step_x: w / wide, step_y: h / high,
+            left: 0, top: 0, right: t.width, bottom: t.height,
+        }))
+    } else { .None }
+    let from: view Texture = if small is .Some(s) { s } else { t }
+    let .Some(back) = m.concat(office.base.Matrix.scaling(1.0 / from.width.to_f64(), 1.0 / from.height.to_f64())).invert() else { return }
+    let area = Area.around(m.apply_rect(shown)).intersect(c.clip().area)
+    if area.is_empty() { return }
+    c.coverage.begin(area)
+    let corner = [
+        m.apply(.{ x: shown.x, y: shown.y }), m.apply(.{ x: shown.right(), y: shown.y }),
+        m.apply(.{ x: shown.right(), y: shown.bottom() }), m.apply(.{ x: shown.x, y: shown.bottom() }),
+    ]
+    for i in 0..4 { let (a, b) = (corner[i], corner[(i + 1) % 4]); c.coverage.line(a.x, a.y, b.x, b.y) }
+    c.coverage.finish(.NonZero)
+    let clip = c.clip()
+    let i: u64 = 0
+    let spans = c.coverage.spans.view_of()
+    while i < spans.len() {
+        let (x, y) = (spans[i].x, spans[i].y)
+        c.row.cover.clear()
+        let end = x
+        while i < spans.len() && spans[i].y == y && spans[i].x == end {
+            for _ in 0..spans[i].len { c.row.cover.push(spans[i].cover.to_u8()) }
+            end += spans[i].len.to_i32()
+            i += 1
+        }
+        let len = c.row.cover.len()
+        if c.row.colors.len() < len * 4 { c.row.colors = Vec.filled(len * 4, 0) }
+        let p = back.apply(.{ x: x.to_f64() + 0.5, y: y.to_f64() + 0.5 })
+        for n in 0..len {
+            let color = from.between(p.x + back.a * n.to_f64() - 0.5, p.y + back.b * n.to_f64() - 0.5)
+            std.bytes.store_u32_le_slice(mut c.row.colors, n * 4, color)
+        }
+        if clip.mask is .Some(q) { multiply_mask(mut c.row.cover, c.masks[q].row(y.to_i64(), x.to_i64(), end.to_i64())) }
+        if k != 255 { for v in mut c.row.cover { v = multiply_bytes(v, k.to_u8()) } }
+        let at = c.surface.offset(x.to_i64(), y.to_i64())
+        paint_row_masked(mut c.surface.pixels.slice_mut(at, at + len * 4), c.row.colors[0..len * 4], c.row.cover)
+    }
+}
+
+// Clips and layers
+
+priv fn Canvas.push_clip(mut c: Canvas, page: office.scene.Page, path: office.scene.PathId, rule: office.scene.FillRule) {
+    let now = c.clip()
+    let range = page.range(path)
+    let m = c.device()
+    if upright_rect(page.geometry, range) is .Some(r) {
+        c.clips.push(.{ area: now.area.intersect(Area.around(m.apply_rect(r))), ..now })
+        return
+    }
+    let nothing = Clip { area: .{ x0: 0, y0: 0, x1: 0, y1: 0 }, mask: .None }
+    let area = if page.geometry.range_bounds(range) is .Some(box) { Area.around(m.apply_rect(box)).intersect(now.area) } else { nothing.area }
+    if area.is_empty() { c.clips.push(nothing); return }
+    c.coverage.begin(area)
+    c.coverage.add(page.geometry.segs_in(range), m, FILL_TOLERANCE)
+    c.coverage.finish(rule)
+    let mask = Mask.zeroed(span_area(c.coverage.spans))
+    if mask.area.is_empty() { c.clips.push(nothing); return }
+    mask.add_spans(c.coverage.spans)
+    if now.mask is .Some(outer) {
+        let width = mask.area.width()
+        for y in mask.area.y0..mask.area.y1 {
+            let at = (y - mask.area.y0).to_u64() * width
+            multiply_mask(mut mask.data.slice_mut(at, at + width), c.masks[outer].row(y, mask.area.x0, mask.area.x1))
+        }
+    }
+    c.clips.push(.{ area: mask.area, mask: .Some(c.masks.len()) })
+    c.masks.push(move mask)
+}
+priv fn Canvas.pop_clip(mut c: Canvas) {
+    if c.clips.len() < 2 { return }
+    let _ = c.clips.try_pop()
+    let keep = if c.clip().mask is .Some(m) { m + 1 } else { 0 }
+    // Masks of clips outside an open layer are still wanted once it closes.
+    for clip in c.clips { if clip.mask is .Some(m) { keep = std.num.max(keep, m + 1) } }
+    c.masks.truncate(keep)
+}
+/// Starts a layer. False when nothing of it can be seen, and it must be left out.
+priv fn Canvas.push_layer(mut c: Canvas, l: office.scene.Layer, index: u64) -> bool {
+    let clip = c.clip()
+    if clip.area.is_empty() || !(l.opacity > 0.0) || l.bounds.is_empty() { return false }
+    let m = c.device()
+    let scale = c.scale()
+    // What the visible part and the effects on it need of the content.
+    let need = clip.area.to_rect()
+    let wanted = need
+    if l.shadow is .Some(s) {
+        if c.shadow_matrix(s).invert() is .Some(back) { wanted = wanted.union(back.apply_rect(need.outset(s.blur.max(0.0) * scale * 1.5 + 2.0))) }
+    }
+    if l.glow is .Some(g) { wanted = wanted.union(need.outset(g.radius.max(0.0) * scale + 2.0)) }
+    if l.soft_edge > 0.0 { wanted = wanted.outset(l.soft_edge * scale + 2.0) }
+    let area = Area.around(m.apply_rect(l.bounds).outset(2.0)).intersect(Area.around(wanted))
+    if area.is_empty() { return false }
+    if area.width() * area.height() > MAX_LAYER_PIXELS { area = area.intersect(clip.area) }
+    let pixels = c.spare.try_pop() ?? []
+    pixels.clear()
+    pixels.resize_u8(area.width() * area.height() * 4, 0)
+    let below = std.mem.replace(mut c.surface, .{ area, pixels: move pixels })
+    c.frames.push(.{ below: move below, clips: c.clips.len(), layer: index })
+    c.clips.push(.{ area, mask: .None })
+    true
+}
+priv const MAX_LAYER_PIXELS: u64 = 64_000_000
+/// The map of a shadow from pixels to pixels.
+priv fn Canvas.shadow_matrix(c: Canvas, s: office.scene.Shadow) -> office.base.Matrix {
+    c.device().concat(s.matrix).concat(office.base.Matrix.scaling(1.0 / c.scale_x, 1.0 / c.scale_y))
+}
+priv fn Canvas.pop_layer(mut c: Canvas, page: office.scene.Page) {
+    let .Some(frame) = c.frames.try_pop() else { return }
+    let Frame { below, clips, layer } = move frame
+    let l = page.layers[layer]
+    while c.clips.len() > clips { let _ = c.clips.try_pop() }
+    let keep: u64 = 0
+    for clip in c.clips { if clip.mask is .Some(m) { keep = std.num.max(keep, m + 1) } }
+    c.masks.truncate(keep)
+    let content = std.mem.replace(mut c.surface, move below)
+    let scale = c.scale()
+    let within = c.clip().area
+    if l.shadow.is_some() || l.glow.is_some() || l.soft_edge > 0.0 {
+        let alpha = Mask.of_surface(content)
+        if l.shadow is .Some(s) {
+            let color = premultiply(s.color.with_opacity(l.opacity))
+            let mask = alpha.shadow(c.shadow_matrix(s), s.blur * scale, within)
+            c.paint_mask(mask.data, mask.area, .Flat(color))
+        }
+        if l.glow is .Some(g) && g.radius > 0.0 {
+            let color = premultiply(g.color.with_opacity(l.opacity))
+            let mask = alpha.glow(g.radius * scale, within.outset((g.radius * scale).ceil().to_i64()))
+            c.paint_mask(mask.data, mask.area, .Flat(color))
+        }
+        if l.soft_edge > 0.0 {
+            let mask = alpha.softened(l.soft_edge * scale)
+            content.multiply(mask)
+        }
+    }
+    c.paint_pixels(content.pixels, content.area, office.base.unit_to_byte(l.opacity).to_u32())
+    let Surface { pixels, .. } = move content
+    c.spare.push(move pixels)
+}
+/// The silhouette moved by `m` and blurred over `blur` pixels, as far as it can be seen in `within`.
+fn Mask.shadow(m: Mask, move_by: office.base.Matrix, blur: f64, within: Area) -> Mask {
+    let blur = if blur > 0.0 { blur } else { 0.0 }
+    let around = within.outset((blur * 1.5).ceil().min(1e6).to_i64())
+    m.transformed(move_by, around).blurred(blur / 2.0, within)
+}
+/// Multiplies every pixel by the mask, which counts as 0 outside its area.
+fn Surface.multiply(mut s: Surface, m: Mask) {
+    let width = s.area.width()
+    let common = s.area.intersect(m.area)
+    for y in s.area.y0..s.area.y1 {
+        let start = (y - s.area.y0).to_u64() * width * 4
+        if y < common.y0 || y >= common.y1 || common.is_empty() {
+            std.slice.fill(mut s.pixels.slice_mut(start, start + width * 4), 0u8)
+            continue
+        }
+        let by = m.row(y, common.x0, common.x1)
+        for x in s.area.x0..s.area.x1 {
+            let at = start + (x - s.area.x0).to_u64() * 4
+            let k = if x < common.x0 || x >= common.x1 { 0u32 } else { by[(x - common.x0).to_u64()].to_u32() }
+            if k == 255 { continue }
+            let v = scale_pixel(std.bytes.load_u32_le(s.pixels, at), k)
+            std.bytes.store_u32_le_slice(mut s.pixels, at, v)
+        }
+    }
+}

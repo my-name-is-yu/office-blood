@@ -1,0 +1,128 @@
+namespace office.raster
+
+/// Pixels of `area` as premultiplied RGBA bytes, row by row.
+struct Surface { area: Area, pixels: Vec<u8> }
+
+fn Surface.new(area: Area, fill: u8) -> Surface {
+    Surface { area, pixels: Vec.filled(area.width() * area.height() * 4, fill) }
+}
+/// Where the pixel lies in `pixels`. It must be in the area.
+@inline
+fn Surface.offset(s: Surface, x: i64, y: i64) -> u64 {
+    ((y - s.area.y0).to_u64() * s.area.width() + (x - s.area.x0).to_u64()) * 4
+}
+
+/// A premultiplied pixel: red in the low byte, alpha in the high one.
+fn premultiply(c: office.base.Color) -> u32 {
+    scale_pixel(c.r.to_u32() | c.g.to_u32() << 8 | c.b.to_u32() << 16 | 0xFF00_0000, c.a.to_u32())
+}
+/// All four channels times `k / 255`, rounded.
+@inline(always)
+@overflow(wrap)
+fn scale_pixel(p: u32, k: u32) -> u32 {
+    let rb = (p & 0x00FF_00FF) * k + 0x0080_0080
+    let ag = (p >> 8 & 0x00FF_00FF) * k + 0x0080_0080
+    (rb + (rb >> 8 & 0x00FF_00FF)) >> 8 & 0x00FF_00FF | (ag + (ag >> 8 & 0x00FF_00FF)) & 0xFF00_FF00
+}
+/// `src` over `dst`, both premultiplied.
+@inline(always)
+@overflow(wrap)
+fn over(src: u32, dst: u32) -> u32 { src + scale_pixel(dst, 255 - (src >> 24)) }
+
+@inline(always)
+@overflow(wrap)
+priv fn scale_8(p: simd<u32, 8>, k: simd<u32, 8>) -> simd<u32, 8> {
+    let low = std.simd.u32x8.splat(0x00FF_00FF)
+    let half = std.simd.u32x8.splat(0x0080_0080)
+    let eight = std.simd.u32x8.splat(8)
+    let rb = (p & low) * k + half
+    let ag = ((p >> eight) & low) * k + half
+    (((rb + ((rb >> eight) & low)) >> eight) & low) | ((ag + ((ag >> eight) & low)) & std.simd.u32x8.splat(0xFF00_FF00))
+}
+
+/// Paints every pixel of `dst` with one colour.
+@overflow(wrap)
+fn paint_solid(mut dst: [u8], color: u32) {
+    let n = dst.len()
+    let at: u64 = 0
+    let c = std.simd.u32x8.splat(color)
+    if color >> 24 == 255 {
+        while at + 32 <= n { std.simd.u32x8.store(c, mut dst, at); at += 32 }
+        while at + 4 <= n { std.bytes.store_u32_le_slice(mut dst, at, color); at += 4 }
+        return
+    }
+    let k = std.simd.u32x8.splat(255 - (color >> 24))
+    while at + 32 <= n {
+        std.simd.u32x8.store(c + scale_8(std.simd.u32x8.load(dst, at), k), mut dst, at)
+        at += 32
+    }
+    while at + 4 <= n {
+        std.bytes.store_u32_le_slice(mut dst, at, over(color, std.bytes.load_u32_le(dst, at)))
+        at += 4
+    }
+}
+/// Paints one colour through a mask of one byte for each pixel of `dst`.
+@overflow(wrap)
+fn paint_masked(mut dst: [u8], color: u32, mask: [u8]) {
+    let n = std.num.min(mask.len(), dst.len() / 4)
+    let opaque = color >> 24 == 255
+    let i: u64 = 0
+    while i < n {
+        let k = mask[i].to_u32()
+        if k == 0 {
+            while i + 8 <= n && std.bytes.load_u64_le(mask, i) == 0 { i += 8 }
+            while i < n && mask[i] == 0 { i += 1 }
+            continue
+        }
+        if k == 255 && opaque { std.bytes.store_u32_le_slice(mut dst, i * 4, color) }
+        else {
+            let src = if k == 255 { color } else { scale_pixel(color, k) }
+            std.bytes.store_u32_le_slice(mut dst, i * 4, over(src, std.bytes.load_u32_le(dst, i * 4)))
+        }
+        i += 1
+    }
+}
+/// Paints a row of premultiplied pixels, all of them times `k / 255`.
+@overflow(wrap)
+fn paint_row(mut dst: [u8], src: [u8], k: u32) {
+    let n = std.num.min(dst.len(), src.len())
+    let at: u64 = 0
+    let full = std.simd.u32x8.splat(255)
+    let by = std.simd.u32x8.splat(k)
+    let shift = std.simd.u32x8.splat(24)
+    while at + 32 <= n {
+        let s = std.simd.u32x8.load(src, at)
+        if k != 255 { s = scale_8(s, by) }
+        let rest = full - (s >> shift)
+        if (rest != 0u32).bitmask() == 0 { s.store(mut dst, at) }
+        else { std.simd.u32x8.store(s + scale_8(std.simd.u32x8.load(dst, at), rest), mut dst, at) }
+        at += 32
+    }
+    while at + 4 <= n {
+        let s = scale_pixel(std.bytes.load_u32_le(src, at), k)
+        std.bytes.store_u32_le_slice(mut dst, at, over(s, std.bytes.load_u32_le(dst, at)))
+        at += 4
+    }
+}
+/// Paints a row of premultiplied pixels through a mask.
+@overflow(wrap)
+fn paint_row_masked(mut dst: [u8], src: [u8], mask: [u8]) {
+    let n = std.num.min(mask.len(), std.num.min(dst.len(), src.len()) / 4)
+    for i in 0..n {
+        let k = mask[i].to_u32()
+        if k == 0 { continue }
+        let s = std.bytes.load_u32_le(src, i * 4)
+        if k != 255 { s = scale_pixel(s, k) }
+        std.bytes.store_u32_le_slice(mut dst, i * 4, over(s, std.bytes.load_u32_le(dst, i * 4)))
+    }
+}
+/// Multiplies `mask` by `by`, byte for byte.
+fn multiply_mask(mut mask: [u8], by: [u8]) {
+    for i in 0..std.num.min(mask.len(), by.len()) { mask[i] = multiply_bytes(mask[i], by[i]) }
+}
+@inline(always)
+@overflow(wrap)
+fn multiply_bytes(a: u8, b: u8) -> u8 {
+    let v = a.to_u32() * b.to_u32() + 128
+    ((v + (v >> 8)) >> 8).to_u8()
+}

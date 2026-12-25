@@ -1,0 +1,50 @@
+namespace office.raster
+
+/// A rectangle of whole pixels, the right and bottom edges left out. Empty when `x1 <= x0` or `y1 <= y0`.
+@derive(Copy, Eq, Show)
+struct Area { x0: i64, y0: i64, x1: i64, y1: i64 }
+
+fn Area.is_empty(a: Area) -> bool { a.x1 <= a.x0 || a.y1 <= a.y0 }
+fn Area.width(a: Area) -> u64 { if a.x1 > a.x0 { (a.x1 - a.x0).to_u64() } else { 0 } }
+fn Area.height(a: Area) -> u64 { if a.y1 > a.y0 { (a.y1 - a.y0).to_u64() } else { 0 } }
+fn Area.intersect(a: Area, b: Area) -> Area {
+    Area {
+        x0: std.num.max(a.x0, b.x0),
+        y0: std.num.max(a.y0, b.y0),
+        x1: std.num.min(a.x1, b.x1),
+        y1: std.num.min(a.y1, b.y1),
+    }
+}
+/// Every pixel the rectangle touches. Coordinates are limited to a range that `i64` pixel sums cannot leave.
+fn Area.around(r: office.base.Rect) -> Area {
+    Area {
+        x0: area_pixel((r.x + EDGE_SLACK).floor()),
+        y0: area_pixel((r.y + EDGE_SLACK).floor()),
+        x1: area_pixel((r.right() - EDGE_SLACK).ceil()),
+        y1: area_pixel((r.bottom() - EDGE_SLACK).ceil()),
+    }
+}
+/// The whole pixels that stand for a filled rectangle: as many as its size rounded up, at least one each way,
+/// placed where they cover it best. Neighbours that share an edge leave no gap, and a rule never disappears.
+fn Area.snapped(r: office.base.Rect) -> Area {
+    let (x0, x1) = area_snap(r.x, r.right())
+    let (y0, y1) = area_snap(r.y, r.bottom())
+    Area { x0, y0, x1, y1 }
+}
+priv fn area_snap(from: f64, to: f64) -> (i64, i64) {
+    let (a, b) = (area_pixel((from + EDGE_SLACK).floor()), area_pixel((to - EDGE_SLACK).ceil()))
+    let b = std.num.max(b, a + 1)
+    let want = std.num.max(area_pixel((to - from - EDGE_SLACK).ceil()), 1)
+    if b - a > want {
+        if from - a.to_f64() > b.to_f64() - to { return (a + 1, b) }
+        return (a, b - 1)
+    }
+    (a, b)
+}
+priv fn area_pixel(v: f64) -> i64 { if v.is_finite() { v.max(-1e9).min(1e9).to_i64() } else { 0 } }
+
+/// Rounding in single precision page coordinates must not add a pixel.
+priv const EDGE_SLACK: f64 = 0.002
+fn Area.to_rect(a: Area) -> office.base.Rect {
+    .{ x: a.x0.to_f64(), y: a.y0.to_f64(), w: a.width().to_f64(), h: a.height().to_f64() }
+}

@@ -1,7 +1,17 @@
 /// Scene pages to pixels.
+///
+/// `render` draws one page and `render_pngs` several at once on all cores. The parts below them: `Coverage` turns
+/// outlines into anti-aliased spans, `Stroker` lines into outlines, `Shade` paints into rows of pixels, `Texture`
+/// holds images, `Mask` does blurs, and `Canvas` runs the operations of a page.
+///
+/// Blending is done in sRGB on 8 bits, as Office and PDF viewers do.
 namespace office.raster
 
-/// Page `page` of the document at `dpi` on white, opaque. The size is rounded to whole pixels, at least 1 by 1.
+/// The most pixels along one side.
+priv const MAX_SIDE: f64 = 200_000.0
+
+/// Page `page` of the document at `dpi` on white, opaque. The size is rounded to whole pixels, at least 1 by 1,
+/// and the page is stretched by less than a pixel to fill it.
 /// Fails when the picture would be larger than `office.scene.MAX_IMAGE_PIXELS` or the deadline passes.
 pub fn render(
     document: office.scene.Document,
@@ -10,6 +20,154 @@ pub fn render(
     dpi: f64,
     options: office.base.Options,
     mut warnings: office.base.Warnings,
-) -> image.Image needs { std.tasks.Tasks } fails { office.base.Error } {
-    fail .Unsupported("PNG output is not written yet")
+) -> image.Image fails { office.base.Error } {
+    if page >= document.pages.len() { fail .Unsupported("page ${page + 1} of ${document.pages.len()}") }
+    let p = document.pages[page]
+    if !(dpi > 0.0) || !dpi.is_finite() { fail .Unsupported("a resolution of $dpi") }
+    let (w, h) = (raster_side(p.width, dpi), raster_side(p.height, dpi))
+    if w > MAX_SIDE || h > MAX_SIDE || w * h > office.scene.MAX_IMAGE_PIXELS.to_f64() { fail .LimitExceeded(.Memory) }
+    let area = Area { x0: 0, y0: 0, x1: w.to_i64(), y1: h.to_i64() }
+    // A page without size has nothing to stretch.
+    let scale_x = if p.width > 0.0 { w / p.width } else { dpi / 72.0 }
+    let scale_y = if p.height > 0.0 { h / p.height } else { dpi / 72.0 }
+    let canvas = Canvas.new(area, 255, scale_x, scale_y)
+    canvas.draw(.{ page: p, images: document.images }, fonts, 0, p.ops.len(), options.limits, mut warnings)?
+    let Canvas { surface, .. } = move canvas
+    let Surface { pixels, .. } = move surface
+    .{ w: w.to_u32(), h: h.to_u32(), pixels: move pixels }
+}
+priv fn raster_side(points: f64, dpi: f64) -> f64 {
+    let v = (points * dpi / 72.0).round()
+    if v >= 1.0 { v } else { 1.0 }
+}
+
+/// Pages `first` up to `end` as PNG files, drawn in parallel and returned in order. All of them are in memory at
+/// the end, so callers with many pages ask for a few at a time. Warnings come in page order.
+pub fn render_pngs(
+    document: office.scene.Document,
+    first: u64,
+    end: u64,
+    fonts: office.font.Db,
+    dpi: f64,
+    options: office.base.Options,
+    mut warnings: office.base.Warnings,
+) -> Vec<Vec<u8>> needs { std.tasks.Tasks } fails { office.base.Error } {
+    let pages: Vec<u64> = [i for i in first..std.num.min(end, document.pages.len())]
+    let place = warnings.location()
+    let drawn = std.tasks.par_map_dynamic(pages, 1) { i =>
+        let own = office.base.Warnings.new()
+        own.set_location(place)
+        let png = try raster_page_png(document, i, fonts, dpi, options, mut own)
+        RasterPage { png: move png, warnings: move own }
+    }
+    let out: Vec<Vec<u8>> = Vec.with_capacity(drawn.len())
+    for d in move drawn {
+        let RasterPage { png, warnings: found } = move d
+        warnings.merge(found)
+        out.push(move png?)
+    }
+    out
+}
+priv struct RasterPage { png: Result<Vec<u8>, office.base.Error>, warnings: office.base.Warnings }
+priv fn raster_page_png(
+    document: office.scene.Document,
+    page: u64,
+    fonts: office.font.Db,
+    dpi: f64,
+    options: office.base.Options,
+    mut warnings: office.base.Warnings,
+) -> Vec<u8> fails { office.base.Error } { encode_png(render(document, page, fonts, dpi, options, mut warnings)?, dpi)? }
+
+/// The picture as a PNG file that states its resolution. Opaque pictures are stored without alpha.
+pub fn encode_png(picture: image.Image, dpi: f64) -> Vec<u8> fails { office.base.Error } {
+    let png = image.png_encode(picture) catch { e => fail .Io { path: "", reason: "PNG encoder: $e" } }
+    // `pHYs` goes between the header, which always ends at byte 33, and the pixels.
+    let per_metre = (dpi / 0.0254).round().max(1.0).min(4e9).to_u32()
+    let chunk: Vec<u8> = Vec.with_capacity(21)
+    chunk.push_u32_be(9)
+    chunk.push_bytes(b"pHYs")
+    chunk.push_u32_be(per_metre)
+    chunk.push_u32_be(per_metre)
+    chunk.push(1)
+    let crc = std.hash.crc32(chunk[4..17])
+    chunk.push_u32_be(crc)
+    let out: Vec<u8> = Vec.with_capacity(png.len() + chunk.len())
+    out.push_bytes(png[..33])
+    out.push_bytes(chunk)
+    out.push_bytes(png[33..])
+    out
+}
+
+/// What a layer does to the outline of its content.
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    Shadow { shadow: office.scene.Shadow }
+    Glow { glow: office.scene.Glow }
+    /// The share of the content that stays under a soft edge of this many points.
+    SoftEdge { radius: f64 }
+}
+/// Rows of one byte per pixel, 255 for the full effect, and the rectangle on the page that they cover. The colour
+/// and opacity of a shadow or glow are not in it.
+pub struct EffectMask { pub width: u32, pub height: u32, pub alpha: Vec<u8>, pub rect: office.base.Rect }
+
+/// The most pixels of an effect mask: larger ones come out at a lower resolution.
+priv const MAX_EFFECT_PIXELS: f64 = 4_000_000.0
+
+/// The mask of an effect on what the operations `from` up to `end` of a page draw, such as those between a
+/// `PushLayer` and its `PopLayer`. `bounds` holds all of that, as `Layer.bounds` does. `scale` is in pixels per
+/// point and may be lowered to keep the mask small. `.None` when nothing of the effect can be seen.
+pub fn effect_mask(
+    document: office.scene.Document,
+    page: office.scene.Page,
+    from: u64,
+    end: u64,
+    bounds: office.base.Rect,
+    effect: Effect,
+    fonts: office.font.Db,
+    scale: f64,
+    options: office.base.Options,
+    mut warnings: office.base.Warnings,
+) -> Option<EffectMask> fails { office.base.Error } {
+    // How far the effect reaches, in points, and where its result lies.
+    let (reach, target): (f64, office.base.Rect) = match effect {
+        .Shadow { shadow } => (shadow.blur.max(0.0) * 1.5, shadow.matrix.apply_rect(bounds)),
+        .Glow { glow } => (glow.radius.max(0.0), bounds),
+        .SoftEdge { .. } => (0.0, bounds),
+    }
+    let sheet = office.base.Rect { x: 0.0, y: 0.0, w: page.width, h: page.height }
+    let .Some(result) = target.outset(reach).intersect(sheet) else { return .None }
+    if bounds.is_empty() || !(scale > 0.0) { return .None }
+    // The content that can throw something onto the page.
+    let source: Option<office.base.Rect> = match effect {
+        .Shadow { shadow } => match shadow.matrix.invert() {
+            .Some(back) => bounds.intersect(back.apply_rect(result.outset(reach))),
+            .None => .None,
+        },
+        .Glow { .. } => bounds.intersect(result.outset(reach)),
+        .SoftEdge { radius } => bounds.intersect(result.outset(radius.max(0.0))),
+    }
+    let .Some(source) = source else { return .None }
+    let largest = (source.w * source.h).max(result.w * result.h) * scale * scale
+    let scale = if largest > MAX_EFFECT_PIXELS { scale * (MAX_EFFECT_PIXELS / largest).sqrt() } else { scale }
+    let m = office.base.Matrix.scaling(scale, scale)
+    let canvas = Canvas.new(Area.around(m.apply_rect(source).outset(2.0)), 0, scale, scale)
+    canvas.draw(.{ page, images: document.images }, fonts, from, end, options.limits, mut warnings)?
+    let alpha = Mask.of_surface(canvas.surface)
+    let within = Area.around(m.apply_rect(result))
+    let mask = match effect {
+        .Shadow { shadow } => {
+            let moved = m.concat(shadow.matrix).concat(office.base.Matrix.scaling(1.0 / scale, 1.0 / scale))
+            alpha.shadow(moved, shadow.blur * scale, within)
+        },
+        .Glow { glow } => alpha.glow(glow.radius * scale, within.outset((reach * scale).ceil().to_i64())).cropped(within),
+        .SoftEdge { radius } => if radius > 0.0 { alpha.softened(radius * scale).cropped(within) } else { alpha.cropped(within) },
+    }
+    if mask.area.is_empty() || mask.is_blank() { return .None }
+    let Mask { area, data } = move mask
+    .Some(.{
+        width: area.width().to_u32(),
+        height: area.height().to_u32(),
+        alpha: move data,
+        rect: .{ x: area.x0.to_f64() / scale, y: area.y0.to_f64() / scale, w: area.width().to_f64() / scale, h: area.height().to_f64() / scale },
+    })
 }
