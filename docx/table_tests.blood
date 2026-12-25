@@ -140,6 +140,7 @@ test "a frame without a width is as wide as its paragraph, or as the column when
         found.push(right)
     }
     assert found[0] > 30.0 && found[0] < 100.0 && found[1] > 175.0
+}
 test "from Word 2013 on, a paragraph whose object does not fit above the bottom margin starts the next page" {
     let body = lines(4, 0)
     body.push(.Paragraph(Paragraph { props: 0, mark: 0, text: "a*", runs: [.{ end: 1, props: 0 }, .{ end: 2, props: 0, kind: .Drawing(0) }] }))
@@ -191,4 +192,29 @@ test "paragraphs in one box of borders keep fills of their own" {
     for op in lay(m)?.pages[0].ops { if op is .FillRect { rect, .. } { if rect.h > 10.0 && rect.w > 10.0 { found.push((rect.y.to_f64(), rect.h.to_f64())) } } }
     // Half a point below the edge for the border.
     assert found == [(40.5, 40.0)]
+}
+test "columns widen for their longest word unless the table is fixed, and the others give the room" {
+    let rows: Vec<Row> = []
+    let texts = ["Head_of_Department", "b", "c"]
+    let cells: Vec<Cell> = []
+    for s in texts { cells.push(Cell { width: .Points(50.0), blocks: [.Paragraph(words(s, 0))] }) }
+    rows.push(.{ cells: move cells })
+    let m = sample([.Table(Table { grid: [50.0, 50.0, 50.0], width: .Points(150.0), rows: move rows })])
+    let wide = page_texts(lay(m)?.pages[0])
+    // The first column takes about 81 points and leaves 34.5 to each of the others.
+    assert wide.len() == 3 && wide[1].1 > 95.0 && (wide[2].1 - wide[1].1 - (170.0 - wide[1].1) / 2.0).abs() < 0.2
+    if m.body[0] is .Table(t) { m.body[0] = .Table(Table { fixed: true, ..t.clone() }) }
+    assert page_texts(lay(m)?.pages[0]).len() == 4
+}
+test "an object keeps no text away on a page that its own text did not stay on" {
+    let body = lines(3, 0)
+    let anchor = Anchor { horizontal: .{ from: .Margin, at: .Offset(20.0) }, vertical: .{ from: .Paragraph, at: .Low }, wrap: .TopAndBottom }
+    for k in 0..2u64 { body.push(.Paragraph(Paragraph { props: k.to_u32(), mark: 0, text: "*", runs: [.{ end: 1, props: 0, kind: .Drawing(k.to_u32()) }] })) }
+    body.push(.Paragraph(words("last", 0)))
+    let m = sample(move body)
+    m.paras = [even_lines(), ParaProps { keep_next: true, ..even_lines() }]
+    m.settings.mode = 14
+    m.drawings = [Drawing { width: 40.0, height: 50.0, anchor: .Some(anchor.clone()) }, Drawing { width: 40.0, height: 90.0, anchor: .Some(move anchor) }]
+    let d = lay(m)?
+    assert d.pages.len() == 2 && page_texts(d.pages[0]).len() == 3 && page_texts(d.pages[1]).len() == 1
 }

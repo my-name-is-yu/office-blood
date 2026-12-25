@@ -195,7 +195,8 @@ fn Engine.draw_turned(
     let (width, height) = if direction == .Horizontal { (box.w, box.h) } else { (box.h, box.w) }
     let free = height - s.height
     let down = match align { .Top | .Justified => 0.0, .Center => free / 2.0, .Bottom => free }
-    if down < 0.0 && align != .Bottom { down = 0.0 }
+    // Text that is too high begins at the top, whatever the file asks for.
+    if down < 0.0 { down = 0.0 }
     let was = e.vertical
     e.vertical = stands_upright(direction)
     page.save()

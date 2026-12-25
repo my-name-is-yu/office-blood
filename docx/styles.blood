@@ -42,7 +42,8 @@ fn Styles.read(move tree: office.opc.Tree) -> Styles {
             "character" => .Character, "table" => .Table, "numbering" => .Numbering, _ => .Paragraph,
         }
         let index = s.rows.len().to_u32()
-        let id = (tree.attr(node, "w:styleId") ?? "").to_owned()
+        // A style without an id is known by its name.
+        let id = (tree.attr(node, "w:styleId") ?? tree.child_val(node, "w:name") ?? "").to_owned()
         // Word keeps the last of two styles with the same id.
         if !id.is_empty() { s.by_id.insert(move id, index) }
         if tree.attr_bool(node, "w:default") ?? false {

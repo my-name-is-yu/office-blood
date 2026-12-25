@@ -202,6 +202,13 @@ test "VML shapes float by their style and stay in the line without it" {
     let .Text { frame, .. } = d.parts[1] else { assert false; return }
     assert frame.margins.left == 1.0 && frame.margins.top == 3.6 && (frame.margins.right - 8.504).abs() < 0.01 && frame.grow && frame.direction == .TurnedLeft
 }
+test "text in a turned VML shape stays upright" {
+    let turned = "<v:rect style='position:absolute;width:40pt;height:20pt;rotation:-60'><v:textbox inset='0,0,0,0'><w:txbxContent>${p(run("v"))}</w:txbxContent></v:textbox></v:rect>"
+    let (m, _) = read(p("<w:r><w:pict>$turned</w:pict></w:r>"), [])?
+    let .Text { width, height, matrix, .. } = m.drawings[0].parts[1] else { assert false; return }
+    // The box is that of the shape as it lies: 20 by 40 about the same middle.
+    assert (width - 20.0).abs() < 1e-6 && (height - 40.0).abs() < 1e-6 && (matrix.a - 1.0).abs() < 1e-6 && (matrix.e - 10.0).abs() < 1e-6 && (matrix.f + 10.0).abs() < 1e-6
+}
 /// A VML text box called `id` that goes on in `next`.
 priv fn vml_chain_box(id: str, next: str) -> str {
     "<w:r><w:pict><v:shape id='$id' style='width:9pt;height:9pt'><v:textbox style='mso-next-textbox:#$next'><w:txbxContent/></v:textbox></v:shape></w:pict></w:r>"

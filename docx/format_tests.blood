@@ -69,6 +69,10 @@ test "borders and frames" {
     assert p.props.frame is .Some(f) && f.exact && f.horizontal == Place { from: .Page, at: .High } && f.vertical.at == .Offset(-1.0) && f.lines == 3
     assert p.outline == .Some(2)
 }
+test "a style without a kind and an id is one for paragraphs, known by its name" {
+    let s = Styles.read(test_tree("styles", "<w:style><w:name w:val='Empty'/></w:style>"))
+    assert s.find("Empty", .Paragraph) == .Some(0)
+}
 test "styles build on each other and circles end" {
     let s = Styles.read(test_tree("styles", "<w:style w:type='paragraph' w:default='1' w:styleId='A'><w:name w:val='Normal'/></w:style><w:style w:type='paragraph' w:styleId='B'><w:name w:val='heading 1'/><w:basedOn w:val='A'/></w:style><w:style w:type='paragraph' w:styleId='C'><w:basedOn w:val='D'/></w:style><w:style w:type='paragraph' w:styleId='D'><w:basedOn w:val='C'/></w:style><w:style w:type='character' w:styleId='E'><w:basedOn w:val='A'/></w:style>"))
     assert s.paragraph == .Some(0) && s.chain(s.find("B", .Paragraph)) == [0, 1] && s.chain(.Some(2)).len() == 2

@@ -73,7 +73,7 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
         cx.options.limits.check_time()?
         let end = std.num.min(sections[s].end, cx.model.body.len())
         let stop = e.fill_region(cx, mut page, s, mut pos, end)?
-        if stop == .Refill {
+        if stop == .Refill || stop != .End && page.f.find_lost() {
             s = page.start_section
             pos = page.start
             e.empty_page(mut page)
@@ -281,7 +281,7 @@ priv fn Engine.empty_page(mut e: Engine, mut p: OpenPage) {
     p.rules.clear()
     e.line_number = p.line_number
     e.page.section = p.start_section
-    for k in p.f.known { p.f.outs.push(k.out.clone()) }
+    for k in p.f.known { if !k.lost { p.f.outs.push(k.out.clone()) } }
 }
 
 /// The left edges and widths of the columns of a section on a page.

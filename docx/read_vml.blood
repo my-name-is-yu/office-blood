@@ -136,28 +136,28 @@ priv fn DocReader.read_vml(
     if t.is(node, "v:line") {
         // The curve runs from the top left to the bottom right corner.
         let (a, b) = vml_line_ends(v, 1.0)
-        shape.flip_x = b.x < a.x
-        shape.flip_y = b.y < a.y
-        shape.turn = 0.0
+        // Word writes the left end first and says with `flip` that the line rises.
+        shape.flip_x = shape.flip_x != (b.x < a.x)
+        shape.flip_y = shape.flip_y != (b.y < a.y)
     }
     shape.turn = if place.flip_x != place.flip_y { place.turn - shape.turn } else { place.turn + shape.turn }
     shape.flip_x = shape.flip_x != place.flip_x
     shape.flip_y = shape.flip_y != place.flip_y
     let area = shape.text_area(place.box.w, place.box.h)
     let own = office.dml.Placement { box: place.box, turn: shape.turn }
-    let fill = ground_color(shape.fill)
     let art = r.media.add(.Vml { part: s.index, shape: move shape })
     out.push(art_part(art, place))
     let text = t.child(node, "v:textbox")
-    if text.exists() { r.read_vml_text(s, node, text, style, own, area, fill, depth, mut out)? }
+    if text.exists() { r.read_vml_text(s, node, text, style, own, area, depth, mut out)? }
 }
 priv fn DocReader.read_vml_text(
     mut r: DocReader, s: StoryPart, node: office.opc.Node, text: office.opc.Node, shape_style: VmlStyle, own: office.dml.Placement, area: office.base.Rect,
-    fill: Option<office.base.Color>, depth: u64, mut out: Vec<DrawingPart>,
+    depth: u64, mut out: Vec<DrawingPart>,
 ) fails { office.base.Error } {
     let t = s.tree
     let style = VmlStyle.parse(t.attr(text, "style") ?? "")
-    let box = TextBox { fill }
+    // Automatic colours stay black on whatever fill.
+    let box = TextBox {}
     let inset = (t.attr(text, "inset") ?? "").to_owned().split(",")
     let edges: [f64; 4] = [7.2, 3.6, 7.2, 3.6]
     for i in 0..std.num.min(inset.len(), 4) { if vml_length(inset[i], 1.0 / office.base.EMU_PER_PT) is .Some(x) { edges[i] = x } }
@@ -178,7 +178,11 @@ priv fn DocReader.read_vml_text(
     if t.attr(node, "id") is .Some(id) { box.chain = r.chain_places.lookup_str("${s.index}/#$id") }
     r.read_box_blocks(s, t.child(text, "w:txbxContent"), 0, depth, mut box.blocks)?
     if box.blocks.is_empty() && box.chain.is_none() { return }
-    out.push(text_part(own, area, 0.0, false, move box))
+    // Text stays upright in a turned shape. In one that lies on its side, it has the box of the shape as it lies.
+    let slant = own.turn - (own.turn / 180.0).floor() * 180.0
+    let lies = slant >= 45.0 && slant < 135.0
+    let place = if lies { office.base.Rect.new(area.center().x - area.h / 2.0, area.center().y - area.w / 2.0, area.h, area.w) } else { area }
+    out.push(text_part(own, place, 0.0, true, move box))
 }
 
 /// Finds the places of all text boxes of a part in their chains, once. The file has them in any order.

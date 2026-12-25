@@ -37,7 +37,12 @@ fn Engine.table_grid(mut e: Engine, cx: Context, t: Table, room: f64) -> TableGr
         .Part { part } => if part > 0.0 { .Some(part * room) } else { .None },
     }
     let from_grid = grid_holds(t, widths)
-    if t.fixed || from_grid && !needs_content(t) { fixed_widths(t, room, target, mut widths) } else { e.auto_widths(cx, t, room, target, mut widths)? }
+    let by_content = !t.fixed && (!from_grid || needs_content(t))
+    if !by_content {
+        fixed_widths(t, room, target, mut widths)
+        by_content = !t.fixed && e.breaks_words(cx, t, room, widths)?
+    }
+    if by_content { e.auto_widths(cx, t, room, target, mut widths)? }
     let edges: Vec<f64> = Vec.with_capacity(count + 1)
     let at: f64 = 0.0
     edges.push(0.0)
@@ -147,6 +152,11 @@ priv fn edges_of_cells(t: Table, n: u64) -> Option<Vec<f64>> {
     if last < n || edges[n] <= 0.0 { return .None }
     .Some(move edges)
 }
+/// How wide a table grows by itself: up to the right margin. Up to Word 2010, the text of the outer columns lines up with the margins.
+priv fn widest(cx: Context, t: Table, room: f64) -> f64 {
+    let more = if cx.model.settings.mode < 15 { t.margins.left + t.margins.right } else { 0.0 }
+    std.num.max(room + more - (t.indent ?? 0.0).max(0.0), 1.0)
+}
 /// Widths by content: no column gets narrower than its longest word, and what is over goes where there is most text.
 priv fn Engine.auto_widths(
     mut e: Engine, cx: Context, t: Table, room: f64, target: Option<f64>, mut widths: Vec<f64>,
@@ -174,8 +184,9 @@ priv fn Engine.auto_widths(
                 if count > 3000 { continue }
                 let (least, best) = e.cell_widths(cx, c, room)?
                 let own = c.margins.left + c.margins.right
-                least += own
-                best += own
+                // A little more than the text, so that it does not wrap for want of a hair.
+                least += own + 0.05
+                best += own + 0.05
                 let wanted = match c.width { .Points { points } => points, .Part { part } => part * (target ?? room), .Auto => 0.0 }
                 let to = std.num.min(at, n)
                 if span == 1 {
@@ -214,8 +225,9 @@ priv fn Engine.auto_widths(
         goal += g
         least += w.least
     }
-    let whole = target ?? goal.min(room)
-    whole = whole.max(least.min(room.max(whole)))
+    let limit = widest(cx, t, room)
+    let whole = target ?? goal.min(limit)
+    whole = whole.max(least.min(limit.max(whole)))
     if goal <= whole {
         // Room to spare goes to the columns without a width of their own, or to all.
         let spare = whole - goal
@@ -232,6 +244,25 @@ priv fn Engine.auto_widths(
         let k = (whole - least) / (goal - least)
         for i in 0..n { widths[i] = wishes[i].least + (goals[i] - wishes[i].least) * k }
     }
+}
+
+/// More cells than this are not searched for words that do not fit their column.
+const MAX_CELLS_MEASURED: u64 = 2000
+/// Whether some word is longer than its column. The grid fits the fonts of the program that saved it, which are not always those at hand.
+priv fn Engine.breaks_words(mut e: Engine, cx: Context, t: Table, room: f64, widths: [f64]) -> bool fails { office.base.Error } {
+    let count: u64 = 0
+    for r in t.rows {
+        let at = r.before.to_u64()
+        for c in r.cells {
+            if c.span == 1 && at < widths.len() && c.merge != .Continue {
+                count += 1
+                if count > MAX_CELLS_MEASURED { return false }
+                if e.cell_widths(cx, c, room)?.0 + c.margins.left + c.margins.right > widths[at] + 0.1 { return true }
+            }
+            at += c.span.to_u64()
+        }
+    }
+    false
 }
 
 /// The width of the longest word in a cell and the one at which nothing has to wrap.
