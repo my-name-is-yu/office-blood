@@ -1,0 +1,261 @@
+namespace office.dml
+
+/// The colours that `a:schemeClr` names stand for in one place: the twelve of the theme, the map of the master or
+/// document, and what `phClr` means inside a theme style.
+pub struct Palette {
+    /// In the order of `a:clrScheme`: dk1, lt1, dk2, lt2, accent1 to accent6, hlink, folHlink.
+    pub colors: [office.base.Color; 12]
+    pub map: ColorMap
+    pub placeholder: Option<office.base.Color>
+}
+/// Where bg1, tx1, bg2, tx2, accent1 to accent6, hlink and folHlink lead, as indexes into `Palette.colors`.
+@derive(Copy, Eq)
+pub struct ColorMap { priv slots: [u8; 12] }
+
+/// bg1 is lt1, tx1 is dk1, and so on: the map most files have.
+pub fn ColorMap.standard() -> ColorMap { ColorMap { slots: [1, 0, 3, 2, 4, 5, 6, 7, 8, 9, 10, 11] } }
+/// Reads a `p:clrMap`, `a:overrideClrMapping` or `w:clrSchemeMapping`. What the node does not say is standard.
+pub fn ColorMap.read(t: office.opc.Tree, node: office.opc.Node) -> ColorMap {
+    let map = ColorMap.standard()
+    for i in 0..t.attr_count(node) {
+        let (name, value) = t.attr_at(node, i)
+        let slot = map_slot(local_name(name)) ?? continue
+        if scheme_index(value) is .Some(index) { map.slots[slot] = index.to_u8() }
+    }
+    map
+}
+/// The map of a slide or layout: that of `p:clrMapOvr` when it has one, or else the inherited one.
+pub fn ColorMap.overridden(m: ColorMap, t: office.opc.Tree, node: office.opc.Node) -> ColorMap {
+    let own = t.child(node, "a:overrideClrMapping")
+    if own.exists() { ColorMap.read(t, own) } else { m }
+}
+priv fn map_slot(name: view str) -> Option<u64> {
+    .Some(match name {
+        "bg1" | "background1" => 0, "tx1" | "text1" => 1, "bg2" | "background2" => 2, "tx2" | "text2" => 3,
+        "accent1" => 4, "accent2" => 5, "accent3" => 6, "accent4" => 7, "accent5" => 8, "accent6" => 9,
+        "hlink" | "hyperlink" => 10, "folHlink" | "followedHyperlink" => 11,
+        _ => return .None,
+    })
+}
+/// An index into the colours of a theme for a name of the scheme itself, in DrawingML or WordprocessingML.
+fn scheme_index(name: view str) -> Option<u64> {
+    .Some(match name {
+        "dk1" | "dark1" => 0, "lt1" | "light1" => 1, "dk2" | "dark2" => 2, "lt2" | "light2" => 3,
+        "accent1" => 4, "accent2" => 5, "accent3" => 6, "accent4" => 7, "accent5" => 8, "accent6" => 9,
+        "hlink" | "hyperlink" => 10, "folHlink" | "followedHyperlink" => 11,
+        _ => return .None,
+    })
+}
+/// The name without its prefix.
+fn local_name(name: view str) -> view str {
+    for i in 0..name.len() { if name.byte(i) == ':' { return name[i + 1..] } }
+    name
+}
+
+pub fn Palette.new(colors: [office.base.Color; 12], map: ColorMap) -> Palette { Palette { colors, map, placeholder: .None } }
+/// The same colours with another meaning of `phClr`.
+pub fn Palette.with_placeholder(p: Palette, color: Option<office.base.Color>) -> Palette {
+    Palette { colors: p.colors, map: p.map, placeholder: color }
+}
+pub fn Palette.with_map(p: Palette, map: ColorMap) -> Palette { Palette { colors: p.colors, map, placeholder: p.placeholder } }
+/// The colour of an `a:schemeClr` or `w:themeColor` name; `.None` for unknown names and for `phClr` outside a style.
+pub fn Palette.scheme(p: Palette, name: view str) -> Option<office.base.Color> {
+    if name == "phClr" { return p.placeholder }
+    if map_slot(name) is .Some(s) { return .Some(p.colors[p.map.slots[s].to_u64()]) }
+    let i = scheme_index(name)?
+    .Some(p.colors[i])
+}
+/// The colour with index `n` in a workbook, whose first four are lt1, dk1, lt2 and dk2.
+pub fn Palette.workbook(p: Palette, n: u64) -> Option<office.base.Color> {
+    if n < 4 { .Some(p.colors[n ^ 1]) } else if n < 12 { .Some(p.colors[n]) } else { .None }
+}
+
+/// The colour inside `parent`, such as an `a:solidFill`: its first child that is one, with every transform done.
+pub fn read_color(t: office.opc.Tree, parent: office.opc.Node, palette: Palette) -> Option<office.base.Color> {
+    for c in t.children(parent) { if is_color(t, c) { return color_of(t, c, palette) } }
+    .None
+}
+priv fn is_color(t: office.opc.Tree, n: office.opc.Node) -> bool {
+    match local_name(t.name(n)) { "srgbClr" | "schemeClr" | "sysClr" | "prstClr" | "scrgbClr" | "hslClr" => true, _ => false }
+}
+/// The colour an `a:srgbClr`, `a:schemeClr`, `a:sysClr`, `a:prstClr`, `a:scrgbClr` or `a:hslClr` node describes.
+/// Their `w14` twins work too. `.None` for other nodes and unknown names.
+pub fn color_of(t: office.opc.Tree, node: office.opc.Node, palette: Palette) -> Option<office.base.Color> {
+    let val = color_attr(t, node, "val") ?? ""
+    let c = match local_name(t.name(node)) {
+        "srgbClr" => ColorValue.from(office.base.Color.from_hex(val)?),
+        "schemeClr" => ColorValue.from(palette.scheme(val)?),
+        "sysClr" => {
+            let last = office.base.Color.from_hex(color_attr(t, node, "lastClr") ?? "")
+            ColorValue.from(if last is .Some(c) { c } else { find_color(SYSTEM_COLORS, val)? })
+        },
+        "prstClr" => ColorValue.from(find_color(PRESET_COLORS, val)?),
+        "scrgbClr" => ColorValue {
+            r: from_linear(color_part(t, node, "r")), g: from_linear(color_part(t, node, "g")),
+            b: from_linear(color_part(t, node, "b")), a: 1.0,
+        },
+        "hslClr" => ColorValue.from_hsl(color_angle(t, node, "hue") / 360.0, color_part(t, node, "sat"), color_part(t, node, "lum"), 1.0),
+        _ => return .None,
+    }
+    for x in t.children(node) {
+        let value = color_attr(t, x, "val")
+        c = c.transform(local_name(t.name(x)), if value is .Some(v) { color_number(v) } else { .None })
+    }
+    .Some(c.color())
+}
+priv fn color_attr(t: office.opc.Tree, n: office.opc.Node, name: str) -> Option<view str> {
+    if t.attr(n, name) is .Some(v) { return .Some(v) }
+    t.attr(n, office.opc.key("w14:$name"))
+}
+priv fn find_color(table: [NamedColor], name: view str) -> Option<office.base.Color> {
+    let (lo, hi) = (0u64, table.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        match table[mid].name.cmp(name) {
+            .Equal => return .Some(office.base.Color.from_rgb24(table[mid].rgb)),
+            .Less => lo = mid + 1,
+            .Greater => hi = mid,
+        }
+    }
+    .None
+}
+/// A value in thousandths of a percent, or with a percent sign as strict files have it, as such thousandths.
+fn color_number(s: view str) -> Option<f64> {
+    let n = s.len()
+    let v = if n > 1 && s.byte(n - 1) == '%' { (try std.num.parse_f64(s[..n - 1])).ok()? * 1000.0 } else { (try std.num.parse_f64(s)).ok()? }
+    if v.is_finite() { .Some(v) } else { .None }
+}
+/// A percentage attribute as a fraction, 0 when it is missing.
+priv fn color_part(t: office.opc.Tree, n: office.opc.Node, name: str) -> f64 { (color_number(color_attr(t, n, name) ?? "0") ?? 0.0) / 100000.0 }
+priv fn color_angle(t: office.opc.Tree, n: office.opc.Node, name: str) -> f64 { (color_number(color_attr(t, n, name) ?? "0") ?? 0.0) / 60000.0 }
+
+/// A colour while transforms are applied: sRGB from 0 to 1, not rounded.
+@derive(Copy)
+struct ColorValue { r: f64, g: f64, b: f64, a: f64 }
+fn ColorValue.from(c: office.base.Color) -> ColorValue {
+    .{ r: c.r.to_f64() / 255.0, g: c.g.to_f64() / 255.0, b: c.b.to_f64() / 255.0, a: c.a.to_f64() / 255.0 }
+}
+fn ColorValue.color(c: ColorValue) -> office.base.Color {
+    .{ r: color_byte(c.r), g: color_byte(c.g), b: color_byte(c.b), a: office.base.unit_to_byte(c.a) }
+}
+/// Halves go down, as in Office: half of white is 7F.
+priv fn color_byte(v: f64) -> u8 { (unit(v) * 255.0 + 0.499999).to_u8() }
+priv fn unit(v: f64) -> f64 { if v > 0.0 { v.min(1.0) } else { 0.0 } }
+
+/// Hue from 0 to 1, saturation and lightness.
+fn ColorValue.hsl(c: ColorValue) -> (f64, f64, f64) {
+    let (hi, lo) = (c.r.max(c.g).max(c.b), c.r.min(c.g).min(c.b))
+    let (d, l) = (hi - lo, (hi + lo) / 2.0)
+    if d <= 0.0 { return (0.0, 0.0, l) }
+    let s = if l <= 0.5 { d / (hi + lo) } else { d / (2.0 - hi - lo) }
+    let h = if c.r == hi { (c.g - c.b) / d } else if c.g == hi { (c.b - c.r) / d + 2.0 } else { (c.r - c.g) / d + 4.0 }
+    ((if h < 0.0 { h + 6.0 } else { h }) / 6.0, s, l)
+}
+/// The saturation may be over 1: the parts of the colour that then leave 0 to 1 are cut off, as Office does.
+fn ColorValue.from_hsl(h: f64, s: f64, l: f64, a: f64) -> ColorValue {
+    let l = unit(l)
+    let chroma = (1.0 - (2.0 * l - 1.0).abs()) * s.max(0.0)
+    let turn = (h - h.floor()) * 6.0
+    let rest = chroma * (1.0 - (turn - (turn / 2.0).floor() * 2.0 - 1.0).abs())
+    let (r, g, b): (f64, f64, f64) = match turn.to_u64() {
+        0 => (chroma, rest, 0.0), 1 => (rest, chroma, 0.0), 2 => (0.0, chroma, rest),
+        3 => (0.0, rest, chroma), 4 => (rest, 0.0, chroma), _ => (chroma, 0.0, rest),
+    }
+    let m = l - chroma / 2.0
+    .{ r: unit(r + m), g: unit(g + m), b: unit(b + m), a }
+}
+/// The sRGB transfer functions.
+priv fn to_linear(v: f64) -> f64 { let c = unit(v); if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).pow(2.4) } }
+priv fn from_linear(v: f64) -> f64 { let c = unit(v); if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.pow(1.0 / 2.4) - 0.055 } }
+priv fn ColorValue.linear(c: ColorValue, f: f64 -> f64 from { f }) -> ColorValue {
+    .{ r: from_linear(f(to_linear(c.r))), g: from_linear(f(to_linear(c.g))), b: from_linear(f(to_linear(c.b))), a: c.a }
+}
+
+/// One child of a colour element: `name` without its prefix, `value` in thousandths of a percent or, for `hue` and
+/// `hueOff`, in 60000ths of a degree. Hue, saturation and luminance work on HSL made from sRGB; tint, shade and the
+/// red, green and blue changes on linear light. Unknown names change nothing.
+fn ColorValue.transform(c: ColorValue, name: view str, value: Option<f64>) -> ColorValue {
+    let k = (value ?? 100000.0) / 100000.0
+    let off = (value ?? 0.0) / 100000.0
+    match name {
+        "tint" => { let v = unit(k); c.linear { x => x * v + 1.0 - v } },
+        "shade" => { let v = unit(k); c.linear { x => x * v } },
+        "lumMod" | "lumOff" | "lum" | "satMod" | "satOff" | "sat" | "hueMod" | "hueOff" | "hue" => {
+            let (h, s, l) = c.hsl()
+            match name {
+                "lumMod" => l *= k,
+                "lumOff" => l += off,
+                "lum" => l = off,
+                "satMod" => s *= k,
+                "satOff" => s += off,
+                "sat" => s = off,
+                "hueMod" => h *= k,
+                "hueOff" => h += (value ?? 0.0) / 21600000.0,
+                _ => h = (value ?? 0.0) / 21600000.0,
+            }
+            ColorValue.from_hsl(h, s, l, c.a)
+        },
+        "alpha" => .{ a: unit(k), ..c },
+        "alphaMod" => .{ a: unit(c.a * k), ..c },
+        "alphaOff" => .{ a: unit(c.a + off), ..c },
+        "red" => .{ r: from_linear(off), ..c },
+        "redMod" => .{ r: from_linear(to_linear(c.r) * k), ..c },
+        "redOff" => .{ r: from_linear(to_linear(c.r) + off), ..c },
+        "green" => .{ g: from_linear(off), ..c },
+        "greenMod" => .{ g: from_linear(to_linear(c.g) * k), ..c },
+        "greenOff" => .{ g: from_linear(to_linear(c.g) + off), ..c },
+        "blue" => .{ b: from_linear(off), ..c },
+        "blueMod" => .{ b: from_linear(to_linear(c.b) * k), ..c },
+        "blueOff" => .{ b: from_linear(to_linear(c.b) + off), ..c },
+        "comp" => { let (h, s, l) = c.hsl(); ColorValue.from_hsl(h + 0.5, s, l, c.a) },
+        "inv" => c.linear { x => 1.0 - x },
+        "gray" => { let y = c.r * 0.22 + c.g * 0.72 + c.b * 0.06; .{ r: y, g: y, b: y, a: c.a } },
+        "gamma" => .{ r: from_linear(c.r), g: from_linear(c.g), b: from_linear(c.b), a: c.a },
+        "invGamma" => .{ r: to_linear(c.r), g: to_linear(c.g), b: to_linear(c.b), a: c.a },
+        _ => c,
+    }
+}
+/// Applies one transform by name, such as `lumMod` with 75000. See `ColorValue.transform` for units.
+pub fn transform_color(c: office.base.Color, name: str, value: f64) -> office.base.Color {
+    ColorValue.from(c).transform(name, .Some(value)).color()
+}
+
+/// `w:themeTint` or `w:themeShade` with a value from 0 to 255. Word changes the lightness only and cuts the result
+/// to whole numbers; single parts can differ from Word's by 1.
+pub fn word_tint(c: office.base.Color, value: u8) -> office.base.Color { word_lightness(c, value.to_f64() / 255.0, true) }
+pub fn word_shade(c: office.base.Color, value: u8) -> office.base.Color { word_lightness(c, value.to_f64() / 255.0, false) }
+priv fn word_lightness(c: office.base.Color, k: f64, tint: bool) -> office.base.Color {
+    if k >= 1.0 { return c }
+    let (h, s, l) = ColorValue.from(c).hsl()
+    let v = ColorValue.from_hsl(h, s, l * k + if tint { 1.0 - k } else { 0.0 }, 1.0)
+    .{ r: (v.r * 255.0 + 1e-6).to_u8(), g: (v.g * 255.0 + 1e-6).to_u8(), b: (v.b * 255.0 + 1e-6).to_u8(), a: c.a }
+}
+/// The `tint` attribute of a spreadsheet colour, -1 to 1. Excel does this with whole numbers from 0 to 240 for
+/// hue, lightness and saturation, and so does this function: the results are those of Excel.
+pub fn excel_tint(c: office.base.Color, tint: f64) -> office.base.Color {
+    if !tint.is_finite() || tint == 0.0 { return c }
+    let t = tint.max(-1.0).min(1.0)
+    let (r, g, b) = (c.r.to_i64(), c.g.to_i64(), c.b.to_i64())
+    let (hi, lo) = (std.num.max(r, std.num.max(g, b)), std.num.min(r, std.num.min(g, b)))
+    let (d, sum) = (hi - lo, hi + lo)
+    let l = (sum * 240 + 255) / 510
+    let (h, s): (i64, i64) = if d == 0 { (0, 0) } else {
+        let base = if l <= 120 { sum } else { 510 - sum }
+        let (x, y, z) = (((hi - r) * 40 + d / 2) / d, ((hi - g) * 40 + d / 2) / d, ((hi - b) * 40 + d / 2) / d)
+        let turn = if r == hi { z - y } else if g == hi { 80 + x - z } else { 160 + y - x }
+        ((turn + 240) % 240, (d * 240 + base / 2) / base)
+    }
+    let light = l.to_f64()
+    // Tints are stored with an error of up to 1/32767, which must not tip a whole number over.
+    let l = ((if t < 0.0 { light * (1.0 + t) } else { light * (1.0 - t) + 240.0 * t }) + 0.01).to_i64()
+    if s == 0 { let v = ((l * 255 + 120) / 240).to_u8(); return .{ r: v, g: v, b: v, a: c.a } }
+    let m2 = if l <= 120 { (l * (240 + s) + 120) / 240 } else { l + s - (l * s + 120) / 240 }
+    let m1 = 2 * l - m2
+    .{ r: excel_part(m1, m2, h + 80), g: excel_part(m1, m2, h), b: excel_part(m1, m2, h - 80), a: c.a }
+}
+priv fn excel_part(m1: i64, m2: i64, hue: i64) -> u8 {
+    let h = (hue + 240) % 240
+    let v = if h < 40 { m1 + ((m2 - m1) * h + 20) / 40 } else if h < 120 { m2 }
+        else if h < 160 { m1 + ((m2 - m1) * (160 - h) + 20) / 40 } else { m1 }
+    std.num.clamp((v * 255 + 120) / 240, 0, 255).to_u8()
+}

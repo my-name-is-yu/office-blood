@@ -1,0 +1,114 @@
+namespace office.dml
+
+priv const OFFICE_COLORS: [office.base.Color; 12] = [
+    .{}, .{ r: 255, g: 255, b: 255 }, .{ r: 0x44, g: 0x54, b: 0x6A }, .{ r: 0xE7, g: 0xE6, b: 0xE6 },
+    .{ r: 0x44, g: 0x72, b: 0xC4 }, .{ r: 0xED, g: 0x7D, b: 0x31 }, .{ r: 0xA5, g: 0xA5, b: 0xA5 }, .{ r: 0xFF, g: 0xC0, b: 0 },
+    .{ r: 0x5B, g: 0x9B, b: 0xD5 }, .{ r: 0x70, g: 0xAD, b: 0x47 }, .{ r: 0x05, g: 0x63, b: 0xC1 }, .{ r: 0x95, g: 0x4F, b: 0x72 },
+]
+fn test_palette() -> Palette { Palette.new(OFFICE_COLORS, ColorMap.standard()) }
+fn test_tree(body: str) -> office.opc.Tree fails { office.base.Error } {
+    office.opc.Tree.parse("<r xmlns='http://schemas.openxmlformats.org/drawingml/2006/main' xmlns:p='http://schemas.openxmlformats.org/presentationml/2006/main' xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships' xmlns:w14='http://schemas.microsoft.com/office/word/2010/wordml'>$body</r>", "t.xml", .{})?
+}
+fn hex(c: office.base.Color) -> str {
+    let out = std.bytes.Bytes.new()
+    for v in [c.r, c.g, c.b, c.a] {
+        for d in [v >> 4, v & 15] { out.push_byte(if d < 10 { d + '0' } else { d - 10 + 'A' }) }
+    }
+    out.into_str_lossy()
+}
+priv fn read(body: str) -> str fails { office.base.Error } {
+    let t = test_tree(body)?
+    let c = read_color(t, t.root(), test_palette().with_placeholder(office.base.Color.from_hex("4F81BD")))
+    if c is .Some(v) { hex(v) } else { "none" }
+}
+priv fn scheme(name: str, inner: str) -> str fails { office.base.Error } { read("<schemeClr val='$name'>$inner</schemeClr>")? }
+
+test "luminance variants are the ones of PowerPoint" {
+    let mods = [(50000u64, 0u64), (75000u64, 0u64), (60000u64, 40000u64), (40000u64, 60000u64), (20000u64, 80000u64)]
+    let known: [(str, [str; 5])] = [
+        ("accent1", ["203864", "2F5597", "8FAADC", "B4C7E7", "DAE3F3"]),
+        ("accent4", ["7F6000", "BF9000", "FFD966", "FFE699", "FFF2CC"]),
+        ("accent6", ["385623", "548235", "A9D18E", "C5E0B4", "E2F0D9"]),
+        ("accent5", ["1F4E79", "2E75B6", "9DC3E6", "BDD7EE", "DEEBF7"]),
+        ("tx2", ["222A35", "333F4F", "8497B0", "ADB9CA", "D6DCE5"]),
+    ]
+    for (name, want) in known {
+        for i in 0..5 {
+            // Values exactly between two whole numbers go down here. PowerPoint has 385723 for the first of accent6
+            // and 333F50 for the second of tx2, but 7F for half of white, which matters more.
+            let (k, off) = mods[i]
+            let got = scheme(name, "<lumMod val='$k'/>${if off > 0 { "<lumOff val='$off'/>" } else { "" }}")?
+            assert got == "${want[i]}FF"
+        }
+    }
+    assert scheme("tx1", "<lumMod val='50000'/><lumOff val='50000'/>")? == "7F7F7FFF"
+    assert scheme("bg1", "<lumMod val='85000'/>")? == "D9D9D9FF"
+}
+
+test "tint, shade and saturation are those of the Office 2007 theme" {
+    for (inner, want) in [
+        ("<shade val='51000'/><satMod val='130000'/>", "2C5D98"), ("<shade val='93000'/><satMod val='130000'/>", "3C7BC7"),
+        ("<shade val='94000'/><satMod val='135000'/>", "3A7CCB"), ("<shade val='95000'/><satMod val='105000'/>", "4A7EBB"),
+        ("<tint val='50000'/><satMod val='300000'/>", "A3C4FF"), ("<tint val='37000'/><satMod val='300000'/>", "BFD5FF"),
+        ("<tint val='15000'/><satMod val='350000'/>", "E5EEFF"),
+    ] { assert scheme("phClr", inner)? == "${want}FF" }
+}
+
+test "every way of writing a colour is read" {
+    assert read("<srgbClr val='ff8000'><alpha val='50000'/></srgbClr>")? == "FF800080"
+    assert read("<srgbClr val='ff8000'><alpha val='50%'/><alphaMod val='50%'/></srgbClr>")? == "FF800040"
+    assert read("<sysClr val='windowText' lastClr='102030'/>")? == "102030FF"
+    assert read("<sysClr val='window'/>")? == "FFFFFFFF" && read("<sysClr val='3dLight'/>")? == "E3E3E3FF"
+    assert read("<prstClr val='dkSlateGray'/>")? == "2F4F4FFF" && read("<prstClr val='yellowGreen'/>")? == "9ACD32FF"
+    assert read("<prstClr val='aliceBlue'/>")? == "F0F8FFFF" && read("<prstClr val='none'/>")? == "none"
+    assert read("<scrgbClr r='50000' g='0' b='100000'/>")? == "BC00FFFF"
+    assert read("<hslClr hue='7200000' sat='100000' lum='50000'/>")? == "00FF00FF"
+    assert read("<w14:schemeClr w14:val='accent1'><w14:lumMod w14:val='75000'/></w14:schemeClr>")? == "2F5597FF"
+    assert read("<srgbClr val='xyz'/>")? == "none" && read("<solidFill/>")? == "none"
+    assert scheme("bg1", "")? == "FFFFFFFF" && scheme("dk1", "")? == "000000FF" && scheme("nope", "")? == "none"
+}
+
+test "the other transforms" {
+    let red = "<srgbClr val='FF0000'>"
+    assert read("$red<comp/></srgbClr>")? == "00FFFFFF" && read("$red<inv/></srgbClr>")? == "00FFFFFF"
+    assert read("$red<hueOff val='7200000'/></srgbClr>")? == "00FF00FF" && read("$red<hue val='14400000'/></srgbClr>")? == "0000FFFF"
+    assert read("$red<sat val='0'/></srgbClr>")? == "7F7F7FFF" && read("$red<lum val='100000'/></srgbClr>")? == "FFFFFFFF"
+    assert read("$red<gray/></srgbClr>")? == "383838FF" && read("$red<green val='100000'/></srgbClr>")? == "FFFF00FF"
+    assert read("$red<redMod val='50000'/></srgbClr>")? == "BC0000FF" && read("$red<unknown val='1'/></srgbClr>")? == "FF0000FF"
+    assert read("<srgbClr val='808080'><gamma/><invGamma/></srgbClr>")? == "808080FF"
+    assert read("$red<lumMod val='nan'/><tint val='-5'/><shade val='1e300'/></srgbClr>")? == "FFFFFFFF"
+}
+
+test "colour maps redirect names" {
+    let t = test_tree("<p:clrMap bg1='dk1' tx1='lt1' bg2='dk2' tx2='lt2' accent1='accent2'/><p:clrMapOvr><overrideClrMapping bg1='accent6'/></p:clrMapOvr><p:other><masterClrMapping/></p:other>")?
+    let m = ColorMap.read(t, t.child(t.root(), "p:clrMap"))
+    let p = test_palette().with_map(m)
+    assert hex(p.scheme("bg1") ?? office.base.WHITE) == "000000FF" && p.scheme("accent1") == .Some(OFFICE_COLORS[5])
+    assert p.scheme("lt1") == .Some(office.base.WHITE) && p.scheme("text1") == .Some(office.base.WHITE)
+    assert m.overridden(t, t.child(t.root(), "p:other")) == m
+    let own = test_palette().with_map(m.overridden(t, t.child(t.root(), "p:clrMapOvr")))
+    assert own.scheme("bg1") == .Some(OFFICE_COLORS[9]) && own.scheme("tx1") == .Some(office.base.BLACK)
+    assert p.workbook(0) == .Some(office.base.WHITE) && p.workbook(3) == .Some(OFFICE_COLORS[2]) && p.workbook(12).is_none()
+}
+
+test "workbook tints are exactly those of Excel" {
+    let tints: [f64; 5] = [-0.499984740745262, -0.249977111117893, 0.39997558519241921, 0.59999389629810485, 0.79998168889431442]
+    let known: [(str, [str; 5])] = [
+        ("4472C4", ["203764", "305496", "8EA9DB", "B4C6E7", "D9E1F2"]), ("ED7D31", ["833C0C", "C65911", "F4B084", "F8CBAD", "FCE4D6"]),
+        ("70AD47", ["375623", "548235", "A9D08E", "C6E0B4", "E2EFDA"]), ("FFC000", ["806000", "BF8F00", "FFD966", "FFE699", "FFF2CC"]),
+        ("5B9BD5", ["1F4E78", "2F75B5", "9BC2E6", "BDD7EE", "DDEBF7"]), ("A5A5A5", ["525252", "7B7B7B", "C9C9C9", "DBDBDB", "EDEDED"]),
+        ("44546A", ["222B35", "333F4F", "8497B0", "ACB9CA", "D6DCE4"]),
+    ]
+    for (base, want) in known {
+        let c = office.base.Color.from_hex(base) ?? office.base.BLACK
+        for i in 0..5 { assert hex(excel_tint(c, tints[i])) == "${want[i]}FF" }
+    }
+    assert hex(excel_tint(office.base.WHITE, -0.04998)) == "F2F2F2FF" && excel_tint(office.base.BLACK, 1.0) == office.base.WHITE
+    assert excel_tint(office.base.WHITE, 0.0 / 0.0) == office.base.WHITE
+}
+
+test "Word's tints and shades" {
+    let c = office.base.Color.from_rgb24(0x4472C4)
+    assert hex(word_shade(c, 0xBF)) == "2F5496FF" && hex(word_tint(c, 0x99)) == "8EAADBFF"
+    assert hex(word_tint(c, 0x66)) == "B4C6E7FF" && hex(word_tint(c, 0x33)) == "D9E2F3FF" && word_tint(c, 255) == c
+}
