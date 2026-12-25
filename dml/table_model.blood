@@ -1,0 +1,185 @@
+namespace office.dml
+
+/// More slots than this are not laid out: PowerPoint stops at 75 rows and columns.
+priv const MAX_TABLE_SLOTS: u64 = 250_000
+priv const MAX_TABLE_COLUMNS: u64 = 1000
+
+/// The grid of an `a:tbl` with merged cells joined.
+struct TableGrid {
+    /// Widths and the smallest heights, in points.
+    columns: Vec<f64>
+    rows: Vec<f64>
+    cells: Vec<TableCell>
+    /// Row by row, the cell that covers each slot.
+    owners: Vec<u32>
+    /// Row by row, the `a:tc` written for each slot. Covered slots have one too, and its borders count.
+    slots: Vec<office.opc.Node>
+    flags: TableFlags
+}
+/// A cell and the slots it covers.
+@derive(Copy)
+struct TableCell { node: office.opc.Node, row: u64, column: u64, rows: u64, columns: u64 }
+/// Which parts of the style are switched on.
+@derive(Copy, Eq, Show)
+struct TableFlags {
+    first_row: bool = false
+    last_row: bool = false
+    first_column: bool = false
+    last_column: bool = false
+    band_rows: bool = false
+    band_columns: bool = false
+    right_to_left: bool = false
+}
+
+/// Reads the grid. Slots that no `a:tc` was written for become empty cells.
+fn TableGrid.read(t: office.opc.Tree, table: office.opc.Node, limits: office.base.Limits, mut warnings: office.base.Warnings) -> TableGrid fails { office.base.Error } {
+    let properties = t.child(table, "a:tblPr")
+    let out = TableGrid {
+        columns: [], rows: [], cells: [], owners: [], slots: [],
+        flags: .{
+            first_row: flag_attr(t, properties, "firstRow", false), last_row: flag_attr(t, properties, "lastRow", false), first_column: flag_attr(t, properties, "firstCol", false), last_column: flag_attr(t, properties, "lastCol", false),
+            band_rows: flag_attr(t, properties, "bandRow", false), band_columns: flag_attr(t, properties, "bandCol", false),
+            right_to_left: flag_attr(t, properties, "rtl", false),
+        },
+    }
+    for c in t.each(t.child(table, "a:tblGrid"), "a:gridCol") {
+        if out.columns.len() >= MAX_TABLE_COLUMNS { warnings.add(.LimitReached, "table columns"); break }
+        out.columns.push(emu_attr(t, c, "w", 0.0).max(0.0))
+    }
+    let width = out.columns.len()
+    if width == 0 { return out }
+    for row in t.each(table, "a:tr") {
+        limits.check_time()?
+        if (out.rows.len() + 1) * width > MAX_TABLE_SLOTS { warnings.add(.LimitReached, "table rows"); break }
+        out.rows.push(emu_attr(t, row, "h", 0.0).max(0.0))
+        let i: u64 = 0
+        for c in t.each(row, "a:tc") { if i < width { out.slots.push(c); i += 1 } }
+        while i < width { out.slots.push(office.opc.NIL); i += 1 }
+    }
+    out.join_cells(t)
+    out
+}
+priv const NO_CELL: u32 = 0xFFFFFFFF
+priv fn TableGrid.join_cells(mut g: TableGrid, t: office.opc.Tree) {
+    let (width, height) = (g.columns.len(), g.rows.len())
+    g.owners = Vec.filled(width * height, NO_CELL)
+    for row in 0..height {
+        for column in 0..width {
+            if g.owners[row * width + column] != NO_CELL { continue }
+            let node = g.slots[row * width + column]
+            let columns = std.num.clamp(t.attr_i64(node, "gridSpan") ?? 1, 1, (width - column).to_i64()).to_u64()
+            let rows = std.num.clamp(t.attr_i64(node, "rowSpan") ?? 1, 1, (height - row).to_i64()).to_u64()
+            let free: u64 = 1
+            while free < columns && g.owners[row * width + column + free] == NO_CELL { free += 1 }
+            let index = g.cells.len().to_u32()
+            for r in row..row + rows {
+                for c in column..column + free { g.owners[r * width + c] = index }
+            }
+            g.cells.push(.{ node, row, column, rows, columns: free })
+        }
+    }
+}
+fn TableGrid.owner(g: TableGrid, row: u64, column: u64) -> u32 { g.owners[row * g.columns.len() + column] }
+
+/// Tells the stretches that a part of the style covers apart: two slots with the same number lie in the same one.
+/// `.None` when the slot is outside of the part.
+fn TableGrid.stretch(g: TableGrid, part: TablePart, row: u64, column: u64) -> Option<u64> {
+    let f = g.flags
+    let top = f.first_row && row == 0
+    let bottom = f.last_row && row + 1 == g.rows.len() && !top
+    let start = f.first_column && column == 0
+    let end = f.last_column && column + 1 == g.columns.len() && !start
+    match part {
+        .Whole => .Some(0),
+        .Band1H | .Band2H => {
+            if !f.band_rows || top || bottom { return .None }
+            if (row - one_if(f.first_row)) % 2 != one_if(part == .Band2H) { return .None }
+            .Some(row)
+        },
+        .Band1V | .Band2V => {
+            if !f.band_columns || top || bottom || start || end { return .None }
+            if (column - one_if(f.first_column)) % 2 != one_if(part == .Band2V) { return .None }
+            .Some(column)
+        },
+        .FirstCol => if start { .Some(0) } else { .None },
+        .LastCol => if end { .Some(0) } else { .None },
+        .FirstRow => if top { .Some(0) } else { .None },
+        .LastRow => if bottom { .Some(0) } else { .None },
+        .NorthWest => if top && start { .Some(0) } else { .None },
+        .NorthEast => if top && end { .Some(0) } else { .None },
+        .SouthWest => if bottom && start { .Some(0) } else { .None },
+        .SouthEast => if bottom && end { .Some(0) } else { .None },
+    }
+}
+priv fn one_if(on: bool) -> u64 { if on { 1 } else { 0 } }
+const TABLE_PARTS: [TablePart; 13] = [
+    .Whole, .Band1H, .Band2H, .Band1V, .Band2V, .FirstCol, .LastCol, .FirstRow, .LastRow, .NorthWest, .NorthEast, .SouthWest, .SouthEast,
+]
+
+/// What the style gives a cell to stand on.
+fn TableGrid.style_fill(g: TableGrid, style: TableStyle, cell: TableCell) -> Option<Fill> {
+    let out: Option<Fill> = .None
+    for i in 0..13 {
+        if style.parts[i].fill.is_some() && g.stretch(TABLE_PARTS[i], cell.row, cell.column).is_some() { out = style.parts[i].fill.clone() }
+    }
+    out
+}
+/// What the style says about the text of a cell.
+fn TableGrid.style_text(g: TableGrid, style: TableStyle, cell: TableCell) -> TableText {
+    let out = TableText {}
+    for i in 0..13 {
+        if g.stretch(TABLE_PARTS[i], cell.row, cell.column).is_some() { out = style.parts[i].text.over(out) }
+    }
+    out
+}
+priv fn TablePartStyle.edge(p: TablePartStyle, edge: TableEdge) -> Option<view LineStyle> {
+    for i in 0..p.edges.len() { if p.edges[i].0 == edge { return .Some(p.edges[i].1) } }
+    .None
+}
+
+/// The line between two slots that touch, or at the rim of the table where one of them is missing. `upright` lines
+/// have `before` on their left; others have it above. `.None` inside a merged cell and where nothing is drawn.
+fn TableGrid.border(
+    g: TableGrid, t: office.opc.Tree, style: TableStyle, before: Option<(u64, u64)>, after: Option<(u64, u64)>, upright: bool,
+    palette: Palette, mut warnings: office.base.Warnings,
+) -> Option<LineStyle> {
+    if before is .Some((r, c)) && after is .Some((r2, c2)) { if g.owner(r, c) == g.owner(r2, c2) { return .None } }
+    let (first, last, inside): (TableEdge, TableEdge, TableEdge) = if upright { (.Right, .Left, .InsideV) } else { (.Bottom, .Top, .InsideH) }
+    let line = LineStyle.empty()
+    for i in 0..13 {
+        let part = style.parts[i]
+        if part.edges.is_empty() { continue }
+        let one: Option<u64> = if before is .Some((r, c)) { g.stretch(TABLE_PARTS[i], r, c) } else { .None }
+        let two: Option<u64> = if after is .Some((r, c)) { g.stretch(TABLE_PARTS[i], r, c) } else { .None }
+        if one.is_some() && one == two {
+            if part.edge(inside) is .Some(l) { line = l.over(line) }
+        } else {
+            if one.is_some() { if part.edge(first) is .Some(l) { line = l.over(line) } }
+            if two.is_some() { if part.edge(last) is .Some(l) { line = l.over(line) } }
+        }
+    }
+    let own: Option<LineStyle> = if before is .Some((r, c)) { g.own_line(t, r, c, if upright { "a:lnR" } else { "a:lnB" }, palette, mut warnings) } else { .None }
+    let other: Option<LineStyle> = if after is .Some((r, c)) { g.own_line(t, r, c, if upright { "a:lnL" } else { "a:lnT" }, palette, mut warnings) } else { .None }
+    let chosen: Option<LineStyle> = match (move own, move other) {
+        (.Some(a), .Some(b)) => {
+            // Neighbours that disagree: the one that shows, and of two the wider one.
+            let (x, y) = (a.over(line), b.over(line))
+            let keep = x.is_visible() && (!y.is_visible() || (x.width ?? 0.0) > (y.width ?? 0.0))
+            .Some(if keep { x } else { y })
+        },
+        (.Some(a), .None) | (.None, .Some(a)) => .Some(a.over(line)),
+        (.None, .None) => .Some(move line),
+    }
+    let .Some(l) = chosen else { return .None }
+    if l.is_visible() && (l.width ?? DEFAULT_LINE_WIDTH) > 0.0 { .Some(l) } else { .None }
+}
+/// A border of a cell's own. That of a merged cell is written in its first slot, and by some writers only in the slots at
+/// its rim.
+priv fn TableGrid.own_line(
+    g: TableGrid, t: office.opc.Tree, row: u64, column: u64, name: str, palette: Palette, mut warnings: office.base.Warnings,
+) -> Option<LineStyle> {
+    let at = row * g.columns.len() + column
+    let line = t.child(t.child(g.cells[g.owners[at].to_u64()].node, "a:tcPr"), name)
+    if !line.exists() { line = t.child(t.child(g.slots[at], "a:tcPr"), name) }
+    if line.exists() { .Some(LineStyle.read(t, line, palette, mut warnings)) } else { .None }
+}

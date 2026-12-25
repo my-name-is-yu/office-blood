@@ -100,7 +100,7 @@ fn angle_attr(t: office.opc.Tree, node: office.opc.Node, name: str, default: f64
     let v = color_number(color_attr(t, node, name) ?? { return default }) ?? { return default }
     v / 60000.0
 }
-priv fn flag_attr(t: office.opc.Tree, node: office.opc.Node, name: str, default: bool) -> bool {
+fn flag_attr(t: office.opc.Tree, node: office.opc.Node, name: str, default: bool) -> bool {
     match color_attr(t, node, name) { .Some("1" | "true" | "on") => true, .Some("0" | "false" | "off") => false, _ => default }
 }
 
