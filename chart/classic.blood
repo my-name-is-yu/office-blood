@@ -20,7 +20,7 @@ fn draw_classic(mut pen: Pen, source: Source, chart: Chart, bare: bool) fails { 
     let (w, h) = (source.width, source.height)
     let last: u64 = 0
     for g in chart.groups { for s in g.series { last = std.num.max(last, s.index) } }
-    let looks = Looks { source, style: chart.style, last_index: last, text: chart.text, bare, modern: chart.modern }
+    let looks = Looks { source, style: chart.style, last_index: last, text: chart.text, bare, modern: chart.modern, sizes: chart.sizes }
     let page = office.base.Rect { x: 0.0, y: 0.0, w, h }
     let ground = looks.of(.Ground, chart.shape, mut pen.warnings)
     // The frame lies inside the chart, so that nothing cuts half of it off.

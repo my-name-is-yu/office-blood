@@ -350,13 +350,14 @@ pub fn Fill.paint(f: Fill, mut page: office.scene.PageBuilder, box: office.base.
         .None | .Picture(_) | .Group => .None,
     }
 }
-/// Steps between two stops, and the number of stops up to which there are any.
+/// Steps between two stops.
 priv const EASE_STEPS: u64 = 10
-priv const MAX_EASED: u64 = 100
-/// The stops with others between them, so that the colours run as Office draws them: they change in linear light, and
-/// slowly near each stop (`3 w^2 - 2 w^3`). The evidence is in `docs/truth.md`.
+/// The stops, with others between them where there are just two colours, so that these run as Office draws them. Two
+/// colours, also there and back, change in linear light, and slowly near each stop (`3 w^2 - 2 w^3`); three and more
+/// change evenly, as `scene` has it.
+/// The evidence is in `docs/truth.md`.
 priv fn eased_stops(stops: [office.scene.Stop]) -> Vec<office.scene.Stop> {
-    if stops.len() > MAX_EASED { return stops.to_vec() }
+    if !(stops.len() == 2 || stops.len() == 3 && stops[0].color == stops[2].color) { return stops.to_vec() }
     let out = Vec.with_capacity<office.scene.Stop>(stops.len() * EASE_STEPS)
     for i in 0..stops.len() {
         let to = stops[i]

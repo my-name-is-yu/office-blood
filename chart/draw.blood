@@ -87,6 +87,9 @@ priv fn draw_in_place(mut pen: Pen, tree: office.opc.Tree, rels: office.opc.Rels
             draw_classic(mut pen, source, chart, context.bare)?
         } else if tree.is(root, "cx:chartSpace") {
             let chart = read_extended(source, context.cells, pen.limits, mut pen.warnings)?
+            if rels.by_kind("chartStyle") is .Some(rel) {
+                if !rel.external { chart.sizes = TextSizes.read(pen.package.tree_or_empty(rel.target, mut pen.warnings)) }
+            }
             draw_classic(mut pen, source, chart, context.bare)?
         } else if root.exists() { pen.warnings.add(.ChartType, tree.name(root).to_owned()) }
     }

@@ -42,8 +42,17 @@ believing a number: some files were changed by a program after PowerPoint had sa
 
 ### Learnt
 
-- **Gradients.** Between two stops the colours are mixed in linear light, with the weight `3 w² - 2 w³` at the part `w` of the
+- **Gradients.** Of three and more colours, they change evenly in sRGB, as in LibreOffice: `tdf136754.pptx`, `tdf60316.pptx`,
+  `Scene3d_pureImage.pptx`, `tdf93868.pptx`, `cool16183_Cycle3Colors.pptx`. Two colours, also there and back, are special: the colours are mixed in linear light, with the weight `3 w² - 2 w³` at the part `w` of the
   way. `tdf105739.pptx` is one gradient from FF0000 to 00B050 over the whole slide: at the tenths of its diagonal the
   weights are 0.03 0.12 0.23 0.35 0.51 0.66 0.80 0.90 0.97. `tdf109187.pptx` (turned shapes) and `tdf154858.pptx` (three
   stops, round) agree. With this rule the difference from the saved picture falls from 0.80 to 0.00, 0.16 to 0.03 and 0.43 to 0.02.
 - A path gradient without `a:fillToRect` starts in the middle (`tdf154858.pptx`).
+
+### Charts
+
+`tools/check_thumbnails.py` compares first slides with their thumbnails pixel by pixel; `--charts` takes those with charts.
+What was read off ten of them, and off the metafile in `tdf135184RoundLineCap.xlsx`, whose coordinates are exact, is in
+`chart/classic.blood` and `chart/axis.blood`. The text of a title starts 8 pt below the top of the chart, a plot starts
+6 pt below the title, labels stand 8 pt from their axis (and beyond its ticks), and that text ends 9.3 pt above the bottom in a legend.
+None of these distances depends on the size of the chart (360 by 216 to 640 by 427 pt) or of the type.

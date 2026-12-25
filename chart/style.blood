@@ -38,6 +38,7 @@ struct Looks {
     bare: bool
     /// The plainer looks of the chart types of Office 2016.
     modern: bool
+    sizes: TextSizes
 }
 /// The shape properties in a node of either kind of chart, or the node itself.
 fn shape_of(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {
@@ -151,7 +152,7 @@ fn Looks.text_style(l: Looks, part: TextPart, mut warnings: office.base.Warnings
         bold: part != .Other,
     }
     if l.modern {
-        out.size = if part == .Title { 14.0 } else { 9.0 }
+        out.size = match part { .Title => l.sizes.title, .AxisTitle => l.sizes.axis_title, .Other => l.sizes.other }
         out.bold = false
         out.color = office.dml.transform_color(office.dml.transform_color(out.color, "lumMod", 65000.0), "lumOff", 35000.0)
     }

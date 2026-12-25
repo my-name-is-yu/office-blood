@@ -171,8 +171,9 @@ priv fn draw_slices(mut pen: Pen, source: Source, own: Looks, g: Group, s: Serie
                 if shadows && look.effects.shadow.is_none() { continue }
                 if !shadows { look.effects.shadow = .None }
                 let d = r.disk.pulled(x)
-                let box: office.base.Rect = .{ x: d.center.x - d.radius, y: d.center.y - d.radius, w: d.radius * 2.0, h: d.radius * 2.0 }
-                pen.shape(source, d.slice(x), look, box)
+                // Gradients run over the slice and not over the pie.
+                let path = d.slice(x)
+                pen.shape(source, path, look, path.bounds() ?? office.base.Rect {})
             }
         }
         return
@@ -191,8 +192,8 @@ priv fn draw_slices(mut pen: Pen, source: Source, own: Looks, g: Group, s: Serie
         let side = office.dml.Look { effects: .{}, ..look.clone() }
         if side.fill is .Some(f) { side.fill = .Some(f.map_colors { c => shade(c, 0.7) }) }
         for wall in d.walls(x) { pen.shape(source, wall, side, wall.bounds() ?? office.base.Rect {}) }
-        let box: office.base.Rect = .{ x: d.center.x - d.radius, y: d.center.y - d.radius * d.squash, w: d.radius * 2.0, h: d.radius * 2.0 * d.squash }
-        pen.shape(source, d.slice(x), look, box)
+        let top = d.slice(x)
+        pen.shape(source, top, look, top.bounds() ?? office.base.Rect {})
     }
 }
 /// How near to the reader the nearest edge of a slice is, 1 for one that holds the lowest point of the pie.

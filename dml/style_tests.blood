@@ -88,6 +88,9 @@ test "colours of a gradient change in linear light and slowly near the stops" {
     // The middle and a tenth in the picture that PowerPoint saved of such a slide: B9803B and FC1F0D.
     assert g.stops[5] == office.scene.Stop { offset: 0.5, color: office.base.Color.from_rgb24(0xBC8038) }
     assert g.stops[1].color.r == 252 && g.stops.len() == 11
+    // With a third stop they change evenly.
+    let three = stops.replace("</gsLst>", "<gs pos='50000'><srgbClr val='808080'/></gs></gsLst>")
+    assert painted("<gradFill>$three<lin ang='0'/></gradFill>", office.base.Rect.new(0.0, 0.0, 10.0, 10.0), 0.0)?.stops.len() == 3
 }
 test "round and rectangular gradients start at their focus" {
     let box = office.base.Rect.new(0.0, 0.0, 60.0, 80.0)

@@ -25,7 +25,11 @@ struct Chart {
     text: office.opc.Node = office.opc.NIL
     /// A `cx:chartSpace`, with the plainer looks of Office 2016.
     modern: bool = false
+    sizes: TextSizes = TextSizes {}
 }
+/// Type sizes that hold for a chart of Office 2016 until it gives others: those of its style part.
+@derive(Copy, Eq, Show)
+struct TextSizes { title: f64 = 14.0, axis_title: f64 = 9.0, other: f64 = 9.0 }
 /// What stands for a missing value.
 @derive(Copy, Eq, Show)
 enum Blanks { Gap, Zero, Span }

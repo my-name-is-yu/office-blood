@@ -1,5 +1,16 @@
 namespace office.chart
 
+/// The sizes in a style part, `cs:chartStyle`. Labels, legends and axes share one.
+fn TextSizes.read(t: office.opc.Tree) -> TextSizes {
+    let out = TextSizes {}
+    let size_of = [("cs:title", out.title), ("cs:axisTitle", out.axis_title), ("cs:categoryAxis", out.other)]
+    for i in 0..size_of.len() {
+        let v = t.attr_f64(t.child(t.child(t.root(), size_of[i].0), "cs:defRPr"), "sz") ?? { continue }
+        size_of[i].1 = (v / 100.0).max(1.0).min(400.0)
+    }
+    TextSizes { title: size_of[0].1, axis_title: size_of[1].1, other: size_of[2].1 }
+}
+
 /// The values and labels of a `cx:data`.
 priv struct ExData {
     values: Values = Values {}

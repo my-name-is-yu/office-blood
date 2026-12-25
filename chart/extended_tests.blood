@@ -47,3 +47,7 @@ test "dates count in days, months and years" {
     let s = date_scale(axis, [45292.0, 45323.0, 45352.0], false, 400.0, 40.0)
     assert s.unit == .Months && s.date_ticks(false).len() == 3
 }
+test "type sizes come from the style part" {
+    let t = office.opc.Tree.parse("<cs:chartStyle xmlns:cs='http://schemas.microsoft.com/office/drawing/2012/chartStyle'><cs:categoryAxis><cs:defRPr sz='1197'/></cs:categoryAxis><cs:title><cs:defRPr sz='1862'/></cs:title></cs:chartStyle>", "style1.xml", .{})?
+    assert TextSizes.read(t) == TextSizes { title: 18.62, axis_title: 9.0, other: 11.97 }
+}

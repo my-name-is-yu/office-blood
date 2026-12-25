@@ -46,7 +46,10 @@ fn TextStyle.apply(mut s: TextStyle, source: Source, node: office.opc.Node, mut 
 fn TextStyle.apply_body(mut s: TextStyle, source: Source, body: office.opc.Node, mut warnings: office.base.Warnings) {
     let t = source.tree
     s.apply(source, t.child(t.child(t.child(body, "a:lstStyle"), "a:lvl1pPr"), "a:defRPr"), mut warnings)
-    s.apply(source, t.child(t.child(t.child(body, "a:p"), "a:pPr"), "a:defRPr"), mut warnings)
+    let p = t.child(body, "a:p")
+    s.apply(source, t.child(t.child(p, "a:pPr"), "a:defRPr"), mut warnings)
+    // Charts of Office 2016 keep their properties at the end of the paragraph.
+    if t.is(body, "cx:txPr") { s.apply(source, t.child(p, "a:endParaRPr"), mut warnings) }
 }
 fn TextStyle.run_style(s: TextStyle, source: Source, fonts: office.font.Db, mut warnings: office.base.Warnings) -> office.text.RunStyle {
     let names = office.text.FontNames {
