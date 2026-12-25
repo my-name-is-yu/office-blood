@@ -1,0 +1,285 @@
+namespace office.opc
+
+/// What `Reader.next` stopped at. An empty element gives `Start` and then `End`.
+@derive(Copy, Eq, Show)
+pub enum Event { Start, End, Text, Eof }
+
+/// Reads a part from start to end without building a tree: for sheets and other parts too large to hold as one.
+/// Names are the ones the tree uses; `mc:AlternateContent` is passed on as it stands. End tags are checked
+/// against start tags, and the depth against `Limits.depth`.
+///
+/// ```
+/// let r = office.opc.Reader.open(bytes, "xl/worksheets/sheet1.xml", limits)?
+/// while r.next()? != .Eof {
+///     if r.starts("x:sheetPr") { let pr = r.subtree()?; .. }
+///     else if r.starts(ROW) { let at = r.attr_u64("r") ?? next_row; .. }
+/// }
+/// ```
+pub struct Reader {
+    priv scanner: xml.Scanner
+    priv part: str
+    priv limits: office.base.Limits
+    priv token: xml.Token
+    priv event: Event
+    /// The key of the current start or end tag.
+    pub key: Key
+    /// Open elements, the current one included at its `Start` and `End`.
+    pub depth: u64
+    priv open: Vec<OpenElement>
+    priv bindings: Vec<Binding>
+    priv prefixes: Vec<Prefix>
+    /// The end of an empty element is still to be reported.
+    priv end_due: bool
+    /// The element closed by the last event still has to leave the stack.
+    priv leave_due: bool
+    priv seen_root: bool
+}
+
+@derive(Copy)
+priv struct OpenElement { key: Key, raw: u64, bindings: u32 }
+/// `prefix` in the file stands for `prefixes[name]`.
+@derive(Copy)
+priv struct Binding { prefix: u64, name: u32 }
+/// A namespace: its usual prefix with the colon, and the hash of that as the start of every name in it.
+priv struct Prefix { text: str, hash: u64, understood: bool }
+
+priv const NO_PREFIX: u32 = 0
+priv const UNKNOWN_PREFIX: u32 = 1
+priv const DEFAULT_NAMESPACE: u64 = 0
+
+/// Takes UTF-8, or UTF-16 with a byte order mark. `part` names the part in errors.
+pub fn Reader.open(bytes: [u8], part: str, limits: office.base.Limits) -> Reader fails { office.base.Error } {
+    let scanner = xml.Scanner.with_options(.{ max_token_bytes: std.u64.MAX / 4, max_buffer_bytes: std.u64.MAX })
+    let n = bytes.len()
+    if n >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)) {
+        let little = bytes[0] == 0xFF
+        let units: Vec<u16> = Vec.with_capacity(n / 2)
+        for i in 1..n / 2 {
+            let (a, b) = (bytes[i * 2].to_u16(), bytes[i * 2 + 1].to_u16())
+            units.push(if little { b << 8 | a } else { a << 8 | b })
+        }
+        scanner.push(std.utf16.utf16_to_utf8_lossy(units))
+    } else if n >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        scanner.push(bytes[3..])
+    } else {
+        scanner.push(bytes)
+    }
+    scanner.finish()
+    let prefixes: Vec<Prefix> = []
+    for text in ["", "?:", "xml:"] { prefixes.push(new_prefix(text)) }
+    Reader {
+        scanner: move scanner,
+        part: part.clone(),
+        limits,
+        token: .{
+            kind: .Text, start: 0, end: 0, name_start: 0, name_end: 0, prefix_end: 0, local_start: 0,
+            body_start: 0, body_end: 0, attr_count: 0,
+        },
+        event: .Eof,
+        key: Key { hash: 0 },
+        depth: 0,
+        open: [],
+        bindings: [.{ prefix: extend_key(DEFAULT_NAMESPACE, b"xml"), name: 2 }],
+        prefixes: move prefixes,
+        end_due: false,
+        leave_due: false,
+        seen_root: false,
+    }
+}
+priv fn new_prefix(text: str) -> Prefix {
+    let bytes: [u8] = text
+    Prefix { text: text.clone(), hash: extend_key(KEY_SEED, bytes), understood: is_understood(text) }
+}
+
+/// Moves to the next start tag, end tag or text. Comments, instructions and a DOCTYPE are passed over.
+/// After the root element has ended only `Eof` follows.
+pub fn Reader.next(mut r: Reader) -> Event fails { office.base.Error } {
+    if r.end_due {
+        r.end_due = false
+        r.leave_due = true
+        r.event = .End
+        return .End
+    }
+    if r.leave_due {
+        r.leave_due = false
+        r.leave()
+        if r.depth == 0 { r.event = .Eof }
+    }
+    if r.seen_root && r.depth == 0 { return .Eof }
+    loop {
+        let step = r.scanner.next() catch { e => fail r.scan_error(e) }
+        let .Token { token } = step else { fail r.malformed("the document ends inside an element") }
+        r.token = token
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                r.enter()?
+                r.end_due = token.kind == .EmptyTag
+                r.event = .Start
+                return .Start
+            },
+            .EndTag => {
+                if r.depth == 0 { fail r.malformed("an end tag without a start tag") }
+                let top = r.open[r.open.len() - 1]
+                if raw_name(token, r.scanner.buffer()) != top.raw { fail r.malformed("an end tag does not match its start tag") }
+                r.key = top.key
+                r.leave_due = true
+                r.event = .End
+                return .End
+            },
+            .Text | .Cdata => {
+                if r.depth > 0 { r.event = .Text; return .Text }
+            },
+            .Comment | .Pi | .Declaration => {},
+        }
+    }
+}
+priv fn raw_name(t: xml.Token, buf: [u8]) -> u64 { extend_key(KEY_SEED, t.qualified(buf)) }
+priv fn Reader.malformed(r: Reader, reason: str) -> office.base.Error {
+    office.base.Error.malformed(r.part, "$reason (byte ${r.scanner.offset()})")
+}
+priv fn Reader.scan_error(r: Reader, e: xml.Error) -> office.base.Error {
+    match e {
+        .TooLarge { .. } | .TooManyAttributes { .. } => office.base.Error.LimitExceeded(.Items),
+        _ => r.malformed("not well-formed XML"),
+    }
+}
+priv fn Reader.enter(mut r: Reader) fails { office.base.Error } {
+    r.seen_root = true
+    r.depth += 1
+    r.limits.check_depth(r.depth)?
+    let bindings = r.bindings.len().to_u32()
+    let t = r.token
+    if t.attr_count > 0 { r.bind() }
+    let buf = r.scanner.buffer()
+    let prefix = r.lookup(extend_key(DEFAULT_NAMESPACE, t.prefix(buf)))
+    r.key = Key { hash: extend_key(r.prefixes[prefix].hash, t.local(buf)) }
+    r.open.push(.{ key: r.key, raw: raw_name(t, buf), bindings })
+}
+priv fn Reader.leave(mut r: Reader) {
+    if r.open.try_pop() is .Some(top) { r.bindings.truncate(top.bindings.to_u64()) }
+    r.depth -= 1
+}
+/// Records the `xmlns` attributes of the current tag.
+priv fn Reader.bind(mut r: Reader) {
+    let t = r.token
+    let it = t.attrs(r.scanner.buffer())
+    loop {
+        let buf = r.scanner.buffer()
+        let .Some(a) = it.next(buf) else { break }
+        let is_default = a.local_start == a.name_start && std.slice.eq(a.local(buf), b"xmlns")
+        if !is_default && !std.slice.eq(a.prefix(buf), b"xmlns") { continue }
+        let prefix = if is_default { DEFAULT_NAMESPACE } else { extend_key(DEFAULT_NAMESPACE, a.local(buf)) }
+        let uri = a.value(buf)
+        let name = if uri.is_empty() { NO_PREFIX } else { r.intern_prefix(uri) }
+        r.bindings.push(.{ prefix, name })
+    }
+}
+priv fn Reader.intern_prefix(mut r: Reader, uri: str) -> u32 {
+    let .Some(text) = prefix_of(uri) else { return UNKNOWN_PREFIX }
+    for i in 0..r.prefixes.len() { if r.prefixes[i].text == text { return i.to_u32() } }
+    r.prefixes.push(new_prefix(text))
+    (r.prefixes.len() - 1).to_u32()
+}
+/// The namespace a prefix stands for here, as an index into `prefixes`.
+@inline
+fn Reader.lookup(r: Reader, prefix: u64) -> u64 {
+    let i = r.bindings.len()
+    while i > 0 {
+        i -= 1
+        if r.bindings[i].prefix == prefix { return r.bindings[i].name.to_u64() }
+    }
+    (if prefix == DEFAULT_NAMESPACE { NO_PREFIX } else { UNKNOWN_PREFIX }).to_u64()
+}
+
+/// Whether the reader is at the start tag of `name`.
+@inline
+pub fn Reader.starts<N: Name>(r: Reader, name: N) -> bool { r.event == .Start && r.key == name.key() }
+/// Whether the reader is at the end tag of `name`.
+@inline
+pub fn Reader.ends<N: Name>(r: Reader, name: N) -> bool { r.event == .End && r.key == name.key() }
+
+/// An attribute of the current start tag, with entities resolved.
+pub fn Reader.attr<N: Name>(r: Reader, name: N) -> Option<str> {
+    let raw = r.attr_raw(name)?
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    push_value(raw, true, mut out)
+    .Some(out.into_str_lossy())
+}
+/// An attribute as it stands in the file: quick, and enough for numbers, references and flags.
+pub fn Reader.attr_raw<N: Name>(r: Reader, name: N) -> Option<[u8]> {
+    if r.event != .Start || r.token.attr_count == 0 { return .None }
+    let want = name.key()
+    let buf = r.scanner.buffer()
+    let it = r.token.attrs(buf)
+    while it.next(buf) is .Some(a) {
+        if r.attr_key(a, buf) == want { return .Some(a.raw_value(buf)) }
+    }
+    .None
+}
+pub fn Reader.attr_u64<N: Name>(r: Reader, name: N) -> Option<u64> {
+    let raw = r.attr_raw(name)?
+    if raw.len() == 0 || raw.len() > 18 { return .None }
+    let n: u64 = 0
+    for b in raw { if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_u64() }
+    .Some(n)
+}
+fn Reader.attr_key(r: Reader, a: xml.Attribute, buf: [u8]) -> Key {
+    // An attribute without a prefix is in no namespace, even under a default one.
+    if a.local_start == a.name_start { return .{ hash: extend_key(KEY_SEED, a.local(buf)) } }
+    let prefix = r.lookup(extend_key(DEFAULT_NAMESPACE, a.prefix(buf)))
+    .{ hash: extend_key(r.prefixes[prefix].hash, a.local(buf)) }
+}
+/// Adds the current text to `out`, with entities resolved. Text can come in several pieces.
+pub fn Reader.text_into(r: Reader, mut out: std.bytes.Bytes) {
+    if r.event != .Text { return }
+    let body = r.token.content(r.scanner.buffer())
+    if r.token.kind == .Cdata { push_lines(body, mut out) } else { push_value(body, false, mut out) }
+}
+/// Resolves entities and normalises line ends, and in an attribute every white space character to a space.
+priv fn push_value(raw: [u8], attribute: bool, mut out: std.bytes.Bytes) {
+    let (entity, space) = (false, false)
+    for b in raw {
+        if b == '&' { entity = true }
+        if b == '\r' || (attribute && (b == '\n' || b == '\t')) { space = true }
+    }
+    if !space { if entity { xml.decode_into(raw, mut out) } else { out.push_bytes(raw) }; return }
+    let clean = std.bytes.Bytes.with_capacity(raw.len())
+    push_lines(raw, mut clean)
+    if attribute {
+        let bytes = clean.into_vec()
+        for b in mut bytes { if b == '\n' || b == '\t' { b = ' ' } }
+        clean = std.bytes.Bytes.from_vec(move bytes)
+    }
+    xml.decode_into(clean, mut out)
+}
+priv fn push_lines(raw: [u8], mut out: std.bytes.Bytes) {
+    for i in 0..raw.len() {
+        let b = raw[i]
+        if b != '\r' { out.push_byte(b) } else if i + 1 == raw.len() || raw[i + 1] != '\n' { out.push_byte('\n') }
+    }
+}
+/// Passes over the current element: the reader is then at its end tag. Does nothing unless at a start tag.
+pub fn Reader.skip(mut r: Reader) fails { office.base.Error } {
+    if r.event != .Start { return }
+    let depth = r.depth
+    loop { if r.next()? == .End && r.depth == depth { return } }
+}
+/// Builds a tree of the current element; the reader is then at its end tag.
+pub fn Reader.subtree(mut r: Reader) -> Tree fails { office.base.Error } {
+    if r.event != .Start { fail r.malformed("expected an element") }
+    let t = TreeBuilder.new()
+    let depth = r.depth
+    loop {
+        match r.event {
+            .Start => t.begin(r)?,
+            .Text => t.text(r),
+            .End => {
+                t.end()
+                if r.depth == depth { break }
+            },
+            .Eof => break,
+        }
+        let _ = r.next()?
+    }
+    t.finish()
+}

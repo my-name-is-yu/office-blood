@@ -1,0 +1,363 @@
+namespace office.opc
+
+/// A part, or an element of one, as a read-only tree. `mc:AlternateContent` is already resolved: the chosen
+/// branch stands in its place, among the children of the parent.
+///
+/// A lookup that finds nothing gives `NIL`, and every function accepts `NIL` and finds nothing in it, so chains
+/// need no checks: `t.attr_i64(t.child(t.child(sp, "p:spPr"), "a:ln"), "w") ?? 9525`.
+pub struct Tree {
+    /// Element 0 is `NIL`; the root is 1.
+    priv nodes: Vec<Element>
+    priv attrs: Vec<Attr>
+    priv names: Vec<NameSpan>
+    /// Names, attribute values and text, entities resolved.
+    priv pool: str
+}
+
+/// An element of one tree.
+@derive(Copy, Eq, Hash, Show)
+pub struct Node { pub index: u32 }
+pub const NIL: Node = Node { index: 0 }
+
+@derive(Copy)
+priv struct Element {
+    key: Key
+    name: u32
+    parent: u32
+    next: u32
+    first: u32
+    attr: u32
+    attr_end: u32
+    text: u32
+    text_end: u32
+}
+@derive(Copy)
+priv struct Attr { key: Key, name: u32, value: u32, value_end: u32 }
+@derive(Copy)
+priv struct NameSpan { key: Key, at: u32, end: u32 }
+
+/// More elements than this in one tree fail with `Limit.Items`.
+pub const MAX_NODES: u64 = 8_000_000
+
+/// Parses a whole part. `part` names it in errors.
+pub fn Tree.parse(bytes: [u8], part: str, limits: office.base.Limits) -> Tree fails { office.base.Error } {
+    let r = Reader.open(bytes, part, limits)?
+    let _ = r.next()?
+    r.subtree()?
+}
+/// A tree without a root, for parts that are missing: everything asked of it is absent.
+pub fn Tree.empty() -> Tree { TreeBuilder.new().finish() }
+
+pub fn Tree.root(t: Tree) -> Node { if t.nodes.len() > 1 { Node { index: 1 } } else { NIL } }
+pub fn Node.exists(n: Node) -> bool { n.index != 0 }
+
+@inline
+priv fn Tree.element(t: Tree, n: Node) -> Element { t.nodes[n.index.to_u64()] }
+
+/// The name as described at the top of the namespace, such as `p:sp`, for `match`. Empty for `NIL`.
+pub fn Tree.name(t: Tree, n: Node) -> view str { t.name_at(t.element(n).name) }
+priv fn Tree.name_at(t: Tree, i: u32) -> view str {
+    let s = t.names[i.to_u64()]
+    t.pool[s.at.to_u64()..s.end.to_u64()]
+}
+/// Whether `n` is an element of that name.
+@inline
+pub fn Tree.is<N: Name>(t: Tree, n: Node, name: N) -> bool { t.element(n).key == name.key() }
+pub fn Tree.parent(t: Tree, n: Node) -> Node { Node { index: t.element(n).parent } }
+pub fn Tree.first_child(t: Tree, n: Node) -> Node { Node { index: t.element(n).first } }
+pub fn Tree.next_sibling(t: Tree, n: Node) -> Node { Node { index: t.element(n).next } }
+
+/// The first child of that name.
+pub fn Tree.child<N: Name>(t: Tree, n: Node, name: N) -> Node {
+    let key = name.key()
+    let at = t.element(n).first
+    while at != 0 {
+        let e = t.nodes[at.to_u64()]
+        if e.key == key { return Node { index: at } }
+        at = e.next
+    }
+    NIL
+}
+pub fn Tree.has<N: Name>(t: Tree, n: Node, name: N) -> bool { t.child(n, name).exists() }
+/// All child elements in order: `for c in t.children(n) { match t.name(c) { .. } }`.
+pub fn Tree.children(t: Tree, n: Node) -> Children { Children { tree: t, next: t.element(n).first } }
+/// The child elements of one name: `for p in t.each(body, "a:p") { .. }`.
+pub fn Tree.each<N: Name>(t: Tree, n: Node, name: N) -> NamedChildren {
+    NamedChildren { tree: t, next: t.element(n).first, key: name.key() }
+}
+/// Every element of one name below `n`, at any depth, in document order.
+pub fn Tree.descendants<N: Name>(t: Tree, n: Node, name: N) -> Descendants {
+    Descendants { tree: t, top: n.index, at: n.index, key: name.key() }
+}
+
+pub struct Children { priv tree: view Tree, priv next: u32 }
+impl std.Iter<Node> for Children {
+    @inline
+    fn next(mut c: Self) -> Option<Node> {
+        if c.next == 0 { return .None }
+        let n = c.next
+        c.next = c.tree.nodes[n.to_u64()].next
+        .Some(Node { index: n })
+    }
+}
+pub struct NamedChildren { priv tree: view Tree, priv next: u32, priv key: Key }
+impl std.Iter<Node> for NamedChildren {
+    @inline
+    fn next(mut c: Self) -> Option<Node> {
+        while c.next != 0 {
+            let n = c.next
+            let e = c.tree.nodes[n.to_u64()]
+            c.next = e.next
+            if e.key == c.key { return .Some(Node { index: n }) }
+        }
+        .None
+    }
+}
+pub struct Descendants { priv tree: view Tree, priv top: u32, priv at: u32, priv key: Key }
+impl std.Iter<Node> for Descendants {
+    fn next(mut c: Self) -> Option<Node> {
+        if c.at == 0 { return .None }
+        loop {
+            let e = c.tree.nodes[c.at.to_u64()]
+            if e.first != 0 { c.at = e.first } else {
+                while c.at != c.top && c.tree.nodes[c.at.to_u64()].next == 0 {
+                    c.at = c.tree.nodes[c.at.to_u64()].parent
+                }
+                if c.at == c.top { c.at = 0; return .None }
+                c.at = c.tree.nodes[c.at.to_u64()].next
+            }
+            if c.tree.nodes[c.at.to_u64()].key == c.key { return .Some(Node { index: c.at }) }
+        }
+    }
+}
+
+/// The value of an attribute, or `.None` when the element does not have it.
+pub fn Tree.attr<N: Name>(t: Tree, n: Node, name: N) -> Option<view str> {
+    let key = name.key()
+    let e = t.element(n)
+    for i in e.attr.to_u64()..e.attr_end.to_u64() {
+        let a = t.attrs[i]
+        if a.key == key { return .Some(t.pool[a.value.to_u64()..a.value_end.to_u64()]) }
+    }
+    .None
+}
+/// How many attributes `n` has, for `attr_at`.
+pub fn Tree.attr_count(t: Tree, n: Node) -> u64 { let e = t.element(n); (e.attr_end - e.attr).to_u64() }
+/// Name and value of attribute `i`, which is below `attr_count`.
+pub fn Tree.attr_at(t: Tree, n: Node, i: u64) -> (view str, view str) {
+    let a = t.attrs[t.element(n).attr.to_u64() + i]
+    (t.name_at(a.name), t.pool[a.value.to_u64()..a.value_end.to_u64()])
+}
+/// A whole number. A fraction is cut off, as some writers put `12700.0` where a whole number belongs; text and
+/// values past 2^53 give `.None`.
+pub fn Tree.attr_i64<N: Name>(t: Tree, n: Node, name: N) -> Option<i64> {
+    let s = t.attr(n, name)?
+    parse_whole(s)
+}
+/// Reads a whole number the way `Tree.attr_i64` does.
+pub fn parse_whole(s: view str) -> Option<i64> {
+    if (try std.num.parse_i64(s)).ok() is .Some(v) { return .Some(v) }
+    let v = (try std.num.parse_f64(s.trim())).ok()?
+    if v.abs() < 9007199254740992.0 { .Some(v.to_i64()) } else { .None }
+}
+/// A finite number.
+pub fn Tree.attr_f64<N: Name>(t: Tree, n: Node, name: N) -> Option<f64> {
+    let s = t.attr(n, name)?
+    let v = (try std.num.parse_f64(s.trim())).ok()?
+    if v.is_finite() { .Some(v) } else { .None }
+}
+/// `1`, `true`, `t` and `on` are true, and `0`, `false`, `f` and `off` false. Anything else is `.None`.
+pub fn Tree.attr_bool<N: Name>(t: Tree, n: Node, name: N) -> Option<bool> {
+    match t.attr(n, name)? {
+        "1" | "true" | "t" | "on" | "True" => .Some(true),
+        "0" | "false" | "f" | "off" | "False" => .Some(false),
+        _ => .None,
+    }
+}
+/// Word's on/off elements such as `<w:b/>`: absent is `.None`, present without `w:val` is true.
+pub fn Tree.flag<N: Name>(t: Tree, n: Node, name: N) -> Option<bool> {
+    let c = t.child(n, name)
+    if !c.exists() { return .None }
+    .Some(t.attr_bool(c, "w:val") ?? true)
+}
+/// The `val` or `w:val` of the first child of that name.
+pub fn Tree.child_val<N: Name>(t: Tree, n: Node, name: N) -> Option<view str> {
+    let c = t.child(n, name)
+    if t.attr(c, "w:val") is .Some(v) { return .Some(v) }
+    t.attr(c, "val")
+}
+/// The text directly inside `n`, without that of child elements.
+pub fn Tree.text(t: Tree, n: Node) -> view str {
+    let e = t.element(n)
+    t.pool[e.text.to_u64()..e.text_end.to_u64()]
+}
+
+/// Builds a tree from a `Reader`. Names repeat, so each is stored once and found through a small cache.
+struct TreeBuilder {
+    nodes: Vec<Element>
+    attrs: Vec<Attr>
+    names: Vec<NameSpan>
+    pool: std.bytes.Bytes
+    cache: Vec<u32>
+    open: Vec<OpenNode>
+}
+/// An element whose end has not come. `text` collects its text once a child has interrupted it.
+/// `last` is its last child so far and `prev` the child before that.
+struct OpenNode { index: u32, last: u32, prev: u32, text: std.bytes.Bytes }
+
+fn TreeBuilder.new() -> TreeBuilder {
+    let none = Element { key: Key { hash: 0 }, name: 0, parent: 0, next: 0, first: 0, attr: 0, attr_end: 0, text: 0, text_end: 0 }
+    TreeBuilder {
+        nodes: [none],
+        attrs: [],
+        names: [.{ key: Key { hash: 0 }, at: 0, end: 0 }],
+        pool: std.bytes.Bytes.new(),
+        cache: Vec.filled(512, 0),
+        open: [],
+    }
+}
+priv fn TreeBuilder.name(mut b: TreeBuilder, key: Key, prefix: str, local: [u8]) -> u32 {
+    let slot = (key.hash & 511) ^ (key.hash >> 40 & 511)
+    let have = b.cache[slot]
+    if b.names[have.to_u64()].key == key { return have }
+    let at = b.pool.len()
+    b.pool.push_str(prefix)
+    b.pool.push_bytes(local)
+    b.names.push(.{ key, at: at.to_u32(), end: b.pool.len().to_u32() })
+    b.cache[slot] = (b.names.len() - 1).to_u32()
+    b.cache[slot]
+}
+fn TreeBuilder.begin(mut b: TreeBuilder, r: Reader) fails { office.base.Error } {
+    if b.nodes.len() > MAX_NODES || b.pool.len() > std.u32.MAX_U64 / 2 { fail .LimitExceeded(.Items) }
+    let buf = r.scanner.buffer()
+    let index = b.nodes.len().to_u32()
+    let prefix = r.lookup(extend_key(DEFAULT_NAMESPACE, r.token.prefix(buf)))
+    let name = b.name(r.key, r.prefixes[prefix].text, r.token.local(buf))
+    let attr = b.attrs.len().to_u32()
+    if r.token.attr_count > 0 {
+        let is_choice = r.key == CHOICE
+        let it = r.token.attrs(buf)
+        while it.next(buf) is .Some(a) {
+            let default_binding = a.local_start == a.name_start && std.slice.eq(a.local(buf), b"xmlns")
+            if default_binding || std.slice.eq(a.prefix(buf), b"xmlns") { continue }
+            let plain = a.local_start == a.name_start
+            let key = r.attr_key(a, buf)
+            let ns = if plain { NO_PREFIX.to_u64() } else { r.lookup(extend_key(DEFAULT_NAMESPACE, a.prefix(buf))) }
+            let name = b.name(key, r.prefixes[ns].text, a.local(buf))
+            let value = b.pool.len()
+            if is_choice && key == REQUIRES {
+                // Only here are prefixes known, so the answer is stored in place of the prefixes.
+                b.pool.push_str(if r.understands(a.raw_value(buf)) { "1" } else { "0" })
+            } else {
+                push_value(a.raw_value(buf), true, mut b.pool)
+            }
+            b.attrs.push(.{ key, name, value: value.to_u32(), value_end: b.pool.len().to_u32() })
+        }
+    }
+    let parent = if b.open.len() > 0 { b.open[b.open.len() - 1].index } else { 0u32 }
+    b.nodes.push(.{
+        key: r.key, name, parent, next: 0, first: 0, attr, attr_end: b.attrs.len().to_u32(), text: 0, text_end: 0,
+    })
+    if b.open.len() > 0 { b.link(index) }
+    b.open.push(.{ index, last: 0, prev: 0, text: std.bytes.Bytes.new() })
+}
+priv const CHOICE: Key = key("mc:Choice")
+priv const REQUIRES: Key = key("Requires")
+priv const ALTERNATE: Key = key("mc:AlternateContent")
+
+/// Whether every prefix in the white space separated list stands for an understood namespace.
+priv fn Reader.understands(r: Reader, list: [u8]) -> bool {
+    let i: u64 = 0
+    while i < list.len() {
+        let start = i
+        while i < list.len() && list[i] > ' ' { i += 1 }
+        if i > start && !r.prefixes[r.lookup(extend_key(DEFAULT_NAMESPACE, list[start..i]))].understood { return false }
+        i += 1
+    }
+    true
+}
+/// Puts element `index` after the last child of the innermost open element.
+priv fn TreeBuilder.link(mut b: TreeBuilder, index: u32) {
+    let top = b.open.len() - 1
+    let (parent, last) = (b.open[top].index, b.open[top].last)
+    if last == 0 { b.nodes[parent.to_u64()].first = index } else { b.nodes[last.to_u64()].next = index }
+    b.nodes[index.to_u64()].parent = parent
+    b.open[top].prev = last
+    b.open[top].last = index
+}
+fn TreeBuilder.text(mut b: TreeBuilder, r: Reader) {
+    let n = b.open.len()
+    if n == 0 { return }
+    let i = b.open[n - 1].index.to_u64()
+    let e = b.nodes[i]
+    if e.first == 0 && (e.text == e.text_end || e.text_end.to_u64() == b.pool.len()) {
+        let at = b.pool.len().to_u32()
+        r.text_into(mut b.pool)
+        if e.text == e.text_end { b.nodes[i].text = at }
+        b.nodes[i].text_end = b.pool.len().to_u32()
+    } else {
+        r.text_into(mut b.open[n - 1].text)
+    }
+}
+fn TreeBuilder.end(mut b: TreeBuilder) {
+    let .Some(top) = b.open.try_pop() else { return }
+    let i = top.index.to_u64()
+    if top.text.len() > 0 {
+        // Mixed content: join the text before the first child and the rest.
+        let e = b.nodes[i]
+        let at = b.pool.len()
+        let head = b.pool.view_of()[e.text.to_u64()..e.text_end.to_u64()].to_vec()
+        b.pool.push_bytes(head)
+        b.pool.push_bytes(top.text)
+        b.nodes[i].text = at.to_u32()
+        b.nodes[i].text_end = b.pool.len().to_u32()
+    }
+    if b.nodes[i].key == ALTERNATE && b.open.len() > 0 { b.resolve_alternate(top.index) }
+}
+/// Replaces the element `index`, the last child of the innermost open element, by the children of the branch to use.
+priv fn TreeBuilder.resolve_alternate(mut b: TreeBuilder, index: u32) {
+    let (chosen, fallback): (u32, u32) = (0, 0)
+    let at = b.nodes[index.to_u64()].first
+    while at != 0 {
+        let e = b.nodes[at.to_u64()]
+        if e.key == CHOICE {
+            if chosen == 0 && b.choice_is_understood(e) { chosen = at }
+        } else if fallback == 0 { fallback = at }
+        at = e.next
+    }
+    if chosen == 0 || (fallback != 0 && b.is_math_only(chosen)) { chosen = fallback }
+    let top = b.open.len() - 1
+    let (parent, before) = (b.open[top].index.to_u64(), b.open[top].prev)
+    if before == 0 { b.nodes[parent].first = 0 } else { b.nodes[before.to_u64()].next = 0 }
+    b.open[top].last = before
+    let child = if chosen == 0 { 0u32 } else { b.nodes[chosen.to_u64()].first }
+    while child != 0 {
+        let next = b.nodes[child.to_u64()].next
+        b.nodes[child.to_u64()].next = 0
+        b.link(child)
+        child = next
+    }
+}
+priv fn TreeBuilder.choice_is_understood(b: TreeBuilder, e: Element) -> bool {
+    for i in e.attr.to_u64()..e.attr_end.to_u64() {
+        let a = b.attrs[i]
+        if a.key == REQUIRES { return b.pool.view_of()[a.value.to_u64()] == '1' }
+    }
+    false
+}
+/// Whether the branch holds equations (`a14:m`), which the picture in the fallback shows and this program does not.
+priv fn TreeBuilder.is_math_only(b: TreeBuilder, choice: u32) -> bool {
+    // Elements are stored in document order, so everything after the choice up to here is inside it or later.
+    for i in choice.to_u64()..b.nodes.len() {
+        if b.nodes[i].key == MATH { return true }
+        if b.nodes[i].key == FALLBACK { return false }
+    }
+    false
+}
+priv const MATH: Key = key("a14:m")
+priv const FALLBACK: Key = key("mc:Fallback")
+
+fn TreeBuilder.finish(move b: TreeBuilder) -> Tree {
+    let TreeBuilder { nodes, attrs, names, pool, .. } = move b
+    Tree { nodes: move nodes, attrs: move attrs, names: move names, pool: pool.into_str_lossy() }
+}

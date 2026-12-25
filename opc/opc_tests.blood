@@ -1,0 +1,173 @@
+namespace office.opc
+
+priv const HEAD: str = "<r xmlns=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:q=\"http://purl.oclc.org/ooxml/officeDocument/relationships\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\" xmlns:new=\"urn:new\" xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\">"
+priv fn parse(body: str) -> Tree fails { office.base.Error } {
+    Tree.parse("$HEAD$body</r>", "test.xml", .{})?
+}
+priv fn names(t: Tree, n: Node) -> str {
+    let out = ""
+    for c in t.children(n) { out.push(t.name(c)); out.push(" ") }
+    out
+}
+priv fn rejects(text: [u8]) -> bool { (try Tree.parse(text, "test.xml", .{})).is_err() }
+
+test "names do not depend on the prefixes in the file" {
+    let t = parse("<b q:id='rId1' cx='5'/><z:c xmlns:z='http://purl.oclc.org/ooxml/drawingml/main'/><c xmlns=''/><new:d/><nope:e/>")?
+    let root = t.root()
+    assert names(t, root) == "a:b a:c c ?:d ?:e "
+    let b = t.child(root, "a:b")
+    assert t.attr(b, "r:id") is .Some("rId1")
+    assert t.attr_i64(b, "cx") == .Some(5)
+    assert t.attr(b, "a:cx").is_none()
+    assert t.is(b, key("a:b")) && t.name(root) == "a:r"
+    assert t.attr_count(b) == 2 && t.attr_at(b, 0).0 == "r:id" && t.attr_at(b, 1).1 == "5"
+    assert t.attr_count(root) == 0
+}
+
+test "a missing node answers every question" {
+    let t = parse("<b/>")?
+    let n = t.child(t.child(t.root(), "a:none"), "a:deeper")
+    assert !n.exists() && t.name(n) == "" && t.text(n) == ""
+    assert t.attr(n, "x").is_none() && t.parent(n) == NIL && names(t, n) == ""
+    for _ in t.descendants(n, "a:b") { assert false }
+    let empty = Tree.empty()
+    assert !empty.root().exists() && !empty.has(empty.root(), "a:b")
+}
+
+test "text and attributes resolve entities and line ends" {
+    let t = parse("<b x='1 &lt;&#x3042;\r\n2'>a &amp; b\r\nc</b><c>one<d/>two<![CDATA[<3>]]></c>")?
+    let b = t.child(t.root(), "a:b")
+    assert t.attr(b, "x") is .Some("1 <あ 2")
+    assert t.text(b) == "a & b\nc"
+    assert t.text(t.child(t.root(), "a:c")) == "onetwo<3>"
+}
+
+test "numbers and flags read what writers really write" {
+    let t = parse("<b n='12700.0' neg='-5' big='1e300' word='abc' on='true' off='0'/><f/><g val='7'/>")?
+    let b = t.child(t.root(), "a:b")
+    assert t.attr_i64(b, "n") == .Some(12700) && t.attr_i64(b, "neg") == .Some(-5)
+    assert t.attr_i64(b, "big").is_none() && t.attr_i64(b, "word").is_none()
+    assert t.attr_f64(b, "n") == .Some(12700.0)
+    assert t.attr_bool(b, "on") == .Some(true) && t.attr_bool(b, "off") == .Some(false) && t.attr_bool(b, "n").is_none()
+    assert t.flag(t.root(), "a:f") == .Some(true) && t.flag(t.root(), "a:none").is_none()
+    assert t.child_val(t.root(), "a:g") is .Some("7")
+}
+
+test "alternate content leaves the branch to draw" {
+    let t = parse("<a/><mc:AlternateContent><mc:Choice Requires='new'><x/></mc:Choice><mc:Choice Requires='wps a14'><y/><y2/></mc:Choice><mc:Fallback><z/></mc:Fallback></mc:AlternateContent><b/>")?
+    assert names(t, t.root()) == "a:a a:y a:y2 a:b "
+    assert t.parent(t.child(t.root(), "a:y2")) == t.root()
+    let u = parse("<mc:AlternateContent><mc:Choice Requires='new'><x/></mc:Choice><mc:Fallback><z/></mc:Fallback></mc:AlternateContent><mc:AlternateContent><mc:Choice Requires='new'/></mc:AlternateContent><b/>")?
+    assert names(u, u.root()) == "a:z a:b "
+    let v = parse("<b/><mc:AlternateContent><mc:Choice Requires='a14'><x><a14:m/></x></mc:Choice><mc:Fallback><z/></mc:Fallback></mc:AlternateContent>")?
+    assert names(v, v.root()) == "a:b a:z "
+    let n: u64 = 0
+    for _ in u.descendants(u.root(), "a:x") { n += 1 }
+    assert n == 0
+}
+
+test "iterators find children and descendants in order" {
+    let t = parse("<p i='1'><p i='2'/></p><q/><p i='3'><q><p i='4'/></q></p>")?
+    let direct = ""
+    for p in t.each(t.root(), "a:p") { direct.push(t.attr(p, "i") ?? "") }
+    assert direct == "13"
+    let all = ""
+    for p in t.descendants(t.root(), "a:p") { all.push(t.attr(p, "i") ?? "") }
+    assert all == "1234"
+    let inside = ""
+    let first = t.child(t.root(), "a:p")
+    for p in t.descendants(first, "a:p") { inside.push(t.attr(p, "i") ?? "") }
+    assert inside == "2"
+}
+
+test "damaged XML fails and does not trap" {
+    for text in ["", "<a>", "<a></b>", "</a>", "plain", "<a b='1' b='2'/>", "<a>&#0;<", "<a", "<!DOCTYPE a [<!ENTITY x 'y'>]>"] {
+        assert rejects(text)
+    }
+    assert rejects(b"\xFF\xFE<\x00")
+    let deep = ""
+    for _ in 0..300 { deep.push("<a>") }
+    let e = try { let _ = Tree.parse(deep, "", .{})?; "" } catch { e => e.message() }
+    assert e == "limit exceeded: Depth"
+}
+
+test "byte order marks and UTF-16 are understood" {
+    let t = Tree.parse(b"\xEF\xBB\xBF<?xml version='1.0'?><a/>", "", .{})?
+    assert t.name(t.root()) == "a"
+    let wide: Vec<u8> = [0xFFu8, 0xFEu8]
+    for u in std.utf16.utf8_to_utf16("<a b='日本'/>") { wide.push(u.to_u8()); wide.push((u >> 8).to_u8()) }
+    let w = Tree.parse(wide, "", .{})?
+    assert w.attr(w.root(), "b") is .Some("日本")
+}
+
+priv const ROW: Key = key("a:row")
+
+test "the reader streams and hands out subtrees" {
+    let r = Reader.open("$HEAD<row r='1'><c><v>5</v></c></row><row r='2' s='x&amp;y'/><skip><row/></skip><keep><k z='1'/></keep></r>", "s.xml", .{})?
+    let rows: u64 = 0
+    let text = std.bytes.Bytes.new()
+    let kept: u64 = 0
+    while r.next()? != .Eof {
+        if r.starts(ROW) {
+            rows += 1
+            assert r.attr_u64("r") == .Some(rows)
+            if rows == 2 { assert r.attr("s") == .Some("x&y") }
+        } else if r.starts("a:skip") {
+            r.skip()?
+            assert r.ends("a:skip")
+        } else if r.starts("a:keep") {
+            let t = r.subtree()?
+            kept += (t.attr_i64(t.child(t.root(), "a:k"), "z") ?? 0).to_u64()
+            assert r.ends("a:keep")
+        }
+        r.text_into(mut text)
+    }
+    assert rows == 2 && kept == 1 && text.to_str()? == "5"
+}
+
+test "targets resolve against their source part" {
+    assert resolve_target("ppt/slides/slide1.xml", "../media/image%201.png") == "ppt/media/image 1.png"
+    assert resolve_target("ppt/presentation.xml", "/ppt/theme/theme1.xml") == "ppt/theme/theme1.xml"
+    assert resolve_target("", "word/document.xml") == "word/document.xml"
+    assert resolve_target("a/b.xml", "../../../c.xml") == "c.xml"
+}
+
+priv fn sample(main_type: str) -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    a.put("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'><Default Extension='PNG' ContentType='image/png'/><Override PartName='/word/Document.xml' ContentType='$main_type'/></Types>", .Deflated)?
+    a.put("_rels/.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='rId1' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument' Target='word/document.xml'/></Relationships>", .Deflated)?
+    a.put("word/document.xml", "<d/>", .Deflated)?
+    a.put("word/_rels/document.xml.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='a' Type='http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink' Target='http://x.test/a#b' TargetMode='External'/><Relationship Id='b' Type='x/image' Target='media/i.png'/><Relationship Id='c' Type='x/hyperlink' Target='#place'/></Relationships>", .Stored)?
+    a.put("word/media/i.png", b"png", .Stored)?
+    zip.Archive.to_bytes(a)
+}
+
+test "a package finds its parts, types and relationships" {
+    let p = Package.open(sample("application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml")?, .{})?
+    let (main, format) = p.main_part()?
+    assert main == "word/document.xml" && format == .Docx
+    assert p.content_type("word/media/i.png") == "image/png"
+    let rels = p.rels(main)
+    let .Some(link) = rels.by_id("a") else { assert false; return }
+    assert link.external && link.target == "http://x.test/a#b" && link.kind == "hyperlink"
+    let .Some(img) = rels.by_kind("image") else { assert false; return }
+    assert img.target == "word/media/i.png" && p.has("/WORD/media/I.png") && p.size(img.target) == 3
+    assert rels.items[2].target == "" && rels.items[2].fragment == "place"
+    assert p.rels("word/media/i.png").items.is_empty()
+    let w = office.base.Warnings.new()
+    let t = p.tree_or_empty("word/styles.xml", mut w)
+    assert !t.root().exists() && w.has(.MissingPart)
+    let _ = p.tree_or_empty("word/media/i.png", mut w)
+    assert w.has(.MalformedPart)
+}
+
+test "files that are not Office packages are refused" {
+    let kind = try { let _ = Package.open(b"not a zip", .{})?; "" } catch { e => e.message() }
+    assert kind.starts_with("malformed")
+    let old: Vec<u8> = [0xD0u8, 0xCFu8, 0x11u8, 0xE0u8, 0xA1u8, 0xB1u8, 0x1Au8, 0xE1u8]
+    assert (try { let _ = Package.open(old, .{})?; "" } catch { e => e.message() }).starts_with("unsupported")
+    for b in std.utf16.utf8_to_utf16("EncryptedPackage") { old.push(b.to_u8()); old.push(0) }
+    assert (try { let _ = Package.open(old, .{})?; "" } catch { e => e.message() }) == "the file is encrypted"
+    let other = Package.open(sample("text/plain")?, .{})?
+    assert (try { let _ = other.main_part()?; "" } catch { e => e.message() }) == "unsupported: content type text/plain"
+}

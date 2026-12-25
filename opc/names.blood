@@ -1,0 +1,128 @@
+/// Office packages: parts in a ZIP container, the relationships between them, and their XML.
+///
+/// Every element and attribute has one name whatever prefix the file uses: the local name after the usual prefix
+/// of its namespace, such as `a:ln`, `w:val` or `r:id`. Strict and transitional files give the same names. An
+/// attribute without a prefix is just its local name (`idx`). Names in unknown namespaces start with `?:`.
+namespace office.opc
+
+/// The hash of a name. Comparing two is one integer comparison, and `const ROW: Key = office.opc.key("x:row")` is
+/// computed by the compiler; use that in loops over many nodes. Everywhere else pass the name itself.
+@derive(Copy, Eq, Hash, Show)
+pub struct Key { pub hash: u64 }
+
+/// What the lookups accept as a name: a `str` or a `Key`.
+pub trait Name { fn key(n: Self) -> Key; }
+impl Name for str { @inline fn key(n: Self) -> Key { key(n) } }
+impl Name for Key { @inline fn key(n: Self) -> Key { n } }
+
+pub fn key(name: str) -> Key {
+    let bytes: [u8] = name
+    Key { hash: extend_key(KEY_SEED, bytes) }
+}
+priv const KEY_SEED: u64 = 0xCBF29CE484222325
+@overflow(wrap)
+priv fn extend_key(seed: u64, bytes: [u8]) -> u64 {
+    let h = seed
+    for b in bytes { h = (h ^ b.to_u64()) * 0x100000001B3 }
+    h
+}
+
+/// The usual prefix, with its colon, for a namespace URI, or `.None` for an unknown one.
+pub fn prefix_of(uri: view str) -> Option<str> {
+    if uri.starts_with("http://schemas.openxmlformats.org/") { return known_prefix(uri[34..]) }
+    if uri.starts_with("http://purl.oclc.org/ooxml/") { return known_prefix(uri[27..]) }
+    if uri.starts_with("http://schemas.microsoft.com/office/") { return microsoft_prefix(uri[36..]) }
+    .Some(match uri {
+        "urn:schemas-microsoft-com:vml" => "v:",
+        "urn:schemas-microsoft-com:office:office" => "o:",
+        "urn:schemas-microsoft-com:office:word" => "w10:",
+        "urn:schemas-microsoft-com:office:excel" => "xvml:",
+        "urn:schemas-microsoft-com:office:powerpoint" => "pvml:",
+        "http://www.w3.org/XML/1998/namespace" => "xml:",
+        "http://www.w3.org/2001/XMLSchema-instance" => "xsi:",
+        "http://purl.org/dc/elements/1.1/" => "dc:",
+        "http://purl.org/dc/terms/" => "dcterms:",
+        "http://www.w3.org/2003/InkML" => "inkml:",
+        _ => return .None,
+    })
+}
+/// Transitional and strict URIs differ in the head, and transitional ones carry a year.
+priv fn known_prefix(tail: view str) -> Option<str> {
+    .Some(match tail {
+        "drawingml/2006/main" | "drawingml/main" => "a:",
+        "presentationml/2006/main" | "presentationml/main" => "p:",
+        "spreadsheetml/2006/main" | "spreadsheetml/main" => "x:",
+        "wordprocessingml/2006/main" | "wordprocessingml/main" => "w:",
+        "officeDocument/2006/relationships" | "officeDocument/relationships" => "r:",
+        "officeDocument/2006/math" | "officeDocument/math" => "m:",
+        "officeDocument/2006/extended-properties" | "officeDocument/extendedProperties" => "ep:",
+        "officeDocument/2006/custom-properties" | "officeDocument/customProperties" => "cup:",
+        "officeDocument/2006/docPropsVTypes" | "officeDocument/docPropsVTypes" => "vt:",
+        "officeDocument/2006/customXml" | "officeDocument/customXml" => "ds:",
+        "drawingml/2006/chart" | "drawingml/chart" => "c:",
+        "drawingml/2006/chartDrawing" | "drawingml/chartDrawing" => "cdr:",
+        "drawingml/2006/picture" | "drawingml/picture" => "pic:",
+        "drawingml/2006/diagram" | "drawingml/diagram" => "dgm:",
+        "drawingml/2006/lockedCanvas" | "drawingml/lockedCanvas" => "lc:",
+        "drawingml/2006/wordprocessingDrawing" | "drawingml/wordprocessingDrawing" => "wp:",
+        "drawingml/2006/spreadsheetDrawing" | "drawingml/spreadsheetDrawing" => "xdr:",
+        "markup-compatibility/2006" => "mc:",
+        "package/2006/relationships" => "rel:",
+        "package/2006/content-types" => "ct:",
+        "package/2006/metadata/core-properties" => "cp:",
+        _ => return .None,
+    })
+}
+priv fn microsoft_prefix(tail: view str) -> Option<str> {
+    .Some(match tail {
+        "word/2010/wordprocessingShape" => "wps:",
+        "word/2010/wordprocessingGroup" => "wpg:",
+        "word/2010/wordprocessingCanvas" => "wpc:",
+        "word/2010/wordprocessingInk" => "wpi:",
+        "word/2010/wordprocessingDrawing" => "wp14:",
+        "word/2010/wordml" => "w14:",
+        "word/2012/wordml" => "w15:",
+        "word/2012/wordprocessingDrawing" => "wp15:",
+        "word/2006/wordml" => "wne:",
+        "word/2015/wordml/symex" => "w16se:",
+        "word/2016/wordml/cid" => "w16cid:",
+        "drawing/2010/main" => "a14:",
+        "drawing/2012/main" => "a15:",
+        "drawing/2014/main" => "a16:",
+        "drawing/2010/picture" => "pic14:",
+        "drawing/2008/diagram" => "dsp:",
+        "drawing/2010/diagram" => "dgm14:",
+        "drawing/2007/8/2/chart" => "c14:",
+        "drawing/2012/chart" => "c15:",
+        "drawing/2014/chart" => "c16:",
+        "drawing/2014/chartex" => "cx:",
+        "drawing/2012/chartStyle" => "cs:",
+        "drawing/2010/chartDrawing" => "cdr14:",
+        "drawing/2010/slicer" => "sle:",
+        "drawing/2012/timeslicer" => "tsle:",
+        "drawing/2016/SVG/main" => "asvg:",
+        "drawing/2016/ink" => "aink:",
+        "drawing/2017/model3d" => "am3d:",
+        "drawing/2017/decorative" => "adec:",
+        "powerpoint/2010/main" => "p14:",
+        "powerpoint/2012/main" => "p15:",
+        "powerpoint/2015/main" => "p16:",
+        "spreadsheetml/2009/9/main" => "x14:",
+        "spreadsheetml/2009/9/ac" => "x14ac:",
+        "spreadsheetml/2010/11/main" => "x15:",
+        "excel/2006/main" => "xm:",
+        "excel/2010/spreadsheetDrawing" => "xdr14:",
+        _ => return .None,
+    })
+}
+
+/// Whether content that requires the namespace is drawn from its own markup rather than from the fallback.
+/// `prefix` is the usual one, with its colon.
+priv fn is_understood(prefix: str) -> bool {
+    match prefix {
+        "wps:" | "wpg:" | "wpc:" | "wp14:" | "w14:" | "w15:" | "wp15:" | "w16se:" | "a14:" | "a15:" | "a16:"
+            | "pic14:" | "c14:" | "c15:" | "c16:" | "cdr14:" | "p14:" | "p15:" | "x14:" | "x14ac:" | "x15:"
+            | "xdr14:" | "asvg:" | "v:" => true,
+        _ => false,
+    }
+}

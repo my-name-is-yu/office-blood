@@ -1,0 +1,188 @@
+namespace office.opc
+
+/// An open package. Parts are named without a leading slash, such as `word/document.xml`, and found whatever
+/// their case. Nothing is unpacked before it is asked for, and nothing is cached: keep the trees you need.
+/// It is read-only after `open`, so any number of threads may read parts.
+pub struct Package {
+    priv archive: zip.Archive
+    priv zip_options: zip.Options
+    pub limits: office.base.Limits
+    /// Lower-case part name to archive entry.
+    priv entries: Map<str, u64>
+    /// Lower-case extension and lower-case part name to content type.
+    priv default_types: Map<str, str>
+    priv part_types: Map<str, str>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Format { Pptx, Xlsx, Docx }
+
+/// Reads the directory and the content types. Fails with `Encrypted` for a password-protected file and with
+/// `Unsupported` for the binary formats of Office 97 to 2003.
+pub fn Package.open(data: [u8], limits: office.base.Limits) -> Package fails { office.base.Error } {
+    if data.len() > limits.input_bytes { fail .LimitExceeded(.InputBytes) }
+    if data.len() >= 8 && std.slice.eq(data[..8], b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
+        // An encrypted package is a compound file with a stream of this name, in UTF-16.
+        let name = b"E\x00n\x00c\x00r\x00y\x00p\x00t\x00e\x00d\x00P\x00a\x00c\x00k\x00a\x00g\x00e\x00"
+        if std.bytes.find(data, 0, data.len(), name) < data.len() { fail .Encrypted }
+        fail .Unsupported("binary Office 97-2003 file")
+    }
+    let zip_options = zip.Options {
+        max_entries: 65_534,
+        max_archive_bytes: limits.input_bytes,
+        max_entry_bytes: limits.inflated_bytes,
+        max_inflated_bytes: limits.inflated_bytes,
+        max_inflate_bytes: limits.inflated_bytes,
+    }
+    let archive = zip.Archive.from_bytes_with(data, zip_options) catch { e => fail zip_error(e, "") }
+    let p = Package {
+        archive: move archive, zip_options, limits, entries: Map.new(), default_types: Map.new(), part_types: Map.new(),
+    }
+    for i in 0..p.archive.entries().len() {
+        let name = p.archive.entries()[i].path.replace("\\", "/")
+        let _ = p.entries.ensure(part_key(name), i)
+    }
+    if !p.has("[Content_Types].xml") { fail .Unsupported("a ZIP file, but not an Office document") }
+    let types = p.tree("[Content_Types].xml")?
+    for c in types.children(types.root()) {
+        let content_type = types.attr(c, "ContentType") ?? continue
+        if types.is(c, "ct:Default") {
+            if types.attr(c, "Extension") is .Some(x) { p.default_types.insert(x.to_owned().lower(), content_type.to_owned()) }
+        } else if types.is(c, "ct:Override") {
+            if types.attr(c, "PartName") is .Some(x) { p.part_types.insert(part_key(x), content_type.to_owned()) }
+        }
+    }
+    p
+}
+priv fn part_key(name: view str) -> str {
+    let i: u64 = 0
+    while i < name.len() && name.byte(i) == '/' { i += 1 }
+    let tail: str = name[i..].clone()
+    tail.lower()
+}
+priv fn zip_error(e: zip.Error, part: str) -> office.base.Error {
+    match e {
+        .Unsupported { feature: .Encrypted } => .Encrypted,
+        .Unsupported { feature } => .Unsupported("ZIP feature $feature"),
+        .ArchiveTooLarge { .. } => .LimitExceeded(.InputBytes),
+        .TooManyEntries { .. } => .LimitExceeded(.Items),
+        .EntryTooLarge { .. } | .AggregateTooLarge { .. } | .InflatedTooLarge { .. } => .LimitExceeded(.InflatedBytes),
+        .Missing => office.base.Error.malformed(part, "the part is missing"),
+        _ => office.base.Error.malformed(part, "damaged ZIP data ($e)"),
+    }
+}
+
+pub fn Package.has(p: Package, part: view str) -> bool { p.entries.contains_str(part_key(part)) }
+/// The unpacked bytes of a part. Fails when it is missing or damaged.
+pub fn Package.read(p: Package, part: view str) -> Vec<u8> fails { office.base.Error } {
+    let .Some(i) = p.entries.lookup_str(part_key(part)) else { fail zip_error(.Missing, part.to_owned()) }
+    p.archive.bytes_at(i, p.zip_options) catch { e => fail zip_error(e, part.to_owned()) }
+}
+/// The unpacked size of a part, or 0 when it is missing. Use it to choose between `tree` and `Reader`.
+pub fn Package.size(p: Package, part: view str) -> u64 {
+    let .Some(i) = p.entries.lookup_str(part_key(part)) else { return 0 }
+    p.archive.entries()[i].uncompressed_size
+}
+/// Parses a part. Fails when it is missing or not well formed.
+pub fn Package.tree(p: Package, part: view str) -> Tree fails { office.base.Error } {
+    Tree.parse(p.read(part)?, part.to_owned(), p.limits)?
+}
+/// Parses a part that the conversion can do without: a failure becomes a warning and an empty tree.
+pub fn Package.tree_or_empty(p: Package, part: view str, mut warnings: office.base.Warnings) -> Tree {
+    p.tree(part) catch { e => {
+        warnings.add_in(if p.has(part) { .MalformedPart } else { .MissingPart }, part.to_owned(), e.message())
+        Tree.empty()
+    } }
+}
+/// The content type of a part, or an empty string.
+pub fn Package.content_type(p: Package, part: view str) -> view str {
+    let k = part_key(part)
+    if p.part_types.index_of_str_opt(k) is .Some(i) { return p.part_types.values_view()[i] }
+    let dot = k.rfind(".") ?? { return "" }
+    if p.default_types.index_of_str_opt(k[dot + 1..]) is .Some(i) { return p.default_types.values_view()[i] }
+    ""
+}
+
+/// One relationship.
+@derive(Eq, Show)
+pub struct Rel {
+    pub id: str
+    /// The last segment of the type URI, such as `slideLayout`, `image` or `hyperlink`; the same in strict files.
+    pub kind: str
+    /// The part name for an internal target, ready for `Package.read`; the unchanged URI for an external one.
+    pub target: str
+    /// What followed `#` in an internal target, such as a place in a hyperlink.
+    pub fragment: str
+    pub external: bool
+}
+/// The relationships of one part.
+pub struct Rels { pub items: Vec<Rel> }
+
+/// The relationships of `part`, or of the package for an empty name. A part without any, or with a damaged
+/// relationship part, has none.
+pub fn Package.rels(p: Package, part: view str) -> Rels {
+    let slash = (try part.to_owned().rfind("/")).ok()
+    let split = if slash is .Some(i) { i + 1 } else { 0 }
+    let (dir, file): (view str, view str) = (part[..split], part[split..])
+    let name = "${dir}_rels/${file}.rels"
+    let items: Vec<Rel> = []
+    if !p.has(name) { return .{ items: move items } }
+    let t = p.tree(name) catch { _ => return .{ items: move items } }
+    for c in t.each(t.root(), "rel:Relationship") {
+        let id = t.attr(c, "Id") ?? continue
+        let raw = t.attr(c, "Target") ?? ""
+        let external = t.attr(c, "TargetMode") is .Some("External")
+        let kind = t.attr(c, "Type") ?? ""
+        let cut = (try kind.to_owned().rfind("/")).ok()
+        let kind_at = if cut is .Some(i) { i + 1 } else { 0 }
+        let hash = if external { raw.len() } else { raw.to_owned().find("#") ?? raw.len() }
+        items.push(.{
+            id: id.to_owned(),
+            kind: kind[kind_at..].clone(),
+            target: if external { raw.to_owned() } else { resolve_target(part, raw[..hash]) },
+            fragment: if hash < raw.len() { raw[hash + 1..].clone() } else { "" },
+            external,
+        })
+    }
+    .{ items: move items }
+}
+/// The part a relative or absolute reference in `source` means. `..` past the root stays at the root.
+pub fn resolve_target(source: view str, target: view str) -> str {
+    if target.is_empty() { return "" }
+    let decoded = ""
+    std.enc.push_percent_decode_lossy(mut decoded, target.to_owned())
+    let clean = decoded.replace("\\", "/")
+    let segments: Vec<str> = []
+    if !clean.starts_with("/") {
+        for s in source.to_owned().split("/") { segments.push(s.clone()) }
+        let _ = segments.try_pop()
+    }
+    for s in clean.split("/") {
+        if s == ".." { let _ = segments.try_pop() } else if !s.is_empty() && s != "." { segments.push(s.clone()) }
+    }
+    std.text.join(segments, "/")
+}
+/// The relationship with this id, as `r:id` and `r:embed` give it.
+pub fn Rels.by_id(r: Rels, id: view str) -> Option<view Rel> {
+    for x in r.items { if x.id == id { return .Some(x) } }
+    .None
+}
+/// The first internal relationship of a kind, such as `theme`.
+pub fn Rels.by_kind(r: Rels, kind: str) -> Option<view Rel> {
+    for x in r.items { if !x.external && x.kind == kind { return .Some(x) } }
+    .None
+}
+
+/// The part the package is about, such as `ppt/presentation.xml`, and which of the three formats it is.
+/// Fails with `Unsupported` for any other document.
+pub fn Package.main_part(p: Package) -> (str, Format) fails { office.base.Error } {
+    let rels = p.rels("")
+    let .Some(rel) = rels.by_kind("officeDocument") else { fail .Unsupported("the package has no main document") }
+    let kind = p.content_type(rel.target)
+    let format = if kind.contains("presentationml") || kind.contains("ms-powerpoint") { Format.Pptx }
+        else if kind.contains("spreadsheetml") || kind.contains("ms-excel") { Format.Xlsx }
+        else if kind.contains("wordprocessingml") || kind.contains("ms-word") { Format.Docx }
+        else { fail .Unsupported("content type $kind") }
+    if kind.contains("sheet.binary") { fail .Unsupported("binary workbook (xlsb)") }
+    (rel.target.clone(), format)
+}
