@@ -93,7 +93,6 @@ test "paths append and transform" {
 
 test "units convert to points" {
     assert emu(914400) == 72.0
-    assert px(96.0) == 72.0
     assert near(mm(25.4), 72.0)
 }
 

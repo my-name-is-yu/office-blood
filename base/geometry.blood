@@ -162,7 +162,5 @@ pub const RADIANS: f64 = 0.017453292519943295
 pub const EMU_PER_PT: f64 = 12700.0
 /// DrawingML units (914400 per inch) to points.
 pub fn emu(n: i64) -> f64 { n.to_f64() / EMU_PER_PT }
-/// Pixels at 96 per inch to points.
-pub fn px(n: f64) -> f64 { n * 0.75 }
 pub fn inches(n: f64) -> f64 { n * 72.0 }
 pub fn mm(n: f64) -> f64 { n * 72.0 / 25.4 }
