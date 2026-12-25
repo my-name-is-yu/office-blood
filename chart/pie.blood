@@ -308,8 +308,10 @@ priv fn Disk.slice_holds(d: Disk, s: Slice, c: office.base.Point, w: f64, h: f64
     if s.sweep >= 359.0 { return true }
     for (sx, sy) in [(-0.5f64, -0.5f64), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
         let (x, y) = (c.x + w * sx - d.center.x, (c.y + h * sy - d.center.y) / d.squash)
-        let a = (y.atan2(x) / office.base.RADIANS - s.start).rem_euclid(360.0)
-        if a > s.sweep || x.hypot(y) < d.inner { return false }
+        // Text rarely fills the corners of its box, so these may stick out a little.
+        let slack = 3.0 / x.hypot(y).max(3.0) / office.base.RADIANS
+        let a = (y.atan2(x) / office.base.RADIANS - s.start + slack).rem_euclid(360.0)
+        if a > s.sweep + slack * 2.0 || x.hypot(y) < d.inner { return false }
     }
     // A box around the centre has its corners in the slice and its middle not.
     let (x, y) = ((c.x - d.center.x).abs(), (c.y - d.center.y).abs())

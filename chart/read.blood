@@ -207,7 +207,7 @@ priv fn read_series(source: Source, mut data: DataReader, node: office.opc.Node,
         named: name is .Some(_), name: name ?? "",
         values: .{}, categories: .{}, across: .{}, sizes: .{},
         shape: t.child(node, "c:spPr"), marker: t.child(node, "c:marker"), points: Map.new(), labels: t.child(node, "c:dLbls"),
-        smooth: chart_flag(t, node, "c:smooth", false),
+        smooth: chart_flag(t, node, "c:smooth", group.kind is .Line | .Scatter),
         // Without the element Office 2007 inverts, but every later one writes it.
         invert: chart_flag(t, node, "c:invertIfNegative", false),
         explosion: (percent(t, node, "c:explosion") ?? 0.0).max(0.0).min(400.0) / 100.0,

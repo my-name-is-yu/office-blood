@@ -26,7 +26,7 @@ priv fn draw_frame(
                 let target = if part.rels.by_id(t.attr(c, "r:id") ?? "") is .Some(rel) { rel.target.clone() } else { "" }
                 if target.is_empty() { kit.warnings.add(.ChartDataMissing, "no chart part"); continue }
                 office.chart.draw(
-                    part.package, target, box, .{ theme: part.theme, palette: part.palette, text_size: 18.0 }, mut page, part.fonts,
+                    part.package, target, box, .{ theme: part.theme, palette: part.palette, bare: true }, mut page, part.fonts,
                     mut kit.shaper, mut kit.images, part.options.limits, mut kit.warnings,
                 )?
             },
