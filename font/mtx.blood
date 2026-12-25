@@ -1,0 +1,299 @@
+namespace office.font
+
+/// Unpacks a font in MicroType Express format, as Embedded OpenType files hold it, to an SFNT font. Instructions and the
+/// tables that serve them are left out: nothing here runs them. `.None` when the data is damaged. A font is at most
+/// `MTX_MAX_SIZE` bytes long.
+pub fn unpack_mtx(d: [u8]) -> Option<Vec<u8>> {
+    if d.len() < 11 { return .None }
+    // Three blocks: tables and outlines, pushed values, and instructions.
+    let end = u24_at(d, 4)
+    if end < 10 || end > d.len() { return .None }
+    let block = MtxUnpacker.unpack(d[10..end], d[0] != 1)?
+    mtx_tables(block)
+}
+priv const MTX_MAX_SIZE: u64 = 16 * 1024 * 1024
+
+/// Adaptive Huffman codes. Node 1 is the root, and weights never rise with the index, so that neighbours are siblings.
+struct MtxCodes { up: Vec<u32>, left: Vec<u32>, weight: Vec<u32>, symbol: Vec<i32>, place: Vec<u32> }
+/// The codes of `count` symbols at the start. `text` is for bytes and copies, where some copies are likelier than others.
+fn MtxCodes.new(count: u64, text: bool) -> MtxCodes {
+    let size = count * 2
+    let c = MtxCodes { up: Vec.filled(size, 0), left: Vec.filled(size, 0), weight: Vec.filled(size, 1), symbol: Vec.filled(size, -1), place: [] }
+    for i in 2..size { c.up[i] = (i / 2).to_u32() }
+    for i in 1..count { c.left[i] = (2 * i).to_u32() }
+    for i in 0..count { c.symbol[count + i] = i.to_i32(); c.place.push((count + i).to_u32()) }
+    let i = count - 1
+    while i > 0 { c.weight[i] = c.weight[2 * i] + c.weight[2 * i + 1]; i -= 1 }
+    if text {
+        c.count_symbol(256)
+        c.count_symbol(257)
+        for _i in 0..12u64 { c.count_symbol(count - 3) }
+        for _i in 0..6u64 { c.count_symbol(count - 2) }
+    } else { for _i in 0..2u64 { for s in 0..count { c.count_symbol(s) } } }
+    c
+}
+fn MtxCodes.count_symbol(mut c: MtxCodes, symbol: u64) { c.raise(c.place[symbol].to_u64()) }
+/// Adds 1 to the weight of a node and all above it. A node first changes places with the first one of its weight.
+priv fn MtxCodes.raise(mut c: MtxCodes, node: u64) {
+    let a = node
+    while a > 1 {
+        let b = a
+        while b > 2 && c.weight[b - 1] == c.weight[a] { b -= 1 }
+        if b != a { c.swap(a, b); a = b }
+        c.weight[a] += 1
+        a = c.up[a].to_u64()
+    }
+    c.weight[1] += 1
+}
+priv fn MtxCodes.swap(mut c: MtxCodes, a: u64, b: u64) {
+    let (left, symbol) = (c.left[a], c.symbol[a])
+    c.left[a] = c.left[b]
+    c.symbol[a] = c.symbol[b]
+    c.left[b] = left
+    c.symbol[b] = symbol
+    c.settle(a)
+    c.settle(b)
+}
+/// Tells the children of a node, or its symbol, where it is now.
+priv fn MtxCodes.settle(mut c: MtxCodes, a: u64) {
+    if c.symbol[a] >= 0 { c.place[c.symbol[a].to_u64()] = a.to_u32(); return }
+    let l = c.left[a].to_u64()
+    c.up[l] = a.to_u32()
+    c.up[l + 1] = a.to_u32()
+}
+
+struct MtxUnpacker { bytes: [u8], bit: u64 }
+priv fn MtxUnpacker.read_bit(mut u: MtxUnpacker) -> u64 {
+    let at = u.bit / 8
+    let v = if at < u.bytes.len() { u.bytes[at].to_u64() >> (7 - u.bit % 8) & 1 } else { 0 }
+    u.bit += 1
+    v
+}
+priv fn MtxUnpacker.read(mut u: MtxUnpacker, mut c: MtxCodes) -> u64 {
+    let a: u64 = 1
+    while c.symbol[a] < 0 { a = c.left[a].to_u64() + u.read_bit() }
+    let symbol = c.symbol[a].to_u64()
+    c.raise(a)
+    symbol
+}
+/// What may be copied before anything is written: pairs of small numbers, and every byte four times.
+priv fn mtx_history() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for k in 0..32u64 { for j in 0..96u64 { out.push(k.to_u8()); out.push(j.to_u8()) } }
+    for j in 0..256u64 { for _i in 0..4u64 { out.push(j.to_u8()) } }
+    out
+}
+/// Unpacks one block. `runs` when a bit says whether runs of equal bytes are packed on top.
+fn MtxUnpacker.unpack(bytes: [u8], runs: bool) -> Option<Vec<u8>> {
+    let u = MtxUnpacker { bytes, bit: 0 }
+    let packed_runs = runs && u.read_bit() == 1
+    let size: u64 = 0
+    for _i in 0..24u64 { size = size << 1 | u.read_bit() }
+    if size > MTX_MAX_SIZE { return .None }
+    // Distances have as many groups of three bits as the size asks for.
+    let groups: u64 = 1
+    while 1u64 << (3 * groups) < size { groups += 1 }
+    let copies = 256 + 8 * groups
+    let (distance_codes, length_codes, codes) = (MtxCodes.new(8, false), MtxCodes.new(8, false), MtxCodes.new(copies + 3, true))
+    let out = mtx_history()
+    let start = out.len()
+    while out.len() < start + size {
+        if u.bit > bytes.len() * 8 { return .None }
+        let s = u.read(mut codes)
+        if s < 256 { out.push(s.to_u8()); continue }
+        if s >= copies { out.push(out[out.len() - 2 * (s - copies + 1)]); continue }
+        // Two bits of the length at a time, the third says whether more follow.
+        let part = (s - 256) % 8
+        let length = part & 3
+        while part & 4 != 0 {
+            part = u.read(mut length_codes)
+            length = length << 2 | part & 3
+            if length > size { return .None }
+        }
+        length += 2
+        let distance: u64 = 0
+        for _i in 0..(s - 256) / 8 + 1 { distance = distance << 3 | u.read(mut distance_codes) }
+        distance += 1
+        if distance >= 512 { length += 1 }
+        let back = distance + length - 1
+        if back > out.len() || out.len() + length > start + size { return .None }
+        for _i in 0..length { out.push(out[out.len() - back]) }
+    }
+    if packed_runs { unpack_runs(out[start..]) } else { .Some(out[start..].to_vec()) }
+}
+/// The first byte marks runs: after it come a count and a byte, or 0 for the mark itself.
+fn unpack_runs(d: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    if d.is_empty() { return .Some(out) }
+    let i: u64 = 1
+    while i < d.len() {
+        if d[i] != d[0] { out.push(d[i]); i += 1; continue }
+        if i + 1 >= d.len() { return .None }
+        let count = d[i + 1]
+        if count == 0 { out.push(d[0]); i += 2; continue }
+        if i + 2 >= d.len() || out.len() > MTX_MAX_SIZE { return .None }
+        for _i in 0..count { out.push(d[i + 2]) }
+        i += 3
+    }
+    .Some(out)
+}
+
+/// The font with its outlines in the usual form.
+priv fn mtx_tables(d: [u8]) -> Option<Vec<u8>> {
+    let count = u16_at(d, 4)
+    if d.len() < 12 + 16 * count { return .None }
+    let tables: Vec<(u64, Vec<u8>)> = []
+    let (outlines, glyphs, headed): (Option<u64>, u64, bool) = (.None, 0, false)
+    let sum: u64 = 0
+    for i in 0..count {
+        let at = 12 + 16 * i
+        let (tag, offset, length) = (u32_at(d, at), u32_at(d, at + 8), u32_at(d, at + 12))
+        match tag {
+            0x676C7966 => { outlines = .Some(offset); continue },
+            // Written anew, or only of use with instructions.
+            0x6C6F6361 | 0x63767420 | 0x6670676D | 0x70726570 | 0x68646D78 | 0x56444D58 => continue,
+            _ => {},
+        }
+        sum += length
+        if offset > d.len() || length > d.len() - offset || sum > d.len() { return .None }
+        if tag == 0x6D617870 { glyphs = u16_at(d, offset + 4) }
+        if tag == 0x68656164 { headed = length >= 54 }
+        tables.push((tag, d[offset..offset + length].to_vec()))
+    }
+    if outlines is .Some(offset) {
+        if !headed || offset > d.len() { return .None }
+        let r = MtxReader { bytes: d, at: offset, fine: true }
+        let (glyf, loca): (Vec<u8>, Vec<u8>) = ([], [])
+        for _g in 0..glyphs {
+            push_be32(mut loca, glyf.len())
+            r.glyph(mut glyf)
+            if !r.fine { return .None }
+            while glyf.len() % 4 != 0 { glyf.push(0) }
+        }
+        push_be32(mut loca, glyf.len())
+        for t in mut tables { if t.0 == 0x68656164 { t.1[50] = 0; t.1[51] = 1 } }
+        tables.push((0x676C7966, move glyf))
+        tables.push((0x6C6F6361, move loca))
+    }
+    tables.sort_by { a, b => a.0.cmp(b.0) }
+    let out = d[0..4].to_vec()
+    push_be16(mut out, tables.len())
+    for _i in 0..3u64 { push_be16(mut out, 0) }
+    let at = 12 + 16 * tables.len()
+    for t in tables {
+        push_be32(mut out, t.0)
+        push_be32(mut out, 0)
+        push_be32(mut out, at)
+        push_be32(mut out, t.1.len())
+        at += (t.1.len() + 3) / 4 * 4
+    }
+    for t in tables {
+        out.append_copy(t.1)
+        while out.len() % 4 != 0 { out.push(0) }
+    }
+    .Some(move out)
+}
+fn push_be16(mut out: Vec<u8>, v: u64) { out.push((v >> 8).to_u8()); out.push(v.to_u8()) }
+fn push_be32(mut out: Vec<u8>, v: u64) { push_be16(mut out, v >> 16); push_be16(mut out, v & 0xFFFF) }
+priv fn push_signed(mut out: Vec<u8>, v: i64) { push_be16(mut out, v.to_u16().to_u64()) }
+
+/// Reads packed outlines one after another. `fine` turns false at the end of the data.
+priv struct MtxReader { bytes: [u8], at: u64, fine: bool }
+priv fn MtxReader.byte(mut r: MtxReader) -> u64 {
+    if r.at >= r.bytes.len() { r.fine = false; return 0 }
+    r.at += 1
+    r.bytes[r.at - 1].to_u64()
+}
+priv fn MtxReader.word(mut r: MtxReader) -> u64 { let high = r.byte(); high << 8 | r.byte() }
+/// A number that takes one byte up to 252.
+priv fn MtxReader.short(mut r: MtxReader) -> u64 {
+    match r.byte() { 253 => r.word(), 254 => 506 + r.byte(), 255 => 253 + r.byte(), v => v }
+}
+priv fn MtxReader.pass(mut r: MtxReader, count: u64, mut out: Vec<u8>) { for _i in 0..count { out.push(r.byte().to_u8()) } }
+/// Skips the numbers of pushed values and of instructions, which stand in the other blocks.
+priv fn MtxReader.skip_instructions(mut r: MtxReader) { let _ = r.short(); let _ = r.short() }
+
+priv fn MtxReader.glyph(mut r: MtxReader, mut out: Vec<u8>) {
+    let contours = r.word()
+    if contours == 0 { return }
+    if contours >= 0x8000 { return r.composite(mut out) }
+    let box: Option<[u64; 4]> = .None
+    if contours == 0x7FFF {
+        contours = r.word()
+        box = .Some([r.word(), r.word(), r.word(), r.word()])
+        if contours == 0 { return }
+    }
+    let start = out.len()
+    push_be16(mut out, contours)
+    for _i in 0..8u64 { out.push(0) }
+    let points: u64 = 0
+    for i in 0..contours {
+        points += r.short() + (if i == 0 { 1 } else { 0 })
+        if !r.fine || points == 0 || points > 0x10000 { r.fine = false; return }
+        push_be16(mut out, points - 1)
+    }
+    // No instructions.
+    push_be16(mut out, 0)
+    let flags = r.at
+    if points > r.bytes.len() - r.at { r.fine = false; return }
+    r.at += points
+    let (xs, ys): (Vec<u8>, Vec<u8>) = ([], [])
+    let (x, y): (i64, i64) = (0, 0)
+    let (x0, y0, x1, y1): (i64, i64, i64, i64) = (0x7FFF, 0x7FFF, -0x8000, -0x8000)
+    for i in 0..points {
+        let flag = r.bytes[flags + i].to_u64()
+        let (dx, dy) = r.step(flag & 0x7F)
+        x += dx
+        y += dy
+        if x.abs() > 0x7FFF || y.abs() > 0x7FFF { r.fine = false; return }
+        x0 = std.num.min(x0, x); y0 = std.num.min(y0, y); x1 = std.num.max(x1, x); y1 = std.num.max(y1, y)
+        // Two bytes for each coordinate keep the flags plain.
+        out.push(if flag & 0x80 == 0 { 1 } else { 0 })
+        push_signed(mut xs, dx)
+        push_signed(mut ys, dy)
+    }
+    r.skip_instructions()
+    out.append_copy(xs)
+    out.append_copy(ys)
+    let edges = box ?? [x0.to_u16().to_u64(), y0.to_u16().to_u64(), x1.to_u16().to_u64(), y1.to_u16().to_u64()]
+    for k in 0..4u64 {
+        out[start + 2 + 2 * k] = (edges[k] >> 8).to_u8()
+        out[start + 3 + 2 * k] = edges[k].to_u8()
+    }
+}
+/// The way from one point to the next: the flag tells how many bits it has, their signs, and what to add.
+priv fn MtxReader.step(mut r: MtxReader, flag: u64) -> (i64, i64) {
+    let (x, y): (u64, u64) = (0, 0)
+    // The sign of x is in the lowest bit and that of y in the next one.
+    let (right, up) = (flag & 1 == 1, flag & 2 == 2)
+    if flag < 10 { y = r.byte() + flag / 2 * 256; up = right } else if flag < 20 { x = r.byte() + (flag - 10) / 2 * 256 } else if flag < 84 {
+        let (b, k) = (r.byte(), flag - 20)
+        x = (b >> 4) + k / 16 * 16 + 1
+        y = (b & 15) + k / 4 % 4 * 16 + 1
+    } else if flag < 120 {
+        let k = flag - 84
+        x = r.byte() + k / 12 * 256 + 1
+        y = r.byte() + k / 4 % 3 * 256 + 1
+    } else if flag < 124 {
+        let (a, b, c) = (r.byte(), r.byte(), r.byte())
+        x = a << 4 | b >> 4
+        y = (b & 15) << 8 | c
+    } else { x = r.word(); y = r.word() }
+    (if right { x.to_i64() } else { -x.to_i64() }, if up { y.to_i64() } else { -y.to_i64() })
+}
+priv fn MtxReader.composite(mut r: MtxReader, mut out: Vec<u8>) {
+    push_be16(mut out, 0xFFFF)
+    r.pass(8, mut out)
+    loop {
+        let flags = r.word()
+        // Without its instructions.
+        push_be16(mut out, flags & 0xFEFF)
+        let scale: u64 = if flags & 0x80 != 0 { 8 } else if flags & 0x40 != 0 { 4 } else if flags & 8 != 0 { 2 } else { 0 }
+        r.pass(2 + (if flags & 1 != 0 { 4u64 } else { 2 }) + scale, mut out)
+        if !r.fine { return }
+        if flags & 0x20 == 0 {
+            if flags & 0x100 != 0 { r.skip_instructions() }
+            return
+        }
+    }
+}

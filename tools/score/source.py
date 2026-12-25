@@ -238,7 +238,8 @@ def _shape_features(root, part, s):
         cam = e.find(q("a:camera"))
         rot = cam.find(q("a:rot")) if cam is not None else None
         if cam is not None and (cam.get("prst") not in (None, "orthographicFront") or
-                                rot is not None and any(rot.get(k) not in (None, "0") for k in ("lat", "lon", "rev"))):
+                                # A turn in the plane of the page, `rev`, is not 3-D.
+                                rot is not None and any(rot.get(k) not in (None, "0") for k in ("lat", "lon"))):
             s.note("shape-3d", part)
     for e in root.iter(q("a:prstTxWarp")):
         if e.get("prst") not in (None, "textNoShape", "textPlain"):

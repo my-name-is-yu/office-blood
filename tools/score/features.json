@@ -4,7 +4,7 @@
   "features": {
     "math":                  {"kinds": ["Math"], "office-blood": true, "soffice": true},
     "wrap-contour":          {"kinds": ["WrapContour"], "office-blood": true, "soffice": true},
-    "rtl":                   {"kinds": ["RightToLeftText", "ComplexScript"], "office-blood": false, "soffice": true},
+    "rtl":                   {"kinds": ["RightToLeftText", "ComplexScript"], "office-blood": true, "soffice": true},
     "vertical-body":         {"kinds": ["VerticalBody"], "office-blood": true, "soffice": true},
     "embedded-document":     {"kinds": ["EmbeddedDocument"], "office-blood": false, "soffice": true},
     "shape-3d":              {"kinds": ["Shape3d"], "office-blood": false, "soffice": true},

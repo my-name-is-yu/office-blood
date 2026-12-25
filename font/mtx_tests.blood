@@ -1,0 +1,73 @@
+namespace office.font
+
+/// Bits from the highest one of each byte on.
+priv struct MtxWriter { bytes: Vec<u8>, bits: u64 }
+priv fn MtxWriter.bit(mut w: MtxWriter, v: u64) {
+    if w.bits % 8 == 0 { w.bytes.push(0) }
+    if v == 1 { w.bytes[w.bits / 8] = w.bytes[w.bits / 8] | (128u64 >> w.bits % 8).to_u8() }
+    w.bits += 1
+}
+priv fn MtxWriter.symbol(mut w: MtxWriter, mut c: MtxCodes, symbol: u64) {
+    let way: Vec<u64> = []
+    let a = c.place[symbol].to_u64()
+    while a > 1 { let up = c.up[a].to_u64(); way.push(a - c.left[up].to_u64()); a = up }
+    way.reverse()
+    for v in way { w.bit(v) }
+    c.count_symbol(symbol)
+}
+/// Packs bytes one by one, and at the end 6 bytes from 3 back if `again`.
+priv fn pack_block(d: [u8], again: bool) -> Vec<u8> {
+    let w = MtxWriter { bytes: [], bits: 0 }
+    w.bit(0)
+    let size = d.len() + (if again { 6 } else { 0 })
+    for i in 0..24u64 { w.bit(size >> (23 - i) & 1) }
+    let groups: u64 = 1
+    while 1u64 << (3 * groups) < size { groups += 1 }
+    let (distances, lengths, codes) = (MtxCodes.new(8, false), MtxCodes.new(8, false), MtxCodes.new(256 + 8 * groups + 3, true))
+    for b in d { w.symbol(mut codes, b.to_u64()) }
+    if again {
+        // Length 6 is 4 more than the least: 01 00 in two parts. It ends 3 bytes before the place where it goes.
+        w.symbol(mut codes, 256 + 4 + 1)
+        w.symbol(mut lengths, 0)
+        w.symbol(mut distances, 3)
+    }
+    w.bytes
+}
+test "packed bytes come back, copies too" {
+    let d: Vec<u8> = Vec.from_fn(300) { i => (i * i % 251).to_u8() }
+    let out = MtxUnpacker.unpack(pack_block(d, true), true) ?? []
+    assert out.len() == 306 && out[0..300] == d[0..300] && out[300..306] == d[291..297]
+    assert MtxUnpacker.unpack(pack_block(d, false)[0..40], true).is_none()
+    assert unpack_runs([7, 1, 7, 3, 9, 7, 0]) == .Some([1, 9, 9, 9, 7]) && unpack_runs([7, 7]).is_none()
+}
+test "outlines of a packed font" {
+    let d: Vec<u8> = [0, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0]
+    let head: Vec<u8> = Vec.filled(54, 0)
+    let maxp: Vec<u8> = [0, 1, 0, 0, 0, 2]
+    // An empty glyph, and a triangle from 0, 0 to 100, 0 and 95, 300; the last point is off the curve.
+    let glyf: Vec<u8> = [0, 0, 0, 1, 2, 11, 11, 0x80 | 90, 0, 100, 4, 43, 0, 0]
+    let at: u64 = 60
+    for (tag, t) in [(0x676C7966u64, glyf.clone()), (0x68656164, head), (0x6D617870, maxp)] {
+        push_be32(mut d, tag)
+        push_be32(mut d, 0)
+        push_be32(mut d, at)
+        push_be32(mut d, t.len())
+        at += t.len()
+    }
+    d.append_copy(glyf)
+    d.append_copy(Vec.filled(54, 0u8))
+    d.append_copy([0, 1, 0, 0, 0, 2])
+    let block = pack_block(d, false)
+    let end = 10 + block.len()
+    let file: Vec<u8> = [3, 0, 0, 0, (end >> 16).to_u8(), (end >> 8).to_u8(), end.to_u8(), 0, 0, 0]
+    file.append_copy(block)
+    let font = unpack_mtx(file) ?? []
+    assert u16_at(font, 4) == 4 && font.len() % 4 == 0
+    let place = u32_at(font, 12 + 8)
+    let loca = u32_at(font, 12 + 32 + 8)
+    assert u32_at(font, 12 + 32) == 0x6C6F6361 && u32_at(font, loca + 4) == 0 && u32_at(font, loca + 8) > 0
+    // One contour in a box from 0, 0 to 100, 300.
+    assert u16_at(font, place) == 1 && u16_at(font, place + 2) == 0 && u16_at(font, place + 6) == 100 && u16_at(font, place + 8) == 300
+    assert u16_at(font, place + 10) == 2 && font[place + 14] == 1 && font[place + 15] == 1 && font[place + 16] == 0
+    assert unpack_mtx(file[0..60]).is_none() && unpack_mtx([]).is_none()
+}
