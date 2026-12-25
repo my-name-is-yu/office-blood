@@ -11,8 +11,8 @@ struct Source {
     options: view office.base.Options
     /// Excel wrote the file, and not another program.
     by_excel: bool
-    /// Pictures inside cells, as `cell_picture_parts` gives them.
-    pictures: view Vec<str>
+    /// What cells hold beyond their values, as `read_rich_values` gives it.
+    rich_values: view Vec<RichValue>
 }
 /// Turns sheets into pages, and keeps what is shared between sheets.
 struct Printer {
@@ -109,7 +109,7 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
             draw_controls(c, rel.target, mut p.drawer.writer, mut p.kit, mut objects)?
             if setup.comments == .InPlace { draw_visible_notes(c, rel.target, notes, mut p.drawer.writer, mut p.kit, mut objects)? }
         } else { draw_previews(c, rels, mut p.kit, mut objects)? }
-        place_cell_pictures(c, merges, s.pictures.view_of(), mut p.kit, mut objects)?
+        place_cell_pictures(c, merges, s.rich_values.view_of(), mut p.kit, mut objects)?
     }
 
     let areas = s.workbook.built_in(index, "_xlnm.Print_Area")

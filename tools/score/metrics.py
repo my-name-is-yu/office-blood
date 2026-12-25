@@ -1,5 +1,6 @@
 """Comparisons between a candidate PDF and a reference PDF. Definitions are in README.md."""
 import collections
+import re
 
 import numpy as np
 from PIL import Image
@@ -173,6 +174,48 @@ def line_ends(cand, ref, m):
             continue
         if not (i >= 0 and _split_by_gap(cand, j) and ref.gap[i] > 1.0):
             yield "extra", i, j
+
+
+# What a reference by LibreOffice says in place of content: its own error codes, `#NAME?` for functions of Excel that it lacks, a number that does
+# not fit, and the text that Office keeps for programs that cannot draw a new kind of chart.
+_INSTEAD = re.compile(r"err:5\d\d|#name\?|#{3,}")
+_NO_CHART = set("this chart isn't isn’t available in your version of excel. word. powerpoint. editing shape or saving workbook document presentation "
+                "into a different file format will permanently break the chart.".split())
+
+
+def excused(ref, m):
+    """Indexes of reference characters without a partner in `m` that belong to such text. The output shows the content itself there, so they
+    are no loss. A program that leaves the content out as well is seen by its warnings and by the other measures."""
+    out = {i for f in _INSTEAD.finditer(ref.string()) for i in range(*f.span()) if m[i] < 0}
+    words, at = [], 0
+    for w in ref.words():
+        words.append((w, range(at, at + len(w))))
+        at += len(w)
+    # The sentence may be cut into lines with other text between them.
+    if {"available", "permanently"} <= {w for w, _ in words}:
+        out |= {i for w, r in words if w in _NO_CHART for i in r if m[i] < 0}
+    return out
+
+
+def there(cand, ref, m, due):
+    """The share of the `due` reference characters that `m` finds, or whose whole word stands anywhere else in the output, such as in a
+    chart that another page break cuts, where the order of the lines says nothing."""
+    spare = {}
+    used, at = {j for j in m if j >= 0}, 0
+    for w in cand.words():
+        if not any(k in used for k in range(at, at + len(w))) and cand.shown[at]:
+            spare[w] = spare.get(w, 0) + 1
+        at += len(w)
+    found = at = 0
+    for w in ref.words():
+        r = range(at, at + len(w))
+        at += len(w)
+        matched = sum(m[i] >= 0 for i in r if ref.shown[i])
+        if not matched and ref.shown[r[0]] and spare.get(w):
+            spare[w] -= 1
+            matched = sum(ref.shown[i] for i in r)
+        found += matched
+    return found / due if due else 1.0
 
 
 def word_starts(t):
@@ -638,7 +681,9 @@ def compare(cand, ref):
     visible = sum(tr.shown)
     out["hidden_text"] = round(len(hidden) / visible, 4) if visible else 0.0
     out["lines"], disputed = line_breaks(tc, tr, m)
-    out["aligned"] = sum(j >= 0 for i, j in enumerate(m) if tr.shown[i]) / visible if visible else 1.0
+    due = visible - sum(tr.shown[i] for i in excused(tr, m))
+    out["aligned"] = sum(j >= 0 for i, j in enumerate(m) if tr.shown[i]) / due if due else 1.0
+    out["there"] = there(tc, tr, m, due)
     starts = [i for i in word_starts(tr) if tr.shown[i]]
     elements, within, gone = text_places(tc, tr, m, starts)
     out["text_elements"], out["text_within"], out["text_lost"] = elements, within, gone

@@ -240,18 +240,13 @@ priv fn FormulaParser.name_or_ref(mut p: FormulaParser, s: view str) -> u32 fail
         let external = p.peek(s) == '['
         if external && !s[p.at..].contains("!") { return p.table(s, start)? }
         let name = ""
-        if p.peek(s) == '\'' { name = p.quoted(s, '\'')? } else {
+        let quoted = p.peek(s) == '\''
+        if quoted { name = p.quoted(s, '\'')? } else {
             while p.at < s.len() && s.byte(p.at) != '!' { p.at += 1 }
             name = s[start..p.at].clone()
         }
-        if p.peek(s) == ':' && s[p.at..].contains("!") {
-            // 'A':'B'!C1
-            let from = p.at + 1
-            while p.at < s.len() && s.byte(p.at) != '!' { p.at += 1 }
-            name.push(":")
-            let last = s[from..p.at].clone()
-            name.push(last.replace("'", ""))
-        }
+        // Excel writes 'A:B'!C1. In 'A':'B'!C1 the first part is a name that nothing can have, and gives `#NAME?`.
+        if quoted && p.peek(s) == ':' && s[p.at..].contains("!") { fail SyntaxError { at: p.at } }
         if p.peek(s) != '!' { fail SyntaxError { at: p.at } }
         p.at += 1
         // Other workbooks are not at hand.

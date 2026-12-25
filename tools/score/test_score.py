@@ -4,6 +4,7 @@
 Every kind of damage must be caught, and a harmless difference must not be. The first class draws its own PDFs. The
 second damages real reference PDFs of the development set and is skipped where that is absent.
 """
+import collections
 import ctypes
 import io
 import json
@@ -344,6 +345,16 @@ class Sources(unittest.TestCase):
                          % (x, cell("A1", 0), cell("B1", 2), cell("A2", 1), cell("A3", 1))}))
         self.assertEqual(s.required, ["in", "ruby"])
 
+    def test_names_with_backslashes_and_what_office_says_by_itself(self):
+        kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+        s = source.read(self.package({
+            "_rels\\.rels": RELS % OFFICE % "xl/workbook.xml", "xl\\workbook.xml": '<workbook xmlns="%s" xmlns:r="%s"><sheets><sheet name="A" r:id="a"/></sheets></workbook>' % (source.NS["x"], source.NS["r"]),
+            "xl\\_rels\\workbook.xml.rels": RELS % ('<Relationship Id="a" Type="%sworksheet" Target="s.xml"/><Relationship Id="v" Type="urn:x/rdRichValue" Target="v.xml"/>' % kind),
+            "xl\\s.xml": '<worksheet xmlns="%s"/>' % source.NS["x"], "xl\\v.xml": "<v/>", "xl\\_rels\\s.xml.rels": RELS % ('<Relationship Id="d" Type="%sdrawing" Target="d.xml"/>' % kind),
+            "xl\\d.xml": "<d/>", "xl\\_rels\\d.xml.rels": RELS % ('<Relationship Id="c" Type="%schart" Target="c.xml"/>' % kind), "xl\\c.xml": '<c:ser xmlns:c="%s"/>' % source.NS["c"]}))
+        self.assertIn("Series", s.optional)
+        self.assertTrue(any("#SPILL!" in x for x in s.optional))
+
     def test_numbers_and_cut_strings_of_a_sheet(self):
         s = source.Source()
         s.format, s.required, s.numbers = "xlsx", ["quarterly report"], 3
@@ -361,6 +372,25 @@ class Sources(unittest.TestCase):
         self.assertEqual((score("quarterly report", "1,234.50", "2026/12/25", "7%")["numbers"], score("quarterly report")["numbers"]), (1.0, 0.0))
         self.assertLess(score("quar", "1,234.50", "2026/12/25", "7%")["recall"], 0.9)
         self.assertEqual(source.compare_text(s, text("quar"), pdfread.fold_text, text("quart"))["recall"], 1.0)
+
+    def test_what_libreoffice_says_instead_is_no_loss(self):
+        def left(text, kept):
+            ref = pdfread.Text()
+            for w in text.split():
+                ref.s.extend(w)
+                ref.word.extend([True] + [False] * (len(w) - 1))
+            ref.lines = [(0, len(ref.s))]
+            m = [0 if i < kept else -1 for i in range(len(ref.s))]
+            return "".join(ref.s[i] for i in range(len(ref.s)) if m[i] < 0 and i not in metrics.excused(ref, m))
+        self.assertEqual(left("total #name? err:508 lost ###", 5), "lost")
+        self.assertEqual(left("this chart isn't available in 17 your version of excel. will permanently break the sales chart.", 0), "17sales")
+        self.assertEqual(left("in this chart", 0), "inthischart")
+
+    def test_numbers_that_excel_rounds(self):
+        same = lambda a, b: source._same_numbers(collections.Counter(a.split()), collections.Counter(b.split()))
+        self.assertEqual(same("-6.105228 0.0668888421920616 2.5", "-6.10523 0.066888842 2.5"), 3)
+        self.assertEqual(same("1.23456 1.23456", "1.2346"), 1)
+        self.assertEqual(same("-6.105228 1234.56 12.3456789", "-6.10522 1234.6 12.346"), 0)
 
     def test_other_formats_are_foreign(self):
         self.assertTrue(source.is_foreign(self.package({"mimetype": "application/vnd.oasis.opendocument.text", "content.xml": "<a/>"})))

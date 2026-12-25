@@ -66,7 +66,7 @@ priv fn Cells.take_result(mut c: Cells, r: Result, taken: Taken) -> bool {
     let at = c.find_row(r.row) ?? { return true }
     let i = c.rows[at].first.to_u64() + c.first_cell_from(c.rows[at], r.column)
     let before = c.cells[i]
-    if taken == .Unsaved && r.trust == .Doubtful && !(r.value is .Number(_)) { return true }
+    if taken == .Unsaved && r.trust == .Doubtful && (if before.kind == .Error { r.value.is_error() } else { !(r.value is .Number(_)) }) { return true }
     if before.kind != .Empty && taken != .Unsaved {
         // Functions that are missing here, and other workbooks. Libraries that compute nothing write 0.
         if r.value is .Error(fault) { if fault.code == 4 || fault.code == 3 || taken == .Dated { return before.kind != .Number || before.value != 0.0 } }

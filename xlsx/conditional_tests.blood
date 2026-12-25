@@ -154,3 +154,30 @@ test "all built-in table styles exist" {
     }
     assert test_styles("")?.table_style("TableStyleLight99").is_none()
 }
+priv fn styled_look(regions: [Region], row: u32, column: u32) -> CellLook {
+    let look = CellLook {}
+    for r in regions { if r.edges(row, column) is .Some(e) { look.apply(r.dxf, e) } }
+    look
+}
+test "every built-in pivot style exists, and its parts lie where the table has them" {
+    let styles = test_styles("")?
+    for family in ["Light", "Medium", "Dark"] {
+        for i in 1..29 {
+            let s = styles.pivot_style("PivotStyle$family$i") ?? { assert false; return }
+            assert s.items.len() >= 9 && s.get(.HeaderRow).is_some() && s.get(.FirstSubtotalRow).is_some()
+        }
+    }
+    assert styles.pivot_style("PivotStyleLight29").is_none() && styles.pivot_style("PivotStyleLight").is_none()
+    let t = office.opc.Tree.parse("<pivotTableDefinition xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><location ref='B4:D7' firstDataRow='1' firstDataCol='1' rowPageCount='1' colPageCount='1'/><rowFields><field x='0'/><field x='1'/></rowFields><rowItems><i><x/></i><i r='1'><x/></i><i t='grand'><x/></i></rowItems><colItems><i/></colItems><pivotTableStyleInfo name='PivotStyleMedium4' showRowHeaders='1' showColHeaders='1'/></pivotTableDefinition>", "p", .{})?
+    let p = PivotTable.read(t) ?? { assert false; return }
+    let regions: Vec<Region> = []
+    let warnings = office.base.Warnings.new()
+    p.add_regions(styles, mut warnings, mut regions)
+    // Accent 3: a white header, a bold total below a double line, a light heading of a group, and the filter above the table.
+    let header = styled_look(regions, 3, 1)
+    assert header.font.bold && header.font.color == .Some(office.base.WHITE) && header.fill is .Solid(_)
+    assert styled_look(regions, 4, 1).fill is .Solid(_) && styled_look(regions, 5, 1).fill == .None
+    assert styled_look(regions, 6, 2).borders.top.kind == .Double && styled_look(regions, 6, 2).font.bold
+    assert styled_look(regions, 1, 1).borders.top.kind == .Thin && styled_look(regions, 1, 2).borders.top.kind == .Thin && styled_look(regions, 1, 3).borders.top.kind == .None
+    assert warnings.is_clean()
+}

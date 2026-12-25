@@ -22,7 +22,7 @@ struct CellFormula { row: u32, column: u32, start: u32, end: u32, shared: u32, a
 @derive(Copy, Eq)
 enum Trust {
     Saved
-    /// Saved as text that reads as a number: only a number may replace it.
+    /// Saved as text that reads as a number, which only a number may replace, or as `#NAME?`, which any value may.
     Doubtful
     /// Saved without a value.
     None

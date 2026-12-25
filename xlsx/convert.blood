@@ -15,14 +15,9 @@ pub fn convert(
 ) -> office.scene.Document fails { office.base.Error } {
     let (workbook, sheets, all) = read_book(package, main, options, mut warnings)?
     let properties = package.properties()
-    let pictures = cell_picture_parts(package, main, mut warnings)
-    // A cell with a picture shows no text of its own.
-    for cells in mut all {
-        for (row, column, mark) in cells.marked.clone() {
-            if mark > 0 && mark.to_u64() <= pictures.len() && !pictures[mark.to_u64() - 1].is_empty() { cells.clear_value(row, column) }
-        }
-    }
-    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: properties.application.starts_with("Microsoft"), pictures }
+    let rich_values = read_rich_values(package, main, mut warnings)
+    for cells in mut all { cells.take_rich_values(rich_values) }
+    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: properties.application.starts_with("Microsoft"), rich_values }
     let printer = Printer.new(source)
     let jobs: Vec<SheetJob> = []
     let pages: u64 = 0
@@ -77,8 +72,8 @@ pub fn measure(
     package: office.opc.Package, main: str, mut fonts: office.font.Db, options: office.base.Options, mut warnings: office.base.Warnings,
 ) -> Vec<Option<SheetMeasure>> fails { office.base.Error } {
     let (workbook, sheets, all) = read_book(package, main, options, mut warnings)?
-    let pictures: Vec<str> = []
-    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: true, pictures }
+    let rich_values: Vec<RichValue> = []
+    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: true, rich_values }
     let printer = Printer.new(source)
     let out: Vec<Option<SheetMeasure>> = []
     for i in 0..workbook.sheets.len() {

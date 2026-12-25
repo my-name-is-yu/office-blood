@@ -165,9 +165,11 @@ priv fn Cells.read_cell(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
             },
         }
     }
-    // Some programs save the numbers that formulas give as text; Excel computes such files again when it opens them.
+    // Some programs save the numbers that formulas give as text, or `#NAME?` for a function that they do not know; Excel
+    // computes such files again when it opens them.
     if is_formula {
-        let trust: Trust = if !has_value { .None } else if kind == .Text && s.scratch.text.len() < 25 && looks_numeric(s.scratch.text) { .Doubtful } else { .Saved }
+        let doubtful = if kind == .Text { s.scratch.text.len() < 25 && looks_numeric(s.scratch.text) } else { cell.kind == .Error && cell_fault(cell) == office.formula.BAD_NAME }
+        let trust: Trust = if !has_value { .None } else if doubtful { .Doubtful } else { .Saved }
         cell.marks |= if trust == .Saved { FORMULA } else { FORMULA | UNSAVED }
         c.formulas.add(s.row, column, s.formula, shared, area, trust)
     }

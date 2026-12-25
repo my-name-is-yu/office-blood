@@ -75,3 +75,5 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX objects of VML stand above all DrawingML ones; LibreOffice 24.2 orders both by one number.
 - PDF: photographs are smoothed when enlarged and pictures stored without loss are not, as in the PDF files that Word exports.
 - Text of all formats set in capitals or small capitals reads as capitals in the PDF, as in the files that Word and PowerPoint write.
+- XLSX formulas saved as `#NAME?` by a version that did not know their function are computed again, as newer versions do on opening.
+- XLSX errors of dynamic arrays, such as `#SPILL!`, show their own name, which the file keeps beside the `#VALUE!` for older programs.

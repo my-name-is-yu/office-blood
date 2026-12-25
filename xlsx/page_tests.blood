@@ -106,8 +106,8 @@ test "blanks at the end of a cell count, and a tab does not start a line" {
     assert widths[1] > widths[0] && widths[2] > widths[3]
 }
 
-test "subtotals leave out other subtotals and rows that a filter hides" {
-    let rows = "<sheetData><row r='1'><c r='A1'><f>SUBTOTAL(9,A3:A8)</f></c><c r='B1'><f>SUBTOTAL(109,A3:A8)</f><v></v></c></row><row r='3'><c r='A3'><v>1</v></c></row><row r='4' hidden='1'><c r='A4'><v>10</v></c></row><row r='5'><c r='A5'><f>SUBTOTAL(9,A3:A4)</f></c></row><row r='7' hidden='1'><c r='A7'><v>100</v></c></row><row r='8'><c r='A8'><v>1000</v></c></row></sheetData>"
+test "subtotals leave out other subtotals and hidden rows, and functions unknown to the version that saved are computed" {
+    let rows = "<sheetData><row r='1'><c r='A1'><f>SUBTOTAL(9,A3:A8)</f></c><c r='B1'><f>SUBTOTAL(109,A3:A8)</f><v></v></c><c r='C1' t='e'><f>_xlfn.MINIFS(A3:A8,A3:A8,&quot;&gt;0&quot;)</f><v>#NAME?</v></c><c r='D1' t='e'><f>LOST(1)</f><v>#NAME?</v></c><c r='E1' t='e'><f>SUM('One':'One'!A3)</f><v>#NAME?</v></c></row><row r='3'><c r='A3'><v>1</v></c></row><row r='4' hidden='1'><c r='A4'><v>10</v></c></row><row r='5'><c r='A5'><f>SUBTOTAL(9,A3:A4)</f></c></row><row r='7' hidden='1'><c r='A7'><v>100</v></c></row><row r='8'><c r='A8'><v>1000</v></c></row></sheetData>"
     let warnings = office.base.Warnings.new()
     let package = workbook_of("$rows<autoFilter ref='A2:A5'/>", "", "")?
     let book = Workbook.load(package, "xl/workbook.xml", .{}, mut warnings)?
@@ -117,6 +117,7 @@ test "subtotals leave out other subtotals and rows that a filter hides" {
     all.push(move cells)
     compute_missing(book, mut all, .{}, mut warnings)?
     let first = all[0].row(0)
+    assert first[2].kind == .Number && first[2].value == 1.0 && first[3].kind == .Error && first[4].kind == .Error
     assert first[0].value == 1101.0 && first[1].value == 1001.0 && all[0].row(4)[0].value == 1.0
 }
 
@@ -205,17 +206,25 @@ test "metadata leads from cells to their pictures" {
     let r = "xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'"
     let picture = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='i' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/image'"
     let package = workbook_with("", "", "", rels, [
-        ("xl/m.xml", "<metadata xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:y='urn:y'><metadataTypes><metadataType name='XLDAPR'/><metadataType name='XLRICHVALUE'/></metadataTypes><futureMetadata name='XLRICHVALUE'><bk><extLst><ext><y:rvb i='0'/></ext></extLst></bk><bk><extLst><ext><y:rvb i='1'/></ext></extLst></bk></futureMetadata><valueMetadata><bk><rc t='2' v='1'/></bk><bk><rc t='1' v='0'/></bk><bk><rc t='2' v='0'/></bk><bk><rc t='2' v='7'/></bk></valueMetadata></metadata>"),
-        ("xl/s.xml", "<rvStructures xmlns='urn:y'><s><k n='CalcOrigin'/><k n='_rvRel:LocalImageIdentifier'/></s><s><k n='WebImageIdentifier'/></s></rvStructures>"),
-        ("xl/v.xml", "<rvData xmlns='urn:y'><rv s='0'><v>5</v><v>0</v></rv><rv s='1'><v>0</v></rv></rvData>"),
+        ("xl/m.xml", "<metadata xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:y='urn:y'><metadataTypes><metadataType name='XLDAPR'/><metadataType name='XLRICHVALUE'/></metadataTypes><futureMetadata name='XLRICHVALUE'><bk><extLst><ext><y:rvb i='0'/></ext></extLst></bk><bk><extLst><ext><y:rvb i='1'/></ext></extLst></bk><bk><extLst><ext><y:rvb i='2'/></ext></extLst></bk></futureMetadata><valueMetadata><bk><rc t='2' v='1'/></bk><bk><rc t='1' v='0'/></bk><bk><rc t='2' v='0'/></bk><bk><rc t='2' v='7'/></bk><bk><rc t='2' v='2'/></bk></valueMetadata></metadata>"),
+        ("xl/s.xml", "<rvStructures xmlns='urn:y'><s><k n='CalcOrigin'/><k n='_rvRel:LocalImageIdentifier'/></s><s><k n='WebImageIdentifier'/></s><s t='_error'><k n='colOffset'/><k n='errorType'/></s></rvStructures>"),
+        ("xl/v.xml", "<rvData xmlns='urn:y'><rv s='0'><v>5</v><v>0</v></rv><rv s='1'><v>0</v></rv><rv s='2'><v>0</v><v>8</v></rv></rvData>"),
         ("xl/p.xml", "<richValueRels xmlns='urn:y' $r><rel r:id='i'/></richValueRels>"),
         ("xl/_rels/p.xml.rels", "$picture Target='placed.png'/></Relationships>"),
         ("xl/w.xml", "<webImagesSrd xmlns='urn:y' $r><webImageSrd><address r:id='x'/><blip r:id='i'/></webImageSrd></webImagesSrd>"),
         ("xl/_rels/w.xml.rels", "$picture Target='loaded.png'/></Relationships>"),
     ])?
     let warnings = office.base.Warnings.new()
-    let found = cell_picture_parts(package, "xl/workbook.xml", mut warnings)
-    assert found.len() == 4 && found[0] == "xl/loaded.png" && found[1].is_empty() && found[2] == "xl/placed.png" && found[3].is_empty()
+    let found = read_rich_values(package, "xl/workbook.xml", mut warnings)
+    let said = ""
+    for v in found { said.push(match v { .Other => "- ", .Picture(part) => "$part ", .Error(fault) => fault.name() }) }
+    assert said == "xl/loaded.png - xl/placed.png - #SPILL!"
+    let cells = Cells.new()
+    cells.rows.push(.{ index: 0, first: 0, count: 2 })
+    for column in 0..2u16 { cells.cells.push(.{ value: 2.0, style: 0, column, kind: .Error }) }
+    cells.marked = [(0, 0, 1), (0, 1, 5)]
+    cells.take_rich_values(found)
+    assert cells.cells[0].kind == .Empty && cell_fault(cells.cells[1]).name() == "#SPILL!"
 }
 
 test "text of legacy shapes is read through its markup" {

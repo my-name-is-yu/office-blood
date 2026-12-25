@@ -66,7 +66,7 @@ fn read_chart(source: Source, cells: [CellRange], limits: office.base.Limits, mu
     let title = t.child(chart, "c:title")
     let lone = lone_series(out.groups)
     if title.exists() {
-        out.title = .Some(read_title(data, title, lone ?? "Chart Title"))
+        if !out.groups.is_empty() || t.child(title, "c:tx").exists() { out.title = .Some(read_title(data, title, lone ?? "Chart Title")) }
     } else if lone is .Some(name) {
         // A single named series gives the chart its title unless the file says no.
         if !chart_flag(t, chart, "c:autoTitleDeleted", true) {

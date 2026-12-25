@@ -321,7 +321,7 @@ priv fn Canvas.paint_mask(mut c: Canvas, data: [u8], area: Area, ink: Ink) {
 
 // Shapes
 
-priv fn Canvas.fill_area(mut c: Canvas, area: Area, ink: Ink) {
+priv fn Canvas.fill_area(mut c: Canvas, area: Area, ink: Ink, cover: u32) {
     let clip = c.clip()
     let area = area.intersect(clip.area)
     if area.is_empty() { return }
@@ -331,15 +331,22 @@ priv fn Canvas.fill_area(mut c: Canvas, area: Area, ink: Ink) {
         match ink {
             .Flat { color } => {
                 if color == 0 { return }
-                paint_even(mut c.surface, area.x0, y, len, 255, mask, .Solid(color), mut c.row)
+                paint_even(mut c.surface, area.x0, y, len, cover, mask, .Solid(color), mut c.row)
             },
-            .Kept { index } => paint_even(mut c.surface, area.x0, y, len, 255, mask, c.shades[index], mut c.row),
+            .Kept { index } => paint_even(mut c.surface, area.x0, y, len, cover, mask, c.shades[index], mut c.row),
         }
     }
 }
-/// Fills an upright rectangle in pixels: whole ones, unless the canvas is `exact`.
+/// The least part of its strength that a line thinner than a pixel is drawn with, out of 255.
+priv const FAINTEST: f64 = 64.0
+
+/// Fills an upright rectangle in pixels: whole ones, unless the canvas is `exact`. One that is thinner than a pixel takes a whole one
+/// and is as much lighter, so that the lines of a page that is much reduced do not grow heavy.
 priv fn Canvas.fill_upright(mut c: Canvas, r: office.base.Rect, ink: Ink) {
-    if !c.exact { c.fill_area(Area.snapped(r), ink); return }
+    if !c.exact {
+        c.fill_area(Area.snapped(r), ink, (r.w.min(1.0) * r.h.min(1.0) * 255.0).round().max(FAINTEST).min(255.0).to_u32())
+        return
+    }
     let area = Area.around(r).intersect(c.clip().area)
     if area.is_empty() { return }
     c.coverage.begin(area)

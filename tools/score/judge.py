@@ -38,7 +38,7 @@ def honesty(record, engine):
             out.append("silent loss of numbers")
         # Against the reference as well, which has labels and results that the source only implies. Tracked changes
         # are text that the reference shows and SCOPE.md does not want.
-        elif c and c.get("aligned", 1.0) < 0.8 and not record.get("tracked") and "silent text loss" not in out:
+        elif c and c.get("there", c.get("aligned", 1.0)) < 0.8 and not record.get("tracked") and "silent text loss" not in out:
             out.append("silent text loss")
         if c and c["blank_pages"] and not _pages_as_saved(record):
             out.append("silent blank page")

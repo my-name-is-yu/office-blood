@@ -66,7 +66,8 @@ class Package:
             self.zip = zipfile.ZipFile(path)
         except Exception as e:
             raise Unreadable(str(e)) from None
-        self.names = {n.lstrip("/").lower(): n for n in self.zip.namelist()}
+        # Some programs write names with backslashes, which Office reads.
+        self.names = {n.replace("\\", "/").lstrip("/").lower(): n for n in self.zip.namelist()}
         self.trees = {}
 
     def has(self, name):
@@ -209,6 +210,11 @@ def _chart(pkg, part, s):
             s.optional.append(e.text)
     for e in root.iter(q("a:p")):
         s.optional.append(_a_paragraph(e))
+    # What Office calls a series and a title that have no text of their own.
+    if any(e.find(q("c:tx")) is None for e in root.iter(q("c:ser"))):
+        s.optional.append("Series")
+    if any(e.find(q("c:tx")) is None for e in root.iter(q("c:title"))):
+        s.optional.append("Chart Title Axis Title")
 
 
 def _chart_parts(pkg, part, s):
@@ -547,6 +553,9 @@ def _xlsx(pkg, main, root, s):
         for si in (tree if tree is not None else ()):
             if si.tag == q("x:si"):
                 strings.append(_rich(si))
+    # Errors that are saved as #VALUE! for older versions, with their own name in another part.
+    if pkg.related(main, "rdRichValue"):
+        s.optional.append("#SPILL! #CALC! #FIELD! #BLOCKED! #CONNECT!")
     hiding = _hiding_formats(pkg, main)
     areas = {}
     for e in root.iter(q("x:definedName")):
@@ -708,6 +717,27 @@ class _Index:
         return max(k / n, seen if seen >= 0.3 else 0.0)
 
 
+_DECIMAL = re.compile(r"-?\d+\.\d+")
+
+
+def _same_numbers(theirs, mine):
+    """How many of the words `theirs` are in `mine`. `General` shows at most 11 characters in Excel and up to 15 digits in LibreOffice, so a decimal
+    number also agrees with its value rounded to fewer places, four or more."""
+    same = theirs & mine
+    rest, seen = mine - same, sum(same.values())
+    for w, n in (theirs - same).items():
+        if not _DECIMAL.fullmatch(w):
+            continue
+        for places in range(len(w.partition(".")[2]) - 1, 3, -1):
+            short = "%.*f" % (places, float(w))
+            for v in {short, short.rstrip("0")}:
+                k = min(n, rest[v])
+                rest[v] -= k
+                n -= k
+                seen += k
+    return seen
+
+
 def compare_text(source, text, fold, reference=None):
     """Compares the required texts with extracted Text.
 
@@ -750,9 +780,10 @@ def compare_text(source, text, fold, reference=None):
     # Formatted numbers are only known from the reference. It may show more of them than there are cells, as in charts.
     numbers = 1.0
     if ref and source.numbers:
-        theirs = collections.Counter(w for w in reference.words() if any(c.isdigit() for c in w))
+        # Codes such as Err:508 are LibreOffice's and never the value of a cell.
+        theirs = collections.Counter(w for w in reference.words() if any(c.isdigit() for c in w) and not re.fullmatch(r"err:\d+", w))
         due = min(source.numbers, sum(theirs.values()))
-        numbers = min(1.0, sum((theirs & collections.Counter(text.words())).values()) / due) if due else 1.0
+        numbers = min(1.0, _same_numbers(theirs, collections.Counter(text.words())) / due) if due else 1.0
     known = set("".join(want)) | set("".join(map(fold, source.optional))) | (set(ref.chars) if ref else set())
     letters = sum(c for ch, c in mine.chars.items() if ch.isalpha())
     strange = sum(c for ch, c in mine.chars.items() if ch.isalpha() and ch not in known)

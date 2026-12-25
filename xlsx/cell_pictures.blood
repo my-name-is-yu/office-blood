@@ -1,9 +1,18 @@
 namespace office.xlsx
 
-/// The parts of the pictures that cells hold, by the number that the `vm` attribute of a cell gives, counted from 1.
-/// Empty names stand for values of other kinds. Metadata leads to a rich value, and that by a relationship to the picture.
-fn cell_picture_parts(package: office.opc.Package, main: str, mut warnings: office.base.Warnings) -> Vec<str> {
-    let out: Vec<str> = []
+/// What a cell holds beyond its plain value.
+enum RichValue {
+    Other
+    /// A picture in this part.
+    Picture { part: str }
+    /// An error that older versions do not know, such as `#SPILL!`; the plain value is another one.
+    Error { fault: office.formula.Fault }
+}
+
+/// The rich values of the workbook, by the number that the `vm` attribute of a cell gives, counted from 1. Metadata leads
+/// to a rich value, and that by a relationship to its picture.
+fn read_rich_values(package: office.opc.Package, main: str, mut warnings: office.base.Warnings) -> Vec<RichValue> {
+    let out: Vec<RichValue> = []
     let rels = package.rels_or_empty(main, mut warnings)
     let (metadata, values, structures) = (rich_part(rels, "sheetMetadata"), rich_part(rels, "rdRichValue"), rich_part(rels, "rdRichValueStructure"))
     if metadata.is_empty() || values.is_empty() { return out }
@@ -23,17 +32,17 @@ fn cell_picture_parts(package: office.opc.Package, main: str, mut warnings: offi
             indexes.push(index)
         }
     }
-    let pictures = value_pictures(package, values, structures, rels, mut warnings)
+    let all = list_rich_values(package, values, structures, rels, mut warnings)
     for b in m.each(m.child(m.root(), "x:valueMetadata"), "x:bk") {
-        let name = ""
+        let found: RichValue = .Other
         for rc in m.each(b, "x:rc") {
             if m.attr_i64(rc, "t") != .Some(kind) { continue }
             let v = m.attr_i64(rc, "v") ?? -1
             if v < 0 || v >= indexes.len().to_i64() { continue }
             let i = indexes[v.to_u64()]
-            if i >= 0 && i < pictures.len().to_i64() { name = pictures[i.to_u64()].clone() }
+            if i >= 0 && i < all.len().to_i64() { found = all[i.to_u64()].clone() }
         }
-        out.push(move name)
+        out.push(move found)
     }
     out
 }
@@ -52,56 +61,92 @@ priv fn listed_pictures(package: office.opc.Package, part: str, inside: str, mut
     }
     out
 }
-/// For every rich value the part of its picture, or an empty name. Pictures placed in a cell and those that the function
-/// `IMAGE` loaded are listed in different parts.
-priv fn value_pictures(package: office.opc.Package, values: str, structures: str, rels: office.opc.Rels, mut warnings: office.base.Warnings) -> Vec<str> {
+/// Where the content of the values of one structure is.
+@derive(Copy)
+priv enum RichField { None, Placed { at: u64 }, Loaded { at: u64 }, ErrorType { at: u64 } }
+
+/// Every rich value of the part `values`. Pictures placed in a cell and those that the function `IMAGE` loaded are listed in
+/// different parts.
+priv fn list_rich_values(package: office.opc.Package, values: str, structures: str, rels: office.opc.Rels, mut warnings: office.base.Warnings) -> Vec<RichValue> {
     let placed = listed_pictures(package, rich_part(rels, "richValueRel"), "", mut warnings)
     let loaded = listed_pictures(package, rich_part(rels, "rdRichValueWebImage"), "blip", mut warnings)
     let s = package.tree_or_empty(structures, mut warnings)
-    // The place of the picture among the values of each structure, and whether it is a loaded one.
-    let places: Vec<Option<(u64, bool)>> = []
+    let fields: Vec<RichField> = []
     for one in s.children(s.root()) {
-        let (place, k): (Option<(u64, bool)>, u64) = (.None, 0)
+        let (field, at): (RichField, u64) = (.None, 0)
         for key in s.children(one) {
             match s.attr(key, "n") ?? "" {
-                "_rvRel:LocalImageIdentifier" => { place = .Some((k, false)) },
-                "WebImageIdentifier" => { place = .Some((k, true)) },
+                "_rvRel:LocalImageIdentifier" => { field = .Placed { at } },
+                "WebImageIdentifier" => { field = .Loaded { at } },
+                "errorType" => { if s.attr(one, "t") is .Some("_error") { field = .ErrorType { at } } },
                 _ => {},
             }
-            k += 1
+            at += 1
         }
-        places.push(place)
+        fields.push(field)
     }
     let v = package.tree_or_empty(values, mut warnings)
-    let out: Vec<str> = []
+    let out: Vec<RichValue> = []
     for value in v.children(v.root()) {
         let shape = v.attr_i64(value, "s") ?? -1
-        let name = ""
-        if shape >= 0 && shape < places.len().to_i64() && places[shape.to_u64()] is .Some((place, web)) {
-            let k: u64 = 0
-            for field in v.children(value) {
-                if k == place {
-                    let i = office.opc.parse_whole(v.text(field)) ?? -1
-                    let parts = if web { loaded.view_of() } else { placed.view_of() }
-                    if i >= 0 && i < parts.len().to_i64() { name = parts[i.to_u64()].clone() }
-                }
-                k += 1
+        out.push(if shape < 0 || shape >= fields.len().to_i64() { .Other } else {
+            match fields[shape.to_u64()] {
+                .None => .Other,
+                .Placed { at } => picture_value(placed, rich_field(v, value, at)),
+                .Loaded { at } => picture_value(loaded, rich_field(v, value, at)),
+                .ErrorType { at } => if rich_error(rich_field(v, value, at)) is .Some(fault) { .Error(fault) } else { .Other },
             }
-        }
-        out.push(move name)
+        })
     }
     out
 }
+/// The number in the field `at` of a rich value, -1 when there is none.
+priv fn rich_field(v: office.opc.Tree, value: office.opc.Node, at: u64) -> i64 {
+    let k: u64 = 0
+    for field in v.children(value) {
+        if k == at { return office.opc.parse_whole(v.text(field)) ?? -1 }
+        k += 1
+    }
+    -1
+}
+priv fn picture_value(parts: [str], i: i64) -> RichValue {
+    if i < 0 || i >= parts.len().to_i64() || parts[i.to_u64()].is_empty() { .Other } else { .Picture(parts[i.to_u64()].clone()) }
+}
+/// The error with a number of the `errorType` field.
+priv fn rich_error(number: i64) -> Option<office.formula.Fault> {
+    office.formula.Fault.parse(match number {
+        7 => "#GETTING_DATA", 8 => "#SPILL!", 9 => "#CONNECT!", 10 => "#BLOCKED!", 12 => "#FIELD!", 13 => "#CALC!", _ => "",
+    })
+}
+/// Gives the cells of a sheet what their rich values say: those with a picture lose their text, and errors get their own name.
+fn Cells.take_rich_values(mut c: Cells, values: [RichValue]) {
+    for (row, column, mark) in c.marked.clone() {
+        if mark == 0 || mark.to_u64() > values.len() { continue }
+        match values[mark.to_u64() - 1] {
+            .Other => {},
+            .Picture(_) => c.clear_value(row, column),
+            .Error(fault) => {
+                let i = c.find_row(row) ?? continue
+                let r = c.rows[i]
+                let k = c.first_cell_from(r, column)
+                if k >= r.count.to_u64() { continue }
+                let at = r.first.to_u64() + k
+                if c.cells[at].column.to_u32() == column && c.cells[at].kind == .Error { c.cells[at].value = fault.code.to_f64() }
+            },
+        }
+    }
+}
 
 /// Draws the pictures that cells of the sheet hold, as large as their cells allow, and leaves the cells without text.
-fn place_cell_pictures(c: ControlContext, merges: Merges, parts: [str], mut kit: office.dml.DrawingKit, mut out: Vec<Floating>) fails { office.base.Error } {
+fn place_cell_pictures(c: ControlContext, merges: Merges, values: [RichValue], mut kit: office.dml.DrawingKit, mut out: Vec<Floating>) fails { office.base.Error } {
     let cells = c.v.all[c.v.index]
     for (row, column, mark) in cells.marked {
         c.options.limits.check_time()?
-        if mark == 0 || mark.to_u64() > parts.len() || parts[mark.to_u64() - 1].is_empty() { continue }
+        if mark == 0 || mark.to_u64() > values.len() { continue }
+        let .Picture(part) = values[mark.to_u64() - 1] else { continue }
         let area = c.v.grid.area(merges.at(row, column) ?? CellRange.cell(row, column)).inset(1.0, 1.0, 1.0, 1.0)
         if area.is_empty() { continue }
-        let picture = kit.picture_part(c.package, parts[mark.to_u64() - 1]) ?? continue
+        let picture = kit.picture_part(c.package, part) ?? continue
         let (w, h) = kit.picture_size(picture)
         if w <= 0.0 || h <= 0.0 { continue }
         let k = (area.w / w).min(area.h / h)

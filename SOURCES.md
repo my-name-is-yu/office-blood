@@ -108,6 +108,8 @@ Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. N
 - `sc/source/filter/oox/condformatbuffer.cxx`: the cell that formulas of conditional formats are relative to
 - `sc/source/core/data/defaulttablestyles.inc`: the built-in table styles, compiled into `xlsx/table_styles_data.blood` by
   `tools/gen_table_styles.py`
+- `presetTableStyles.xml` of ECMA-376, as Apache POI 5.2.5 ships it (Apache licence 2.0): the built-in pivot styles, compiled into
+  `xlsx/pivot_styles_data.blood` by `tools/gen_pivot_styles.py`
 - `sc/source/ui/inc/SparklineRenderer.hxx`: which mark a point of a sparkline gets when several fit
 
 ## xlsx page layout

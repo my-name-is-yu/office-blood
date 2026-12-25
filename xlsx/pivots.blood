@@ -9,8 +9,12 @@ struct PivotTable {
     label_columns: u32
     rows: Vec<PivotItem>
     columns: Vec<PivotItem>
-    /// How many fields the rows are grouped by.
+    /// How many fields the rows and the columns are grouped by.
     row_fields: u32
+    column_fields: u32
+    /// The rows and columns that the filters above the table take, each of the columns a label and a value.
+    page_rows: u32
+    page_columns: u32
     style: str
     row_headers: bool
     column_headers: bool
@@ -31,18 +35,24 @@ fn PivotTable.read(t: office.opc.Tree) -> Option<PivotTable> {
     let at = t.child(root, "x:location")
     let range = CellRange.parse(t.attr(at, "ref") ?? "")?
     let info = t.child(root, "x:pivotTableStyleInfo")
-    let fields: u32 = 0
-    for f in t.each(t.child(root, "x:rowFields"), "x:field") { if (t.attr_i64(f, "x") ?? 0) >= 0 { fields += 1 } }
     .Some(PivotTable {
         range,
         header_rows: std.num.clamp(t.attr_i64(at, "firstDataRow") ?? 1, 0, 1000).to_u32(),
         label_columns: std.num.clamp(t.attr_i64(at, "firstDataCol") ?? 1, 0, 1000).to_u32(),
-        rows: read_items(t, t.child(root, "x:rowItems")), columns: read_items(t, t.child(root, "x:colItems")), row_fields: fields,
+        rows: read_items(t, t.child(root, "x:rowItems")), columns: read_items(t, t.child(root, "x:colItems")), row_fields: count_fields(t, t.child(root, "x:rowFields")),
+        column_fields: count_fields(t, t.child(root, "x:colFields")),
+        page_rows: std.num.clamp(t.attr_i64(at, "rowPageCount") ?? 0, 0, 1000).to_u32(), page_columns: std.num.clamp(t.attr_i64(at, "colPageCount") ?? 0, 0, 1000).to_u32(),
         style: (t.attr(info, "name") ?? "").to_owned(),
         row_headers: t.attr_bool(info, "showRowHeaders") ?? false, column_headers: t.attr_bool(info, "showColHeaders") ?? false,
         row_stripes: t.attr_bool(info, "showRowStripes") ?? false, column_stripes: t.attr_bool(info, "showColStripes") ?? false,
         last_column: t.attr_bool(info, "showLastColumn") ?? false,
     })
+}
+/// The fields of an `x:rowFields` or `x:colFields`, without the one that stands for the names of several values.
+priv fn count_fields(t: office.opc.Tree, node: office.opc.Node) -> u32 {
+    let n: u32 = 0
+    for f in t.each(node, "x:field") { if (t.attr_i64(f, "x") ?? 0) >= 0 { n += 1 } }
+    n
 }
 priv fn read_items(t: office.opc.Tree, node: office.opc.Node) -> Vec<PivotItem> {
     let out: Vec<PivotItem> = []
@@ -58,11 +68,21 @@ priv fn read_items(t: office.opc.Tree, node: office.opc.Node) -> Vec<PivotItem> 
 /// Adds the regions of the style, in the order in which they are laid over each other.
 fn PivotTable.add_regions(p: PivotTable, styles: Styles, mut warnings: office.base.Warnings, mut out: Vec<Region>) {
     if p.style.is_empty() || p.style == "None" { return }
-    let .Some(s) = styles.pivot_style(p.style, mut warnings) else { warnings.add(.PivotTable, "style ${p.style}"); return }
+    let .Some(s) = styles.pivot_style(p.style) else { warnings.add(.PivotTable, "style ${p.style}"); return }
     let r = p.range
     let first_row = r.top + p.header_rows
     let first_column = r.left + p.label_columns
     let has_body = first_row <= r.bottom
+    if p.page_rows > 0 && r.top > p.page_rows {
+        // One empty row stands between the filters and the table, and one empty column between two filters.
+        let bottom = r.top - 2
+        for i in 0..std.num.max(p.page_columns, 1) {
+            let left = r.left + i * 3
+            let label = CellRange { top: bottom + 1 - p.page_rows, bottom, left, right: left }
+            add_region(mut out, s, .PageFieldLabels, label)
+            add_region(mut out, s, .PageFieldValues, .{ left: left + 1, right: left + 1, ..label })
+        }
+    }
     add_region(mut out, s, .WholeTable, r)
     if has_body {
         let body = CellRange { top: first_row, ..r }
@@ -71,6 +91,14 @@ fn PivotTable.add_regions(p: PivotTable, styles: Styles, mut warnings: office.ba
         if p.row_headers && p.label_columns > 0 { add_region(mut out, s, .FirstColumn, .{ right: std.num.min(first_column - 1, r.right), ..body }) }
     }
     if p.column_headers && p.header_rows > 0 { add_region(mut out, s, .HeaderRow, .{ bottom: std.num.min(first_row - 1, r.bottom), ..r }) }
+    if p.column_headers && p.header_rows > 0 {
+        add_region(mut out, s, .FirstHeaderCell, .{ bottom: std.num.min(first_row - 1, r.bottom), right: r.left + std.num.max(p.label_columns, 1) - 1, ..r })
+        for level in 0..std.num.min(p.column_fields, 4) {
+            if level + 1 >= p.column_fields || p.column_fields > p.header_rows || first_column > r.right { break }
+            let row = first_row - p.column_fields + level
+            add_region(mut out, s, if level == 0 { .FirstColumnSubheading } else if level == 1 { .SecondColumnSubheading } else { .ThirdColumnSubheading }, .{ top: row, bottom: row, left: first_column, right: r.right })
+        }
+    }
     for i in 0..p.columns.len() {
         let column = first_column.to_u64() + i
         if column > r.right.to_u64() { break }
@@ -96,51 +124,58 @@ fn PivotTable.add_regions(p: PivotTable, styles: Styles, mut warnings: office.ba
     }
 }
 
-/// A style of the workbook, or one built into Excel. No description of the built-in ones is at hand: the common light ones
-/// 15 to 21 are known, and the others are made after the table styles that look most alike, with a warning.
-priv fn Styles.pivot_style(s: Styles, name: str, mut warnings: office.base.Warnings) -> Option<StyleParts> {
+/// A style of the workbook, or one built into Excel.
+fn Styles.pivot_style(s: Styles, name: str) -> Option<StyleParts> {
     if !name.starts_with("PivotStyle") { return s.table_style(name) }
     for t in s.table_styles { if t.name == name { return s.table_style(name) } }
-    let (family, first): (str, u64) = if name.starts_with("PivotStyleLight") { ("Light", 15) } else if name.starts_with("PivotStyleMedium") { ("Medium", 16) } else if name.starts_with("PivotStyleDark") { ("Dark", 14) } else { return .None }
-    let n = std.num.parse_u64(name[first..]) ?? { return .None }
+    let digits = 10u64
+    while digits < name.len() && !(name.byte(digits) >= '0' && name.byte(digits) <= '9') { digits += 1 }
+    let family = name[10..digits]
+    let n = std.num.parse_u64(name[digits..]) ?? { return .None }
     if n < 1 || n > 28 { return .None }
-    // Every seven styles run through black and the six accents.
+    // Every seven styles run through black and the six accents. Those that are missing look like the one before them.
     let accent = (n - 1) % 7
-    let set = (n - 1) / 7
-    let theme = if accent == 0 { 1u64 } else { accent + 3 }
-    let main = pivot_shade(s, theme, 0.0)
-    let light = if accent == 0 { pivot_shade(s, 0, -0.149998474075) } else { pivot_shade(s, theme, 0.799981688894) }
-    let edge = if accent == 0 { main } else { pivot_shade(s, theme, 0.399975585192) }
-    let (black, white) = (pivot_shade(s, 1, 0.0), pivot_shade(s, 0, 0.0))
-    let line = BorderLine { kind: .Thin, color: edge }
-    let thin = BorderLine { kind: .Thin, color: main }
-    let bold = FontChange { bold: .Some(true) }
-    let bold_white = FontChange { bold: .Some(true), color: .Some(.Some(white)) }
-    let bold_black = FontChange { bold: .Some(true), color: .Some(.Some(black)) }
-    let out = StyleParts { items: [] }
-    if family == "Light" && set == 2 {
-        out.items.push((.HeaderRow, 1, Dxf { font: bold_black.clone(), fill: .Some(.Solid(light)), bottom: .Some(line) }))
-        out.items.push((.TotalRow, 1, Dxf { font: bold_black.clone(), fill: .Some(.Solid(light)), top: .Some(line) }))
-        out.items.push((.FirstRowStripe, 1, Dxf { top: .Some(line), bottom: .Some(line) }))
-        out.items.push((.FirstColumnStripe, 1, Dxf { left: .Some(line), right: .Some(line) }))
-        for part in [TablePart.FirstSubtotalRow, .SecondSubtotalRow, .FirstRowSubheading, .SecondRowSubheading, .FirstSubtotalColumn] {
-            out.items.push((part, 1, Dxf { font: bold.clone() }))
-        }
-        return .Some(move out)
+    for back in 0..accent + 1 {
+        let wanted = "$family${n - back}"
+        for (key, text) in PIVOT_STYLES { if key == wanted { return .Some(s.built_in_pivot_style(text, accent + 3)) } }
     }
-    warnings.add(.PivotTable, "style $name")
-    let filled = family != "Light"
-    if family == "Dark" || family == "Medium" && set == 1 {
-        out.items.push((.WholeTable, 1, Dxf { fill: .Some(.Solid(light)), horizontal: .Some(.{ kind: .Thin, color: white }) }))
-    } else { out.items.push((.WholeTable, 1, Dxf { top: .Some(thin), bottom: .Some(thin), left: if family == "Medium" { .Some(thin) } else { .None }, right: if family == "Medium" { .Some(thin) } else { .None } })) }
-    out.items.push((.HeaderRow, 1, if filled { Dxf { font: bold_white.clone(), fill: .Some(.Solid(main)) } } else { Dxf { font: bold_black.clone(), bottom: .Some(thin) } }))
-    out.items.push((.TotalRow, 1, Dxf { font: bold_black.clone(), top: .Some(.{ kind: if filled { .Double } else { .Thin }, color: main }) }))
-    out.items.push((.FirstRowStripe, 1, Dxf { fill: .Some(.Solid(light)) }))
-    out.items.push((.FirstColumnStripe, 1, Dxf { fill: .Some(.Solid(light)) }))
-    out.items.push((.FirstSubtotalRow, 1, Dxf { font: bold.clone(), fill: if filled { .Some(.Solid(light)) } else { .None } }))
-    out.items.push((.FirstRowSubheading, 1, Dxf { font: bold.clone(), fill: if filled { .Some(.Solid(light)) } else { .None } }))
-    .Some(move out)
+    .None
 }
-priv fn pivot_shade(s: Styles, theme: u64, tint: f64) -> office.base.Color {
-    office.dml.excel_tint(s.colors.palette.workbook(theme) ?? office.base.BLACK, tint)
+/// Reads the description of a built-in style as `PIVOT_STYLES` has it. `accent` is the number of its colour in the theme.
+priv fn Styles.built_in_pivot_style(s: Styles, text: str, accent: u64) -> StyleParts {
+    let out = StyleParts { items: [] }
+    for element in std.text.split_views(text, "; ") {
+        if s.pivot_element(element.to_owned(), accent) is .Some(item) { out.items.push(item.clone()) }
+    }
+    out
+}
+priv fn Styles.pivot_element(s: Styles, text: str, accent: u64) -> Option<(TablePart, u32, Dxf)> {
+    let d = Dxf {}
+    let part: Option<TablePart> = .None
+    for word in std.text.split_views(text, " ") {
+        if part.is_none() { part = .Some(part_of(word)?); continue }
+        match word.byte(0) {
+            '*' => d.font.bold = .Some(true),
+            'c' => d.font.color = .Some(.Some(s.pivot_color(word[1..], accent))),
+            'f' => d.fill = .Some(.Solid(s.pivot_color(word[1..], accent))),
+            side => {
+                let kind: BorderKind = match word.byte(1) { '1' => .Thin, '2' => .Medium, '4' => .Double, _ => .None }
+                let line = BorderLine { kind, color: if kind == .None { office.base.BLACK } else { s.pivot_color(word[2..], accent) } }
+                match side {
+                    'l' => d.left = .Some(line), 'r' => d.right = .Some(line), 't' => d.top = .Some(line), 'b' => d.bottom = .Some(line),
+                    'v' => d.vertical = .Some(line), _ => d.horizontal = .Some(line),
+                }
+            },
+        }
+    }
+    .Some((part?, 1, move d))
+}
+/// A colour such as `1`, `a` or `a-25`: a number of the theme, or `a` for the accent, and a tint in percent.
+priv fn Styles.pivot_color(s: Styles, text: view str, accent: u64) -> office.base.Color {
+    let theme = if text.byte(0) == 'a' { accent } else { (text.byte(0) - '0').to_u64() }
+    let base = s.colors.palette.workbook(theme) ?? office.base.BLACK
+    if text.len() < 2 { return base }
+    // Excel keeps tints as 16-bit numbers.
+    let tint = ((std.num.parse_u64(text[2..]) ?? 0).to_f64() * 327.67).floor() / 32767.0
+    office.dml.excel_tint(base, if text.byte(1) == '-' { -tint } else { tint })
 }
