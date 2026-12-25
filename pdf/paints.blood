@@ -17,17 +17,26 @@ fn Canvas.gradient_shade(mut c: Canvas, g: office.scene.Gradient) -> Shade {
     }
     if plain { return .Color(last) }
     let object = c.shading_pattern(g, ramp, false)
-    if steady { return .Pattern { object, alpha: alpha.to_f64() / 255.0, mask: .None } }
+    let nested = g.shape is .Rect { .. }
+    let sheet: Option<u32> = if nested || !steady { .Some(c.sheet_of(object, false)) } else { .None }
+    if steady { return .Pattern { object, alpha: alpha.to_f64() / 255.0, mask: .None, sheet } }
     let shade = c.shading_pattern(g, ramp, true)
+    .Pattern { object, alpha: 1.0, mask: .Some(c.sheet_of(shade, true)), sheet }
+}
+/// A group with the pattern all over the page.
+priv fn Canvas.sheet_of(mut c: Canvas, pattern: u32, gray: bool) -> u32 {
     let content: Vec<u8> = []
+    let u = Use.Pattern(pattern)
     content.push_str("/Pattern cs")
-    let u = Use.Pattern(shade)
     put_use(mut content, u)
     content.push_str(" scn\n")
     put_rect(mut content, c.flip.apply_rect(c.page_box))
     content.push_str("f\n")
-    let mask = c.add_form([u], move content, c.page_box, true)
-    .Pattern { object, alpha: 1.0, mask: .Some(mask) }
+    let was = c.transparent
+    let form = c.add_form([u], move content, c.page_box, gray)
+    // Made just in case; showing it is what counts.
+    c.transparent = was
+    form
 }
 
 /// The stops over the whole range of offsets the page needs, from the first to the last: 0 to 1, or more for a
@@ -316,7 +325,7 @@ fn Canvas.tile_shade(mut c: Canvas, shared: Shared, t: office.scene.Tile) -> Sha
     }
     o.put_resources([Use.Picture(number)])
     o.data = c.packer.pack(mut o.body, move content)
-    .Pattern { object: c.add(move o), alpha: t.opacity.max(0.0).min(1.0), mask: .None }
+    .Pattern { object: c.add(move o), alpha: t.opacity.max(0.0).min(1.0), mask: .None, sheet: .None }
 }
 
 /// A two-colour pattern: the background as a rectangle with the foreground bits as a stencil on top.
@@ -354,5 +363,5 @@ fn Canvas.pattern_shade(mut c: Canvas, p: office.scene.Pattern) -> Shade {
     o.data = c.packer.pack(mut o.body, move content)
     let alpha = if alike { p.foreground.a.to_f64() / 255.0 } else { 1.0 }
     if !alike { c.transparent = true }
-    .Pattern { object: c.add(move o), alpha, mask: .None }
+    .Pattern { object: c.add(move o), alpha, mask: .None, sheet: .None }
 }

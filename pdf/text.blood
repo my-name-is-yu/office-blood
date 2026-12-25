@@ -89,7 +89,13 @@ fn Canvas.draw_run(mut c: Canvas, shared: Shared, run: office.scene.GlyphRun) {
     let hidden = run.paint.is_invisible()
     let wraps: u64 = 0
     let mode: u8 = 0
-    if hidden && run.outline.is_none() { mode = 3 } else {
+    let clips = run.outline.is_none() && !run.synthetic_bold && face.drawn.is_empty()
+    let sheet: Option<Sheet> = if clips { c.sheet_for(shared, run.paint) } else { .None }
+    if sheet.is_some() {
+        // The glyphs become a clip.
+        c.s.save()
+        mode = 7
+    } else if hidden && run.outline.is_none() { mode = 3 } else {
         if !hidden { if c.set_paint(shared, run.paint, false) { wraps += 1 } }
         if run.outline is .Some(o) {
             // The outline of a thickened glyph: its outer edge moves out by half the thickening.
@@ -119,6 +125,7 @@ fn Canvas.draw_run(mut c: Canvas, shared: Shared, run: office.scene.GlyphRun) {
         c.s.state.text_mode = mode
     }
     c.show_glyphs(shared.plan, plan, face, set, glyphs, text)
+    if sheet is .Some(s) { c.show_sheet(s) }
     for _ in 0..wraps { c.s.restore() }
 }
 /// The extra space that more than half of the glyphs have after them, as letter spacing and justified ideographs

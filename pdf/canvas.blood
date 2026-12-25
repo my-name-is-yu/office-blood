@@ -123,8 +123,14 @@ struct Canvas {
 enum Shade {
     Color { color: office.base.Color }
     /// `alpha` holds everywhere; `mask` is a soft mask for opacity that changes.
-    Pattern { object: u32, alpha: f64, mask: Option<u32> }
+    /// `sheet` is a group with the paint all over the page: where parts of the paint overlap, or a mask applies,
+    /// readers only agree on such a group shown through a clip.
+    Pattern { object: u32, alpha: f64, mask: Option<u32>, sheet: Option<u32> }
 }
+
+/// See `Shade.Pattern.sheet`.
+@derive(Copy)
+struct Sheet { form: u32, mask: Option<u32>, alpha: f64 }
 
 fn Canvas.new(page: office.scene.Page) -> Canvas {
     Canvas {
@@ -323,7 +329,7 @@ fn Canvas.set_paint(mut c: Canvas, shared: Shared, paint: office.scene.Paint, st
             c.s.set_ink(.Rgb(color.to_rgb24()), stroke)
             false
         },
-        .Pattern { object, alpha, mask } => {
+        .Pattern { object, alpha, mask, .. } => {
             if mask is .Some(form) {
                 c.s.save()
                 c.use_mask(form)
@@ -333,6 +339,20 @@ fn Canvas.set_paint(mut c: Canvas, shared: Shared, paint: office.scene.Paint, st
             mask.is_some()
         },
     }
+}
+/// The paint as a group to be shown through a clip, when that is the way to paint it.
+fn Canvas.sheet_for(mut c: Canvas, shared: Shared, paint: office.scene.Paint) -> Option<Sheet> {
+    if !(paint is .Gradient(_)) { return .None }
+    let .Pattern { alpha, mask, sheet, .. } = c.shade(shared, paint) else { return .None }
+    let .Some(form) = sheet else { return .None }
+    if mask.is_none() && alpha * c.opacity >= 1.0 { return .None }
+    .Some(.{ form, mask, alpha: alpha * c.opacity })
+}
+/// Shows a sheet inside the clip that was set after a `save`, and ends it.
+fn Canvas.show_sheet(mut c: Canvas, sheet: Sheet) {
+    if sheet.mask is .Some(form) { c.use_mask(form) }
+    c.show_form(sheet.form, sheet.alpha)
+    c.s.restore()
 }
 fn Canvas.use_alpha(mut c: Canvas, a: u8) {
     if a != 255 { c.transparent = true }
@@ -403,6 +423,15 @@ fn Canvas.draw(mut c: Canvas, shared: Shared, from: u64, end: u64) {
             .Fill { path, rule, paint } => {
                 c.enter_clips(shared)
                 if paint is .Gradient(_) { c.target = page.geometry.range_bounds(page.range(path)) ?? c.page_box }
+                let sheet = c.sheet_for(shared, paint)
+                if sheet is .Some(s) {
+                    c.target = c.page_box
+                    c.s.save()
+                    put_path(mut c.s.out, page.segs(path), c.flip)
+                    c.s.out.push_str(if rule == .EvenOdd { "W* n\n" } else { "W n\n" })
+                    c.show_sheet(s)
+                    continue
+                }
                 let wrapped = c.set_paint(shared, paint, false)
                 c.target = c.page_box
                 c.s.settle()
@@ -458,6 +487,14 @@ priv fn Canvas.fill_rect(mut c: Canvas, shared: Shared, r: office.base.Rect, pai
     if c.s.in_text { c.s.settle() }
     if c.s.open_path == .Stroke || c.s.joined >= MOST_JOINED { c.s.paint_path() }
     c.target = r
+    if c.sheet_for(shared, paint) is .Some(s) {
+        c.target = c.page_box
+        c.s.save()
+        put_rect(mut c.s.out, c.flip.apply_rect(r))
+        c.s.out.push_str("W n\n")
+        c.show_sheet(s)
+        return
+    }
     let wrapped = c.set_paint(shared, paint, false)
     c.target = c.page_box
     put_rect(mut c.s.out, c.flip.apply_rect(r))
