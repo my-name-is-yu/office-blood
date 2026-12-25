@@ -257,6 +257,20 @@ class Drawn(unittest.TestCase):
         moved = [(o[0], o[1], o[2] + 200) + o[3:] for o in CHART[:2]]
         self.assertFalse(self.compare([prose(6) + moved], [prose(6) + CHART[:2]])["lost_pictures"])
 
+    def test_paper_of_another_size_is_no_lost_picture(self):
+        def write(name, size, objects):
+            path = os.path.join(self.d, name)
+            write_pdf(path, [objects], size=size)
+            return pdfread.Document(path)
+        for one, two in (((612, 792), (595, 842)), ((595, 842), (612, 792))):
+            a, b, c = write("a.pdf", one, prose(6)), write("b.pdf", two, prose(6)), write("c.pdf", two, prose(6) + CHART[:2])
+            r, s = metrics.compare(a, b)[0], metrics.compare(a, c)[0]
+            self.assertFalse(r["lost_pictures"])
+            self.assertGreater(r["difference"], 0.1)
+            self.assertTrue(s["lost_pictures"])
+            for d in (a, b, c):
+                d.close()
+
     def test_page_whose_text_moved_is_not_lost(self):
         last = [("text", 72, 300, 11, "one more short paragraph of closing remarks")]
         r = self.compare([prose(6) + last], [prose(6), last])

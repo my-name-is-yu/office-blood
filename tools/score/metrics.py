@@ -359,12 +359,13 @@ def _tiles(a):
     return np.add.reduce(down.reshape(*k, th, tw, TILE), axis=-1, dtype=np.int64)
 
 
-def _fit(r, h, w):
-    """The raster on a page of this size."""
+def _fit(r, h, w, beyond=(128, 128, 128)):
+    """The raster on a page of this size. What it lacks counts as different, unless `beyond` is the colour of its paper."""
     if r.shape == (h, w):
         return r
     a = r.array()
-    out = np.full((h, w, 3), 128, dtype=np.uint8)      # paper that one side lacks counts as different
+    out = np.empty((h, w, 3), dtype=np.uint8)
+    out[:] = beyond
     out[:r.h, :r.w] = a
     if h - r.h <= 2 and r.h < h:
         out[r.h:] = out[r.h - 1]
@@ -513,7 +514,7 @@ class PageImages:
     def _count_ink(self, bare):
         h, w = self.shape
         paper = _paper(bare[0])
-        mine, theirs = (_fit(r, h, w) for r in bare)
+        mine, theirs = (_fit(r, h, w, r.ground) for r in bare)       # paper of another size holds no pictures
         box = common_box((mine, theirs))
         k = max(_colour_planes(mine, paper), _colour_planes(theirs, paper))
         ground = mine.ground
