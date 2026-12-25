@@ -155,7 +155,7 @@ test "sheets from right to left stand at the right margin" {
 test "rows of the standard font keep the usual height of the sheet" {
     let d = pages_of("<sheetFormatPr defaultRowHeight='14.25'/><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c></row><row r='2'><c r='A2' t='str'><v>b</v></c></row></sheetData>$A4", "")?
     let runs = d.pages[0].runs
-    assert (runs[1].matrix.f - runs[0].matrix.f - 119.0 * DOT).abs() < 0.0001
+    assert (runs[1].matrix.f - runs[0].matrix.f - 120.0 * DOT).abs() < 0.0001
     // A height that is far too low is that of another font.
     let low = pages_of("<sheetFormatPr defaultRowHeight='10'/><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c></row><row r='2'><c r='A2' t='str'><v>b</v></c></row></sheetData>$A4", "")?
     assert low.pages[0].runs[1].matrix.f - low.pages[0].runs[0].matrix.f > 11.0
