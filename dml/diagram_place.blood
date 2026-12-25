@@ -161,8 +161,10 @@ priv fn Diagram.place_line(mut d: Diagram, mut kit: DrawingKit, s: DiagramSource
         if shrunk >= 0.9995 || d.grows(s.layout, c) { d.take_size(mut kit, s, c, depth)? } else {
             // Sizes that do not follow the length of the line are made smaller one by one.
             let k = c.to_u64()
-            d.nodes[k].w = (d.value(c, "w") ?? 0.0) * shrunk
-            d.nodes[k].h = (d.value(c, "h") ?? 0.0) * shrunk
+            // Across the line they keep the size that fits already, unless they have to keep their shape.
+            let both = d.ratio_of(c).is_some() || (d.value(c, beside) ?? 0.0) > side * 1.001
+            d.nodes[k].w = (d.value(c, "w") ?? 0.0) * (if across || both { shrunk } else { 1.0 })
+            d.nodes[k].h = (d.value(c, "h") ?? 0.0) * (if across && !both { 1.0 } else { shrunk })
             d.nodes[k].set("w", d.nodes[k].w)
             d.nodes[k].set("h", d.nodes[k].h)
             d.place(mut kit, s, c, depth + 1)?

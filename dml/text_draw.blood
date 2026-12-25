@@ -9,11 +9,11 @@ pub fn TextLayout.draw(l: TextLayout, mut kit: DrawingKit, mut page: office.scen
     }
     let turned = f.flow.is_vertical()
     let (along, across) = if turned { (inner.h, inner.w) } else { (inner.w, inner.h) }
-    // Insets that cross leave the text halfway between them, and text that is cut off starts with its first line.
+    // Insets that cross leave no room, halfway between them. Text that is cut off starts with its first line.
+    if along < 0.0 { inner = if turned { office.base.Rect { y: inner.y + along / 2.0, h: 0.0, ..inner } } else { office.base.Rect { x: inner.x + along / 2.0, w: 0.0, ..inner } }; along = 0.0 }
+    if across < 0.0 { inner = if turned { office.base.Rect { x: inner.x + across / 2.0, w: 0.0, ..inner } } else { office.base.Rect { y: inner.y + across / 2.0, h: 0.0, ..inner } }; across = 0.0 }
     let cut = f.clip && l.depth > across && across > 0.0
-    let down = if across < 0.0 { (across - l.depth) / 2.0 } else if cut { 0.0 } else {
-        match f.anchor { .Top => 0.0, .Middle => (across - l.depth) / 2.0, .Bottom => across - l.depth }
-    }
+    let down = if cut { 0.0 } else { match f.anchor { .Top => 0.0, .Middle => (across - l.depth) / 2.0, .Bottom => across - l.depth } }
     let right = if f.centered { (along - l.to_edge + l.from_edge) / 2.0 - l.from_edge } else { 0.0 }
     if f.clip { page.push_clip_rect(box) }
     page.save()

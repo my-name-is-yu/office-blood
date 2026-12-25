@@ -125,3 +125,11 @@ test "a preset node reads its adjust list" {
     assert warnings.has(.PresetGeometry)
     assert custom("<a:noFill/>", 50.0, 20.0, mut warnings)?.text.w == 0.0
 }
+test "arches count their angle on a circle" {
+    // 30 degrees above the left end of an ellipse of 200 by 50 points.
+    let w = text_warp("textArchUp", 200.0, 50.0, [.{ name: "adj", value: 12_600_000.0 }])
+    let .Some(arch) = w else { assert false; return }
+    let start = arch.place(0, 0.0, 0.0)
+    assert (start.e - (100.0 - 100.0 * 0.8660254)).abs() < 0.05 && (start.f - 12.5).abs() < 0.05
+    assert !arch.hangs && arch.follows
+}

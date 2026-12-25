@@ -260,9 +260,9 @@ priv fn TextLayout.set_paragraph(
     for (run, e) in set.equations {
         for q in mut set.shaped.pieces { if q.run.to_u64() == run { q.line = .{ ascent: e.ascent, descent: e.descent, line_gap: 0.0 } } }
     }
-    // The side a line starts from is the right one for text from right to left.
+    // Text from right to left is set the other way round and mirrored: its left margin is where its lines start.
     let backwards = p.look.right_to_left
-    let (left, right) = if backwards { (p.look.right, p.look.left) } else { (p.look.left, p.look.right) }
+    let (left, right) = (p.look.left, p.look.right)
     // A first line that hangs out farther than the margin starts at the edge.
     let first = (left + p.look.indent).max(0.0)
     if p.look.bullet != .None {
@@ -331,8 +331,12 @@ priv fn TextLayout.break_lines(
             reason = fit.reason
             from = fit.end
             if reason != .Tab { break }
-            let tab = next_tab(p.look, x + width, p.end, wrap)
-            if tab.at >= p.end && wrap && x + width >= p.end { reason = .Full; from += 1; break }
+            let tab = next_tab(p.look, x + width)
+            if wrap && tab.at > p.end + SLACK && is_default_tab(p.look, tab) {
+                // A tab that leads out of the area starts the next line, unless it already stands at the start of one.
+                if from > line_start { reason = .Full; break }
+                tab.at = p.end.max(x + width)
+            }
             align_tab = .Some(tab)
             pen = tab.at
             from += 1
@@ -374,14 +378,15 @@ priv fn decimal_offset(shaped: office.text.Shaped, from: u64, to: u64) -> f64 {
     shaped.width(from, to, .{})
 }
 /// The stop a tab at `pen` goes to: one of the paragraph's own, or else the next multiple of the default distance.
-priv fn next_tab(look: ParagraphLook, pen: f64, end: f64, wrap: bool) -> TextTab {
+priv fn next_tab(look: ParagraphLook, pen: f64) -> TextTab {
     for t in look.tabs { if t.at > pen + 0.01 { return t } }
     // The start of the lines after a hanging first line is a stop too.
     let step = if look.default_tab > 1.0 { look.default_tab } else { 72.0 }
     let at = ((pen + 0.01) / step).floor() * step + step
     if look.left > pen + 0.01 && look.left < at { return .{ at: look.left, align: .Left } }
-    .{ at: if wrap { at.min(end.max(pen)) } else { at }, align: .Left }
+    .{ at, align: .Left }
 }
+priv fn is_default_tab(look: ParagraphLook, tab: TextTab) -> bool { look.tabs.find_index({ t => t == tab }).is_none() }
 priv fn TextLayout.place_line(mut l: TextLayout, mut s: TextSetter, look: ParagraphLook, m: office.font.LineMetrics, line: SetLine, parts: u64) {
     l.lines.push(line)
     l.settle_lines(mut s, look, m, parts)

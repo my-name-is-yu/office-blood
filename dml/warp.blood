@@ -5,7 +5,12 @@ namespace office.dml
 /// Warps come in two kinds. Envelopes have one or more bands, each between an upper and a lower line; the text
 /// lines are shared out over the bands and their outlines are bent by `bend`. The others `follow` one line each:
 /// whole glyphs are set along it with `place` and keep their size, unless the text is longer than the line.
-pub struct TextWarp { priv lines: Vec<WarpLine>, pub follows: bool }
+pub struct TextWarp {
+    priv lines: Vec<WarpLine>
+    pub follows: bool
+    /// The first row stands on the line and the others hang below it; otherwise the last one stands there.
+    pub hangs: bool
+}
 priv struct WarpLine {
     points: Vec<office.base.Point>
     /// The length of the line up to each point.
@@ -17,7 +22,7 @@ priv struct WarpLine {
 pub fn text_warp(name: view str, w: f64, h: f64, adjust: [Adjust]) -> Option<TextWarp> {
     let code = find_geometry(PRESET_WARPS, name)?
     let program = GuideProgram.decode(code)
-    program.set_adjust(adjust)
+    program.set_adjust(if is_arch(name) { [ellipse_angle(adjust, i, w, h) for i in 0..adjust.len()] } else { adjust.to_vec() })
     let g = program.run(w, h)
     let lines: Vec<WarpLine> = []
     for p in g.paths {
@@ -30,7 +35,18 @@ pub fn text_warp(name: view str, w: f64, h: f64, adjust: [Adjust]) -> Option<Tex
     // A flat box collapses lines to points; then there is nothing to bend.
     if lines.len() != g.paths.len() || lines.len() == 0 { return .None }
     let follows = lines.len() % 2 == 1
-    .Some(.{ lines: move lines, follows })
+    .Some(.{ lines: move lines, follows, hangs: name.starts_with("textArchDown") })
+}
+/// The warps along an ellipse, whose first adjust value is an angle.
+priv fn is_arch(name: view str) -> bool { name.starts_with("textArch") || name.starts_with("textCircle") || name.starts_with("textButton") }
+/// Adjust value `i` of an arch. The definitions want the angle of a point on the ellipse as it is seen, but PowerPoint
+/// counts it on the circle that is stretched to the box.
+priv fn ellipse_angle(adjust: [Adjust], i: u64, w: f64, h: f64) -> Adjust {
+    let own = adjust[i]
+    if i > 0 || !(w > 0.0 && h > 0.0) { return own.clone() }
+    let a = own.value / 60_000.0 * office.base.RADIANS
+    let turned = (h * a.sin()).atan2(w * a.cos()) / office.base.RADIANS
+    Adjust { name: own.name.clone(), value: (if turned < 0.0 { turned + 360.0 } else { turned }) * 60_000.0 }
 }
 /// The names `text_warp` knows, sorted.
 pub fn warp_names() -> Vec<str> { [r.name.clone() for r in PRESET_WARPS] }

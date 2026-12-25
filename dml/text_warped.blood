@@ -6,7 +6,8 @@ fn draw_warped(
     mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, body: office.opc.Node, style: TextStyle, frame: TextFrame,
     box: office.base.Rect,
 ) fails { office.base.Error } {
-    let inner = box.inset(frame.left, frame.top, frame.right, frame.bottom)
+    // Pictures that PowerPoint saved show arches as wide as the shape, but circles inside its insets.
+    let inner = if frame.warp.starts_with("textArch") { box } else { box.inset(frame.left, frame.top, frame.right, frame.bottom) }
     let warp = text_warp(frame.warp, inner.w, inner.h, frame.warp_adjust) ?? {
         kit.warnings.add(.TextWarp, frame.warp)
         return layout_text(mut kit, part, body, style, frame, box.w, box.h)?.draw(mut kit, mut page, part, box)
@@ -120,16 +121,22 @@ priv fn in_bands(warp: TextWarp, letters: [Letters], rows: [f64], fonts: office.
     }
     out
 }
-/// The band of row `r` and how far it stands above the line there: rows of one band stand on each other.
-priv fn row_place(rows: [f64], r: u64, bands: u64) -> (u64, f64) {
+/// The band of row `r` and how far it stands above the line there: rows of one band stand on each other, or hang from the
+/// first one.
+priv fn row_place(warp: TextWarp, rows: [f64], r: u64) -> (u64, f64) {
+    let bands = std.num.max(warp.bands(), 1)
     let band = std.num.min(r * bands / rows.len(), bands - 1)
+    if warp.hangs {
+        let first = r
+        while first > 0 && (first - 1) * bands / rows.len() == band { first -= 1 }
+        return (band, rows[first] - rows[r])
+    }
     let last = r
     while last + 1 < rows.len() && (last + 1) * bands / rows.len() == band { last += 1 }
     (band, rows[last] - rows[r])
 }
 /// The letters set along the lines of a warp, in their own size as long as there is room.
 priv fn TextLayout.along_line(l: TextLayout, warp: TextWarp, letters: [Letters], rows: [f64], part: DrawingPart) -> Vec<WarpedShape> {
-    let bands = std.num.max(warp.bands(), 1)
     let out: Vec<WarpedShape> = []
     // From where to where each row reaches, and where it is aligned.
     let ends: Vec<(f64, f64, f64)> = []
@@ -142,13 +149,13 @@ priv fn TextLayout.along_line(l: TextLayout, warp: TextWarp, letters: [Letters],
     // All rows keep one size: that of the one with the least room.
     let k: f64 = if l.frame.word_art { 100.0 } else { 1.0 }
     for r in 0..rows.len() {
-        let (band, rise) = row_place(rows, r, bands)
+        let (band, rise) = row_place(warp, rows, r)
         let width = ends[r].1 - ends[r].0
         if width > 0.0 { k = k.min(warp.length(band, rise) / width) }
     }
     for s in letters {
         let r = row_of(rows, s.run.matrix.f)
-        let (band, rise) = row_place(rows, r, bands)
+        let (band, rise) = row_place(warp, rows, r)
         let rise = rise * k
         let (from, to, share) = ends[r]
         let room = warp.length(band, rise)

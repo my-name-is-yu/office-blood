@@ -90,5 +90,41 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     // Two columns of 25 points hold a line each, and the last takes the rest.
     let columns = layout_text(mut kit, part, body, TextStyle.empty(), .{ columns: 2, ..plain.clone() }, 200.0, 25.0)?
     assert columns.lines[0].column == 0 && columns.lines[1].column == 1 && columns.lines[2].column == 1
+    // The left margin of text from right to left is on its right.
+    let backwards = TestPart.new("<p:txBody><a:p><a:pPr marL='457200' rtl='1' algn='r'/><a:r><a:t>a</a:t></a:r></a:p><a:p><a:pPr defTabSz='1016000'/><a:r><a:t>1\t2\t3\t4</a:t></a:r></a:p></p:txBody>")
+    let part = DrawingPart { tree: backwards.tree, ..part }
+    let set = layout_text(mut kit, part, backwards.tree.first_child(backwards.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?
+    assert (set.lines[0].x + set.lines[0].width - 164.0).abs() < 1e-6
+    // A default tab that leads out of the area starts the next line.
+    let last = set.lines[set.lines.len() - 1]
+    assert last.top > set.lines[1].top && (last.x - 80.0).abs() < 1e-6
+    true
+}
+test "text stands around the middle of insets that cross" {
+    provide { std.sys.Host } {
+        let fonts = office.font.Db.scan(["/usr/share/fonts"])
+        let done = (try draw_crossed(fonts)).is_ok()
+        fonts.close()
+        assert done
+    }
+}
+priv fn draw_crossed(fonts: office.font.Db) -> bool fails { office.base.Error } {
+    let src = TestPart.new("<p:txBody><a:p><a:r><a:t>one</a:t></a:r></a:p></p:txBody>")
+    let package = lone_package()?
+    let part = DrawingPart {
+        package, tree: src.tree, name: "test", rels: src.rels, theme: src.theme, palette: src.theme.palette(.standard()), fonts, options: src.options,
+    }
+    let body = src.tree.first_child(src.tree.root())
+    let kit = DrawingKit.new()
+    kit.even_lines = true
+    // The insets leave -20 points, whose middle is 50 below the top.
+    for (anchor, top) in [(TextAnchor.Top, 50.0f64), (.Middle, 39.2), (.Bottom, 28.4)] {
+        let frame = TextFrame { left: 0.0, top: 60.0, right: 0.0, bottom: 60.0, anchor }
+        let set = layout_text(mut kit, part, body, TextStyle.empty(), frame, 200.0, 100.0)?
+        let page = office.scene.PageBuilder.new(200.0, 100.0)
+        set.draw(mut kit, mut page, part, .{ w: 200.0, h: 100.0 })
+        let drawn = page.finish()
+        assert (drawn.runs[0].matrix.f - top - 18.0).abs() < 1e-6
+    }
     true
 }
