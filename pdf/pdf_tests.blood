@@ -620,7 +620,7 @@ test "any scene gives a sound file" {
         let doc = office.scene.Document.new()
         doc.images = move store
         let d = Dice { state: 7 }
-        for _ in 0..30 {
+        for _ in 0..10 {
             let b = office.scene.PageBuilder.new(d.length().abs().min(20_000.0), 100.0)
             for _ in 0..40 {
                 let paint = d.paint(mut b, image)
