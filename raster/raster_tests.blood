@@ -476,9 +476,10 @@ priv fn wild_paint(mut r: std.rand.Rng, mut b: office.scene.PageBuilder, image: 
         _ => .Solid(color),
     }
 }
-test "no scene makes the rasteriser trap or run away" {
-    let r = std.rand.seeded(7)
-    for round in 0u64..60 {
+/// Draws scenes of anything that `seed` brings up. Some at a time: a test may take 30 seconds, on a busy machine too.
+priv fn try_wild_scenes(seed: u64) {
+    let r = std.rand.seeded(seed)
+    for round in 0u64..15 {
         let images = office.scene.ImageStore.new()
         let id = quarters(mut images)
         let b = office.scene.PageBuilder.new(100.0, 80.0)
@@ -511,6 +512,10 @@ test "no scene makes the rasteriser trap or run away" {
         assert p.w > 0 && p.pixels[3] == 255
     }
 }
+test "no scene makes the rasteriser trap or run away, one" { try_wild_scenes(7) }
+test "no scene makes the rasteriser trap or run away, two" { try_wild_scenes(8) }
+test "no scene makes the rasteriser trap or run away, three" { try_wild_scenes(9) }
+test "no scene makes the rasteriser trap or run away, four" { try_wild_scenes(10) }
 
 test "PNG files hold the pixels under every filter" {
     // Flat rows, rows alike, slopes both ways, noise, and widths around the vector size.

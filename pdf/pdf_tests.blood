@@ -626,54 +626,58 @@ priv fn Dice.paint(mut d: Dice, mut b: office.scene.PageBuilder, image: office.b
     }
 }
 
-test "any scene gives a sound file" {
-    provide { std.tasks.PoolTasks } {
-        let store = office.scene.ImageStore.new()
-        let .Some(image) = store.add_rgba(2, 1, [255, 0, 0, 255, 0, 0, 255, 128]) else { assert false; return }
-        let doc = office.scene.Document.new()
-        doc.images = move store
-        let d = Dice { state: 7 }
-        for _ in 0..10 {
-            let b = office.scene.PageBuilder.new(d.length().abs().min(20_000.0), 100.0)
-            for _ in 0..40 {
-                let paint = d.paint(mut b, image)
-                match d.below(12) {
-                    0 | 1 => b.fill_rect(d.rect(), paint),
-                    2 | 3 => {
-                        let p = office.base.Path.new()
-                        p.move_to(d.point())
-                        p.cubic_to(d.point(), d.point(), d.point())
-                        if d.below(2) == 0 { p.close(); p.line_to(d.point()) }
-                        if d.below(2) == 0 { b.fill(p, .EvenOdd, paint) }
-                        else { b.stroke(p, .{ width: d.length().min(50.0), dash: [d.length(), d.length()], dash_phase: d.length(), miter_limit: d.length() }, paint) }
-                    },
-                    4 => b.image(.{ image, matrix: .{ a: d.length(), b: d.length(), c: d.length(), d: d.length() }, crop: d.rect(), opacity: d.length() }),
-                    5 => b.push_clip_rect(d.rect()),
-                    6 => b.pop_clip(),
-                    7 => {
-                        let shadow = office.scene.Shadow { matrix: office.base.Matrix.translation(d.below(9).to_f64(), 3.0), blur: d.below(3).to_f64(), color: d.color() }
-                        b.push_layer(.{
-                            opacity: d.length() / 100.0,
-                            shadow: if d.below(2) == 0 { .Some(shadow) } else { .None },
-                            soft_edge: d.below(3).to_f64(),
-                        })
-                    },
-                    8 => b.pop_layer(),
-                    9 => {
-                        let run = office.scene.GlyphRun.at(.{ index: d.below(3).to_u32() }, d.length(), d.point(), paint)
-                        run.synthetic_bold = d.below(2) == 0
-                        let glyphs: Vec<office.scene.Glyph> = [
-                            .{ x: d.length().to_f32(), y: d.length().to_f32(), cluster: d.below(9).to_u32(), id: d.below(65_536).to_u16() }
-                            for _ in 0..d.below(5)
-                        ]
-                        b.glyphs(run, glyphs, "aé漢\n")
-                    },
-                    10 => b.concat(.{ a: d.length(), b: d.length() / 100.0, d: 1.0 }),
-                    _ => b.link(d.rect(), .Place(.{ page: d.below(70).to_u32(), at: d.point() }), "é"),
-                }
+/// Writes pages of anything that `seed` brings up. A few at a time: a test may take 30 seconds, on a busy machine too.
+priv fn try_wild_pages(seed: u64) needs { std.tasks.Tasks } fails { office.base.Error } {
+    let store = office.scene.ImageStore.new()
+    let .Some(image) = store.add_rgba(2, 1, [255, 0, 0, 255, 0, 0, 255, 128]) else { assert false; return }
+    let doc = office.scene.Document.new()
+    doc.images = move store
+    let d = Dice { state: seed }
+    for _ in 0..2 {
+        let b = office.scene.PageBuilder.new(d.length().abs().min(20_000.0), 100.0)
+        for _ in 0..40 {
+            let paint = d.paint(mut b, image)
+            match d.below(12) {
+                0 | 1 => b.fill_rect(d.rect(), paint),
+                2 | 3 => {
+                    let p = office.base.Path.new()
+                    p.move_to(d.point())
+                    p.cubic_to(d.point(), d.point(), d.point())
+                    if d.below(2) == 0 { p.close(); p.line_to(d.point()) }
+                    if d.below(2) == 0 { b.fill(p, .EvenOdd, paint) }
+                    else { b.stroke(p, .{ width: d.length().min(50.0), dash: [d.length(), d.length()], dash_phase: d.length(), miter_limit: d.length() }, paint) }
+                },
+                4 => b.image(.{ image, matrix: .{ a: d.length(), b: d.length(), c: d.length(), d: d.length() }, crop: d.rect(), opacity: d.length() }),
+                5 => b.push_clip_rect(d.rect()),
+                6 => b.pop_clip(),
+                7 => {
+                    let shadow = office.scene.Shadow { matrix: office.base.Matrix.translation(d.below(9).to_f64(), 3.0), blur: d.below(3).to_f64(), color: d.color() }
+                    b.push_layer(.{
+                        opacity: d.length() / 100.0,
+                        shadow: if d.below(2) == 0 { .Some(shadow) } else { .None },
+                        soft_edge: d.below(3).to_f64(),
+                    })
+                },
+                8 => b.pop_layer(),
+                9 => {
+                    let run = office.scene.GlyphRun.at(.{ index: d.below(3).to_u32() }, d.length(), d.point(), paint)
+                    run.synthetic_bold = d.below(2) == 0
+                    let glyphs: Vec<office.scene.Glyph> = [
+                        .{ x: d.length().to_f32(), y: d.length().to_f32(), cluster: d.below(9).to_u32(), id: d.below(65_536).to_u16() }
+                        for _ in 0..d.below(5)
+                    ]
+                    b.glyphs(run, glyphs, "aé漢\n")
+                },
+                10 => b.concat(.{ a: d.length(), b: d.length() / 100.0, d: 1.0 }),
+                _ => b.link(d.rect(), .Place(.{ page: d.below(70).to_u32(), at: d.point() }), "é"),
             }
-            doc.pages.push(b.finish())
         }
-        assert faults(write_plain(doc)?) == ""
+        doc.pages.push(b.finish())
     }
+    assert faults(write_plain(doc)?) == ""
 }
+test "any scene gives a sound file, one" { provide { std.tasks.PoolTasks } { try_wild_pages(7)? } }
+test "any scene gives a sound file, two" { provide { std.tasks.PoolTasks } { try_wild_pages(8)? } }
+test "any scene gives a sound file, three" { provide { std.tasks.PoolTasks } { try_wild_pages(9)? } }
+test "any scene gives a sound file, four" { provide { std.tasks.PoolTasks } { try_wild_pages(10)? } }
+test "any scene gives a sound file, five" { provide { std.tasks.PoolTasks } { try_wild_pages(11)? } }
