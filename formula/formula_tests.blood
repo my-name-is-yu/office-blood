@@ -92,7 +92,7 @@ test "logic and information" {
     check_all([
         ("IF(A1=1,\"yes\",\"no\")", "yes"), ("IF(FALSE,1)", "FALSE"), ("IF(1,,2)", "0"), ("AND(TRUE,1,A1:A5)", "TRUE"), ("OR(FALSE,0)", "FALSE"), ("XOR(TRUE,TRUE,TRUE)", "TRUE"), ("NOT(0)", "TRUE"),
         ("IFERROR(1/0,\"e\")", "e"), ("IFNA(VLOOKUP(\"zz\",B:C,2,0),\"none\")", "none"), ("IFNA(1/0,2)", "#DIV/0!"), ("IFS(A1=2,\"a\",A1=1,\"b\")", "b"), ("SWITCH(3,1,\"a\",3,\"c\",\"d\")", "c"), ("SWITCH(9,1,\"a\",\"d\")", "d"),
-        ("CHOOSE(2,\"a\",\"b\")", "b"), ("ISBLANK(A6)", "TRUE"), ("ISNUMBER(A1)", "TRUE"), ("ISNUMBER(\"1\")", "FALSE"), ("ISTEXT(B1)", "TRUE"), ("ISERROR(E3)", "TRUE"), ("ISNA(NA())", "TRUE"), ("ISEVEN(4)", "TRUE"), ("ISFORMULA(A9)", "TRUE"),
+        ("CHOOSE(2,\"a\",\"b\")", "b"), ("ISBLANK(A6)", "TRUE"), ("ISNUMBER(A1)", "TRUE"), ("ISNUMBER(\"1\")", "FALSE"), ("ISTEXT(B1)", "TRUE"), ("ISERROR(E3)", "TRUE"), ("ISNA(NA())", "TRUE"), ("ISTEXT(#name?)", "FALSE"), ("ISNA(#n/a)", "TRUE"), ("ISEVEN(4)", "TRUE"), ("ISFORMULA(A9)", "TRUE"),
         ("TYPE(B1)", "2"), ("ERROR.TYPE(E3)", "2"), ("LET(x,5,y,x*2,x+y)", "15"), ("_xlfn.IFS(TRUE,1)", "1"), ("IF(E3,1,2)", "#DIV/0!"), ("N(TRUE)", "1"), ("CELL(\"address\",B2)", "$$B$$2"),
     ])
 }

@@ -146,6 +146,15 @@ priv fn FormulaParser.operator(p: FormulaParser, s: view str, spaced: bool) -> O
         _ => { if !spaced { return .None }; (.Intersect, 0, 8) },
     })
 }
+/// Whether `name`, in capitals, stands at a place in capitals or small letters.
+priv fn starts_with_any_case(s: view str, at: u64, name: str) -> bool {
+    if at + name.len() > s.len() { return false }
+    for i in 0..name.len() {
+        let b = s.byte(at + i)
+        if (if b >= 'a' && b <= 'z' { b - 32 } else { b }) != name.byte(i) { return false }
+    }
+    true
+}
 priv fn FormulaParser.prefix(mut p: FormulaParser, s: view str) -> u32 fails { SyntaxError } {
     let _ = p.space(s)
     let c = p.peek(s)
@@ -187,7 +196,7 @@ priv fn FormulaParser.primary(mut p: FormulaParser, s: view str) -> u32 fails { 
         '{' => return p.array(s)?,
         '#' => {
             for i in 0..ERROR_NAMES.len() {
-                if s[p.at..].starts_with(ERROR_NAMES[i]) { p.at += ERROR_NAMES[i].len(); return p.add(.Error(.{ code: i.to_u8() })) }
+                if starts_with_any_case(s, p.at, ERROR_NAMES[i]) { p.at += ERROR_NAMES[i].len(); return p.add(.Error(.{ code: i.to_u8() })) }
             }
             fail SyntaxError { at: p.at }
         },
