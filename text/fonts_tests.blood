@@ -123,6 +123,7 @@ test "odd text does not trap" {
             "", "\u{301}", "\u{200D}\u{FE0F}", "\u{AD}", "\u{644}\u{627}\u{644}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{1F1EF}\u{1F1F5}",
             "\u{202E}abc\u{202C}\u{2067}(\u{5D0}", "\r\n\r\n\t\t", "\u{0915}\u{094D}\u{0937}\u{093F}", "\u{1100}\u{1161}\u{11A8}", "ß\u{130}ŉ", "\u{F0A7}\u{10FFFF}\u{E0041}",
         ]
+        let stuck = false
         for text in texts {
             for vertical in [false, true] {
                 for right_to_left in [false, true] {
@@ -134,7 +135,7 @@ test "odd text does not trap" {
                         let from: u64 = 0
                         while from < n {
                             let f = b.shaped.fit(from, 5.0, true)
-                            assert f.end > from || f.reason == .Tab
+                            stuck = stuck || f.end == from && f.reason != .Tab
                             let page = office.scene.PageBuilder.new(100.0, 100.0)
                             b.shaped.draw(mut page, from, f.end, .{}, b.shaped.justify(from, f, 50.0, .Full), [.{ paint: .Solid(office.base.BLACK) }])
                             from = std.num.max(f.end, from + 1)
@@ -146,6 +147,7 @@ test "odd text does not trap" {
                 }
             }
         }
+        assert !stuck
         fonts.close()
     }
 }

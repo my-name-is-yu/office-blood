@@ -249,11 +249,11 @@ pub fn Shaped.spans(s: Shaped, from: u64, to: u64, gaps: Gaps, mut out: Vec<Span
     }
     if s.mixed { reorder(mut out, mut levels) }
     let pen: f64 = 0.0
-    for k in 0..out.len() {
+    for span in mut out {
         let width: f64 = 0.0
-        for j in out[k].from..out[k].to { width += s.step(j, end, gaps) }
-        out[k].at = pen
-        out[k].width = width
+        for j in span.from..span.to { width += s.step(j, end, gaps) }
+        span.at = pen
+        span.width = width
         pen += width
     }
 }

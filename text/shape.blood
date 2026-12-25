@@ -42,7 +42,7 @@ pub fn Shaper.shape(
     let n = out.text.len()
     if n > 0 {
         let rules = BreakRules.new(options.kinsoku)
-        rules.scan(text, mut s.breaks)
+        if rules.scan(text, mut s.breaks) { warnings.add(.ComplexScript, "line breaks without spaces") }
         let bidi = options.right_to_left || needs_bidi(text)
         if bidi { s.bidi.resolve(text, out.level) }
         out.clusters.reserve(n / 2 + 1)

@@ -51,7 +51,9 @@ pub struct Run {
 
 /// Choices that hold for a whole paragraph.
 pub struct ShapeOptions {
-    /// Lines run from top to bottom; East Asian characters stand upright and others lie on their side.
+    /// Lines run from top to bottom; East Asian characters stand upright and others lie on their side: `tbRl` in
+    /// Word, `eaVert` in DrawingML. Text that is only turned, as with `vert`, `vert270` and `btLr`, is shaped and
+    /// fitted as horizontal text and drawn under a turned transform.
     pub vertical: bool = false
     /// With `vertical`, stands every character upright, as in stacked WordArt text.
     pub stacked: bool = false

@@ -13,7 +13,7 @@ namespace office.tools.text_measure
 
 priv struct Sample { runs: Vec<office.text.Run>, options: office.text.ShapeOptions, width: f64, text: str }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     let timed = args.len() == 2 && args[0] == "--time"
     if args.len() != 1 && !timed {
@@ -88,7 +88,7 @@ priv fn measure_all(fonts: office.font.Db, samples: [Sample]) -> std.bytes.Bytes
 }
 
 /// Shapes and fits everything over and over for about a second, first with a new shaper each time.
-priv fn time_all(fonts: office.font.Db, samples: [Sample]) -> std.bytes.Bytes needs { std.sys.Clock } {
+priv fn time_all(fonts: office.font.Db, samples: [Sample]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     let shaped = office.text.Shaped.new()
     let warnings = office.base.Warnings.new()

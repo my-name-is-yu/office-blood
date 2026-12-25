@@ -5,12 +5,12 @@ namespace office.text
 /// only, and not after other punctuation, as in a file name or an address.
 pub fn break_opportunities(text: str, kinsoku: Kinsoku, mut out: Vec<LineBreak>) {
     let rules = BreakRules.new(kinsoku)
-    rules.scan(text, mut out)
+    let _ = rules.scan(text, mut out)
 }
 /// The same by the default rules of UAX #14 alone.
 pub fn unicode_break_opportunities(text: str, mut out: Vec<LineBreak>) {
     let rules = BreakRules { unicode: true, ..BreakRules.new(.{}) }
-    rules.scan(text, mut out)
+    let _ = rules.scan(text, mut out)
 }
 
 /// `Kinsoku` made ready for lookups.
@@ -83,12 +83,15 @@ priv struct BreakState {
 @derive(Copy, Eq)
 priv enum NumberState { None, Inside, Closed }
 
-fn BreakRules.scan(r: BreakRules, text: str, mut out: Vec<LineBreak>) {
+/// Fills `out`. True when the text has a stretch of Thai, Lao, Khmer or Burmese that is long enough to hold more
+/// than one word: only a dictionary could tell where it breaks, and there is none.
+fn BreakRules.scan(r: BreakRules, text: str, mut out: Vec<LineBreak>) -> bool {
     out.clear()
     out.reserve(text.len())
     let bytes: [u8] = text
     let n = bytes.len
     let s = BreakState {}
+    let (stretch, unknown): (u64, bool) = (0, false)
     let i: u64 = 0
     while i < n {
         let b0 = bytes[i]
@@ -108,11 +111,14 @@ fn BreakRules.scan(r: BreakRules, text: str, mut out: Vec<LineBreak>) {
             i += 1
             continue
         }
+        stretch = if class == LB_SA { stretch + 1 } else { 0 }
+        if stretch > 10 { unknown = true }
         let next = if i + len < n && (class == LB_OP || class == LB_HY) { bytes[i + len] } else { 0 }
         out.push(r.step(mut s, cp, info, next, i == 0))
         for _ in 1..len { out.push(.No) }
         i += len
     }
+    unknown
 }
 
 /// Decides on the break before `cp` and moves the state past it. `next` is the first byte after an `OP` or `HY`.
