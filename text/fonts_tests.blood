@@ -65,6 +65,15 @@ test "Japanese lines with real fonts" {
         }
         b.style.han = .Japanese
 
+        // A simplified letter that a Japanese font lacks brings the lines of the font that Office takes for it.
+        b.style.east_asian = fonts.find("MS Mincho", .{})
+        b.shape(fonts, "\u{65E5}\u{4F18}", .{})
+        if b.real && b.style.east_asian.substituted && fonts.face(b.style.east_asian.id).glyph(0x4F18) == 0 && b.warnings.is_clean() {
+            assert b.shaped.pieces[0].line.ascent < 10.0
+            assert near(b.shaped.pieces[b.shaped.pieces.len() - 1].line.ascent, 10.58)
+        }
+        b.style.east_asian = gothic
+
         // A bracket that starts a line stays where it is, and without kerning neighbours keep their blank.
         b.style.kern = false
         b.shape(fonts, "「あ」「い", .{ compress_punctuation: true, kern_punctuation: true })

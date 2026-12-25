@@ -236,8 +236,9 @@ priv fn Shaper.advance(
     let found = s.pick(fonts, style, asked, plain_hyphen(fonts, asked.id, cp))
     if found is .Some(m) {
         how.font = m
-        // The font of the file has what its stand-in lacks.
-        if asked.substituted && asked.line.leading > 0.0 { how.font.line = asked.line }
+        // The font of the file has what its stand-in lacks, but a Japanese one no simplified letters: see `YAHEI_LINE`.
+        let foreign = style.han == .Japanese && m.id != asked.id && cp >= 0x4E00 && cp <= 0x9FFF
+        if asked.substituted && asked.line.leading > 0.0 && !foreign { how.font.line = asked.line }
     } else {
         warnings.add(.GlyphMissing, "U+${hex4(cp)}")
     }
