@@ -138,6 +138,7 @@ test "headers show their fields and fonts" {
     }
     let spare = office.base.Warnings.new()
     let theme_color = read_header("&K04-050x", .{}, Workbook.load(workbook_of("", "", "")?, "xl/workbook.xml", .{}, mut spare)?, mut spare)
+    assert read_header("a & b", .{}, Workbook.load(workbook_of("", "", "")?, "xl/workbook.xml", .{}, mut spare)?, mut spare).center.len() == 2 && spare.is_clean()
     assert theme_color.center[0].font.color == .Some(office.dml.excel_tint(office.dml.Theme.standard().colors[4], -0.5))
 }
 
@@ -169,6 +170,8 @@ test "paper sizes and lengths" {
     let u = office.opc.Tree.parse("$read<pageSetup paperWidth='100mm' paperHeight='5in'/></worksheet>", "s", .{})?
     let q = PageSetup.read(u, u.root(), true)
     assert q.width == 360.0 && (q.height - 283.46).abs() < 0.01
+    let v = office.opc.Tree.parse("$read<pageSetup paperSize='0'/></worksheet>", "s", .{})?
+    assert (PageSetup.read(v, v.root(), false).width - 595.28).abs() < 0.01
 }
 
 test "the heavier of two borders shows, and lines that go on are one" {

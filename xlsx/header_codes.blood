@@ -80,7 +80,11 @@ fn read_header(code: str, usual: CellFont, workbook: Workbook, mut warnings: off
                 i = std.num.min(end + 1, code.len())
             },
             _ => {
-                if k < '0' || k > '9' { warnings.add(.HeaderFooterCode, "unknown code"); continue }
+                if k < '0' || k > '9' {
+                    // A lone `&` before a blank or a sign shows nothing in Excel either; a letter may be a code of its own.
+                    if upper >= 'A' && upper <= 'Z' { warnings.add(.HeaderFooterCode, "unknown code") }
+                    continue
+                }
                 let size = (k - '0').to_f64()
                 while i < code.len() && code.byte(i) >= '0' && code.byte(i) <= '9' { size = (size * 10.0 + (code.byte(i) - '0').to_f64()).min(1000.0); i += 1 }
                 if size > 0.0 { font.size = size.min(409.0) }

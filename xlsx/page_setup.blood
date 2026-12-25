@@ -85,7 +85,8 @@ priv fn pages_attr(t: office.opc.Tree, node: office.opc.Node, name: str) -> u32 
     std.num.clamp(t.attr_i64(node, name) ?? 1, 0, 32767).to_u32()
 }
 /// The size of the paper held upright, in points: Letter for a page setup without a size, as the schema has it. Without
-/// any page setup Excel takes the paper of the printer, which is A4 in most places.
+/// any page setup, and for size 0 and numbers that only a printer knows, Excel takes the paper of the printer, which is A4
+/// in most places.
 priv fn paper_size(t: office.opc.Tree, setup: office.opc.Node, valid: bool) -> (f64, f64) {
     if !setup.exists() || !valid { return (office.base.mm(210.0), office.base.mm(297.0)) }
     if paper_length(t.attr(setup, "paperWidth") ?? "") is .Some(w) {
@@ -93,7 +94,7 @@ priv fn paper_size(t: office.opc.Tree, setup: office.opc.Node, valid: bool) -> (
     }
     let index = t.attr_i64(setup, "paperSize") ?? 1
     let (w, h) = if index > 0 && index.to_u64() < PAPER_SIZES.len() { PAPER_SIZES[index.to_u64()] } else { (0u16, 0u16) }
-    if w == 0 { return (612.0, 792.0) }
+    if w == 0 { return (office.base.mm(210.0), office.base.mm(297.0)) }
     (office.base.mm(w.to_f64() / 10.0), office.base.mm(h.to_f64() / 10.0))
 }
 /// An `ST_PositiveUniversalMeasure` such as `210mm`, in points.

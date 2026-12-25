@@ -104,4 +104,5 @@ Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. N
 - `sc/source/filter/oox/{pagesettings,unitconverter,worksheethelper,worksheetfragment,sheetdatacontext}.cxx`: digit widths,
   page setup defaults, row heights of files from Excel
 - `sc/source/ui/view/printfun.cxx`: how the scale for a number of pages is found, and that blank pages are left out
+- `sc/source/core/data/{patattr,table1}.cxx`: which formats of empty cells count for the range that is printed
 - `filter/source/msfilter/util.cxx`: paper sizes by number, compiled into `xlsx/page_setup.blood`
