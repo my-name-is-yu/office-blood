@@ -459,7 +459,8 @@ priv fn Engine.size_line(
                 // Spacing counts in lines of the grid, and higher text and pictures take whole ones. All stand in the middle.
                 height = grid_height(natural, grid).max(grid * of)
                 baseline = ascent + (height - natural) / 2.0
-                spare = (height - natural) / 2.0
+                // Letters may stand in the last line of a page without the room below them, objects may not.
+                if !pictures { spare = (height - natural) / 2.0 }
             } else if of < 1.0 && of > 0.0 {
                 height = natural * of
                 baseline = if descent > text_descent || ascent > text_ascent { ascent - (natural - height) } else { height * 0.8 }

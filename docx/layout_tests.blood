@@ -317,6 +317,16 @@ test "the line between rows comes on top of the least height of a row" {
     m.paras[0] = even_lines()
     assert distance(lay(m)?) == 32.0
 }
+test "on a document grid letters may use the last room of a page, and objects may not" {
+    let body = lines(4, 0)
+    let m = sample(body.clone())
+    m.sections[0].grid = .{ kind: .Lines, pitch: 42.0 }
+    // The fourth line of the grid ends below the page, and its letters above.
+    assert lay(m)?.pages.len() == 1
+    m.body[3] = .Paragraph(Paragraph { props: 0, mark: 0, text: "*", runs: [.{ end: 1, props: 0, kind: .Drawing(0) }] })
+    m.drawings = [Drawing { width: 20.0, height: 20.0 }]
+    assert lay(m)?.pages.len() == 2
+}
 test "header rows stay together" {
     let body = lines(5, 0)
     let rows: Vec<Row> = []
