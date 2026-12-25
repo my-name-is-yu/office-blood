@@ -42,15 +42,16 @@ pub fn child_space(t: office.opc.Tree, xfrm: office.opc.Node, box: office.base.R
 
 /// The space inside a group: where its children go on the page.
 @derive(Copy)
-struct GroupSpace {
+pub struct GroupSpace {
     /// Of the group on the page.
-    placement: Placement = Placement {}
+    pub placement: Placement = Placement {}
     /// What the children count in.
-    inner: office.base.Rect = office.base.Rect {}
-    scale_x: f64 = 1.0
-    scale_y: f64 = 1.0
+    pub inner: office.base.Rect = office.base.Rect {}
+    pub scale_x: f64 = 1.0
+    pub scale_y: f64 = 1.0
 }
-fn GroupSpace.new(placement: Placement, inner: office.base.Rect) -> GroupSpace {
+/// The space of a group that stands at `placement` and whose children count in `inner`.
+pub fn GroupSpace.new(placement: Placement, inner: office.base.Rect) -> GroupSpace {
     GroupSpace {
         placement, inner,
         scale_x: if inner.w > 0.0 { placement.box.w / inner.w } else { 1.0 },
@@ -59,7 +60,7 @@ fn GroupSpace.new(placement: Placement, inner: office.base.Rect) -> GroupSpace {
 }
 /// A child of the group as it stands on the page. Shapes keep their right angles: a group that is stretched changes the
 /// sides of a turned shape and not its form, and one that is flipped turns it the other way.
-fn GroupSpace.place(g: GroupSpace, p: Placement) -> Placement {
+pub fn GroupSpace.place(g: GroupSpace, p: Placement) -> Placement {
     let c = p.box.center()
     let across = is_on_side(p.turn)
     let w = p.box.w * (if across { g.scale_y } else { g.scale_x })

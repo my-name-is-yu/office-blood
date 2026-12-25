@@ -5,16 +5,16 @@
 /// number of pages is known. A body that shows such numbers is laid out a second time when they were guessed wrong.
 namespace office.docx
 
-/// Lays the document out. Images go from `media` to the result.
+/// Lays the document out. `package` is the one that `model` was read from, for charts and pictures. Images go from `media` to the result.
 pub fn lay_out(
-    model: Model, move media: Media, fonts: office.font.Db, options: office.base.Options, mut warnings: office.base.Warnings,
+    package: office.opc.Package, model: Model, move media: Media, fonts: office.font.Db, options: office.base.Options, mut warnings: office.base.Warnings,
 ) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error } {
     if model.sections.is_empty() || model.paras.is_empty() || model.runs.is_empty() { fail office.base.Error.malformed("word/document.xml", "no sections") }
     let facts = PageFacts { bookmarks: Map.new() }
     let drafts: Vec<PageDraft> = []
-    let e = Engine.new(.{ model, fonts, options, facts }, move media)
+    let e = Engine.new(.{ package, model, fonts, options, facts }, move media)
     for pass in 0..2u64 {
-        let cx = Context { model, fonts, options, facts }
+        let cx = Context { package, model, fonts, options, facts }
         e.paginate(cx, mut drafts)?
         let found = e.facts_from(model, drafts)
         let again = e.guessed && pass == 0
@@ -23,15 +23,14 @@ pub fn lay_out(
         e.start_over()
         drafts.clear()
     }
-    let cx = Context { model, fonts, options, facts }
+    let cx = Context { package, model, fonts, options, facts }
     let document = office.scene.Document.new()
     for d in move drafts { document.pages.push(e.finish_page(cx, move d)?) }
     for f in e.found { if !document.dests.contains(f.name) { document.dests.insert(f.name.clone(), f.dest) } }
     document.bookmarks = std.mem.take(mut e.headings)
     warnings.merge(e.warnings)
     let Engine { media: rest, .. } = move e
-    let Media { images, .. } = move rest
-    document.images = move images
+    document.images = Media.finish(move rest, mut warnings)
     document
 }
 
@@ -67,7 +66,7 @@ priv fn Engine.finish_page(mut e: Engine, cx: Context, move d: PageDraft) -> off
     let page = office.scene.PageBuilder.new(d.area.width, d.area.height)
     let whole = office.base.Rect.new(0.0, 0.0, d.area.width, d.area.height)
     if set.background is .Some(c) { page.fill_rect(whole, .Solid(c)); e.backdrop = .Some(c) }
-    if set.background_art is .Some(a) { e.media.draw_art(a, whole.w, whole.h, cx.fonts, cx.options, mut page, mut e.warnings)? }
+    if set.background_art is .Some(a) { e.media.draw_art(cx.package, a, whole.w, whole.h, cx.fonts, cx.options, mut page, mut e.warnings)? }
     if borders is .Some(b) && b.behind { e.draw_page_borders(mut page, d.area, b) }
     e.page = .{ number: d.number, format: s.page_format, section: d.section, index: d.index }
     e.grid = s.grid

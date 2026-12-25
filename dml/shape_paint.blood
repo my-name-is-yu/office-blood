@@ -2,10 +2,10 @@ namespace office.dml
 
 /// Where a shape is painted: its box in the current coordinates, how far those are turned, and the fill of the group.
 @derive(Copy)
-struct Area { box: office.base.Rect, turn: f64, group: office.scene.Paint }
+pub struct Area { pub box: office.base.Rect, pub turn: f64, pub group: office.scene.Paint = .None }
 
 /// Fills the paths of a shape. `source` is the part that a picture fill was read from.
-fn fill_geometry(
+pub fn fill_geometry(
     mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, geometry: Geometry, fill: Fill, source: str, area: Area,
 ) {
     if fill is .None { return }
@@ -45,7 +45,7 @@ fn draw_picture(mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: D
     }
 }
 /// Draws the outline of a shape with its line ends.
-fn stroke_geometry(mut kit: DrawingKit, mut page: office.scene.PageBuilder, geometry: Geometry, line: LineStyle, area: Area) {
+pub fn stroke_geometry(mut kit: DrawingKit, mut page: office.scene.PageBuilder, geometry: Geometry, line: LineStyle, area: Area) {
     if !line.is_visible() { return }
     let paint = if line.fill is .Some(f) { if f is .Group { area.group } else { f.paint(mut page, area.box, area.turn) } } else { office.scene.Paint.None }
     if line.fill is .Some(.Picture(_)) { kit.warnings.add(.LineStyle, "line filled with a picture"); return }

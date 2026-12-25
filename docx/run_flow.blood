@@ -26,6 +26,8 @@ struct RunFlow {
     is_body: bool = false
     /// The formats of the run being read, for the marks of fields.
     props: u32 = 0
+    /// The paragraph holds an equation that stands alone.
+    math_align: Option<Align> = .None
 }
 struct OpenField {
     code: str = ""

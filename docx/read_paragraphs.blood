@@ -29,7 +29,7 @@ fn DocReader.read_blocks(
             "w:bookmarkStart" => f.bookmark(t.attr(c, "w:name") ?? ""),
             "w:altChunk" => r.read_chunk(s, c),
             "m:oMathPara" | "m:oMath" => {
-                r.read_math(s, c, r.plain_run(look), mut f)
+                r.read_math(s, c, r.plain_run(look), mut f)?
                 r.finish_line(look, mut f, mut out)
             },
             _ => {},
@@ -76,10 +76,32 @@ priv fn DocReader.read_paragraph(
     let list = r.para_forms[form].list
     let p = Paragraph { props: r.para_forms[form].props, mark, outline: r.para_forms[form].outline }
     f.take_line(mut p)
+    if f.math_align is .Some(a) {
+        f.math_align = .None
+        if !has_letters(p.text) { p.props = r.aligned_para(p.props, a) }
+    }
     p.only_section_break = section.exists() && p.text.is_empty()
     if list is .Some(l) && !p.only_section_break { p.label = r.make_label(t, ppr, l, place) }
     out.push(.Paragraph(move p))
     if section.exists() && f.is_body { r.read_section(s, section, out.len())? }
+}
+
+/// Whether there is more than objects and blanks.
+priv fn has_letters(text: str) -> bool {
+    for c in text.chars() { if c > 0x20 && c != 0xFFFC && c != 0x2028 { return true } }
+    false
+}
+/// The same paragraph properties with another alignment.
+priv fn DocReader.aligned_para(mut r: DocReader, props: u32, align: Align) -> u32 {
+    if r.model.paras[props.to_u64()].align == align { return props }
+    let key = "$props:$align"
+    if r.para_ids.lookup_str(key) is .Some(i) { return i.to_u32() }
+    let p = r.model.paras[props.to_u64()].clone()
+    p.align = align
+    r.model.paras.push(move p)
+    let i = r.model.paras.len() - 1
+    r.para_ids.insert(move key, i)
+    i.to_u32()
 }
 
 /// Reads what stands inside a paragraph, a hyperlink or another element around runs.
@@ -114,7 +136,7 @@ fn DocReader.read_inline(mut r: DocReader, s: StoryPart, node: office.opc.Node, 
                 r.end_field(s, mut f)
             },
             "w:bookmarkStart" => f.bookmark(t.attr(c, "w:name") ?? ""),
-            "m:oMath" | "m:oMathPara" => r.read_math(s, c, f.props, mut f),
+            "m:oMath" | "m:oMathPara" => r.read_math(s, c, f.props, mut f)?,
             "w:subDoc" => r.warnings.add(.EmbeddedDocument, "subdocument"),
             _ => {},
         }

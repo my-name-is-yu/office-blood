@@ -57,7 +57,7 @@ fn Engine.draw_object(
         match p {
             .Art { art, width, height, matrix } => {
                 page.concat(stretched(matrix, sx, sy))
-                e.media.draw_art(art, width * sx, height * sy, cx.fonts, cx.options, mut page, mut e.warnings)?
+                e.media.draw_art(cx.package, art, width * sx, height * sy, cx.fonts, cx.options, mut page, mut e.warnings)?
             },
             .Text { frame, width, height, matrix } => {
                 if next < stories.len() {

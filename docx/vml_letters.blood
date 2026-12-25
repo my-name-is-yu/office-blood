@@ -1,0 +1,100 @@
+namespace office.docx
+
+/// Draws the text of WordArt stretched over a box of `w` by `h` points at the origin.
+fn draw_vml_letters(
+    l: VmlLetters, s: VmlShape, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: office.dml.DrawingPart, w: f64, h: f64,
+) {
+    let size = 100.0
+    let style = office.text.RunStyle.new(part.fonts, .{ latin: l.family.clone() }, office.font.Style.new(l.bold, l.italic), size, mut kit.warnings)
+    let lines = l.text.replace("\r\n", "\n").replace("\\n", "\n").split("\n")
+    let shaped: Vec<office.text.Shaped> = []
+    let width: f64 = 0.0
+    for line in lines {
+        if shaped.len() >= 100 { break }
+        let one = office.text.Shaped.new()
+        kit.shaper.shape(part.fonts, line, [.{ end: line.len(), style: style.clone() }], .{}, mut one, mut kit.warnings)
+        width = width.max(one.width(0, one.len(), .{}))
+        shaped.push(move one)
+    }
+    let metrics = style.latin.line
+    let (ascent, descent) = (metrics.ascent * size, metrics.descent * size)
+    let step = ascent + descent
+    let whole = office.base.Rect { w: width, h: step * shaped.len().to_f64() }
+    if whole.is_empty() || w <= 0.0 || h <= 0.0 { return }
+    let paint = s.fill.paint(mut page, .{ w, h }, s.turn)
+    if s.fill is .Picture(_) { kit.warnings.add(.TextEffect, "picture in letters"); paint = .Solid(office.base.BLACK) }
+
+    let ink = office.base.Path.new()
+    let is_plain = l.warp == "textPlain" || l.warp.is_empty()
+    if !is_plain || l.trim || s.line.is_visible() {
+        for i in 0..shaped.len() { outline_text(shaped[i], part.fonts, ascent + step * i.to_f64(), centered(shaped[i], width), mut ink) }
+    }
+    let from = if l.trim { ink.tight_bounds() ?? whole } else { whole }
+    if from.is_empty() { return }
+    if is_plain {
+        let m = office.base.Matrix.rect_to_rect(from, .{ w, h })
+        page.save()
+        page.concat(m)
+        for i in 0..shaped.len() {
+            shaped[i].draw(mut page, 0, shaped[i].len(), .{ x: centered(shaped[i], width), y: ascent + step * i.to_f64() }, .{}, [.{ paint }])
+        }
+        page.restore()
+        ink.transform(m)
+    } else {
+        let warp = office.dml.text_warp(l.warp, w, h, []) ?? { kit.warnings.add(.TextWarp, l.warp); return }
+        let bent = office.base.Path.new()
+        if warp.follows { follow_line(warp, shaped, part.fonts, ascent, mut bent) } else {
+            // Lines are shared out over the bands of the warp.
+            let bands = std.num.max(warp.bands(), 1)
+            for i in 0..shaped.len() {
+                let one = office.base.Path.new()
+                outline_text(shaped[i], part.fonts, ascent, centered(shaped[i], width), mut one)
+                warp.bend(i * bands / shaped.len(), one, .{ w: width, h: step }, mut bent)
+            }
+        }
+        page.fill(bent, .NonZero, paint)
+        ink = move bent
+    }
+    if s.line.is_visible() {
+        let geometry = office.dml.Geometry { paths: [.{ path: move ink, fill: .Normal, stroke: true }], text: .{ w, h }, sites: [] }
+        office.dml.stroke_geometry(mut kit, mut page, geometry, s.line, .{ box: .{ w, h }, turn: s.turn })
+    }
+}
+priv fn centered(s: office.text.Shaped, width: f64) -> f64 { (width - s.width(0, s.len(), .{})) / 2.0 }
+/// Adds the outlines of a line with its baseline at `y`.
+priv fn outline_text(s: office.text.Shaped, fonts: office.font.Db, y: f64, x: f64, mut out: office.base.Path) {
+    let pen = x
+    for p in s.pieces {
+        let face = fonts.face(p.font)
+        for k in p.cluster..p.cluster_end {
+            let c = s.clusters[k.to_u64()]
+            for g in c.glyph..s.clusters[k.to_u64() + 1].glyph {
+                let one = s.glyphs[g.to_u64()]
+                let _ = face.outline(one.gid, .{ a: p.size * p.width_scale, d: -p.size, e: pen + one.x.to_f64(), f: y + one.y.to_f64() }, mut out)
+                pen += one.advance.to_f64()
+            }
+        }
+    }
+}
+/// Sets whole glyphs along the lines of a warp such as `textArchUp`.
+priv fn follow_line(warp: office.dml.TextWarp, lines: [office.text.Shaped], fonts: office.font.Db, ascent: f64, mut out: office.base.Path) {
+    for i in 0..lines.len() {
+        let s = lines[i]
+        let band = i * warp.bands() / lines.len()
+        let width = s.width(0, s.len(), .{})
+        let k = warp.length(band, 0.0) / width.max(1e-6)
+        let pen = 0.0
+        for p in s.pieces {
+            let face = fonts.face(p.font)
+            for c in p.cluster..p.cluster_end {
+                for g in s.clusters[c.to_u64()].glyph..s.clusters[c.to_u64() + 1].glyph {
+                    let one = s.glyphs[g.to_u64()]
+                    let half = one.advance.to_f64() / 2.0
+                    let at = warp.place(band, (pen + half) * k, 0.0)
+                    let _ = face.outline(one.gid, at.concat(.{ a: p.size * p.width_scale * k, d: -p.size * k, e: (one.x.to_f64() - half) * k, f: one.y.to_f64() * k }), mut out)
+                    pen += one.advance.to_f64()
+                }
+            }
+        }
+    }
+}

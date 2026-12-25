@@ -1,0 +1,101 @@
+namespace office.docx
+
+/// The declarations of a `style` attribute of VML, in lower case but for values.
+struct VmlStyle { priv items: Vec<(str, str)> }
+fn VmlStyle.parse(text: view str) -> VmlStyle {
+    let out: Vec<(str, str)> = []
+    for part in text.to_owned().split(";") {
+        let at = part.find(":") ?? continue
+        if out.len() < 200 { out.push((part[..at].trim().lower(), part[at + 1..].trim())) }
+    }
+    VmlStyle { items: move out }
+}
+/// The last value given to a property.
+fn VmlStyle.get(s: VmlStyle, name: str) -> Option<view str> {
+    let i = s.items.len()
+    while i > 0 {
+        i -= 1
+        if s.items[i].0 == name { return .Some(s.items[i].1) }
+    }
+    .None
+}
+/// A length in points; a number without a unit counts in `unit` points.
+fn VmlStyle.length(s: VmlStyle, name: str, unit: f64) -> Option<f64> { vml_length(s.get(name)?, unit) }
+/// The value of a property that is a number, such as `mso-width-percent`.
+fn VmlStyle.number(s: VmlStyle, name: str) -> Option<f64> {
+    let v = (try std.num.parse_f64(s.get(name)?.trim())).ok()?
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+/// A length of CSS or VML. Pixels are 96 to an inch; `emu` is known too.
+fn vml_length(text: view str, unit: f64) -> Option<f64> {
+    let s = text.trim().lower()
+    if s.ends_with("px") { return vml_number(s[..s.len() - 2], 0.75) }
+    if s.ends_with("emu") { return vml_number(s[..s.len() - 3], 1.0 / office.base.EMU_PER_PT) }
+    if s.ends_with("%") { return .None }
+    parse_measure(s, unit)
+}
+priv fn vml_number(s: view str, unit: f64) -> Option<f64> {
+    let v = (try std.num.parse_f64(s.trim())).ok()?
+    if v.is_finite() && v.abs() < 1e9 { .Some(v * unit) } else { .None }
+}
+/// A part of one: `0.5`, `50%`, or `32768f` in parts of 65536.
+fn vml_fraction(text: view str) -> Option<f64> {
+    let s = text.trim()
+    if s.ends_with("f") { return vml_number(s[..s.len() - 1], 1.0 / 65536.0) }
+    if s.ends_with("%") { return vml_number(s[..s.len() - 1], 0.01) }
+    vml_number(s, 1.0)
+}
+/// An angle in degrees: plain, or `fd` in parts of 65536.
+fn vml_angle(text: view str) -> Option<f64> {
+    let s = text.trim()
+    let v = (if s.ends_with("fd") { vml_number(s[..s.len() - 2], 1.0 / 65536.0) } else { vml_number(s, 1.0) })?
+    .Some(v - (v / 360.0).floor() * 360.0)
+}
+fn vml_bool(text: view str) -> bool { match text { "t" | "true" | "1" | "on" | "True" => true, _ => false } }
+/// Two values with a comma between them; a missing one is `.None`.
+fn vml_pair(text: view str) -> (Option<str>, Option<str>) {
+    let parts = text.to_owned().split(",")
+    let first: Option<str> = if parts.len() > 0 && !parts[0].trim().is_empty() { .Some(parts[0].trim()) } else { .None }
+    let second: Option<str> = if parts.len() > 1 && !parts[1].trim().is_empty() { .Some(parts[1].trim()) } else { .None }
+    (move first, move second)
+}
+/// A colour: `#rrggbb`, `#rgb`, a name, or one with an index of the old palette or a change such as `fill darken(118)` after
+/// it. `other` is the colour that `fill` and `line` stand for.
+fn vml_color(text: view str, other: office.base.Color) -> Option<office.base.Color> {
+    let s = text.trim()
+    if s.is_empty() { return .None }
+    let end = s.find(" ") ?? s.len()
+    let name = s[..end].lower()
+    let rest = s[end..].trim()
+    if name.starts_with("#") {
+        if name.len() == 4 {
+            let long = ""
+            for i in 1u64..4 { long.push(name[i..i + 1]); long.push(name[i..i + 1]) }
+            return office.base.Color.from_hex(long)
+        }
+        return office.base.Color.from_hex(name[1..])
+    }
+    if name.starts_with("rgb(") {
+        let list = s[4..s.len()].clone()
+        let parts = list.split(",")
+        if parts.len() < 3 { return .None }
+        let v = [0u8, 0u8, 0u8]
+        for i in 0u64..3 { v[i] = (vml_number(parts[i].replace(")", ""), 1.0) ?? 0.0).to_u8() }
+        return .Some(office.base.Color.rgb(v[0], v[1], v[2]))
+    }
+    if name == "fill" || name == "line" || name == "this" {
+        let open = rest.find("(") ?? { return .Some(other) }
+        let close = rest.find(")") ?? rest.len()
+        let k = (vml_number(rest[open + 1..std.num.max(close, open + 1)], 1.0) ?? 255.0) / 255.0
+        return .Some(match rest[..open].trim() {
+            "darken" => office.base.Color { a: other.a, ..office.base.BLACK.lerp(other, k) },
+            "lighten" => office.base.Color { a: other.a, ..office.base.WHITE.lerp(other, k) },
+            _ => other,
+        })
+    }
+    if name == "none" { return .None }
+    // HTML names green for what DrawingML calls `green` too, but knows both spellings of grey.
+    if office.dml.named_color(name) is .Some(c) { return .Some(c) }
+    if office.base.Color.from_hex(name) is .Some(c) { .Some(.{ a: 255, ..c }) } else { .None }
+}

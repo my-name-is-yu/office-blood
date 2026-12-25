@@ -4,6 +4,7 @@ namespace office.docx
 struct DocReader {
     package: view office.opc.Package
     options: view office.base.Options
+    fonts: view office.font.Db
     styles: Styles
     numbering: Numbering
     themed: Themed
@@ -23,6 +24,12 @@ struct DocReader {
     /// Nodes of `styles.tree` whose formats hold inside a table cell, the weakest first. Entry 0 is empty, for text outside tables.
     table_looks: Vec<Vec<office.opc.Node>>
     table_look_ids: Map<str, u32>
+    /// Beside `table_looks`: the colour of text in a shape, from the style of the shape.
+    look_colors: Vec<Option<office.base.Color>>
+    /// Shape types of VML by part and id.
+    shape_types: Map<str, office.opc.Node>
+    /// Between the margins of the last section, for lines that take all of the width.
+    text_width: f64
     link_ids: Map<str, u32>
     /// Headers and footers by part name.
     story_ids: Map<str, u32>
@@ -36,6 +43,10 @@ struct DocReader {
     /// Text boxes that go on in others: `txbxId` to the number of the chain.
     chains: Map<str, u32>
     next_chain: u32
+    /// The places in chains of VML text boxes that others name as the next.
+    chain_places: Map<str, TextChain>
+    /// From `w:numPicBulletId` to an index in `Model.drawings`.
+    bullet_pictures: Map<i64, u32>
 }
 /// What the reader needs to know of a run format and the layout does not.
 struct RunNote { hidden: bool, deleted: bool, latin_language: str, east_asian_language: str }
@@ -79,6 +90,7 @@ fn DocReader.base_state(mut r: DocReader, place: TextPlace) -> RunState {
     s.east_asian_language = r.themed.east_asian_language.clone()
     s.complex_language = r.themed.complex_language.clone()
     let t = r.styles.tree
+    s.props.color = r.look_colors[place.look.to_u64()]
     s.apply(t, r.styles.default_run, true, r.themed)
     s.sized = false
     s.begin_level()
@@ -230,7 +242,7 @@ fn DocReader.make_label(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.No
     if r.run_notes[props.to_u64()].hidden { return .None }
     let nt = r.numbering.tree
     let suffix: LabelSuffix = match nt.child_val(node, "w:suff") ?? "tab" { "space" => .Space, "nothing" => .Nothing, _ => .Tab }
-    let picture = r.picture_bullet(nt.attr_i64(nt.child(node, "w:lvlPicBulletId"), "w:val"))
+    let picture: Option<u32> = if nt.attr_i64(nt.child(node, "w:lvlPicBulletId"), "w:val") is .Some(id) { r.bullet_pictures.lookup(id) } else { .None }
     let legacy = nt.child(node, "w:legacy")
     // An empty label still has its tab, unless the level has no text by intent.
     if text.is_empty() && picture.is_none() && (suffix == .Nothing || !node.exists()) { return .None }
@@ -252,6 +264,17 @@ fn DocReader.table_look(mut r: DocReader, move nodes: Vec<office.opc.Node>) -> u
     if r.table_look_ids.lookup_str(key) is .Some(i) { return i }
     let i = r.table_looks.len().to_u32()
     r.table_looks.push(move nodes)
+    r.look_colors.push(.None)
+    r.table_look_ids.insert(move key, i)
+    i
+}
+/// The look of text in a shape whose style gives it a colour.
+fn DocReader.colored_look(mut r: DocReader, c: office.base.Color) -> u32 {
+    let key = "color ${c.to_rgb24()}"
+    if r.table_look_ids.lookup_str(key) is .Some(i) { return i }
+    let i = r.table_looks.len().to_u32()
+    r.table_looks.push([])
+    r.look_colors.push(.Some(c))
     r.table_look_ids.insert(move key, i)
     i
 }

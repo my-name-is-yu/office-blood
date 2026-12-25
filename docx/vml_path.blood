@@ -1,0 +1,242 @@
+namespace office.docx
+
+/// The curves of a VML shape: a path of its own language with numbers from formulas, in the units of `coordsize`.
+struct VmlOutline {
+    paths: Vec<VmlOutlinePath>
+    /// The first `textboxrect`, in the same units.
+    text: Option<office.base.Rect> = .None
+}
+/// Coordinates run from 0 to `VML_UNIT` over the box of the shape.
+struct VmlOutlinePath { path: office.base.Path, fill: bool, stroke: bool }
+
+/// What formulas and paths can refer to.
+struct VmlNumbers {
+    adjust: Vec<f64>
+    /// The results of the formulas so far.
+    guides: Vec<f64> = []
+    origin_x: f64 = 0.0
+    origin_y: f64 = 0.0
+    width: f64 = 1000.0
+    height: f64 = 1000.0
+    /// Of the shape on the page, in points.
+    points_x: f64 = 0.0
+    points_y: f64 = 0.0
+    line_width: f64 = 0.0
+}
+const VML_UNIT: f64 = 1000.0
+priv const MAX_GUIDES: u64 = 1000
+priv const MAX_PATH_STEPS: u64 = 200_000
+
+/// Works out one `v:f eqn` and remembers it as the next `@n`.
+fn VmlNumbers.add_formula(mut n: VmlNumbers, text: view str) {
+    if n.guides.len() >= MAX_GUIDES { return }
+    let words: Vec<str> = []
+    for w in text.to_owned().split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    let v: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0u64..3 { if i + 1 < words.len() { v[i] = n.value(words[i + 1]) } }
+    let (a, b, c) = (v[0], v[1], v[2])
+    let turn = office.base.RADIANS / 65536.0
+    let r = match if words.is_empty() { "" } else { words[0].lower() } {
+        "val" => a,
+        "sum" => a + b - c,
+        "product" | "prod" => if c == 0.0 { a * b } else { a * b / c },
+        "mid" => (a + b) / 2.0,
+        "abs" => a.abs(),
+        "min" => a.min(b),
+        "max" => a.max(b),
+        "if" => if a > 0.0 { b } else { c },
+        "mod" => (a * a + b * b + c * c).sqrt(),
+        "atan2" => b.atan2(a) / turn,
+        "sin" => a * (b * turn).sin(),
+        "cos" => a * (b * turn).cos(),
+        "cosatan2" => a * c.atan2(b).cos(),
+        "sinatan2" => a * c.atan2(b).sin(),
+        "sqrt" => a.max(0.0).sqrt(),
+        "sumangle" => a + b * 65536.0 - c * 65536.0,
+        "ellipse" => if b == 0.0 { 0.0 } else { c * (1.0 - a / b * (a / b)).max(0.0).sqrt() },
+        "tan" => a * (b * turn).tan(),
+        _ => 0.0,
+    }
+    n.guides.push(if r.is_finite() { r } else { 0.0 })
+}
+/// A number, `@n`, `#n` or a name.
+fn VmlNumbers.value(n: VmlNumbers, word: view str) -> f64 {
+    if word.is_empty() { return 0.0 }
+    let first = word.byte(0)
+    if first == '@' || first == '#' {
+        let i = (try std.num.parse_u64(word[1..])).ok() ?? { return 0.0 }
+        let list = if first == '@' { n.guides.view_of() } else { n.adjust.view_of() }
+        return if i < list.len() { list[i] } else { 0.0 }
+    }
+    if first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z' {
+        return match word.to_owned().lower() {
+            "width" => n.width, "height" => n.height, "xcenter" => n.origin_x + n.width / 2.0, "ycenter" => n.origin_y + n.height / 2.0,
+            "hasstroke" | "hasfill" | "linedrawn" => 1.0,
+            "pixellinewidth" => n.line_width / 0.75, "pixelwidth" => n.points_x / 0.75, "pixelheight" => n.points_y / 0.75,
+            "emuwidth" => n.points_x * office.base.EMU_PER_PT, "emuheight" => n.points_y * office.base.EMU_PER_PT,
+            "emuwidth2" => n.points_x * office.base.EMU_PER_PT / 2.0, "emuheight2" => n.points_y * office.base.EMU_PER_PT / 2.0,
+            _ => 0.0,
+        }
+    }
+    let v = std.num.parse_f64(word) ?? 0.0
+    if v.is_finite() { v } else { 0.0 }
+}
+fn VmlNumbers.place(n: VmlNumbers, x: f64, y: f64) -> office.base.Point {
+    .{ x: vml_near((x - n.origin_x) / n.width) * VML_UNIT, y: vml_near((y - n.origin_y) / n.height) * VML_UNIT }
+}
+/// Keeps wild coordinates within a thousand boxes.
+priv fn vml_near(v: f64) -> f64 { if v.is_finite() { v.max(-1000.0).min(1000.0) } else { 0.0 } }
+
+/// A path in pieces: a command with all numbers up to the next one.
+priv struct PathReader { text: str, at: u64 }
+/// The next command in lower case, empty at the end. Numbers go to `out`; nothing between two commas is 0.
+priv fn PathReader.next(mut p: PathReader, n: VmlNumbers, mut out: Vec<f64>) -> str {
+    out.clear()
+    let t = p.text
+    while p.at < t.len() && !is_letter(t.byte(p.at)) { p.at += 1 }
+    if p.at >= t.len() { return "" }
+    // Commands of two letters are those that begin with these.
+    let c = t[p.at..p.at + 1].lower()
+    let two = if p.at + 2 <= t.len() && is_letter(t.byte(p.at + 1)) { t[p.at..p.at + 2].lower() } else { "" }
+    let name = match two {
+        "nf" | "ns" | "ae" | "al" | "at" | "ar" | "wa" | "wr" | "qx" | "qy" | "qb" | "ha" | "hb" | "hc" | "hd" | "he" | "hf" | "hg" | "hh" | "hi" => two,
+        _ => c,
+    }
+    p.at += name.len()
+    // After a separator a number is due, even if nothing stands there.
+    let due = false
+    while p.at < t.len() {
+        let b = t.byte(p.at)
+        if b == ',' {
+            if due || out.is_empty() { out.push(0.0) }
+            due = true
+            p.at += 1
+            continue
+        }
+        if b <= ' ' { p.at += 1; continue }
+        if is_letter(b) { break }
+        let start = p.at
+        p.at += 1
+        while p.at < t.len() {
+            let d = t.byte(p.at)
+            if d >= '0' && d <= '9' || d == '.' { p.at += 1 } else { break }
+        }
+        out.push(n.value(t[start..t.floor_char_boundary(p.at)]))
+        p.at = std.num.max(t.floor_char_boundary(p.at), start + 1)
+        while p.at < t.len() && !t.is_char_boundary(p.at) { p.at += 1 }
+        due = false
+        if out.len() > MAX_PATH_STEPS { break }
+    }
+    if due && !out.is_empty() { out.push(0.0) }
+    name
+}
+priv fn is_letter(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+/// Reads a path. Without curves the result has no paths.
+fn VmlOutline.read(text: view str, n: VmlNumbers) -> VmlOutline {
+    let out = VmlOutline { paths: [] }
+    let r = PathReader { text: text.to_owned(), at: 0 }
+    let args: Vec<f64> = []
+    let current = VmlOutlinePath { path: .new(), fill: true, stroke: true }
+    let (x, y) = (n.origin_x, n.origin_y)
+    let steps: u64 = 0
+    loop {
+        let name = r.next(n, mut args)
+        steps += 1 + args.len()
+        if name.is_empty() || steps > MAX_PATH_STEPS { break }
+        let relative = name == "t" || name == "r" || name == "v"
+        match name {
+            "m" | "t" => if args.len() >= 2 {
+                if relative { x += args[0]; y += args[1] } else { x = args[0]; y = args[1] }
+                current.path.move_to(n.place(x, y))
+                // More points after the first are lines.
+                for i in 1..args.len() / 2 { if relative { x += args[2 * i]; y += args[2 * i + 1] } else { x = args[2 * i]; y = args[2 * i + 1] }; current.path.line_to(n.place(x, y)) }
+            } else if name == "m" { x = 0.0; y = 0.0; current.path.move_to(n.place(x, y)) },
+            "l" | "r" => for i in 0..args.len() / 2 {
+                if relative { x += args[2 * i]; y += args[2 * i + 1] } else { x = args[2 * i]; y = args[2 * i + 1] }
+                current.path.line_to(n.place(x, y))
+            },
+            "c" | "v" => for i in 0..(args.len() + 5) / 6 {
+                // Writers leave zeros out at the end.
+                let a: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                for k in 0u64..6 { a[k] = (if 6 * i + k < args.len() { args[6 * i + k] } else { 0.0 }) + (if relative { if k % 2 == 0 { x } else { y } } else { 0.0 }) }
+                current.path.cubic_to(n.place(a[0], a[1]), n.place(a[2], a[3]), n.place(a[4], a[5]))
+                x = a[4]
+                y = a[5]
+            },
+            "x" => current.path.close(),
+            "e" => {
+                out.finish(mut current)
+                current = VmlOutlinePath { path: .new(), fill: true, stroke: true }
+            },
+            "nf" => current.fill = false,
+            "ns" => current.stroke = false,
+            "at" | "ar" | "wa" | "wr" => for i in 0..args.len() / 8 {
+                let a = args.view_of()[8 * i..8 * i + 8]
+                let end = arc_between(n, mut current.path, a, name.starts_with("w"), name.ends_with("r"))
+                x = end.x
+                y = end.y
+            },
+            "ae" | "al" => for i in 0..args.len() / 6 {
+                let a = args.view_of()[6 * i..6 * i + 6]
+                let (start, sweep) = (a[4] / 65536.0, a[5] / 65536.0)
+                let end = push_arc(n, mut current.path, a[0], a[1], a[2].abs(), a[3].abs(), -start, -sweep, name == "al")
+                x = end.x
+                y = end.y
+            },
+            "qx" | "qy" => {
+                let across = name == "qx"
+                for i in 0..args.len() / 2 {
+                    let (tx, ty) = (args[2 * i], args[2 * i + 1])
+                    // A quarter of an ellipse, which starts along one axis and ends along the other.
+                    let k = 0.5522847498
+                    if across { current.path.cubic_to(n.place(x + (tx - x) * k, y), n.place(tx, ty + (y - ty) * k), n.place(tx, ty)) }
+                    else { current.path.cubic_to(n.place(x, y + (ty - y) * k), n.place(tx + (x - tx) * k, ty), n.place(tx, ty)) }
+                    x = tx
+                    y = ty
+                    across = !across
+                }
+            },
+            "qb" => {
+                let count = args.len() / 2
+                for i in 0..count {
+                    if i + 1 >= count { break }
+                    let (cx, cy) = (args[2 * i], args[2 * i + 1])
+                    let (nx, ny) = (args[2 * i + 2], args[2 * i + 3])
+                    let last = i + 2 == count
+                    let (ex, ey) = if last { (nx, ny) } else { ((cx + nx) / 2.0, (cy + ny) / 2.0) }
+                    current.path.quad_to(n.place(cx, cy), n.place(ex, ey))
+                    x = ex
+                    y = ey
+                }
+            },
+            _ => {},
+        }
+    }
+    out.finish(mut current)
+    out
+}
+priv fn VmlOutline.finish(mut o: VmlOutline, mut p: VmlOutlinePath) {
+    if p.path.is_empty() { return }
+    o.paths.push(std.mem.replace(mut p, .{ path: .new(), fill: true, stroke: true }))
+}
+/// Part of the ellipse in a box, from the ray through one point to that through another. Gives where it ends.
+priv fn arc_between(n: VmlNumbers, mut path: office.base.Path, a: [f64], clockwise: bool, move_first: bool) -> office.base.Point {
+    let (cx, cy) = ((a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0)
+    let (rx, ry) = ((a[2] - a[0]).abs() / 2.0, (a[3] - a[1]).abs() / 2.0)
+    if rx == 0.0 || ry == 0.0 { path.line_to(n.place(cx, cy)); return .{ x: cx, y: cy } }
+    let start = ((a[5] - cy) / ry).atan2((a[4] - cx) / rx) / office.base.RADIANS
+    let end = ((a[7] - cy) / ry).atan2((a[6] - cx) / rx) / office.base.RADIANS
+    let sweep = end - start
+    if clockwise { while sweep <= 0.0 { sweep += 360.0 } } else { while sweep >= 0.0 { sweep -= 360.0 } }
+    push_arc(n, mut path, cx, cy, rx, ry, start, sweep, move_first)
+}
+/// Angles are clockwise on the page.
+priv fn push_arc(n: VmlNumbers, mut path: office.base.Path, cx: f64, cy: f64, rx: f64, ry: f64, start: f64, sweep: f64, move_first: bool) -> office.base.Point {
+    let turn = sweep.max(-360.0).min(360.0)
+    let (a, b) = (start * office.base.RADIANS, (start + turn) * office.base.RADIANS)
+    let first = n.place(cx + rx * a.cos(), cy + ry * a.sin())
+    if move_first || path.is_empty() { path.move_to(first) } else { path.line_to(first) }
+    path.arc(n.place(cx, cy), rx / n.width * VML_UNIT, ry / n.height * VML_UNIT, start, turn)
+    .{ x: cx + rx * b.cos(), y: cy + ry * b.sin() }
+}

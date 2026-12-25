@@ -8,8 +8,6 @@ struct Numbering {
     list_ids: Map<i64, u64>
     nums: Vec<ListNum>
     num_ids: Map<i64, u64>
-    /// From `w:numPicBulletId` to its node.
-    pictures: Map<i64, office.opc.Node>
 }
 priv const LEVELS: u64 = 9
 struct AbstractList {
@@ -34,10 +32,9 @@ struct ListNum {
 /// `styles` holds the numbering styles that lists refer to.
 fn Numbering.read(move tree: office.opc.Tree, styles: Styles) -> Numbering {
     let root = tree.root()
-    let out = Numbering { lists: [], list_ids: Map.new(), nums: [], num_ids: Map.new(), pictures: Map.new(), tree: office.opc.Tree.empty() }
+    let out = Numbering { lists: [], list_ids: Map.new(), nums: [], num_ids: Map.new(), tree: office.opc.Tree.empty() }
     for n in tree.children(root) {
         match tree.name(n) {
-            "w:numPicBullet" => out.pictures.insert(tree.attr_i64(n, "w:numPicBulletId") ?? 0, n),
             "w:abstractNum" => {
                 let list = AbstractList { levels: read_levels(tree, n), styles: ["", "", "", "", "", "", "", "", ""] }
                 for i in 0..LEVELS { list.styles[i] = (tree.child_val(list.levels[i], "w:pStyle") ?? "").to_owned() }

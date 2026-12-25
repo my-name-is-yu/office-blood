@@ -107,6 +107,13 @@ fn color_attr(t: office.opc.Tree, n: office.opc.Node, name: str) -> Option<view 
     if t.attr(n, name) is .Some(v) { return .Some(v) }
     t.attr(n, office.opc.key("w14:$name"))
 }
+/// The colour with a name of `ST_PresetColorVal` or `ST_SystemColorVal`, whatever its case: HTML and VML know the same ones.
+pub fn named_color(name: view str) -> Option<office.base.Color> {
+    let wanted = name.to_owned().lower()
+    for c in PRESET_COLORS { if c.name.lower() == wanted { return .Some(office.base.Color.from_rgb24(c.rgb)) } }
+    for c in SYSTEM_COLORS { if c.name.lower() == wanted { return .Some(office.base.Color.from_rgb24(c.rgb)) } }
+    .None
+}
 priv fn find_color(table: [NamedColor], name: view str) -> Option<office.base.Color> {
     let (lo, hi) = (0u64, table.len())
     while lo < hi {

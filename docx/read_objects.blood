@@ -1,15 +1,273 @@
 namespace office.docx
 
+/// Reads a `wp:inline` or `wp:anchor` and puts it into the paragraph.
 fn DocReader.push_drawing(mut r: DocReader, s: StoryPart, node: office.opc.Node, look: u32, depth: u64, props: u32, mut f: RunFlow) fails { office.base.Error } {
-    r.warnings.add(.CustomGeometry, "drawing")
+    let t = s.tree
+    let floating = t.is(node, "wp:anchor")
+    if !floating && !t.is(node, "wp:inline") || !f.is_visible() { return }
+    let named = t.child(node, "wp:docPr")
+    if t.attr_bool(named, "hidden") ?? false { return }
+    let extent = t.child(node, "wp:extent")
+    let d = Drawing {
+        width: office.base.emu(std.num.clamp(t.attr_i64(extent, "cx") ?? 0, 0, 100_000_000)),
+        height: office.base.emu(std.num.clamp(t.attr_i64(extent, "cy") ?? 0, 0, 100_000_000)),
+        extra: read_emu_edges(t, t.child(node, "wp:effectExtent"), "l", "t", "r", "b"),
+    }
+    if floating { d.anchor = .Some(read_anchor(t, node)) }
+    let click = t.child(named, "a:hlinkClick")
+    if s.rels.by_id(t.attr(click, "r:id") ?? "") is .Some(rel) {
+        let tip = t.attr(click, "tooltip") ?? ""
+        if rel.external { d.link = .Some(r.add_link(.Uri(rel.target.clone()), tip)) }
+        else if !rel.fragment.is_empty() { d.link = .Some(r.add_link(.Named(rel.fragment.clone()), tip)) }
+    }
+    let content = frame_content(t, node)
+    let place = office.dml.Placement { box: .{ w: d.width, h: d.height } }
+    r.read_object(s, content, place, look, depth, mut d.parts)?
+    if d.parts.is_empty() { r.warnings.add(.UnknownElement, "empty drawing") }
+    f.push_object(props, .Drawing(r.add_drawing(move d)))
 }
-fn DocReader.push_vml(mut r: DocReader, s: StoryPart, node: office.opc.Node, look: u32, depth: u64, props: u32, mut f: RunFlow) fails { office.base.Error } {
-    r.warnings.add(.VmlShape, "shape")
+fn DocReader.add_drawing(mut r: DocReader, move d: Drawing) -> u32 {
+    r.model.drawings.push(move d)
+    (r.model.drawings.len() - 1).to_u32()
 }
-/// The picture with a `w:numPicBulletId`, in `Model.drawings`.
-fn DocReader.picture_bullet(mut r: DocReader, id: Option<i64>) -> Option<u32> { .None }
-/// The letters of a formula one after the other.
-fn DocReader.read_math(mut r: DocReader, s: StoryPart, node: office.opc.Node, props: u32, mut f: RunFlow) {
-    r.warnings.add(.Math, "equation")
-    for n in s.tree.descendants(node, "m:t") { f.push_text(s.tree.text(n), props) }
+priv fn read_emu_edges(t: office.opc.Tree, node: office.opc.Node, left: str, top: str, right: str, bottom: str) -> Edges {
+    .{ left: emu_edge(t, node, left), top: emu_edge(t, node, top), right: emu_edge(t, node, right), bottom: emu_edge(t, node, bottom) }
+}
+priv fn emu_edge(t: office.opc.Tree, node: office.opc.Node, name: str) -> f64 { office.base.emu(std.num.clamp(t.attr_i64(node, name) ?? 0, 0, 50_000_000)) }
+
+/// Reads the element that a drawing holds, which fills `place`: art for what is drawn, and boxes for its text.
+priv fn DocReader.read_object(
+    mut r: DocReader, s: StoryPart, node: office.opc.Node, place: office.dml.Placement, look: u32, depth: u64, mut out: Vec<DrawingPart>,
+) fails { office.base.Error } {
+    r.options.limits.check_depth(depth)?
+    let t = s.tree
+    match t.name(node) {
+        "" => return,
+        "c:chart" | "cx:chart" | "dgm:relIds" => {
+            let art = r.media.add(.Frame { part: s.index, node })
+            out.push(art_part(art, place))
+            return
+        },
+        // An object that another program locked: its shapes are those of a group.
+        "lc:lockedCanvas" => {
+            for c in t.children(node) {
+                let xfrm = t.child(t.child(c, "a:spPr"), "a:xfrm")
+                if t.is(c, "a:sp") || t.is(c, "a:pic") || t.is(c, "a:grpSp") || t.is(c, "a:cxnSp") {
+                    let own = office.dml.Placement.read(t, xfrm) ?? place
+                    let art = r.media.add(.Object { part: s.index, node: c, place: .{ turn: own.turn, flip_x: own.flip_x, flip_y: own.flip_y } })
+                    out.push(art_part(art, own))
+                }
+            }
+            return
+        },
+        _ => {},
+    }
+    let own = own_turn(t, node, place)
+    let art = r.media.add(.Object { part: s.index, node, place: .{ turn: own.turn, flip_x: own.flip_x, flip_y: own.flip_y } })
+    out.push(art_part(art, own))
+    r.read_shape_text(s, node, own, look, depth, mut out)?
+}
+/// `place` with the turn and the flips that the object has itself.
+priv fn own_turn(t: office.opc.Tree, node: office.opc.Node, place: office.dml.Placement) -> office.dml.Placement {
+    let pr = office.dml.child_named(t, node, "spPr")
+    let group = office.dml.child_named(t, node, "grpSpPr")
+    let own = office.dml.Placement.read(t, t.child(if pr.exists() { pr } else { group }, "a:xfrm")) ?? { return place }
+    .{ box: place.box, turn: own.turn, flip_x: own.flip_x, flip_y: own.flip_y }
+}
+/// Art draws its own turn; the part only moves it to its box.
+fn art_part(art: u32, place: office.dml.Placement) -> DrawingPart {
+    .Art { art, width: place.box.w, height: place.box.h, matrix: office.base.Matrix.translation(place.box.x, place.box.y) }
+}
+/// Adds the text boxes of a shape, or of all shapes in a group.
+priv fn DocReader.read_shape_text(
+    mut r: DocReader, s: StoryPart, node: office.opc.Node, own: office.dml.Placement, look: u32, depth: u64, mut out: Vec<DrawingPart>,
+) fails { office.base.Error } {
+    r.options.limits.check_depth(depth)?
+    let t = s.tree
+    match office.dml.child_named(t, node, "txbx").exists() || office.dml.child_named(t, node, "linkedTxbx").exists() {
+        true => { r.read_text_box(s, node, own, look, depth, mut out)?; return },
+        false => {},
+    }
+    match t.name(node) { "wpg:wgp" | "wpg:grpSp" | "wpc:wpc" | "a:grpSp" => {}, _ => return }
+    let xfrm = t.child(office.dml.child_named(t, node, "grpSpPr"), "a:xfrm")
+    let space = office.dml.GroupSpace.new(own, office.dml.child_space(t, xfrm, own.box))
+    for c in t.children(node) {
+        let pr = office.dml.child_named(t, c, "spPr")
+        let props = if pr.exists() { pr } else { office.dml.child_named(t, c, "grpSpPr") }
+        let place = office.dml.Placement.read(t, t.child(props, "a:xfrm")) ?? { if t.is(c, "wpg:wgp") { .{ box: own.box } } else { continue } }
+        r.read_shape_text(s, c, space.place(place), look, depth + 1, mut out)?
+    }
+}
+priv fn DocReader.read_text_box(
+    mut r: DocReader, s: StoryPart, node: office.opc.Node, own: office.dml.Placement, look: u32, depth: u64, mut out: Vec<DrawingPart>,
+) fails { office.base.Error } {
+    let t = s.tree
+    let frame = office.dml.TextFrame.new()
+    frame.apply(t, office.dml.body_properties(t, node))
+    let pr = office.dml.child_named(t, node, "spPr")
+    let area = office.base.Rect { w: own.box.w, h: own.box.h }
+    if office.dml.shape_geometry(t, pr, own.box.w, own.box.h, mut r.warnings) is .Some(g) { area = g.text }
+    let style = office.dml.Look.from_style(t, office.dml.child_named(t, node, "style"), r.themed.theme, r.themed.palette, mut r.warnings)
+    style.apply(t, pr, r.themed.palette, mut r.warnings)
+    let box = TextBox {
+        margins: .{ left: frame.left, top: frame.top, right: frame.right, bottom: frame.bottom },
+        align: match frame.anchor { .Top => .Top, .Middle => .Center, .Bottom => .Bottom },
+        direction: match frame.flow {
+            .Horizontal => .Horizontal, .Turned => .TurnedRight, .TurnedBack => .TurnedLeft, .EastAsian => .Vertical, .Mongolian => .VerticalLeft,
+            _ => .Vertical,
+        },
+        grow: frame.autofit is .Shape,
+        wrap: frame.wrap,
+        fill: if style.fill is .Some(f) { f.color() } else { .None },
+    }
+    if frame.flow == .Stacked || frame.flow == .StackedRightToLeft { r.warnings.add(.VerticalText, "stacked letters") }
+    if !frame.warp.is_empty() { r.warnings.add(.TextWarp, frame.warp) }
+    if frame.columns > 1 { r.warnings.add(.ColumnLayout, "columns in a text box") }
+    let text = office.dml.child_named(t, node, "txbx")
+    let linked = office.dml.child_named(t, node, "linkedTxbx")
+    if t.attr(text, "id") is .Some(id) { if r.is_chain(t, id) { box.chain = .Some(.{ id: r.chain(s, id), sequence: 0 }) } }
+    if linked.exists() {
+        let sequence = std.num.clamp(t.attr_i64(linked, "seq") ?? 1, 1, 10_000).to_u32()
+        box.chain = .Some(.{ id: r.chain(s, t.attr(linked, "id") ?? ""), sequence })
+    }
+    let inner = if style.text_color is .Some(c) { r.colored_look(c) } else { 0u32 }
+    r.read_box_blocks(s, office.dml.child_named(t, text, "txbxContent"), inner, depth, mut box.blocks)?
+    out.push(text_part(own, area, frame.turn, frame.upright, move box))
+}
+/// The text area of a shape as a part. Text turns with its shape, unless it is to stand upright, and is never mirrored.
+fn text_part(own: office.dml.Placement, area: office.base.Rect, more: f64, upright: bool, move frame: TextBox) -> DrawingPart {
+    let (w, h) = (own.box.w, own.box.h)
+    let box = office.base.Rect {
+        x: if own.flip_x { w - area.right() } else { area.x }, y: if own.flip_y { h - area.bottom() } else { area.y }, w: area.w, h: area.h,
+    }
+    let turn = if upright { more } else { own.turn + more + if own.flip_y { 180.0 } else { 0.0 } }
+    let whole = office.dml.Placement { box: own.box, turn: own.turn }.matrix()
+    let inner = office.base.Matrix.rotation_about(turn - own.turn, box.center())
+    .Text { frame: move frame, width: box.w, height: box.h, matrix: whole.concat(inner).concat(office.base.Matrix.translation(box.x, box.y)) }
+}
+/// Reads the paragraphs of a text box. Fields and lists go on, but the paragraph around the box is another one.
+fn DocReader.read_box_blocks(mut r: DocReader, s: StoryPart, node: office.opc.Node, look: u32, depth: u64, mut out: Vec<Block>) fails { office.base.Error } {
+    if !node.exists() { return }
+    let f = RunFlow {}
+    r.read_blocks(s, node, look, depth + 1, mut f, mut out)?
+    r.finish_line(look, mut f, mut out)
+}
+priv fn DocReader.is_chain(r: DocReader, t: office.opc.Tree, id: view str) -> bool {
+    for n in t.descendants(t.root(), "wps:linkedTxbx") { if t.attr(n, "id") == .Some(id) { return true } }
+    false
+}
+/// The number of the chain of text boxes with this id in this part.
+fn DocReader.chain(mut r: DocReader, s: StoryPart, id: view str) -> u32 {
+    let key = "${s.index}/$id"
+    if r.chains.lookup_str(key) is .Some(i) { return i }
+    let i = r.next_chain
+    r.next_chain += 1
+    r.chains.insert(move key, i)
+    i
+}
+
+/// The place of a `wp:anchor`.
+priv fn read_anchor(t: office.opc.Tree, node: office.opc.Node) -> Anchor {
+    let a = Anchor {
+        horizontal: read_position(t, t.child(node, "wp:positionH"), true),
+        vertical: read_position(t, t.child(node, "wp:positionV"), false),
+        distance: read_emu_edges(t, node, "distL", "distT", "distR", "distB"),
+        behind: t.attr_bool(node, "behindDoc") ?? false,
+        order: t.attr_i64(node, "relativeHeight") ?? 0,
+        allow_overlap: t.attr_bool(node, "allowOverlap") ?? true,
+        layout_in_cell: t.attr_bool(node, "layoutInCell") ?? true,
+    }
+    if t.attr_bool(node, "simplePos") ?? false {
+        let p = t.child(node, "wp:simplePos")
+        a.horizontal = .{ from: .Page, at: .Offset(office.base.emu(t.attr_i64(p, "x") ?? 0)) }
+        a.vertical = .{ from: .Page, at: .Offset(office.base.emu(t.attr_i64(p, "y") ?? 0)) }
+    }
+    for c in t.children(node) {
+        let wrap: Wrap = match t.name(c) {
+            "wp:wrapSquare" => .Square, "wp:wrapTight" => .Tight, "wp:wrapThrough" => .Through, "wp:wrapTopAndBottom" => .TopAndBottom,
+            "wp14:sizeRelH" => { a.part_width = read_part_of(t, c, "wp14:pctWidth"); continue },
+            "wp14:sizeRelV" => { a.part_height = read_part_of(t, c, "wp14:pctHeight"); continue },
+            _ => continue,
+        }
+        a.wrap = wrap
+        a.side = match t.attr(c, "wrapText") { .Some("left") => .Left, .Some("right") => .Right, .Some("largest") => .Largest, _ => .Both }
+        for p in t.children(t.child(c, "wp:wrapPolygon")) {
+            if a.polygon.len() < 10_000 { a.polygon.push(.{ x: (t.attr_f64(p, "x") ?? 0.0) / 21600.0, y: (t.attr_f64(p, "y") ?? 0.0) / 21600.0 }) }
+        }
+    }
+    a
+}
+priv fn read_position(t: office.opc.Tree, node: office.opc.Node, across: bool) -> Place {
+    let from = relative_from(t.attr(node, "relativeFrom") ?? "", if across { .Column } else { .Paragraph })
+    let align = t.child(node, "wp:align")
+    if align.exists() {
+        return .{ from, at: match t.text(align).trim() { "center" => .Center, "right" | "bottom" => .High, "inside" => .Inside, "outside" => .Outside, _ => .Low } }
+    }
+    for name in ["wp14:pctPosHOffset", "wp14:pctPosVOffset"] {
+        let part = t.child(node, name)
+        if part.exists() { if (try std.num.parse_f64(t.text(part).trim())).ok() is .Some(v) { return .{ from, at: .Part(v / 100000.0) } } }
+    }
+    let offset = office.opc.parse_whole(t.text(t.child(node, "wp:posOffset"))) ?? 0
+    .{ from, at: .Offset(office.base.emu(std.num.clamp(offset, -100_000_000, 100_000_000))) }
+}
+fn relative_from(name: view str, or: RelativeFrom) -> RelativeFrom {
+    match name {
+        "page" => .Page, "margin" => .Margin, "column" => .Column, "character" => .Character, "paragraph" => .Paragraph, "line" => .Line,
+        "leftMargin" => .LeftMargin, "rightMargin" => .RightMargin, "topMargin" => .TopMargin, "bottomMargin" => .BottomMargin,
+        "insideMargin" => .InsideMargin, "outsideMargin" => .OutsideMargin, _ => or,
+    }
+}
+priv fn read_part_of(t: office.opc.Tree, node: office.opc.Node, name: str) -> Option<PartOf> {
+    let v = (try std.num.parse_f64(t.text(t.child(node, name)).trim())).ok()?
+    if !(v > 0.0 && v < 1e7) { return .None }
+    .Some(.{ from: relative_from(t.attr(node, "relativeFrom") ?? "", .Page), part: v / 100000.0 })
+}
+
+/// Reads the formats inside equations.
+priv struct RunLooks { themed: view Themed }
+impl office.math.MathHost for RunLooks {
+    fn look(h: Self, t: office.opc.Tree, properties: office.opc.Node, base: office.math.MathLook) -> office.math.MathLook {
+        let out = base.clone()
+        if measure(t, t.child(properties, "w:sz"), "w:val", 0.5) is .Some(v) { out.size = v.max(0.5).min(1638.0) }
+        let color = t.child(properties, "w:color")
+        if color.exists() { out.paint = .Solid(read_word_color(t, color, "w:val", "w:theme", h.themed) ?? office.base.BLACK) }
+        if t.flag(properties, "w:b") is .Some(v) { out.bold = v }
+        out
+    }
+}
+/// Sets an equation and puts it into the line. Those in an `m:oMathPara` stand alone, one below the other.
+fn DocReader.read_math(mut r: DocReader, s: StoryPart, node: office.opc.Node, props: u32, mut f: RunFlow) fails { office.base.Error } {
+    if !f.is_visible() { return }
+    let t = s.tree
+    let alone = t.is(node, "m:oMathPara")
+    if alone {
+        f.math_align = .Some(match t.attr(t.child(t.child(node, "m:oMathParaPr"), "m:jc"), "m:val") { .Some("left") => .Start, .Some("right") => .End, _ => .Center })
+        let first = true
+        for c in t.each(node, "m:oMath") {
+            if !first { f.push_text("\u{2028}", props) }
+            first = false
+            r.push_equation(s, c, props, true, mut f)?
+        }
+        return
+    }
+    r.push_equation(s, node, props, false, mut f)?
+}
+priv fn set_equation(
+    themed: Themed, fonts: office.font.Db, t: office.opc.Tree, node: office.opc.Node, run: RunProps, display: bool, limits: office.base.Limits,
+    mut warnings: office.base.Warnings,
+) -> office.math.MathLayout fails { office.base.Error } {
+    let look = office.math.MathLook {
+        size: run.size, paint: .Solid(run.color ?? office.base.BLACK), text_latin: run.fonts.latin.clone(), text_east_asian: run.fonts.east_asian.clone(),
+    }
+    office.math.layout_math(RunLooks { themed }, fonts, t, node, look, display, limits, mut warnings)?
+}
+priv fn DocReader.push_equation(mut r: DocReader, s: StoryPart, node: office.opc.Node, props: u32, display: bool, mut f: RunFlow) fails { office.base.Error } {
+    let w = office.base.Warnings.new()
+    let layout = set_equation(r.themed, r.fonts, s.tree, node, r.model.runs[props.to_u64()], display, r.options.limits, mut w)?
+    r.warnings.merge(w)
+    let (width, height, descent) = (layout.width, layout.ascent + layout.descent, layout.descent)
+    if !(width > 0.0) || !height.is_finite() { return }
+    let art = r.media.add(.Math(move layout))
+    let place = office.dml.Placement { box: .{ w: width, h: height } }
+    f.push_object(props, .Drawing(r.add_drawing(.{ width, height, descent, parts: [art_part(art, place)] })))
 }

@@ -1,0 +1,432 @@
+namespace office.docx
+
+/// A VML shape ready to draw at any size.
+struct VmlShape {
+    form: VmlForm
+    fill: office.dml.Fill = .None
+    line: office.dml.LineStyle
+    effects: office.dml.Effects = office.dml.Effects {}
+    turn: f64 = 0.0
+    flip_x: bool = false
+    flip_y: bool = false
+    /// `v:imagedata`, with the relationship id of the part the shape stands in.
+    picture: Option<office.dml.PictureFill> = .None
+    letters: Option<VmlLetters> = .None
+}
+enum VmlForm {
+    Rect
+    /// The radius as a part of the shorter side.
+    Round { part: f64 }
+    Oval
+    Outline { outline: VmlOutline }
+    /// A DrawingML preset, for shape types that the file names but does not hold.
+    Preset { name: str }
+}
+/// WordArt: text stretched over the shape.
+struct VmlLetters {
+    text: str
+    family: str
+    bold: bool
+    italic: bool
+    letter_spacing: f64
+    /// A warp of `ST_TextShapeType`.
+    warp: str
+    /// The ink fills the shape, and not the lines with their ascent and descent.
+    trim: bool
+}
+
+/// An element of VML with its `v:shapetype`, which gives what the element leaves out.
+@derive(Copy)
+struct VmlNode { tree: view office.opc.Tree, node: office.opc.Node, kind: office.opc.Node }
+fn VmlNode.attr(v: VmlNode, name: str) -> Option<view str> {
+    let own = v.tree.attr(v.node, name)
+    if own.is_some() { own } else { v.tree.attr(v.kind, name) }
+}
+/// An attribute of a child element such as `v:fill`.
+fn VmlNode.child_attr(v: VmlNode, child: str, name: str) -> Option<view str> {
+    let own = v.tree.attr(v.tree.child(v.node, child), name)
+    if own.is_some() { own } else { v.tree.attr(v.tree.child(v.kind, child), name) }
+}
+priv fn VmlNode.has(v: VmlNode, child: str) -> bool { v.tree.has(v.node, child) || v.tree.has(v.kind, child) }
+
+/// Shape types by number (`o:spt`), with the preset shapes that DrawingML has for them, from 1 on. `-` marks those without one.
+priv const VML_TYPES: str = "rect roundRect ellipse diamond triangle rtTriangle parallelogram trapezoid hexagon octagon plus star5 rightArrow rightArrow homePlate cube wedgeRoundRectCallout star16 arc line plaque can donut - - - - - - - - straightConnector1 bentConnector2 bentConnector3 bentConnector4 bentConnector5 curvedConnector2 curvedConnector3 curvedConnector4 curvedConnector5 callout1 callout2 callout3 accentCallout1 accentCallout2 accentCallout3 borderCallout1 borderCallout2 borderCallout3 accentBorderCallout1 accentBorderCallout2 accentBorderCallout3 ribbon ribbon2 chevron pentagon noSmoking star8 star16 star32 wedgeRectCallout wedgeRoundRectCallout wedgeEllipseCallout wave foldedCorner leftArrow downArrow upArrow leftRightArrow upDownArrow irregularSeal1 irregularSeal2 lightningBolt heart rect quadArrow leftArrowCallout rightArrowCallout upArrowCallout downArrowCallout leftRightArrowCallout upDownArrowCallout quadArrowCallout bevel leftBracket rightBracket leftBrace rightBrace leftUpArrow bentUpArrow bentArrow star24 stripedRightArrow notchedRightArrow blockArc smileyFace verticalScroll horizontalScroll circularArrow - uturnArrow curvedRightArrow curvedLeftArrow curvedUpArrow curvedDownArrow cloudCallout ellipseRibbon ellipseRibbon2 flowChartProcess flowChartDecision flowChartInputOutput flowChartPredefinedProcess flowChartInternalStorage flowChartDocument flowChartMultidocument flowChartTerminator flowChartPreparation flowChartManualInput flowChartManualOperation flowChartConnector flowChartPunchedCard flowChartPunchedTape flowChartSummingJunction flowChartOr flowChartCollate flowChartSort flowChartExtract flowChartMerge flowChartOfflineStorage flowChartOnlineStorage flowChartMagneticTape flowChartMagneticDisk flowChartMagneticDrum flowChartDisplay flowChartDelay rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect rect flowChartAlternateProcess flowChartOffpageConnector callout1 accentCallout1 borderCallout1 accentBorderCallout1 leftRightUpArrow sun moon bracketPair bracePair star4 doubleWave actionButtonBlank actionButtonHome actionButtonHelp actionButtonInformation actionButtonForwardNext actionButtonBackPrevious actionButtonEnd actionButtonBeginning actionButtonReturn actionButtonDocument actionButtonSound actionButtonMovie rect rect"
+/// The warps of WordArt, for the types from 136 to 175.
+priv const VML_WARPS: str = "textPlain textStop textTriangle textTriangleInverted textChevron textChevronInverted textRingInside textRingOutside textArchUp textArchDown textCircle textButton textArchUpPour textArchDownPour textCirclePour textButtonPour textCurveUp textCurveDown textCascadeUp textCascadeDown textWave1 textWave2 textDoubleWave1 textWave4 textInflate textDeflate textInflateBottom textDeflateBottom textInflateTop textDeflateTop textDeflateInflate textDeflateInflateDeflate textFadeRight textFadeLeft textFadeUp textFadeDown textSlantUp textSlantDown textCanUp textCanDown"
+priv fn vml_listed(list: str, i: u64) -> str {
+    let k: u64 = 0
+    for name in list.split(" ") { if k == i { return name.clone() }; k += 1 }
+    ""
+}
+/// The number of the shape type: from `o:spt`, or from an id such as `_x0000_t202`.
+fn VmlNode.number(v: VmlNode) -> u64 {
+    if v.attr("o:spt") is .Some(s) { if (try std.num.parse_f64(s)).ok() is .Some(n) { return n.to_u64() } }
+    let id = v.tree.attr(v.node, "type") ?? ""
+    let at = id.find("_t") ?? { return 0 }
+    (try std.num.parse_u64(id[at + 2..])).ok() ?? 0
+}
+
+/// Reads how a shape of `width` by `height` points looks. The size matters for a few formulas only.
+fn VmlShape.read(v: VmlNode, style: VmlStyle, width: f64, height: f64, mut warnings: office.base.Warnings) -> VmlShape {
+    let t = v.tree
+    let out = VmlShape { form: .Rect, line: office.dml.LineStyle.empty() }
+    out.turn = vml_angle(style.get("rotation") ?? "0") ?? 0.0
+    let flip = style.get("flip") ?? ""
+    out.flip_x = flip.contains("x")
+    out.flip_y = flip.contains("y")
+    out.line = read_vml_line(v, mut warnings)
+    let width_of_line = if out.line.is_visible() { out.line.width ?? 0.75 } else { 0.0 }
+    out.form = read_vml_form(v, width, height, width_of_line, mut warnings)
+    out.fill = read_vml_fill(v, mut warnings)
+    out.effects = read_vml_shadow(v)
+    let image = t.child(v.node, "v:imagedata")
+    if image.exists() || v.tree.has(v.kind, "v:imagedata") {
+        let holder = if image.exists() { image } else { t.child(v.kind, "v:imagedata") }
+        let id = t.attr(holder, "r:id") ?? t.attr(holder, "o:relid") ?? ""
+        if id.is_empty() {
+            if !(t.attr(holder, "src") ?? "").is_empty() { warnings.add(.ExternalContent, "picture") }
+        } else { out.picture = .Some(read_vml_picture(t, holder, id)) }
+    }
+    if v.has("v:textpath") && vml_bool(v.child_attr("v:textpath", "on") ?? "f") {
+        let text = t.attr(t.child(v.node, "v:textpath"), "string") ?? ""
+        if !text.is_empty() { out.letters = .Some(read_vml_letters(v, text)) }
+    }
+    out
+}
+priv fn read_vml_form(v: VmlNode, width: f64, height: f64, line_width: f64, mut warnings: office.base.Warnings) -> VmlForm {
+    let t = v.tree
+    match t.name(v.node) {
+        "v:roundrect" => return .Round((vml_fraction(v.attr("arcsize") ?? "0.2") ?? 0.2).max(0.0).min(1.0) / 2.0),
+        "v:oval" => return .Oval,
+        "v:rect" | "v:image" | "v:group" => return .Rect,
+        "v:line" => {
+            // The box runs from one end to the other; `VmlBox` turns it over when the line rises.
+            let p = office.base.Path.new()
+            p.move_to(.{ x: 0.0, y: 0.0 })
+            p.line_to(.{ x: VML_UNIT, y: VML_UNIT })
+            return .Outline(.{ paths: [.{ path: move p, fill: false, stroke: true }] })
+        },
+        "v:polyline" => return .Outline(.{ paths: [vml_polyline(v.attr("points") ?? "", t.attr(v.node, "filled") == .Some("t"))] }),
+        "v:arc" => {
+            let (start, end) = (vml_number_or(v.attr("startangle") ?? "0", 0.0), vml_number_or(v.attr("endangle") ?? "90", 90.0))
+            let path = office.base.Path.new()
+            path.arc(.{ x: VML_UNIT / 2.0, y: VML_UNIT / 2.0 }, VML_UNIT / 2.0, VML_UNIT / 2.0, start - 90.0, end - start)
+            return .Outline(.{ paths: [.{ path: move path, fill: true, stroke: true }] })
+        },
+        "v:curve" => {
+            // Its points are those of the page and its box is worked out by the caller, like that of a polyline.
+            return .Outline(.{ paths: [vml_curve(v)] })
+        },
+        _ => {},
+    }
+    let path = v.attr("path") ?? v.child_attr("v:path", "v") ?? ""
+    if path.is_empty() {
+        let number = v.number()
+        let name = if number == 0 { "" } else { vml_listed(VML_TYPES, number - 1) }
+        if name == "-" || number > 0 && name.is_empty() { warnings.add(.VmlShape, "shape type $number") }
+        return if name.is_empty() || name == "-" || name == "rect" { .Rect } else if name == "ellipse" { .Oval } else { .Preset(move name) }
+    }
+    let (sx, sy) = vml_pair(v.attr("coordsize") ?? "")
+    let (ox, oy) = vml_pair(v.attr("coordorigin") ?? "")
+    let n = VmlNumbers {
+        adjust: read_vml_adjust(v), points_x: width, points_y: height, line_width,
+        width: coordinate(sx, 1000.0), height: coordinate(sy, 1000.0),
+        origin_x: vml_number_or(ox ?? "0", 0.0), origin_y: vml_number_or(oy ?? "0", 0.0),
+    }
+    let own = t.child(v.node, "v:formulas")
+    for f in t.each(if own.exists() { own } else { t.child(v.kind, "v:formulas") }, "v:f") { n.add_formula(t.attr(f, "eqn") ?? "") }
+    let outline = VmlOutline.read(path, n)
+    if outline.paths.is_empty() { return .Rect }
+    if v.child_attr("v:path", "fillok") is .Some(x) { if !vml_bool(x) { for p in mut outline.paths { p.fill = false } } }
+    if v.child_attr("v:path", "strokeok") is .Some(x) { if !vml_bool(x) { for p in mut outline.paths { p.stroke = false } } }
+    if v.child_attr("v:path", "textboxrect") is .Some(rects) {
+        let end = rects.find(";") ?? rects.len()
+        let edges: Vec<f64> = []
+        let first = rects[..end].clone()
+        for word in first.split(",") { edges.push(n.value(word.trim())) }
+        if edges.len() == 4 {
+            let (a, b) = (n.place(edges[0], edges[1]), n.place(edges[2], edges[3]))
+            if b.x > a.x && b.y > a.y { outline.text = .Some(office.base.Rect.from_edges(a.x, a.y, b.x, b.y)) }
+        }
+    }
+    .Outline(move outline)
+}
+fn vml_number_or(text: view str, or: f64) -> f64 {
+    let v = (try std.num.parse_f64(text.trim())).ok() ?? { return or }
+    if v.is_finite() && v.abs() < 1e12 { v } else { or }
+}
+priv fn coordinate(text: Option<str>, or: f64) -> f64 {
+    let v = vml_number_or(text ?? "", or)
+    if v.abs() < 1e-6 { or } else { v }
+}
+/// The adjust values: those of the shape where it gives them, those of its type otherwise.
+priv fn read_vml_adjust(v: VmlNode) -> Vec<f64> {
+    let own = (v.tree.attr(v.node, "adj") ?? "").to_owned().split(",")
+    let base = (v.tree.attr(v.kind, "adj") ?? "").to_owned().split(",")
+    let out: Vec<f64> = []
+    for i in 0..std.num.min(std.num.max(own.len(), base.len()), 64) {
+        let word = if i < own.len() && !own[i].trim().is_empty() { own[i].trim() } else if i < base.len() { base[i].trim() } else { "" }
+        out.push(vml_number_or(word, 0.0))
+    }
+    out
+}
+/// Points in units of any kind, with the box around them as the space.
+fn vml_points(text: view str) -> (Vec<office.base.Point>, office.base.Rect) {
+    let numbers: Vec<f64> = []
+    for w in text.to_owned().replace(",", " ").split(" ") { if !w.is_empty() && numbers.len() < 100_000 { numbers.push(vml_length(w, 0.75) ?? 0.0) } }
+    let points: Vec<office.base.Point> = []
+    for i in 0..numbers.len() / 2 { points.push(.{ x: numbers[2 * i], y: numbers[2 * i + 1] }) }
+    (points, box_of_points(points))
+}
+fn box_of_points(points: [office.base.Point]) -> office.base.Rect {
+    if points.is_empty() { return .{} }
+    let (l, t, r, b) = (points[0].x, points[0].y, points[0].x, points[0].y)
+    for p in points { l = l.min(p.x); t = t.min(p.y); r = r.max(p.x); b = b.max(p.y) }
+    office.base.Rect.from_edges(l, t, r, b)
+}
+fn unit_place(p: office.base.Point, box: office.base.Rect) -> office.base.Point {
+    .{ x: if box.w > 0.0 { (p.x - box.x) / box.w * VML_UNIT } else { 0.0 }, y: if box.h > 0.0 { (p.y - box.y) / box.h * VML_UNIT } else { 0.0 } }
+}
+priv fn vml_polyline(text: view str, filled: bool) -> VmlOutlinePath {
+    let (points, box) = vml_points(text)
+    let path = office.base.Path.new()
+    for i in 0..points.len() { let p = unit_place(points[i], box); if i == 0 { path.move_to(p) } else { path.line_to(p) } }
+    if points.len() > 2 && points[0] == points[points.len() - 1] { path.close() }
+    .{ path: move path, fill: filled || points.len() > 2, stroke: true }
+}
+/// The four points of a `v:curve`.
+fn vml_curve_points(v: VmlNode) -> [office.base.Point; 4] {
+    let out: [office.base.Point; 4] = [.{}, .{}, .{}, .{}]
+    let names = ["from", "control1", "control2", "to"]
+    for i in 0u64..4 {
+        let (x, y) = vml_pair(v.attr(names[i]) ?? "")
+        out[i] = .{ x: vml_length(x ?? "0", 0.75) ?? 0.0, y: vml_length(y ?? "0", 0.75) ?? 0.0 }
+    }
+    out
+}
+priv fn vml_curve(v: VmlNode) -> VmlOutlinePath {
+    let p = vml_curve_points(v)
+    let box = box_of_points(p)
+    let path = office.base.Path.new()
+    path.move_to(unit_place(p[0], box))
+    path.cubic_to(unit_place(p[1], box), unit_place(p[2], box), unit_place(p[3], box))
+    .{ path: move path, fill: false, stroke: true }
+}
+
+priv fn vml_opacity(text: Option<view str>) -> f64 { if text is .Some(s) { (vml_fraction(s) ?? 1.0).max(0.0).min(1.0) } else { 1.0 } }
+priv fn read_vml_fill(v: VmlNode, mut warnings: office.base.Warnings) -> office.dml.Fill {
+    let on = v.tree.attr(v.tree.child(v.node, "v:fill"), "on") ?? v.attr("filled") ?? v.child_attr("v:fill", "on") ?? "t"
+    if !vml_bool(on) { return .None }
+    let white = office.base.WHITE
+    let first = vml_color(v.child_attr("v:fill", "color") ?? v.attr("fillcolor") ?? "", white) ?? white
+    let color = first.with_opacity(vml_opacity(v.child_attr("v:fill", "opacity")))
+    let kind = v.child_attr("v:fill", "type") ?? "solid"
+    match kind {
+        "gradient" | "gradientRadial" | "gradientradial" | "gradientCenter" | "gradientUnscaled" | "gradientTitle" => {
+            let second = (vml_color(v.child_attr("v:fill", "color2") ?? "", first) ?? white).with_opacity(vml_opacity(v.child_attr("v:fill", "o:opacity2")))
+            return vml_gradient(v, kind, color, second)
+        },
+        "tile" | "frame" | "pattern" => {
+            let id = v.child_attr("v:fill", "r:id") ?? v.child_attr("v:fill", "o:relid") ?? ""
+            if !id.is_empty() {
+                if kind == "pattern" { warnings.add(.PatternFill, "VML pattern") }
+                return .Picture(.{
+                    embed: id.to_owned(), mode: if kind == "frame" { .Stretch(.{}) } else { .Tile(.{}) },
+                    opacity: vml_opacity(v.child_attr("v:fill", "opacity")),
+                })
+            }
+        },
+        _ => {},
+    }
+    .Solid(color)
+}
+/// The colours run from the bottom to the top for an angle of 0. `focus` is where the second colour is reached, as a part of the way.
+priv fn vml_gradient(v: VmlNode, kind: view str, first: office.base.Color, second: office.base.Color) -> office.dml.Fill {
+    let focus = (vml_fraction(v.child_attr("v:fill", "focus") ?? "0") ?? 0.0).max(-1.0).min(1.0)
+    let angle = vml_number_or(v.child_attr("v:fill", "angle") ?? "0", 0.0)
+    // From the first colour to the second, with any colours in between.
+    let ramp: Vec<office.scene.Stop> = [.{ offset: 0.0, color: first }]
+    if v.child_attr("v:fill", "colors") is .Some(list) {
+        ramp.clear()
+        for part in list.to_owned().split(";") {
+            let at = part.trim().find(" ") ?? continue
+            let offset = vml_fraction(part.trim()[..at]) ?? continue
+            if vml_color(part.trim()[at..], first) is .Some(c) && ramp.len() < 64 { ramp.push(.{ offset: offset.max(0.0).min(1.0), color: .{ a: first.a, ..c } }) }
+        }
+        ramp.sort_by { (a: office.scene.Stop, b: office.scene.Stop) -> std.Ordering => if a.offset < b.offset { .Less } else if a.offset > b.offset { .Greater } else { .Equal } }
+        if ramp.is_empty() { ramp.push(.{ offset: 0.0, color: first }) }
+    } else { ramp.push(.{ offset: 1.0, color: second }) }
+    if kind != "gradient" && kind != "gradientUnscaled" {
+        let (fx, fy) = vml_pair(v.child_attr("v:fill", "focusposition") ?? "")
+        let (sx, sy) = vml_pair(v.child_attr("v:fill", "focussize") ?? "")
+        let (x, y) = ((vml_fraction(fx ?? "0") ?? 0.0).max(0.0).min(1.0), (vml_fraction(fy ?? "0") ?? 0.0).max(0.0).min(1.0))
+        let (w, h) = ((vml_fraction(sx ?? "0") ?? 0.0).max(0.0).min(1.0 - x), (vml_fraction(sy ?? "0") ?? 0.0).max(0.0).min(1.0 - y))
+        // The first colour is at the edge unless the focus says otherwise.
+        let stops = if focus.abs() < 0.5 { reversed_stops(ramp) } else { move ramp }
+        return .Gradient(.{
+            stops: move stops, kind: .Rect { focus: .{ left: x, top: y, right: 1.0 - x - w, bottom: 1.0 - y - h } }, tile: .{},
+            flip_x: false, flip_y: false, rotate_with_shape: vml_bool(v.child_attr("v:fill", "rotate") ?? "f"),
+        })
+    }
+    let from_top = reversed_stops(ramp)
+    let stops: Vec<office.scene.Stop> = if focus.abs() > 0.25 && focus.abs() < 0.75 {
+        // There and back again: the second colour in the middle for a positive focus, at both ends for a negative one.
+        let half = if (focus > 0.0) != (angle < 0.0) { move ramp } else { move from_top }
+        let both: Vec<office.scene.Stop> = []
+        for s in half { both.push(.{ offset: s.offset / 2.0, color: s.color }) }
+        for s in reversed_stops(half) { both.push(.{ offset: 0.5 + s.offset / 2.0, color: s.color }) }
+        both
+    } else if (focus.abs() >= 0.75) != (angle < 0.0) { move ramp } else { move from_top }
+    let turn = angle - (angle / 360.0).floor() * 360.0
+    let dml_angle = 90.0 - turn
+    .Gradient(.{
+        stops: move stops, kind: .Linear { angle: dml_angle - (dml_angle / 360.0).floor() * 360.0, scaled: kind == "gradient" }, tile: .{},
+        flip_x: false, flip_y: false, rotate_with_shape: vml_bool(v.child_attr("v:fill", "rotate") ?? "f"),
+    })
+}
+priv fn reversed_stops(stops: [office.scene.Stop]) -> Vec<office.scene.Stop> {
+    let out: Vec<office.scene.Stop> = []
+    let i = stops.len()
+    while i > 0 { i -= 1; out.push(.{ offset: 1.0 - stops[i].offset, color: stops[i].color }) }
+    out
+}
+priv fn read_vml_line(v: VmlNode, mut warnings: office.base.Warnings) -> office.dml.LineStyle {
+    let out = office.dml.LineStyle.empty()
+    let on = v.tree.attr(v.tree.child(v.node, "v:stroke"), "on") ?? v.attr("stroked") ?? v.child_attr("v:stroke", "on") ?? "t"
+    if !vml_bool(on) { out.fill = .Some(.None); return out }
+    let black = office.base.BLACK
+    let color = vml_color(v.child_attr("v:stroke", "color") ?? v.attr("strokecolor") ?? "", vml_color(v.attr("fillcolor") ?? "", black) ?? black) ?? black
+    out.fill = .Some(.Solid(color.with_opacity(vml_opacity(v.child_attr("v:stroke", "opacity")))))
+    let weight = vml_length(v.child_attr("v:stroke", "weight") ?? v.attr("strokeweight") ?? "0.75pt", 1.0 / office.base.EMU_PER_PT) ?? 0.75
+    out.width = .Some(weight.max(0.0).min(1584.0))
+    if v.child_attr("v:stroke", "dashstyle") is .Some(d) {
+        let name = match d.to_owned().lower() {
+            "solid" | "" => "solid", "shortdot" => "sysDot", "shortdash" => "sysDash", "shortdashdot" => "sysDashDot", "shortdashdotdot" => "sysDashDotDot",
+            "dot" => "dot", "dash" => "dash", "dashdot" => "dashDot", "longdash" => "lgDash", "longdashdot" => "lgDashDot", "longdashdotdot" => "lgDashDotDot",
+            _ => "",
+        }
+        if name.is_empty() {
+            let stops: Vec<f64> = []
+            for w in d.to_owned().split(" ") { if !w.is_empty() && stops.len() < 32 { stops.push(vml_number_or(w, 1.0).max(0.0)) } }
+            if stops.len() >= 2 { if stops.len() % 2 == 1 { let _ = stops.try_pop() }; out.dash = .Some(.Custom(move stops)) }
+        } else if name != "solid" { out.dash = .Some(.Preset(name.clone())) }
+    }
+    out.cap = .Some(match v.child_attr("v:stroke", "endcap") { .Some("square") => .Square, .Some("round") => .Round, _ => .Butt })
+    out.join = .Some((match v.child_attr("v:stroke", "joinstyle") { .Some("miter") => office.scene.LineJoin.Miter, .Some("bevel") => .Bevel, _ => .Round }, 8.0))
+    out.compound = match v.child_attr("v:stroke", "linestyle") {
+        .Some("thinThin" | "thinthin") => .Some(office.dml.CompoundKind.from_name("dbl")), .Some("thinThick" | "thinthick") => .Some(office.dml.CompoundKind.from_name("thinThick")),
+        .Some("thickThin" | "thickthin") => .Some(office.dml.CompoundKind.from_name("thickThin")),
+        .Some("thickBetweenThin" | "thickbetweenthin") => .Some(office.dml.CompoundKind.from_name("tri")), _ => .None,
+    }
+    out.head = vml_arrow(v, "startarrow")
+    out.tail = vml_arrow(v, "endarrow")
+    out
+}
+priv fn vml_arrow(v: VmlNode, name: str) -> Option<office.dml.LineEnd> {
+    let kind = match v.child_attr("v:stroke", name)?.to_owned().lower() { "block" => "triangle", "classic" => "stealth", "diamond" => "diamond", "oval" => "oval", "open" => "arrow", _ => return .None }
+    let width = match v.child_attr("v:stroke", "${name}width") { .Some("narrow") => "sm", .Some("wide") => "lg", _ => "med" }
+    let length = match v.child_attr("v:stroke", "${name}length") { .Some("short") => "sm", .Some("long") => "lg", _ => "med" }
+    .Some(office.dml.LineEnd.from_names(kind, width, length))
+}
+priv fn read_vml_shadow(v: VmlNode) -> office.dml.Effects {
+    let out = office.dml.Effects {}
+    if !v.has("v:shadow") || !vml_bool(v.child_attr("v:shadow", "on") ?? "f") { return out }
+    let grey = office.base.Color.rgb(128, 128, 128)
+    let color = vml_color(v.child_attr("v:shadow", "color") ?? "", grey) ?? grey
+    let (x, y) = vml_pair(v.child_attr("v:shadow", "offset") ?? "2pt,2pt")
+    let (dx, dy) = (vml_length(x ?? "2pt", 1.0 / office.base.EMU_PER_PT) ?? 2.0, vml_length(y ?? "2pt", 1.0 / office.base.EMU_PER_PT) ?? 2.0)
+    out.shadow = .Some(.{
+        color: color.with_opacity(vml_opacity(v.child_attr("v:shadow", "opacity"))), blur: 0.0, distance: dx.hypot(dy),
+        direction: dy.atan2(dx) / office.base.RADIANS, scale_x: 1.0, scale_y: 1.0, skew_x: 0.0, skew_y: 0.0, anchor_x: 0.5, anchor_y: 0.5,
+        rotate_with_shape: false,
+    })
+    out
+}
+priv fn read_vml_picture(t: office.opc.Tree, node: office.opc.Node, id: view str) -> office.dml.PictureFill {
+    let crop = office.dml.Insets {
+        left: vml_crop(t, node, "cropleft"), top: vml_crop(t, node, "croptop"), right: vml_crop(t, node, "cropright"), bottom: vml_crop(t, node, "cropbottom"),
+    }
+    let recolor = office.scene.Recolor {
+        grayscale: vml_bool(t.attr(node, "grayscale") ?? "f"),
+        threshold: if vml_bool(t.attr(node, "bilevel") ?? "f") { .Some(0.5) } else { .None },
+        // `blacklevel` counts from -0.5 to 0.5.
+        brightness: ((vml_fraction(t.attr(node, "blacklevel") ?? "0") ?? 0.0) * 2.0).max(-1.0).min(1.0),
+        contrast: vml_contrast(vml_fraction(t.attr(node, "gain") ?? "1") ?? 1.0),
+        replace: if vml_color(t.attr(node, "chromakey") ?? "", office.base.WHITE) is .Some(c) { .Some((c, office.base.TRANSPARENT)) } else { .None },
+    }
+    .{ embed: id.to_owned(), crop, recolor }
+}
+/// The slope `gain` as a contrast from -1 to 1.
+priv fn vml_contrast(gain: f64) -> f64 { if gain <= 1.0 { gain.max(0.0) - 1.0 } else { 1.0 - 1.0 / gain } }
+priv fn vml_crop(t: office.opc.Tree, node: office.opc.Node, name: str) -> f64 { (vml_fraction(t.attr(node, name) ?? "0") ?? 0.0).max(-10.0).min(1.0) }
+priv fn read_vml_letters(v: VmlNode, text: view str) -> VmlLetters {
+    let style = VmlStyle.parse(v.child_attr("v:textpath", "style") ?? "")
+    let number = v.number()
+    .{
+        text: text.to_owned(), family: (style.get("font-family") ?? "Arial").to_owned().replace("\"", "").replace("'", "").trim(),
+        bold: style.get("font-weight") == .Some("bold"), italic: style.get("font-style") == .Some("italic"),
+        letter_spacing: 0.0,
+        warp: if number >= 136 && number <= 175 { vml_listed(VML_WARPS, number - 136) } else { "textPlain" },
+        trim: vml_bool(v.child_attr("v:textpath", "trim") ?? "f"),
+    }
+}
+
+/// The text area for a size, before insets.
+fn VmlShape.text_area(s: VmlShape, w: f64, h: f64) -> office.base.Rect {
+    match s.form {
+        .Outline { outline } if outline.text.is_some() => {
+            let r = outline.text ?? office.base.Rect {}
+            .{ x: r.x * w / VML_UNIT, y: r.y * h / VML_UNIT, w: r.w * w / VML_UNIT, h: r.h * h / VML_UNIT }
+        },
+        // The largest rectangle inside, with the sides in the ratio of the shape.
+        .Oval => .{ x: w * 0.14645, y: h * 0.14645, w: w * 0.7071, h: h * 0.7071 },
+        .Round { part } => { let d = w.min(h) * part * 0.29289; .{ x: d, y: d, w: (w - 2.0 * d).max(0.0), h: (h - 2.0 * d).max(0.0) } },
+        .Preset { name } => if office.dml.preset_geometry(name, w, h, []) is .Some(g) { g.text } else { .{ w, h } },
+        _ => .{ w, h },
+    }
+}
+priv fn VmlShape.geometry(s: VmlShape, w: f64, h: f64) -> office.dml.Geometry {
+    let path = office.base.Path.new()
+    match s.form {
+        .Rect => return office.dml.rect_geometry(w, h),
+        .Round { part } => { let r = w.min(h) * part; path.round_rect(.{ w, h }, r, r) },
+        .Oval => path.ellipse(.{ w, h }),
+        .Preset { name } => return office.dml.preset_geometry(name, w, h, []) ?? office.dml.rect_geometry(w, h),
+        .Outline { outline } => {
+            let paths: Vec<office.dml.ShapePath> = []
+            for p in outline.paths {
+                let scaled = p.path.clone()
+                scaled.transform(office.base.Matrix.scaling(w / VML_UNIT, h / VML_UNIT))
+                paths.push(.{ path: move scaled, fill: if p.fill { .Normal } else { .None }, stroke: p.stroke })
+            }
+            return .{ paths: move paths, text: .{ w, h }, sites: [] }
+        },
+    }
+    .{ paths: [.{ path: move path, fill: .Normal, stroke: true }], text: .{ w, h }, sites: [] }
+}
+/// Draws the shape into `box`, whose corner is the origin.
+fn VmlShape.draw(
+    s: VmlShape, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: office.dml.DrawingPart, box: office.base.Rect,
+) fails { office.base.Error } {
+    let place = office.dml.Placement { box, turn: s.turn, flip_x: s.flip_x, flip_y: s.flip_y }
+    let (w, h) = (box.w, box.h)
+    page.save()
+    page.concat(place.matrix())
+    let bounds = page.transform().apply_rect(.{ w, h })
+    let layer = s.effects.layer(bounds, s.turn, page.transform().mean_scale())
+    if layer is .Some(l) { page.push_layer(l) }
+    if s.letters is .Some(l) { draw_vml_letters(l, s, mut kit, mut page, part, w, h) } else {
+        let geometry = s.geometry(w, h)
+        let area = office.dml.Area { box: .{ w, h }, turn: s.turn }
+        // Behind a picture the shape is only filled when the file asks for it by itself: types for pictures are not.
+        office.dml.fill_geometry(mut kit, mut page, part, geometry, s.fill, part.name, area)
+        if s.picture is .Some(p) {
+            if kit.embedded(part, p.embed) is .Some(picture) {
+                for g in geometry.paths { kit.fill_with_picture(mut page, part, picture, p, g.path, .EvenOdd, area.box, area.turn) }
+            }
+        }
+        office.dml.stroke_geometry(mut kit, mut page, geometry, s.line, area)
+    }
+    if layer.is_some() { page.pop_layer() }
+    page.restore()
+}

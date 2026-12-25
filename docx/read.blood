@@ -25,12 +25,12 @@ pub fn read_model(
     let styles = Styles.read(side_part(package, rels, "styles", mut warnings))
     let numbering = Numbering.read(side_part(package, rels, "numbering", mut warnings), styles)
     let r = DocReader {
-        package, options, styles: move styles, numbering: move numbering, themed: move themed,
+        package, options, fonts, styles: move styles, numbering: move numbering, themed: move themed,
         data: DataStore.load(package, main, mut warnings), properties: package.properties(),
         model: Model { settings: read_settings(settings_tree) }, media: Media.new(), warnings: office.base.Warnings.new(),
         run_ids: Map.new(), run_notes: [], para_ids: Map.new(), para_forms: [], bases: Map.new(), base_states: [],
-        table_looks: [[]], table_look_ids: Map.new(), link_ids: Map.new(), story_ids: Map.new(), footnote_ids: Map.new(), endnote_ids: Map.new(),
-        sequences: Map.new(), chains: Map.new(), next_chain: 0,
+        table_looks: [[]], look_colors: [.None], shape_types: Map.new(), text_width: body_width(tree, body), table_look_ids: Map.new(), link_ids: Map.new(), story_ids: Map.new(), footnote_ids: Map.new(), endnote_ids: Map.new(),
+        sequences: Map.new(), chains: Map.new(), next_chain: 0, chain_places: Map.new(), bullet_pictures: Map.new(),
         footnote_defaults: .{}, endnote_defaults: .{ format: .LowerRoman, place: .DocumentEnd },
     }
     r.warnings.set_location(main)
@@ -42,6 +42,14 @@ pub fn read_model(
     if rels.by_kind("endnotes") is .Some(rel) { r.read_notes(rel.target, true)? }
     r.warnings.set_location(main)
 
+    if rels.by_kind("numbering") is .Some(rel) && has_bullets(r.numbering.tree) {
+        let bullets = r.numbering.tree.clone()
+        let bullet_rels = package.rels_or_empty(rel.target, mut r.warnings)
+        let part = r.media.reserve(rel.target)
+        r.read_bullets(.{ tree: bullets, rels: bullet_rels, part: rel.target, index: part, running: false })?
+        r.media.fill(part, move bullets, move bullet_rels)
+    }
+
     let index = r.media.reserve(main)
     let story = StoryPart { tree, rels, part: main, index, running: false }
     let blocks: Vec<Block> = []
@@ -52,7 +60,9 @@ pub fn read_model(
     r.model.body = move blocks
     r.media.fill(index, move tree, move rels)
     warnings.merge(r.warnings)
-    let DocReader { model, media, .. } = move r
+    let DocReader { model, media, themed, .. } = move r
+    media.palette = themed.palette.clone()
+    media.theme = move themed.theme
     (move model, move media)
 }
 /// The `w:sectPr` of the body itself.
@@ -60,6 +70,14 @@ priv fn last_section(t: office.opc.Tree, body: office.opc.Node) -> office.opc.No
     let out = office.opc.NIL
     for n in t.each(body, "w:sectPr") { out = n }
     out
+}
+priv fn has_bullets(t: office.opc.Tree) -> bool { t.has(t.root(), "w:numPicBullet") }
+/// The width of the text on a page of the last section.
+priv fn body_width(t: office.opc.Tree, body: office.opc.Node) -> f64 {
+    let s = last_section(t, body)
+    let (size, margins) = (t.child(s, "w:pgSz"), t.child(s, "w:pgMar"))
+    let width = (measure(t, size, "w:w", 0.05) ?? 612.0) - (measure(t, margins, "w:left", 0.05) ?? 72.0) - (measure(t, margins, "w:right", 0.05) ?? 72.0)
+    if width >= 1.0 { width } else { 468.0 }
 }
 /// A part that the main part refers to by the kind of its relationship; an empty tree without it.
 priv fn side_part(package: office.opc.Package, rels: office.opc.Rels, kind: str, mut warnings: office.base.Warnings) -> office.opc.Tree {

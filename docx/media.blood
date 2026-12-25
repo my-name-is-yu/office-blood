@@ -2,25 +2,122 @@ namespace office.docx
 
 /// What `DrawingPart.Art` stands for, and the images of the document. It keeps the parts that drawings stand in.
 pub struct Media {
-    pub images: office.scene.ImageStore
+    /// One, except while something is drawn: it leaves its place then, as the checker does not see that it borrows nothing.
+    kits: Vec<office.dml.DrawingKit>
+    theme: office.dml.Theme
+    palette: office.dml.Palette
     parts: Vec<MediaPart>
+    art: Vec<Art>
 }
 struct MediaPart { name: str, tree: office.opc.Tree, rels: office.opc.Rels }
+/// One thing to draw. `part` is an index in `Media.parts`.
+enum Art {
+    /// A DrawingML shape, picture or group.
+    Object { part: u32, node: office.opc.Node, place: office.dml.Placement }
+    /// A `c:chart` or `cx:chart`, and what stands for a diagram: `dgm:relIds`.
+    Frame { part: u32, node: office.opc.Node }
+    Vml { part: u32, shape: VmlShape }
+    /// An equation; its baseline is `ascent` below the top.
+    Math { layout: office.math.MathLayout }
+}
 
-pub fn Media.new() -> Media { Media { images: office.scene.ImageStore.new(), parts: [] } }
+pub fn Media.new() -> Media {
+    let theme = office.dml.Theme.standard()
+    Media { kits: [office.dml.DrawingKit.new()], palette: theme.palette(.standard()), theme: move theme, parts: [], art: [] }
+}
+/// Gives up the images for `Document.images` and adds what went wrong while drawing to `warnings`.
+pub fn Media.finish(move media: Media, mut warnings: office.base.Warnings) -> office.scene.ImageStore {
+    office.dml.DrawingKit.finish(media.take_kit(), mut warnings)
+}
+fn Media.take_kit(mut m: Media) -> office.dml.DrawingKit { m.kits.try_pop() ?? office.dml.DrawingKit.new() }
 /// A number for a part whose tree is still being read.
 fn Media.reserve(mut m: Media, part: view str) -> u32 {
     m.parts.push(.{ name: part.to_owned(), tree: office.opc.Tree.empty(), rels: office.opc.Rels.empty() })
     (m.parts.len() - 1).to_u32()
 }
+/// Keeps the tree of a part, unless nothing in it is drawn.
 fn Media.fill(mut m: Media, index: u32, move tree: office.opc.Tree, move rels: office.opc.Rels) {
+    let used = false
+    for a in m.art {
+        match a { .Object { part, .. } | .Frame { part, .. } | .Vml { part, .. } => if part == index { used = true; break }, .Math { .. } => {} }
+    }
+    if !used { return }
     m.parts[index.to_u64()].tree = move tree
     m.parts[index.to_u64()].rels = move rels
+}
+fn Media.add(mut m: Media, move art: Art) -> u32 {
+    m.art.push(move art)
+    (m.art.len() - 1).to_u32()
 }
 
 /// Draws `art` into the box from (0, 0) to (`width`, `height`) of the current transform. The size may differ from the one in the file,
 /// for boxes that grow with their text.
 pub fn Media.draw_art(
-    mut media: Media, art: u32, width: f64, height: f64, fonts: office.font.Db, options: office.base.Options,
+    mut media: Media, package: office.opc.Package, art: u32, width: f64, height: f64, fonts: office.font.Db, options: office.base.Options,
     mut page: office.scene.PageBuilder, mut warnings: office.base.Warnings,
-) fails { office.base.Error } {}
+) fails { office.base.Error } {
+    if art.to_u64() >= media.art.len() || !(width.is_finite() && height.is_finite()) { return }
+    let box = office.base.Rect { w: width.max(0.0), h: height.max(0.0) }
+    let kit = media.take_kit()
+    draw_one(mut kit, package, media.parts, media.theme, media.palette, media.art[art.to_u64()], box, fonts, options, mut page)?
+    media.kits.push(move kit)
+}
+priv fn draw_one(
+    mut kit: office.dml.DrawingKit, package: office.opc.Package, parts: [MediaPart], theme: office.dml.Theme, palette: office.dml.Palette, art: Art,
+    box: office.base.Rect, fonts: office.font.Db, options: office.base.Options, mut page: office.scene.PageBuilder,
+) fails { office.base.Error } {
+    let index = match art {
+        .Object { part, .. } | .Frame { part, .. } | .Vml { part, .. } => part.to_u64(),
+        .Math { layout } => { layout.draw(mut page, .{ x: 0.0, y: layout.ascent }); return },
+    }
+    let source = parts[index]
+    let part = office.dml.DrawingPart {
+        package, tree: source.tree, name: source.name.clone(), rels: source.rels, theme, palette: palette.clone(), fonts, options,
+    }
+    kit.warnings.set_location(source.name)
+    match art {
+        .Object { node, place, .. } => {
+            let host = DocxHost {}
+            office.dml.draw_object(mut kit, mut host, mut page, part, node, .Some(.{ box, ..place }))?
+        },
+        .Frame { node, .. } => draw_frame(mut kit, mut page, part, node, box)?,
+        .Vml { shape, .. } => shape.draw(mut kit, mut page, part, box)?,
+        .Math { .. } => {},
+    }
+}
+
+/// Draws the text of shapes nowhere: the layout does that, with the text boxes that come along with the drawing.
+priv struct DocxHost {}
+impl office.dml.DrawingHost for DocxHost {
+    fn frame(
+        mut h: Self, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: view office.dml.DrawingPart, node: office.opc.Node,
+        box: office.base.Rect,
+    ) fails { office.base.Error } {
+        draw_frame(mut kit, mut page, part, frame_content(part.tree, node), box)?
+    }
+    fn text(
+        mut h: Self, mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: view office.dml.DrawingPart, node: office.opc.Node,
+        frame: office.dml.TextFrame, box: office.base.Rect,
+    ) -> bool fails { office.base.Error } { true }
+}
+/// The one element inside the `a:graphicData` of a frame.
+fn frame_content(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node { t.first_child(t.child(t.child(node, "a:graphic"), "a:graphicData")) }
+priv fn draw_frame(
+    mut kit: office.dml.DrawingKit, mut page: office.scene.PageBuilder, part: office.dml.DrawingPart, node: office.opc.Node, box: office.base.Rect,
+) fails { office.base.Error } {
+    let t = part.tree
+    match t.name(node) {
+        "c:chart" | "cx:chart" => {
+            let rel = part.rels.by_id(t.attr(node, "r:id") ?? "") ?? { kit.warnings.add(.MissingPart, "chart"); return }
+            let context = office.chart.Context { theme: part.theme, palette: part.palette }
+            office.chart.draw(
+                part.package, rel.target, box, context, mut page, part.fonts, mut kit.shaper, mut kit.images, part.options.limits, mut kit.warnings,
+            )?
+        },
+        "dgm:relIds" => {
+            let host = office.dml.PlainHost {}
+            office.dml.draw_diagram(mut kit, mut host, mut page, part, node, box)?
+        },
+        name => kit.warnings.add(.UnknownElement, name.to_owned()),
+    }
+}

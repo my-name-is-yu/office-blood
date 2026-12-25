@@ -101,7 +101,7 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
 ## DOCX
 
     read_model(package, main, mut fonts, options, mut warnings) -> (Model, Media)
-    lay_out(model, media, fonts, options, mut warnings)         -> scene.Document
+    lay_out(package, model, media, fonts, options, mut warnings) -> scene.Document
 
 `docx/model.blood` is the border between the two halves. The reader resolves everything that does not depend on where a line or
 a page ends: styles with table styles and their conditional formats, toggle properties, theme fonts and colours, numbering

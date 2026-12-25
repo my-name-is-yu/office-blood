@@ -2,6 +2,8 @@ namespace office.docx
 
 /// What the layout reads and never changes.
 struct Context {
+    /// Only for drawings that refer to other parts: see `Media`.
+    package: view office.opc.Package
     model: view Model
     fonts: view office.font.Db
     options: view office.base.Options
