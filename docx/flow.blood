@@ -96,7 +96,7 @@ fn Engine.lay_story(mut e: Engine, cx: Context, blocks: [Block], within: Within)
         if stop == .End { break }
     }
     e.in_table = was
-    let height = f.y + (if f.prev is .Some(p) && !(p.auto && f.in_cell) { p.after } else { 0.0 }) + (if f.prev is .Some(p) { p.edge } else { 0.0 })
+    let height = f.y + (if f.prev is .Some(p) && !(p.auto && p.list.is_none() && f.in_cell) { p.after } else { 0.0 }) + (if f.prev is .Some(p) { p.edge } else { 0.0 })
     // A cell grows with the tables and objects that text goes around in it.
     for x in f.floats { if within.in_table && holds_open(cx, x) { height = height.max(x.rect.bottom()) } }
     Story { items: std.mem.take(mut f.items), floats: std.mem.take(mut f.floats), width: within.width, height }
@@ -328,10 +328,12 @@ priv fn ParaBox.has_anchor(b: ParaBox, from: u64, to: u64) -> bool {
     for a in b.anchors { if a.cluster.to_u64() >= from && a.cluster.to_u64() < to { return true } }
     false
 }
-/// The first cluster of the first line, from line `start` on, that ends more than `height` below the top of that one. Beyond the text when all
-/// lines fit.
+/// The first cluster of the next page: that of the first line, from line `start` on, that ends more than `height` below the top of that one
+/// or stands after a page or column break. Beyond the text when there is none.
 priv fn ParaBox.cluster_below(b: ParaBox, start: u64, height: f64) -> u64 {
-    for k in start + 1..b.lines.len() { if b.span(start, k + 1) > height + 0.1 { return b.lines[k].from.to_u64() } }
+    for k in start + 1..b.lines.len() {
+        if b.span(start, k + 1) > height + 0.1 || b.lines[k - 1].ends is .PageBreak | .ColumnBreak { return b.lines[k].from.to_u64() }
+    }
     std.u64.MAX
 }
 priv fn touches(outs: [Exclusion], y: f64) -> bool {
@@ -517,7 +519,7 @@ priv fn Flow.covers_text(f: Flow, r: office.base.Rect) -> bool {
     }
     false
 }
-/// Moves an object that must not overlap others below them, and one that would leave the page up.
+/// Moves an object that must not overlap others below them, and one that would leave the page back onto it.
 priv fn Flow.keep_apart(f: Flow, a: Anchor, r: office.base.Rect) -> office.base.Rect {
     let out = r
     if !a.allow_overlap && a.wrap != .None {
@@ -528,8 +530,10 @@ priv fn Flow.keep_apart(f: Flow, a: Anchor, r: office.base.Rect) -> office.base.
             out.y = y
         }
     }
-    if f.body && a.vertical.from is .Paragraph | .Line && a.wrap != .None && out.bottom() > f.page.bottom() && out.h <= f.page.h {
-        out.y = f.page.bottom() - out.h
+    // An object that text goes around does not reach over the right, the lower and the upper edge of the page.
+    if f.body && a.wrap is .Square | .Tight | .TopAndBottom {
+        if out.x > f.page.x && out.right() > f.page.right() { out.x = (f.page.right() - out.w).max(f.page.x) }
+        out.y = out.y.min(f.page.bottom() - out.h).max(f.page.y)
     }
     out
 }
