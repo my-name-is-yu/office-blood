@@ -18,3 +18,8 @@ Module boundaries and rules: `ARCHITECTURE.md`. Read both before changing code.
 - `s[a..b]` of a `str` has type `str`: own it with `.clone()`. A `view str` is owned with `.to_owned()`.
 - `font.Db` is linear: tests end with `db.close()`. Code that needs `std.tasks.Tasks` is tested inside
   `provide { std.tasks.PoolTasks } { .. }`.
+
+## Looking at output
+
+- `blood run office.tools.showcase.main -- OUT.pdf` draws every feature of the display list as a PDF and, by the
+  rasteriser, as PNG files beside it. Extend it when the display list grows.

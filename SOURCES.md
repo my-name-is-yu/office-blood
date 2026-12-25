@@ -33,3 +33,8 @@ LibreOffice files consulted, by module.
 - `unotools/source/misc/fontcvt.cxx`: codes of Symbol, Wingdings and similar fonts in OpenSymbol, compiled into
   `font/symbols_data.blood` by the same script
 - `vcl/source/font/fontmetric.cxx`: which of the line metrics in a font to trust
+
+## pdf
+
+- `drawinglayer/source/primitive2d/{GlowSoftEgdeShadowTools,glowprimitive2d,softedgeprimitive2d}.cxx`: how fine the masks
+  of shadows, glows and soft edges have to be
