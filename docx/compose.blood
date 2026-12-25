@@ -35,7 +35,7 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
             let props = cx.run(r.props)
             b.runs.push(.{ end: r.end, props: r.props, link: r.link, kind: .Text, lift: props.lift() })
             let style = e.style(cx, r.props)
-            if e.grid.kind == .LinesAndChars && props.snap_to_grid { style.letter_spacing += e.grid.char_space }
+            if props.snap_to_grid { e.grid.space_letters(mut style) }
             runs.push(.{ end: r.end.to_u64(), combined: props.upright, style: move style })
         }
     } else { e.compose_runs(cx, p, within, mut b, mut text, mut runs)? }
@@ -44,10 +44,12 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
         if b.divisions.len() > 0 { text = move more; plain = false }
     }
     e.fit_texts(cx, p, b, if plain { p.text } else { text }, mut runs)
-    let options = shape_options(cx, pp, e.vertical)
+    let gives = punctuation_gives_way(cx.model.settings.mode, pp.align)
+    let hang = pp.overflow_punctuation && gives && !within.in_table
+    let options = shape_options(cx, pp, e.vertical, hang, gives)
     cx.options.limits.check_text(if plain { p.text } else { text })?
     e.shaper.shape(cx.fonts, if plain { p.text } else { text }, runs, options, mut shaped, mut e.warnings)
-    if cx.model.settings.latin_hangs && pp.overflow_punctuation { let_latin_hang(mut shaped) }
+    if cx.model.settings.latin_hangs && hang { let_latin_hang(mut shaped) }
     b.shaped = move shaped
     b.settle_divisions()
     // Places were noted as bytes.
@@ -72,13 +74,22 @@ priv fn let_latin_hang(mut s: office.text.Shaped) {
         if (b == '.' || b == ',') && s.clusters[i + 1].kind is .Space | .End | .Newline { s.clusters[i].hangs = true }
     }
 }
+/// What the character grid of a section adds to the letters of a run: the whole of `w:charSpace` to full-width characters, half of it to others.
+priv fn Grid.space_letters(g: Grid, mut style: office.text.RunStyle) {
+    if g.kind != .LinesAndChars { return }
+    style.letter_spacing += g.char_space / 2.0
+    style.wide_spacing += g.char_space / 2.0
+}
 /// The height that a paragraph mark asks for.
 fn mark_metrics(s: office.text.RunStyle) -> office.font.LineMetrics {
     let m = if s.east_asian_hint { s.east_asian } else if s.all_complex { s.complex } else { s.latin }
     let l = m.line
     .{ ascent: l.ascent * s.size, descent: l.descent * s.size, line_gap: l.line_gap * s.size, leading: l.leading }
 }
-priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool) -> office.text.ShapeOptions {
+/// Whether punctuation hangs and gives way at the ends of lines. Since Word 2013 it does so in justified lines alone.
+fn punctuation_gives_way(mode: u32, align: Align) -> bool { mode < 15 || align == .Both || align == .Distribute }
+/// `hang` and `squeeze` say whether punctuation may stick out of lines, which it never does in the cells of tables, and give way in them.
+priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool, hang: bool, squeeze: bool) -> office.text.ShapeOptions {
     let s = cx.model.settings
     let kinsoku = office.text.Kinsoku {
         enabled: pp.kinsoku,
@@ -95,9 +106,9 @@ priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool) -> office.text
         space_latin: pp.space_latin,
         space_digits: pp.space_digits,
         half_width_spaces: s.compat.balance_single_double_byte,
-        compress_punctuation: s.compress_punctuation,
+        compress_punctuation: s.compress_punctuation && squeeze,
         kern_punctuation: s.kern_punctuation,
-        hanging_punctuation: pp.overflow_punctuation,
+        hanging_punctuation: hang,
     }
 }
 
@@ -173,7 +184,7 @@ priv fn Engine.compose_runs(
         }
         if text.len() == start { continue }
         let style = e.style(cx, r.props)
-        if e.grid.kind == .LinesAndChars && props.snap_to_grid && width.is_none() { style.letter_spacing += e.grid.char_space }
+        if props.snap_to_grid && width.is_none() { e.grid.space_letters(mut style) }
         b.runs.push(.{ end: text.len().to_u32(), props: r.props, link: r.link, kind, lift: if width.is_some() { props.raise } else { lift } })
         runs.push(.{ end: text.len(), object: width, combined: props.upright && width.is_none(), style: move style })
     }

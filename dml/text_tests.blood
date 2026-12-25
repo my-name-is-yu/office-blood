@@ -167,6 +167,17 @@ test "a line of several fonts takes the highest and the lowest of them" {
     mix.add(calibri, 9.0)
     assert mix.metrics() == alone.metrics()
 }
+test "the baseline of a line stands between those of its fonts" {
+    // MS PGothic beside Calibri, Tahoma and Arial, measured in PDFs of PowerPoint.
+    let gothic = office.font.LineMetrics { ascent: 0.859, descent: 0.141, line_gap: 0.0 }
+    for (ascent, descent, depth) in [(0.952f64, 0.269f64, 0.955f64), (1.0, 0.207, 1.0), (0.905, 0.212, 0.982)] {
+        let l = EvenMix {}
+        l.add(gothic, 10.0)
+        l.add(.{ ascent, descent, line_gap: 0.0 }, 10.0)
+        let m = l.metrics()
+        assert (m.height() - 12.0).abs() < 1e-9 && (m.ascent - depth * 10.0).abs() < 0.02
+    }
+}
 test "text stands around the middle of insets that cross" {
     provide { std.sys.Host } {
         let fonts = office.font.Db.scan(["/usr/share/fonts"])

@@ -140,6 +140,14 @@ priv fn ParagraphText.push_equations(mut p: ParagraphText, part: DrawingPart, no
         p.text.push("\u{FFFC}")
         let look = p.look.run.clone()
         if equation_size(t, equation, 0) is .Some(size) { look.size = size }
+        // The colour of its first letters is that of a bullet before it.
+        for own in t.descendants(equation, "a:rPr") {
+            let ignored = office.base.Warnings.new()
+            let first = look.clone()
+            first.apply(part, own, part.palette, mut ignored)
+            look.fill = first.fill.clone()
+            break
+        }
         p.runs.push(.{ end: p.text.len(), look: move look, link: 0, equation })
         if !group { break }
     }

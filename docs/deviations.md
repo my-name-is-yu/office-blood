@@ -25,6 +25,7 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - PPTX tables: a border that stands behind the fill in `a:tcPr`, where some programs put it, is not read, and text starts from `p:otherStyle` of the master, as in PDFs of PowerPoint.
 - PPTX lines with arrow heads are at least a point wide, and lines around letters that are clear by 85% or more are left out, as in PDFs of PowerPoint.
 - Capitals (`cap="all"`, `w:caps`) leave the German ß as it is, as PowerPoint does; LibreOffice writes SS.
+- PPTX baselines of Japanese text: the Latin font of a run counts beside the East Asian one, as in PDFs of PowerPoint; LibreOffice goes by the fonts whose letters show.
 - PPTX kerning: on for text without `kern` where the file has no text styles at all, and off where its styles leave `kern` out, as in PDFs of PowerPoint.
 - PPTX Chinese text: full-width question and exclamation marks, colons and semicolons may stick out of the end of a line, as in a PDF of PowerPoint; LibreOffice lets only commas and full stops.
 - PPTX tabs: a stop at the very start of a line takes the first tab, which then moves nothing, as in PDFs of PowerPoint.
@@ -96,6 +97,9 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX document grid with line spacing: text stands in the middle of its lines; LibreOffice puts the extra space below.
 - DOCX spaces beside ideographs, several in a row and before all text are half an ideograph wide in files with `balanceSingleByteDoubleByteWidth`, which East Asian versions of Word write; LibreOffice keeps the space of the font.
 - DOCX document grid: line spacing counts in lines of the grid, but text and pictures higher than one line take whole lines without it; LibreOffice multiplies those too.
+- DOCX punctuation: in files of Word 2013 and later it hangs in the margin and gives way at line ends only in justified lines, as PDFs of Word show; LibreOffice does so in all.
+- DOCX character grid: kana of proportional fonts and Latin letters take half of the space that the grid adds to Chinese characters, as in PDFs of Word; LibreOffice leaves the space out.
+- DOCX rows of tables that go on over pages have room for the lines above and below them on each page, as in PDFs of Word; LibreOffice lets the text begin at the edge.
 - DOCX punctuation: two marks that meet close up only in runs with kerning (`w:kern`) and without `noPunctuationKerning`, and a bracket at the start of a line is never squeezed, as PDFs of Word show; LibreOffice closes them up always.
 - DOCX files of Word 2013 and later: a paragraph with an object that text goes around moves to the next page when the object would reach below the bottom margin, as the page starts that Word saved show; LibreOffice moves or cuts the object.
 - DOCX text boxes: text that does not fit is cut off at the inner edge; LibreOffice draws it beyond the box of some shapes.

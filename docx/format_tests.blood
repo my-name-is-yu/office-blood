@@ -83,3 +83,7 @@ test "settings" {
     assert s.mode == 15 && s.default_tab == 42.0 && s.compress_punctuation && s.not_at_start == "!%" && s.compat.use_fe_layout && !s.compat.ul_trail_space && s.even_and_odd
     assert read_settings(office.opc.Tree.empty()).mode == 12
 }
+test "punctuation gives way in justified lines alone since Word 2013" {
+    assert punctuation_gives_way(15, .Both) && punctuation_gives_way(15, .Distribute) && punctuation_gives_way(14, .Start)
+    assert !punctuation_gives_way(15, .Start) && !punctuation_gives_way(15, .Center) && !punctuation_gives_way(15, .End)
+}

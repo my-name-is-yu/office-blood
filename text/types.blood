@@ -26,6 +26,8 @@ pub struct RunStyle {
     pub size: f64
     /// Added after every cluster; may be negative.
     pub letter_spacing: f64 = 0.0
+    /// On top of it after Chinese characters, and after kana and full-width signs of fonts that have all of them equally wide.
+    pub wide_spacing: f64 = 0.0
     /// Stretches the glyphs sideways: 1.0 is their own width.
     pub width_scale: f64 = 1.0
     pub kern: bool = false

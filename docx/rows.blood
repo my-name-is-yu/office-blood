@@ -152,9 +152,9 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
     let above = edge_lines(t, grid, index)
     let below = edge_lines(t, grid, index + 1)
     let line_above: f64 = 0.0
-    if gap <= 0.0 { for x in above { line_above = line_above.max(x.border.extent()) } } else { above.clear(); below.clear() }
+    if gap <= 0.0 { line_above = widest_line(above) } else { above.clear(); below.clear() }
     let line_below: f64 = 0.0
-    if index + 1 == t.rows.len() { for x in below { line_below = line_below.max(x.border.extent()) } }
+    if index + 1 == t.rows.len() { line_below = widest_line(below) }
     let height: f64 = 0.0
     let turned = false
     // All cells of a row begin and end with its largest margins.
@@ -249,9 +249,12 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
 }
 /// What has to fit on a page: the row with the line below it, but without the lower margin of a table that ends its cells.
 fn RowBox.height_needed(r: RowBox) -> f64 {
+    r.height - r.foot + (if r.last { 0.0 } else { widest_line(r.below) })
+}
+priv fn widest_line(edges: [EdgeLine]) -> f64 {
     let line: f64 = 0.0
-    if !r.last { for x in r.below { line = line.max(x.border.extent()) } }
-    r.height - r.foot + line
+    for x in edges { line = line.max(x.border.extent()) }
+    line
 }
 /// The lower margin of a table that ends the cells which make a row as high as it is.
 priv fn foot_within(cells: [CellBox], height: f64, above: f64) -> f64 {
@@ -482,9 +485,11 @@ priv fn Engine.push_row(mut e: Engine, mut f: Flow, x: f64, move row: RowBox) {
 }
 
 /// Cuts a row at `height`. What does not fit is in the result, a row of its own. `.None` when some cell cannot begin above the cut, or when
-/// all text stands above it. With `force`, paragraphs at the top need not stay with the ones that follow them.
-fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, force: bool) -> Option<RowBox> {
+/// all text stands above it. With `force`, paragraphs at the top need not stay with the ones that follow them. Both parts have the lines above
+/// and below the row, which take their room.
+fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, limit: f64, force: bool) -> Option<RowBox> {
     let above = row.line_above
+    let height = limit - widest_line(row.below)
     if !force && row.least > height { return .None }
     // First see whether every cell has something to show above the cut.
     for c in row.cells {
@@ -503,6 +508,7 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
     let over = false
     for c in row.cells { over = over || above + c.margins.top + c.story.height + c.margins.bottom > height + 0.1 && (c.story.items.len() > 0 || c.story.floats.len() > 0) }
     if !over { return .None }
+    let again = widest_line(row.above)
     let cells: Vec<CellBox> = []
     let rest: f64 = 0.0
     for c in mut row.cells {
@@ -512,7 +518,7 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
         let tail: Option<Story> = if c.direction == .Horizontal && c.story.height > room { e.split_story(cx, mut c.story, kept, true, true) } else { .None }
         let story = tail ?? Story.empty()
         rest = rest.max(story.height + c.margins.top + c.margins.bottom)
-        cells.push(CellBox { story: move story, offset: c.margins.top, align: .Top, ..c.clone_frame() })
+        cells.push(CellBox { story: move story, offset: again + c.margins.top, align: .Top, ..c.clone_frame() })
     }
     let whole = row.height
     // The part on this page ends below its text.
@@ -523,7 +529,7 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
     }
     head = head.min(height).min(whole)
     let left = (whole - head).max(0.0)
-    let tail_height = rest.max(0.0)
+    let tail_height = again + rest.max(0.0) + row.line_below
     row.height = head
     for c in mut row.cells { c.height = head; c.full_height = head; if c.align != .Top { c.align = .Top; c.offset = above + c.margins.top } }
     for c in mut cells {
@@ -531,7 +537,7 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
         c.full_height = if c.merge == .None { tail_height } else { (c.full_height - left).max(tail_height) }
     }
     .Some(.{
-        cells: move cells, height: tail_height, index: row.index, above: row.above.clone(), below: row.below.clone(), line_above: 0.0,
+        cells: move cells, height: tail_height, index: row.index, above: row.above.clone(), below: row.below.clone(), line_above: again,
         line_below: row.line_below, foot: row.foot, outer: row.outer, cant_split: row.cant_split, keep_next: row.keep_next, first: false, last: row.last,
         right_to_left: row.right_to_left,
     })

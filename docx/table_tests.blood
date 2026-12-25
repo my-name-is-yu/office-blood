@@ -79,6 +79,15 @@ priv fn texts_before_cut(least: f64) -> u64 fails { office.base.Error, zip.Error
 test "a row is cut only where its least height fits" {
     provide { std.tasks.PoolTasks } { assert texts_before_cut(50.0)? == 8 && texts_before_cut(70.0)? == 5 }
 }
+test "the lines above and below a row take room on every page that it goes over" {
+    // Eight lines fill a page; the borders leave room for seven, below the upper one.
+    let borders = CellBorders { top: .Some(.{ width: 2.0 }), bottom: .Some(.{ width: 2.0 }) }
+    let m = sample([.Table(Table { grid: [80.0], rows: [.{ cells: [Cell { width: .Points(80.0), borders, blocks: lines(20, 0) }] }] })])
+    m.paras[0] = even_lines()
+    let d = lay(m)?
+    assert d.pages.len() == 3 && page_texts(d.pages[1]).len() == 7
+    assert page_texts(d.pages[1])[0].2 == page_texts(d.pages[0])[0].2
+}
 test "cells of a row begin below its largest upper margin" {
     let cells: Vec<Cell> = []
     for k in 0..2u64 { cells.push(Cell { width: .Points(40.0), margins: .{ top: 12.0 * k.to_f64() }, blocks: lines(1, 0) }) }

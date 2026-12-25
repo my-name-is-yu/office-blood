@@ -61,6 +61,8 @@ pub fn Shaper.shape(
             start = end
         }
         if options.half_width_spaces && !options.vertical { out.balance_spaces(runs) }
+        // It was there for `kern_punctuation` alone.
+        if options.kern_punctuation && !options.compress_punctuation { for c in mut out.clusters { c.blank = 0.0 } }
     }
     let after_break = n > 0 && match text.byte(n - 1) { 10 | 11 | 12 | 13 => true, _ => text.ends_with("\u{2028}") || text.ends_with("\u{2029}") }
     out.clusters.push(.{
@@ -406,6 +408,7 @@ priv fn Shaper.single(
     }
     let full = advance > 0.75 * scale
     advance += style.letter_spacing
+    if style.wide_spacing != 0.0 && full && (info.line_class() == LB_ID && cp >= 0x3400 || s.has_even_kana(face, how.font)) { advance += style.wide_spacing }
     let glyph = out.glyphs.len()
     out.glyphs.push(.{
         gid: look.gid, x: x.to_f32(), y: (look.y.to_f64() * how.size).to_f32(),
@@ -418,7 +421,7 @@ priv fn Shaper.single(
     let k = out.clusters.len() - 1
     out.clusters[k].hangs = options.hanging_punctuation && info.hangs()
         || options.hanging_questions && (cp == 0xFF01 || cp == 0xFF1A || cp == 0xFF1B || cp == 0xFF1F)
-    if options.compress_punctuation && full {
+    if (options.compress_punctuation || options.kern_punctuation) && full {
         let half = (0.5 * scale).to_f32()
         out.clusters[k].blank = match side { .Before => -half, .After => half, .None => 0.0 }
     }
@@ -427,6 +430,11 @@ priv fn Shaper.single(
         info, side, size: how.size, font: how.font.id, gid: look.gid, cp: shown, kerned: style.kern && how.level % 2 == 0 && !column,
         full_width: full, tight: style.kern,
     }
+}
+
+/// Whether kana are as wide as Chinese characters, unlike in fonts such as MS PMincho.
+priv fn Shaper.has_even_kana(mut s: Shaper, face: office.font.Face, font: office.font.Match) -> bool {
+    (font.known_advance(0x30C8) ?? s.look(face, 0x30C8, 0).advance.to_f64()) > 0.99
 }
 
 /// Where the word that starts with the cluster `i..end` ends: at a space, at a change of font, script or
