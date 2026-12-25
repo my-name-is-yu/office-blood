@@ -79,7 +79,7 @@ priv fn Engine.lay_rows(mut e: Engine, cx: Context, t: Table, grid: TableGrid, f
             let sum = rows[i].height
             while last + 1 < rows.len() && continues(rows[last + 1], column) { last += 1; sum += rows[last].height }
             let cell = t.rows[from + i].cells[k]
-            let m = cell.margins
+            let m = rows[i].cells[k].margins
             let need = rows[i].line_above + m.top + m.bottom
             if cell.direction == .Horizontal { need += rows[i].cells[k].story.height } else {
                 // Lines that run up or down are as long as the rows are high, but hold the longest word.
@@ -146,13 +146,16 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
     if index + 1 == t.rows.len() { for x in below { line_below = line_below.max(x.border.extent()) } }
     let height: f64 = 0.0
     let turned = false
+    // All cells of a row begin and end with its largest margins.
+    let (upper, lower): (f64, f64) = (0.0, 0.0)
+    for c in r.cells { upper = upper.max(c.margins.top); lower = lower.max(c.margins.bottom) }
     for k in 0..r.cells.len() {
         let c = r.cells[k]
         if at >= columns { break }
         let (x, w) = grid.span(at, c.span.to_u64())
         // `w:gridBefore` cells and rows of another alignment keep to the grid.
         if gap > 0.0 { x += gap; w = (w - gap).max(1.0); if at + c.span.to_u64() >= columns { w = (w - gap).max(1.0) } }
-        let m = c.margins
+        let m = Edges { top: upper, bottom: lower, ..c.margins }
         let box = CellBox {
             x, width: w, margins: m, story: Story.empty(), shade: c.shade, merge: c.merge, align: c.align, direction: c.direction,
             down: visible(c.borders.down), up: visible(c.borders.up), column: at.to_u32(), span: c.span,
@@ -187,7 +190,7 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
         for k in 0..cells.len() {
             let c = r.cells[k]
             if c.direction == .Horizontal || c.merge != .None { continue }
-            let m = c.margins
+            let m = cells[k].margins
             let room = height.max(least)
             let inner = cells[k].width - m.left - m.right
             if least <= 0.0 {
@@ -205,8 +208,6 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
     let outer: Option<OuterBox> = if gap > 0.0 { .Some(.{ x: 0.0, width: grid.width(), borders: visible_borders(t.borders), shade: t.shade }) } else { .None }
     // The height that the file asks for leaves out the lower margin of the cells. A least height leaves out the lines above the row too, and
     // where there are such lines the upper margin as well.
-    let (upper, lower): (f64, f64) = (0.0, 0.0)
-    if least > 0.0 { for c in cells { upper = upper.max(c.margins.top); lower = lower.max(c.margins.bottom) } }
     height = if r.exact_height && least > 0.0 { least + lower } else {
         height.max(if least > 0.0 { least + lower + (if line_above > 0.0 { upper } else { 0.0 }) } else { 0.0 }) + line_above
     }
@@ -218,7 +219,7 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
     }
     if t.right_to_left { for c in mut cells { c.x = grid.width() - c.x - c.width; let l = c.left; c.left = c.right; c.right = l } }
     RowBox {
-        cells: move cells, height, index: index.to_u32(), above: move above, below: move below, line_above, line_below, outer,
+        cells: move cells, height, least, index: index.to_u32(), above: move above, below: move below, line_above, line_below, outer,
         cant_split: r.cant_split || r.exact_height, keep_next: row_keeps_next(cx, r), first: index == 0, last: index + 1 == t.rows.len(), right_to_left: t.right_to_left,
     }
 }
@@ -434,6 +435,7 @@ priv fn Engine.push_row(mut e: Engine, mut f: Flow, x: f64, move row: RowBox) {
 /// all text stands above it. With `force`, paragraphs at the top need not stay with the ones that follow them.
 fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, force: bool) -> Option<RowBox> {
     let above = row.line_above
+    if !force && row.least > height { return .None }
     // First see whether every cell has something to show above the cut.
     for c in row.cells {
         if c.direction != .Horizontal { if c.full_height > height && c.story.items.len() > 0 { return .None }; continue }
@@ -456,7 +458,13 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
         cells.push(CellBox { story: move story, offset: c.margins.top, align: .Top, ..c.clone_frame() })
     }
     let whole = row.height
-    let head = height.min(whole)
+    // The part on this page ends below its text.
+    let head = row.least.max(above)
+    for c in row.cells {
+        if c.direction != .Horizontal || c.merge != .None { head = height; break }
+        head = head.max(above + c.margins.top + c.story.height + c.margins.bottom)
+    }
+    head = head.min(height).min(whole)
     let left = (whole - head).max(0.0)
     let tail_height = rest.max(0.0)
     row.height = head
@@ -565,9 +573,12 @@ fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFl
     let bottom = f.bottom.max(f.margin.bottom() - f.notes_height)
     // A table that is moved up from its paragraph or into the top margin gains no room by that.
     let from = if f.is_known(x.source).is_some() { r.y } else { r.y.max(if x.follows { f.y } else { f.margin.y }) }
-    if f.body && r.h > 0.0 && from + r.h > bottom + 0.1 {
+    // Beside other columns a table stays in one piece, for which it may use the bottom margin.
+    let columns = f.width + 1.0 < f.margin.w
+    let end = if columns { e.sheet.page.h } else { bottom }
+    if f.body && r.h > 0.0 && from + r.h > end + 0.1 {
         let room = bottom - from
-        let whole = cx.model.settings.compat.do_not_break_wrapped_tables
+        let whole = cx.model.settings.compat.do_not_break_wrapped_tables || columns
         if !whole && room > 0.0 { rest = e.split_story(cx, mut x.stories[0], room, false) }
         let none = x.stories[0].items.is_empty()
         if rest.is_none() || none {

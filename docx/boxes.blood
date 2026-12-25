@@ -157,6 +157,8 @@ enum FloatKind { Drawing { index: u32 }, Frame, Table }
 struct RowBox {
     cells: Vec<CellBox>
     height: f64
+    /// The least height the file asks for. A row begins only where this much room is left.
+    least: f64 = 0.0
     /// The number of the row in its table.
     index: u32
     /// Lines above and below the row, compared with those of the neighbours. Those below are drawn when the row is the last

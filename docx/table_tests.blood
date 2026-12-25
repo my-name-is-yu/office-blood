@@ -78,3 +78,23 @@ test "the height that a file asks for leaves out margins of the cells" {
         assert row_pitch(false, .Some(.{ width: 1.0 }))? == 43.0
     }
 }
+/// How many texts stand on the first page when a row of four lines that asks for `least` points follows five lines on a page of eight.
+priv fn texts_before_cut(least: f64) -> u64 needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } {
+    let blocks = lines(5, 0)
+    blocks.push(.Table(Table { grid: [80.0], rows: [.{ cells: [Cell { width: .Points(80.0), blocks: lines(4, 0) }], height: .Some(least) }] }))
+    let m = sample(move blocks)
+    m.paras[0] = even_lines()
+    page_texts(lay(m)?.pages[0]).len()
+}
+test "a row is cut only where its least height fits" {
+    provide { std.tasks.PoolTasks } { assert texts_before_cut(50.0)? == 8 && texts_before_cut(70.0)? == 5 }
+}
+test "cells of a row begin below its largest upper margin" {
+    provide { std.tasks.PoolTasks } {
+        let cells: Vec<Cell> = []
+        for k in 0..2u64 { cells.push(Cell { width: .Points(40.0), margins: .{ top: 12.0 * k.to_f64() }, blocks: lines(1, 0) }) }
+        let m = sample([.Table(Table { grid: [40.0, 40.0], rows: [.{ cells: move cells }] })])
+        m.paras[0] = even_lines()
+        assert distance(lay(m)?) == 0.0
+    }
+}
