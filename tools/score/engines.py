@@ -102,12 +102,15 @@ class Soffice:
                 "--convert-to", "pdf", "--outdir", out_dir, *sources]
 
     def convert(self, item, source, out, work):
-        copy = os.path.join(work, "in." + item["ext"])
+        # Under its own name, which a header may show, but with the extension of its format.
+        stem = os.path.splitext(os.path.basename(source))[0]
+        copy = os.path.join(work, stem + "." + item["ext"])
         shutil.copyfile(source, copy)
-        made = os.path.join(work, "in.pdf")
+        made = os.path.join(work, stem + ".pdf")
         if os.path.exists(made):
             os.remove(made)
         r = self.launcher.run(self._argv(work, work, [copy]), self.limit, work)
+        os.remove(copy)
         r["report"] = None
         if r["status"] == "timeout":
             r["outcome"] = "timeout"
