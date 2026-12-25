@@ -1,7 +1,7 @@
 namespace office.docx
 
 /// A document without files behind it: one run format, one paragraph format, a page of 200 by 200 points with margins of 20.
-priv fn sample(move body: Vec<Block>) -> Model {
+fn sample(move body: Vec<Block>) -> Model {
     let end = body.len()
     Model {
         body: move body,
@@ -10,21 +10,21 @@ priv fn sample(move body: Vec<Block>) -> Model {
         runs: [RunProps { fonts: .{ latin: "Liberation Serif" }, size: 10.0 }],
     }
 }
-priv fn words(text: str, props: u32) -> Paragraph {
+fn words(text: str, props: u32) -> Paragraph {
     Paragraph { props, mark: 0, text: text.clone(), runs: [.{ end: text.len().to_u32(), props: 0 }] }
 }
-priv fn lines(count: u64, props: u32) -> Vec<Block> {
+fn lines(count: u64, props: u32) -> Vec<Block> {
     let out: Vec<Block> = []
     for i in 0..count { out.push(.Paragraph(words("line $i", props))) }
     out
 }
 /// The text of each run with the place of its baseline.
-priv fn page_texts(p: office.scene.Page) -> Vec<(str, f64, f64)> {
+fn page_texts(p: office.scene.Page) -> Vec<(str, f64, f64)> {
     let out: Vec<(str, f64, f64)> = []
     for r in p.runs { out.push((p.text_of(r).to_owned(), r.matrix.e, r.matrix.f)) }
     out
 }
-priv fn lay(m: Model) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } {
+fn lay(m: Model) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } {
     let a = zip.Archive.new()
     a.put("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'/>", .Deflated)?
     let package = office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
@@ -34,7 +34,7 @@ priv fn lay(m: Model) -> office.scene.Document needs { std.tasks.Tasks } fails {
     lay_out(package, m, Media.new(), fonts, .{}, mut warnings)?
 }
 /// Every line 20 points high, so that eight stand on a page.
-priv fn even_lines() -> ParaProps { ParaProps { line: .Exact(20.0) } }
+fn even_lines() -> ParaProps { ParaProps { line: .Exact(20.0) } }
 
 test "lines fill pages from the top margin to the bottom one" {
     provide { std.tasks.PoolTasks } {
@@ -80,7 +80,7 @@ test "the larger of the spaces between paragraphs counts, and none between neigh
         assert distance(lay(m)?) == 20.0
     }
 }
-priv fn distance(d: office.scene.Document) -> f64 { let t = page_texts(d.pages[0]); t[1].2 - t[0].2 }
+fn distance(d: office.scene.Document) -> f64 { let t = page_texts(d.pages[0]); t[1].2 - t[0].2 }
 
 test "tabs go to their stops" {
     provide { std.tasks.PoolTasks } {
@@ -214,7 +214,7 @@ test "a page break alone in its line needs no room" {
         assert d.pages.len() == 2 && page_texts(d.pages[1])[0].0 == "next"
     }
 }
-test "a floating table goes on over pages with its text whole and its header row once" {
+test "a floating table goes on over pages with its text whole and its header row on each" {
     provide { std.tasks.PoolTasks } {
         let rows: Vec<Row> = [.{ cells: [Cell { width: .Points(80.0), blocks: lines(1, 0) }], header: true }]
         let long = "a"
@@ -224,9 +224,9 @@ test "a floating table goes on over pages with its text whole and its header row
         m.paras[0] = even_lines()
         let d = lay(m)?
         assert d.pages.len() == 3
-        let (first, _, y) = page_texts(d.pages[1])[0]
-        assert first == "7" && y == 36.0
-        assert page_texts(d.pages[0])[0].0 == "line 0" && page_texts(d.pages[2])[1].0 == "15"
+        let t = page_texts(d.pages[1])
+        assert t[0].0 == "line 0" && t[1].0 == "7" && t[1].2 == 56.0
+        assert page_texts(d.pages[0])[1].0 == "a" && page_texts(d.pages[2])[2].0 == "14"
     }
 }
 test "the line between rows comes on top of the least height of a row" {

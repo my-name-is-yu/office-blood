@@ -298,7 +298,7 @@ priv fn DocReader.ruby_text(mut r: DocReader, s: StoryPart, node: office.opc.Nod
 }
 
 /// A content control bound to a custom XML part shows what the part holds, not what the document saved.
-priv fn DocReader.begin_control(mut r: DocReader, s: StoryPart, pr: office.opc.Node, content: office.opc.Node, mut f: RunFlow) {
+fn DocReader.begin_control(mut r: DocReader, s: StoryPart, pr: office.opc.Node, content: office.opc.Node, mut f: RunFlow) {
     let t = s.tree
     let binding = t.child(pr, "w:dataBinding")
     if !binding.exists() || t.has(pr, "w:richText") || t.has(pr, "w:picture") || t.has(pr, "w14:checkbox") || t.has(pr, "w15:repeatingSection") { return }

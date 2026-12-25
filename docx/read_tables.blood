@@ -92,7 +92,8 @@ priv fn apply_table_properties(t: office.opc.Tree, pr: office.opc.Node, themed: 
         match t.name(n) {
             "w:tblW" => table.width = read_length(t, n),
             "w:jc" => table.align = para_align(t.attr(n, "w:val") ?? "left"),
-            "w:tblInd" => if read_length(t, n) is .Points(v) { table.indent = .Some(v) },
+            // Word takes no measure of more than 22 inches.
+            "w:tblInd" => if read_length(t, n) is .Points(v) && v.abs() <= 1584.0 { table.indent = .Some(v) },
             "w:tblLayout" => table.fixed = t.attr(n, "w:type") == .Some("fixed"),
             // The file has half of the distance between two cells.
             "w:tblCellSpacing" => if read_length(t, n) is .Points(v) { table.spacing = (v * 2.0).max(0.0) },
@@ -276,10 +277,14 @@ priv fn DocReader.read_cell(
     }
     let look = r.table_look(move looks)
     let blocks: Vec<Block> = []
+    // A content control can hold the whole cell.
+    let around = t.parent(node)
+    if t.is(around, "w:sdtContent") { r.begin_control(s, t.child(t.parent(around), "w:sdtPr"), node, mut f) }
     let covered = std.mem.replace(mut r.covered, r.covered || cell.merge == .Continue)
     r.read_blocks(s, node, look, depth + 1, mut f, mut blocks)?
     r.finish_line(look, mut f, mut blocks)
     r.covered = covered
+    f.substitute = .None
     // A cell ends with a paragraph, whatever the file says.
     let needs_end = if blocks.is_empty() { true } else { if blocks[blocks.len() - 1] is .Table(_) { true } else { false } }
     if needs_end {

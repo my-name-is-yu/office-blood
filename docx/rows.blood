@@ -78,8 +78,18 @@ priv fn Engine.lay_rows(mut e: Engine, cx: Context, t: Table, grid: TableGrid, f
             let last = i
             let sum = rows[i].height
             while last + 1 < rows.len() && continues(rows[last + 1], column) { last += 1; sum += rows[last].height }
-            let c = rows[i].cells[k]
-            let need = c.story.height + c.margins.top + c.margins.bottom + rows[i].line_above
+            let cell = t.rows[from + i].cells[k]
+            let m = cell.margins
+            let need = rows[i].line_above + m.top + m.bottom
+            if cell.direction == .Horizontal { need += rows[i].cells[k].story.height } else {
+                // Lines that run up or down are as long as the rows are high, but hold the longest word.
+                need += e.block_widths(cx, cell.blocks, 400.0)?.0.min(400.0) + 0.1
+                let within = Within { width: (need.max(sum) - rows[i].line_above - m.top - m.bottom).max(1.0), height: (rows[i].cells[k].width - m.left - m.right).max(1.0), in_table: true }
+                let table = e.in_table
+                e.in_table = true
+                rows[i].cells[k].story = e.turned_story(cx, cell.blocks, within, cell.direction)?
+                e.in_table = table
+            }
             if last > i && need > sum && !t.rows[from + last].exact_height { rows[last].height += need - sum; sum = need }
             let left = sum
             for j in i..last + 1 {
@@ -167,7 +177,7 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
         // Lines that run down are as long as the row is high, or as the text without a break.
         for k in 0..cells.len() {
             let c = r.cells[k]
-            if c.direction == .Horizontal || c.merge == .Continue { continue }
+            if c.direction == .Horizontal || c.merge != .None { continue }
             let m = c.margins
             let room = height.max(least)
             let inner = cells[k].width - m.left - m.right
@@ -180,7 +190,7 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
             e.in_table = true
             cells[k].story = e.turned_story(cx, c.blocks, within, c.direction)?
             e.in_table = table
-            if c.merge == .None { height = height.max(room) }
+            height = height.max(room)
         }
     }
     let outer: Option<OuterBox> = if gap > 0.0 { .Some(.{ x: 0.0, width: grid.width(), borders: visible_borders(t.borders), shade: t.shade }) } else { .None }
@@ -420,7 +430,7 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64, fo
         if first > 0 && c.story.items[first].y > room || !e.can_begin(cx, c.story, first, room) { return .None }
     }
     let over = false
-    for c in row.cells { over = over || c.offset + c.story.height + c.margins.bottom > height + 0.1 && (c.story.items.len() > 0 || c.story.floats.len() > 0) }
+    for c in row.cells { over = over || above + c.margins.top + c.story.height + c.margins.bottom > height + 0.1 && (c.story.items.len() > 0 || c.story.floats.len() > 0) }
     if !over { return .None }
     let cells: Vec<CellBox> = []
     let rest: f64 = 0.0
@@ -530,7 +540,7 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
     let source = 0x80000000u32 | block.to_u32()
     e.settle_table(cx, mut f, .{ kind: .Table, rect, behind: false, order: 0, stories: [move story], source, gap: p.distance, follows: p.vertical.from is .Paragraph | .Line })?
 }
-/// Puts what fits of a floating table on the page and keeps the rest for the next one, which it says. Word repeats no header rows there.
+/// Puts what fits of a floating table on the page and keeps the rest for the next one, which it says.
 fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFloat) -> bool fails { office.base.Error } {
     let rest: Option<Story> = .None
     let r = x.rect
@@ -555,6 +565,7 @@ fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFl
     let d = x.gap
     let more = rest.is_some()
     if move rest is .Some(tail) {
+        e.repeat_headers(cx, x.source, f.bottom - f.margin.y, mut tail)?
         f.late_floats.push(.{
             kind: .Table, rect: .{ x: r.x, y: f.margin.y, w: r.w, h: tail.height }, behind: false, order: 0, stories: [move tail], source: x.source, gap: d, follows: true,
         })
@@ -562,6 +573,34 @@ fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFl
     f.keep_clear(.{ rect: x.rect.inset(-d.left, -d.top, -d.right, -d.bottom), side: .Both, full: false, source: x.source }, x.rect, f.y)
     f.floats.push(move x)
     more
+}
+/// Puts the header rows of a floating table of the body before the part that goes on.
+priv fn Engine.repeat_headers(mut e: Engine, cx: Context, source: u32, page: f64, mut s: Story) fails { office.base.Error } {
+    let block = (source & 0x7FFFFFFFu32).to_u64()
+    if block >= cx.model.body.len() { return }
+    let .Table(t) = cx.model.body[block] else { return }
+    let run = e.start_table(cx, t, 0.0, s.width)?
+    if run.headers == 0 { return }
+    let first = if s.items.len() > 0 && s.items[0].kind is .Row(r) { r.index.to_u64() } else { return }
+    if first < run.headers { return }
+    let rows = e.lay_rows(cx, t, TableGrid { edges: scaled(run.grid, s.width) }, 0, run.headers)?
+    let sum: f64 = 0.0
+    for r in rows { sum += r.height }
+    if sum > page * 0.75 { for r in rows { for c in r.cells { e.release_story(c.story) } }; return }
+    for i in mut s.items { i.y += sum }
+    let items: Vec<Item> = []
+    let y: f64 = 0.0
+    for r in move rows { let h = r.height; items.push(.{ kind: .Row(move r), y, height: h }); y += h }
+    for i in move std.mem.take(mut s.items) { items.push(move i) }
+    s.items = move items
+    s.height += sum
+}
+/// The edges of a grid stretched to a width.
+priv fn scaled(g: TableGrid, width: f64) -> Vec<f64> {
+    let k = if g.width() > 0.0 { width / g.width() } else { 1.0 }
+    let out: Vec<f64> = []
+    for x in g.edges { out.push(x * k) }
+    out
 }
 /// Cuts a table whose first row does not end on the page: the row keeps the room there is, and the others follow on the next page.
 priv fn Engine.split_story_anyway(mut e: Engine, cx: Context, mut s: Story, room: f64) -> Option<Story> {

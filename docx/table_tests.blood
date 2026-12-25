@@ -1,0 +1,29 @@
+/// Tables, objects and their text, laid out.
+namespace office.docx
+
+test "cells of a table whose grid does not fit them stand where their widths say" {
+    provide { std.tasks.PoolTasks } {
+        let cell: Cell = Cell { width: .Points(30.0), blocks: [.Paragraph(words("a", 0))] }
+        let rows: Vec<Row> = [
+            .{ cells: [Cell { span: 2, ..cell.clone() }, Cell { width: .Points(50.0), ..cell.clone() }] },
+            .{ cells: [Cell { width: .Points(20.0), ..cell.clone() }, Cell { span: 2, width: .Points(60.0), ..cell.clone() }] },
+        ]
+        let m = sample([.Table(Table { grid: [80.0], rows: move rows })])
+        m.paras[0] = even_lines()
+        let t = page_texts(lay(m)?.pages[0])
+        assert (t[1].1 - 50.0).abs() < 0.2 && (t[3].1 - 40.0).abs() < 0.2
+    }
+}
+test "text that runs up a merged cell keeps its words whole" {
+    provide { std.tasks.PoolTasks } {
+        let turned = Cell { width: .Points(40.0), merge: .Start, direction: .TurnedLeft, blocks: lines(1, 0) }
+        let plain = Cell { width: .Points(40.0), blocks: [.Paragraph(Paragraph { props: 0, mark: 0 })] }
+        let rows: Vec<Row> = [
+            .{ cells: [move turned, plain.clone()] }, .{ cells: [Cell { merge: .Continue, direction: .TurnedLeft, ..plain.clone() }, plain.clone()] },
+        ]
+        let m = sample([.Table(Table { grid: [40.0, 40.0], rows: move rows })])
+        m.runs[0].size = 16.0
+        // One word on each of two lines.
+        assert page_texts(lay(m)?.pages[0]).len() <= 2
+    }
+}
