@@ -40,8 +40,6 @@ struct Engine {
     /// The number that `RunKind.NoteMark` shows.
     note_mark: str = ""
     /// Behind the text that is drawn: automatic colours turn white on a dark one.
-    /// What is left for the next text box of a chain, by the number of the chain.
-    chains: Map<u32, Story> = Map.new()
     backdrop: Option<office.base.Color> = .None
     /// Fields asked for something that `PageFacts` does not have.
     guessed: bool = false

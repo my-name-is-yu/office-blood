@@ -226,12 +226,15 @@ priv fn vml_part(style: VmlStyle, name: str, relative: str) -> Option<PartOf> {
     .Some(.{ from: vml_relative(style.get(relative) ?? "page", .Page), part: v / 1000.0 })
 }
 
+priv fn has_picture(t: office.opc.Tree, node: office.opc.Node) -> bool { for _ in t.descendants(node, "v:imagedata") { return true }; false }
 /// Reads the pictures that stand for bullets. `s` is `numbering.xml`.
 fn DocReader.read_bullets(mut r: DocReader, s: StoryPart) fails { office.base.Error } {
     for node in s.tree.each(s.tree.root(), "w:numPicBullet") {
         let f = RunFlow {}
         let props = r.model.settings.default_run
         let holder = s.tree.child(node, "w:pict")
+        // A shape without a picture leaves the sign of the level.
+        if holder.exists() && !has_picture(s.tree, holder) { continue }
         if holder.exists() { r.push_vml(s, holder, 0, 0, props, mut f)? } else {
             for d in s.tree.children(s.tree.child(node, "w:drawing")) { r.push_drawing(s, d, 0, 0, props, mut f)? }
         }
