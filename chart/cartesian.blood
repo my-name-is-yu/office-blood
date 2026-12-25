@@ -158,13 +158,14 @@ priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart:
     let range = p.set.value_range(chart)
     range.steps = steps_for(p.field.is_flat(.Up), p.field.length(.Up), p.y_view, line)
     p.field.y = value_scale(p.set.y_axis, range)
-    let reach = if !p.field.is_flat(.Across) { if fixed { p.field.side_room(p.set.x_axis, source.width) } else { room.w * 0.5 } } else if fixed { (source.height - p.field.box.bottom() - LABEL_GAP * 2.0).max(room.h * 0.1) } else { room.h * 0.4 }
+    let reach = if !p.field.is_flat(.Across) { if fixed { p.field.side_room(p.set.x_axis, source.width) } else { room.w * 0.5 } } else if fixed { (source.height - p.field.box.bottom() - LABEL_GAP * 1.5).max(room.h * 0.1) } else { room.h * 0.4 }
     p.x_view.arrange(mut pen, source, p.set.x_axis, p.field, p.categories, chart.date_1904, reach)
     p.y_view.arrange(mut pen, source, p.set.y_axis, p.field, p.categories, chart.date_1904, room.w * 0.5)
 }
 /// How many labels go side by side on a value axis.
 priv fn steps_for(flat: bool, length: f64, view: AxisView, line: f64) -> f64 {
-    let size = if flat { view.widest_label().max(line) } else { line }
+    // PowerPoint leaves about two type sizes between labels side by side.
+    let size = if flat { view.widest_label() + view.style.size * 2.1 } else { line }
     if size > 0.0 { (length / size).floor() } else { 10.0 }
 }
 priv fn PlacedSet.draw_groups(p: PlacedSet, mut pen: Pen, source: Source, looks: Looks, chart: Chart, wanted: GroupKind -> bool) fails { office.base.Error } {

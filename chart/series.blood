@@ -95,7 +95,7 @@ fn Marker.read(looks: Looks, node: office.opc.Node, below: Option<office.opc.Nod
         "picture" => { warnings.add(.ChartFeature, "picture marker"); .Square },
         _ => order[index % 9],
     }
-    let size = t.attr_f64(t.child(node, "c:size"), "val") ?? t.attr_f64(t.child(base, "c:size"), "val") ?? 5.0
+    let size = t.attr_f64(t.child(node, "c:size"), "val") ?? t.attr_f64(t.child(base, "c:size"), "val") ?? looks.marker_size()
     let look = looks.automatic(.SeriesFill { index }, mut warnings)
     look.line = looks.of(.SeriesLine { index }, office.opc.NIL, mut warnings).line
     look.line.width = .Some(office.dml.DEFAULT_LINE_WIDTH)

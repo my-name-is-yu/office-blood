@@ -34,7 +34,9 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Charts, pie of pie and bar of pie: the second plot is drawn; LibreOffice 24.2 draws one pie.
 - Charts, surfaces: drawn as bands of colour with a legend of bands; LibreOffice draws columns.
 - Charts, types of Office 2016 (waterfall, funnel, treemap, sunburst, histogram, Pareto, box plot): drawn; LibreOffice shows the fallback.
-- Charts, styles above 32 and dark grounds keep their fills in PowerPoint files too; LibreOffice leaves them out.
+- Charts, spaces: title, legend, labels and plot area keep the fixed distances of Office, measured on thumbnails that PowerPoint and Excel saved; the distances of LibreOffice grow with the chart, and it leaves 18 pt more above the plot of a chart that fills a slide.
+- Charts, error bars count for the scale of the axis, and value axes along the page have fewer labels; LibreOffice goes by the values and by the width of the labels.
+- Charts, line series without `c:marker` have markers, 7 pt large; LibreOffice draws none.
 - Charts, `invertIfNegative`: negative bars turn white or take the second colour of the file; LibreOffice ignores it.
 - Charts, crowded category labels: level and thinned when turning them would not show more, else at 45 degrees, else upright; LibreOffice stays at 45 degrees and thins.
 - Charts, titles: every run keeps its own size and colour; LibreOffice 24.2 uses those of the first run.

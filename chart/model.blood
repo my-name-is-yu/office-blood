@@ -155,6 +155,7 @@ struct Series {
     explosion: f64
     /// Box plots: the values of each category.
     samples: Vec<Sample> = []
+    errors: Vec<ErrorBars> = []
 }
 struct Sample { name: str, values: Vec<f64> }
 /// Numbers of a series; NaN where there is none.

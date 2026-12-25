@@ -21,6 +21,8 @@ fn read_chart(source: Source, cells: [CellRange], limits: office.base.Limits, mu
 
     let data = DataReader.new(source, cells, out.date_1904, limits)
     let plot = t.child(chart, "c:plotArea")
+    // Office saves the formulas of hidden cells without values, next to series that have some.
+    for g in t.children(plot) { for s in t.each(g, "c:ser") { data.some_saved = data.some_saved || has_cache(t, s) == .Some(true) } }
     out.plot_layout = read_layout(t, plot)
     out.plot_shape = t.child(plot, "c:spPr")
     out.data_table = t.child(plot, "c:dTable")
@@ -74,6 +76,11 @@ fn read_chart(source: Source, cells: [CellRange], limits: office.base.Limits, mu
     let legend = t.child(chart, "c:legend")
     if legend.exists() { out.legend = .Some(read_legend(t, legend)) }
     out
+}
+/// Whether the values of a series are saved with it; `.None` when they come from no cells.
+priv fn has_cache(t: office.opc.Tree, series: office.opc.Node) -> Option<bool> {
+    for name in ["c:val", "c:yVal"] { let r = t.child(t.child(series, name), "c:numRef"); if r.exists() { return .Some(t.has(r, "c:numCache")) } }
+    .None
 }
 /// A child such as `c:showVal`: true without `val`, and `absent` when it is not there.
 fn chart_flag(t: office.opc.Tree, node: office.opc.Node, name: str, absent: bool) -> bool {
@@ -174,7 +181,7 @@ priv fn read_group(source: Source, mut data: DataReader, node: office.opc.Node, 
         series_lines: t.child(node, "c:serLines"),
         up_down_bars: t.child(node, "c:upDownBars"),
         labels: t.child(node, "c:dLbls"),
-        markers: chart_flag(t, node, "c:marker", false),
+        markers: chart_flag(t, node, "c:marker", kind == .Line),
         bubble_width: t.child_val(node, "c:sizeRepresents") is .Some("w"),
         show_negative: chart_flag(t, node, "c:showNegBubbles", false),
         wireframe: chart_flag(t, node, "c:wireframe", false),
@@ -193,7 +200,7 @@ priv fn read_group(source: Source, mut data: DataReader, node: office.opc.Node, 
     if t.attr_f64(t.child(node, "c:firstSliceAng"), "val") is .Some(v) { out.first_angle = v.max(0.0).min(360.0) }
     out.look = (t.child_val(node, "c:radarStyle") ?? t.child_val(node, "c:scatterStyle") ?? "").to_owned()
     for a in t.each(node, "c:axId") { out.axis_ids.push((t.attr(a, "val") ?? "").to_owned()) }
-    for s in t.each(node, "c:ser") { out.series.push(read_series(source, mut data, s, out, mut warnings)?) }
+    for s in t.each(node, "c:ser") { if data.some_saved && has_cache(t, s) == .Some(false) { continue }; out.series.push(read_series(source, mut data, s, out, mut warnings)?) }
     out.series.sort_by { a, b => a.order.cmp(b.order) }
     out
 }
@@ -237,6 +244,7 @@ priv fn read_series(source: Source, mut data: DataReader, node: office.opc.Node,
         out.values = data.values(t.child(node, "c:val"), mut warnings)?
         out.categories = data.categories(t.child(node, "c:cat"), mut warnings)?
     }
+    out.errors = read_error_bars(source, mut data, out, group.has_values_across(), mut warnings)?
     out
 }
 priv fn read_mark(v: Option<view str>, otherwise: TickMark) -> TickMark {

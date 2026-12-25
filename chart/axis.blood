@@ -1,9 +1,11 @@
 namespace office.chart
 
-/// Millimetres that LibreOffice uses, in points: the length of a tick, and from there to the label.
+/// The length of a tick, and the space from there to the label, as Excel and PowerPoint show them.
 const TICK_LENGTH: f64 = 4.25
 const MINOR_TICK_LENGTH: f64 = 2.55
-const LABEL_GAP: f64 = 2.83
+const LABEL_GAP: f64 = 8.0
+/// Between the levels of category labels.
+priv const LEVEL_GAP: f64 = 2.83
 
 /// An axis on its way to the page: its look, and labels that have been measured.
 struct AxisView {
@@ -259,7 +261,7 @@ fn AxisView.bounds(v: AxisView, axis: Axis, field: Field) -> office.base.Rect {
     for p in v.place(axis, field) { out = out.union(p.box) }
     let edge = field.label_edge(v.run, axis)
     for level in v.outer {
-        let size = level_size(level, field.is_flat(v.run)) + LABEL_GAP
+        let size = level_size(level, field.is_flat(v.run)) + LEVEL_GAP
         out = if edge.out.y > 0.0 { office.base.Rect { h: out.h + size, ..out } } else if edge.out.y < 0.0 { .{ y: out.y - size, h: out.h + size, ..out } }
             else if edge.out.x < 0.0 { .{ x: out.x - size, w: out.w + size, ..out } } else { .{ w: out.w + size, ..out } }
     }
@@ -332,7 +334,7 @@ priv fn AxisView.draw_dividers(v: AxisView, mut pen: Pen, axis: Axis, field: Fie
     let path = office.base.Path.new()
     let far = label_distance(axis, true) + v.inner_reach(flat)
     for level in v.outer {
-        far += level_size(level, flat) + LABEL_GAP
+        far += level_size(level, flat) + LEVEL_GAP
         for k in 0..=level.len() {
             let place = if k < level.len() { level[k].from } else { scale.max + 1.0 }
             let part = scale.fraction(place) - scale.step() / 2.0
@@ -364,10 +366,10 @@ fn AxisView.draw_labels(v: AxisView, mut pen: Pen, axis: Axis, field: Field) {
         let size = level_size(level, flat)
         for g in level {
             let middle = (scale.at(g.from) + scale.at(g.to)) / 2.0
-            let at = field.on(v.run, middle, edge.at).add(edge.out.scale(near + LABEL_GAP + size / 2.0))
+            let at = field.on(v.run, middle, edge.at).add(edge.out.scale(near + LEVEL_GAP + size / 2.0))
             g.block.draw_turned(mut pen, at, if flat { 0.0 } else { -90.0 })
         }
-        near += size + LABEL_GAP
+        near += size + LEVEL_GAP
     }
 }
 /// Draws the lines of a grid: major ones, or the minor ones between them.

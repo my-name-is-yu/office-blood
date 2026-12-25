@@ -136,7 +136,15 @@ fn AxisSet.value_range(set: AxisSet, chart: Chart) -> Range {
         let g = chart.groups[i]
         if g.solid { out.margin = false }
         for s in g.series { for x in s.samples { for v in x.values { out.add(v) } } }
-        for s in g.stacks(set.count, chart.blanks) { for v in s.high { out.add(v) }; if g.kind == .Waterfall { for v in s.low { out.add(v) } } }
+        let stacks = g.stacks(set.count, chart.blanks)
+        for s in stacks { for v in s.high { out.add(v) }; if g.kind == .Waterfall { for v in s.low { out.add(v) } } }
+        // The axis has room for error bars.
+        for k in 0..std.num.min(stacks.len(), g.series.len()) {
+            for bars in g.series[k].errors {
+                if bars.along { continue }
+                for i in 0..stacks[k].high.len() { let (_, low, high) = bars.ends(i, stacks[k].high[i]); out.add(low); out.add(high) }
+            }
+        }
     }
     out
 }
@@ -149,6 +157,14 @@ fn Range.add(mut r: Range, v: f64) {
 fn Series.across_at(s: Series, i: u64) -> f64 { if s.across.items.is_empty() { (i + 1).to_f64() } else { s.across.at(i) } }
 fn AxisSet.across_range(set: AxisSet, chart: Chart) -> Range {
     let out = Range { min: std.f64.NAN, max: std.f64.NAN }
-    for i in set.groups { for s in chart.groups[i].series { for k in 0..s.values.items.len() { if !s.values.at(k).is_nan() { out.add(s.across_at(k)) } } } }
+    for i in set.groups {
+        for s in chart.groups[i].series {
+            for k in 0..s.values.items.len() {
+                if s.values.at(k).is_nan() { continue }
+                out.add(s.across_at(k))
+                for bars in s.errors { if bars.along { let (_, low, high) = bars.ends(k, s.across_at(k)); out.add(low); out.add(high) } }
+            }
+        }
+    }
     out
 }

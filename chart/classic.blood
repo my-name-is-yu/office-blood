@@ -1,5 +1,20 @@
 namespace office.chart
 
+/// The spaces of Office in points, which do not grow with the chart. They were measured on pictures that PowerPoint and
+/// Excel saved in their files.
+priv const TITLE_TOP: f64 = 8.0
+/// Around the plot area with its labels.
+priv const PLOT_LEFT: f64 = 6.7
+priv const PLOT_TOP: f64 = 6.0
+priv const PLOT_RIGHT: f64 = 11.0
+priv const PLOT_BOTTOM: f64 = 5.4
+/// From the text of an axis title to the labels, and to what comes after it.
+priv const AXIS_TITLE_GAP: f64 = 3.5
+priv const AXIS_TITLE_EDGE: f64 = 4.9
+/// From a legend to the edge of the chart or to the title.
+priv const LEGEND_SIDE: f64 = 5.95
+priv const LEGEND_EDGE: f64 = 6.5
+
 /// Draws a `c:chartSpace`: ground, title, legend, axis titles, and the plot in what is left.
 fn draw_classic(mut pen: Pen, source: Source, chart: Chart, bare: bool) fails { office.base.Error } {
     let (w, h) = (source.width, source.height)
@@ -19,10 +34,9 @@ fn draw_classic(mut pen: Pen, source: Source, chart: Chart, bare: bool) fails { 
     let title: Option<(TitleBlock, office.base.Point)> = .None
     if chart.title is .Some(t) {
         if TitleBlock.lay(mut pen, source, looks, t, .Title, 0.0, w * 0.8) is .Some(block) {
-            let gap = h * 0.02 + 3.83
-            let height = block.size().1
-            title = .Some((block, .{ x: w / 2.0, y: gap + height / 2.0 }))
-            if !t.overlay { room = .{ y: height + gap, h: h - height - gap, ..room } }
+            let height = turned_size(block.block.width, block.block.height, block.turn).1
+            title = .Some((block, .{ x: w / 2.0, y: TITLE_TOP + height / 2.0 }))
+            if !t.overlay { room = .{ y: height + TITLE_TOP, h: h - height - TITLE_TOP, ..room } }
         }
     }
     let legend: Option<(LegendBox, Vec<LegendEntry>, office.base.Rect)> = .None
@@ -43,16 +57,13 @@ fn draw_classic(mut pen: Pen, source: Source, chart: Chart, bare: bool) fails { 
     if title is .Some((block, at)) { if chart.title is .Some(t) { block.draw(mut pen, source, t.layout, at) } }
     draw_user_shapes(mut pen, source)?
 }
-/// The margins of LibreOffice: 2.1 mm beside a legend and 1.85 mm above or below it.
-priv const LEGEND_SIDE: f64 = 5.95
-priv const LEGEND_EDGE: f64 = 5.24
 priv fn legend_place(l: Legend, box: LegendBox, room: office.base.Rect, page: office.base.Rect) -> office.base.Rect {
     let (w, h) = (box.width, box.height)
     let (x, y) = match l.side {
         .Left => (LEGEND_SIDE, (page.h - h) / 2.0),
         .Right => (page.w - LEGEND_SIDE - w, if l.corner { LEGEND_EDGE } else { (page.h - h) / 2.0 }),
         .Top => ((page.w - w) / 2.0, room.y + LEGEND_EDGE),
-        .Bottom => ((page.w - w) / 2.0, room.bottom() - h),
+        .Bottom => ((page.w - w) / 2.0, room.bottom() - LEGEND_EDGE - h),
     }
     if l.layout.x is .Some(v) { x = if l.layout.x_edge { v * page.w } else { x + v * page.w } }
     if l.layout.y is .Some(v) { y = if l.layout.y_edge { v * page.h } else { y + v * page.h } }
@@ -94,13 +105,14 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
                     let block = TitleBlock.lay(mut pen, source, looks, t, .AxisTitle, if flat { 0.0 } else { -90.0 }, if flat { w * 0.8 } else { h * 0.8 }) ?? { continue }
                     let far = (axis.crossing == .Max) != (if run == .Across { sets[i].y_axis.reversed } else { sets[i].x_axis.reversed })
                     if !t.overlay {
-                        let (bw, bh) = block.size()
+                        let (bw, bh) = turned_size(block.block.width, block.block.height, block.turn)
+                        let more = AXIS_TITLE_GAP + (if unit { 0.0 } else { AXIS_TITLE_EDGE })
                         if flat {
-                            room.h -= bh + 11.9
-                            if far { room.y += bh + 11.9 }
+                            room.h -= bh + more
+                            if far { room.y += bh + more }
                         } else {
-                            room.w -= bw + 12.75
-                            if !far { room.x += bw + 12.75 }
+                            room.w -= bw + more
+                            if !far { room.x += bw + more }
                         }
                     }
                     titles.push(.{ set: i, run, block, layout: t.layout, flat, far, unit })
@@ -108,8 +120,9 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
             }
         }
     }
-    let margin: (f64, f64) = if round { (9.92, 9.92) } else { (w * 0.02, h * 0.02) }
-    room = room.inset(margin.0, margin.1, margin.0, margin.1)
+    // Small charts keep most of their space for the plot.
+    let k = (room.w.min(room.h) / 100.0).min(1.0)
+    room = if round { room.inset(9.92, 9.92, 9.92, 9.92) } else { room.inset(PLOT_LEFT * k, PLOT_TOP * k, PLOT_RIGHT * k, PLOT_BOTTOM * k) }
     let fixed: Option<office.base.Rect> = .None
     let l = chart.plot_layout
     if !l.is_auto() {
@@ -164,12 +177,12 @@ priv fn draw_plot(mut pen: Pen, source: Source, looks: Looks, chart: Chart, spac
         let view = if t.run == .Across { p.x_view } else { p.y_view }
         let bounds = view.bounds(axis, p.field)
         let edge = p.field.label_edge(t.run, axis)
-        let (bw, bh) = t.block.size()
+        let (bw, bh) = turned_size(t.block.block.width, t.block.block.height, t.block.turn)
         let c = p.field.box.center()
         if t.unit { if t.flat { c.x = p.field.box.right() - bw / 2.0 } else { c.y = p.field.box.y + bh / 2.0 } }
-        let at: office.base.Point = if edge.out.y > 0.0 { .{ x: c.x, y: bounds.bottom() + below + h * 0.02 + bh / 2.0 } }
-            else if edge.out.y < 0.0 { .{ x: c.x, y: bounds.y - h * 0.02 - bh / 2.0 } }
-            else if edge.out.x < 0.0 { .{ x: bounds.x - w * 0.02 - bw / 2.0, y: c.y } } else { .{ x: bounds.right() + w * 0.02 + bw / 2.0, y: c.y } }
+        let at: office.base.Point = if edge.out.y > 0.0 { .{ x: c.x, y: bounds.bottom() + below + AXIS_TITLE_GAP + bh / 2.0 } }
+            else if edge.out.y < 0.0 { .{ x: c.x, y: bounds.y - AXIS_TITLE_GAP - bh / 2.0 } }
+            else if edge.out.x < 0.0 { .{ x: bounds.x - AXIS_TITLE_GAP - bw / 2.0, y: c.y } } else { .{ x: bounds.right() + AXIS_TITLE_GAP + bw / 2.0, y: c.y } }
         if t.unit { beyond = if t.flat { bh } else { bw } } else { at = at.add(edge.out.scale(beyond)); beyond = 0.0 }
         t.block.draw(mut pen, source, t.layout, at)
     }

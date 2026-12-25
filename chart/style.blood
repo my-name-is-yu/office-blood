@@ -75,6 +75,8 @@ fn Looks.series_color(l: Looks, index: u64) -> office.base.Color {
     if change < -0.0001 { office.dml.transform_color(base, "shade", (1.0 + change) * 100000.0) }
     else if change > 0.0001 { office.dml.transform_color(base, "tint", (1.0 - change) * 100000.0) } else { base }
 }
+/// The size of markers when the file gives none.
+fn Looks.marker_size(l: Looks) -> f64 { match l.row() { 0 => 7.0, 3 => 13.0, _ => 9.0 } }
 /// The look of a part before the file has its say.
 fn Looks.automatic(l: Looks, part: Part, mut warnings: office.base.Warnings) -> office.dml.Look {
     let (row, column) = (l.row(), l.column())
@@ -83,8 +85,8 @@ fn Looks.automatic(l: Looks, part: Part, mut warnings: office.base.Warnings) -> 
     // `scheme` names the text colour that styles above 32 replace with the one of the theme itself.
     let text = if row < 4 { "tx1" } else { "dk1" }
     let fill: Option<office.base.Color> = match part {
-        .Ground => if l.bare && row < 4 { .None } else { .Some(l.color(if row < 4 { "bg1" } else if row == 4 { "lt1" } else { "dk1" }, 0.0)) },
-        .PlotArea | .Wall => if row < 4 { .None } else if row == 4 { .Some(l.accent_or("dk1", 0.2)) } else { .Some(l.color("dk1", 0.95)) },
+        .Ground => if l.bare { .None } else { .Some(l.color(if row < 4 { "bg1" } else if row == 4 { "lt1" } else { "dk1" }, 0.0)) },
+        .PlotArea | .Wall => if row < 4 || l.bare { .None } else if row == 4 { .Some(l.accent_or("dk1", 0.2)) } else { .Some(l.color("dk1", 0.95)) },
         .SeriesFill { index } | .SeriesSolid { index } => .Some(l.series_color(index)),
         .UpBar => .Some(if row == 4 || row == 5 && column == 1 { l.color("lt1", 0.0) } else if column == 0 { l.color("dk1", 0.25) }
             else if column == 1 { l.color("dk1", 0.05) } else { l.accent_or("dk1", 0.25) }),

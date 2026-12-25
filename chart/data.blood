@@ -8,6 +8,8 @@ struct DataReader {
     source: view Source
     cells: [CellRange]
     left: u64
+    /// Some series has its values with it; one that has not is hidden.
+    some_saved: bool = false
     date_1904: bool
     limits: office.base.Limits
 }

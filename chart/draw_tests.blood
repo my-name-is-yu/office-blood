@@ -1,0 +1,91 @@
+namespace office.chart
+
+/// A package that holds nothing but one chart part.
+priv fn chart_package(root: str) -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    a.put("[Content_Types].xml", "<Types xmlns='http://schemas.openxmlformats.org/package/2006/content-types'/>", .Stored)?
+    a.put("chart.xml", root, .Stored)?
+    zip.Archive.to_bytes(a)
+}
+/// The page that a chart of 400 by 300 points gives, and its warnings above `Info`.
+priv fn chart_page(root: str, move cells: Vec<CellRange>) -> (office.scene.Page, u64) fails { zip.Error, office.base.Error } {
+    let package = office.opc.Package.open(chart_package(root)?, .{})?
+    let theme = office.dml.Theme.standard()
+    let palette = theme.palette(office.dml.ColorMap.standard())
+    let page = office.scene.PageBuilder.new(400.0, 300.0)
+    let fonts = office.font.Db.empty()
+    let shaper = office.text.Shaper.new()
+    let images = office.scene.ImageStore.new()
+    let warnings = office.base.Warnings.new()
+    let result = try draw(package, "chart.xml", .{ x: 0.0, y: 0.0, w: 400.0, h: 300.0 }, .{ theme, palette, cells }, mut page, fonts, mut shaper, mut images, .{}, mut warnings)
+    fonts.close()
+    result?
+    let n: u64 = 0
+    // There are no fonts here, so every letter is missing.
+    for w in warnings.items { if w.level != .Info && w.kind != .GlyphMissing { n += 1 } }
+    (page.finish(), n)
+}
+priv const HEAD: str = "<c:chartSpace xmlns:c='http://schemas.openxmlformats.org/drawingml/2006/chart' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'>"
+priv fn series_xml(name: str, cache: str) -> str {
+    "<c:ser><c:idx val='0'/><c:tx><c:v>$name</c:v></c:tx><c:spPr><a:solidFill><a:srgbClr val='112233'/></a:solidFill></c:spPr><c:val><c:numRef><c:f>S!A1:A3</c:f>$cache</c:numRef></c:val></c:ser>"
+}
+priv const CACHE: str = "<c:numCache><c:ptCount val='3'/><c:pt idx='0'><c:v>1</c:v></c:pt><c:pt idx='1'><c:v>2</c:v></c:pt><c:pt idx='2'><c:v>4</c:v></c:pt></c:numCache>"
+priv fn columns_xml(cache: str) -> str {
+    "$HEAD<c:chart><c:autoTitleDeleted val='1'/><c:plotArea><c:barChart><c:barDir val='col'/>${series_xml("Sales", cache)}<c:axId val='1'/><c:axId val='2'/></c:barChart><c:catAx><c:axId val='1'/><c:crossAx val='2'/></c:catAx><c:valAx><c:axId val='2'/><c:axPos val='l'/><c:crossAx val='1'/></c:valAx></c:plotArea></c:chart></c:chartSpace>"
+}
+/// The heights of the areas filled with the colour of the series.
+priv fn bar_heights(page: office.scene.Page) -> Vec<f64> {
+    let own = office.scene.Paint.solid(office.base.Color.rgb(0x11, 0x22, 0x33))
+    let out: Vec<f64> = []
+    for op in page.ops {
+        match op {
+            .Fill { path, paint, .. } => if paint == own { out.push((page.geometry.range_bounds(page.range(path)) ?? office.base.Rect {}).h) },
+            .FillRect { rect, paint } => if paint == own { out.push(rect.h.to_f64()) },
+            _ => {},
+        }
+    }
+    out
+}
+
+test "columns are as high as their values" {
+    let (page, warnings) = chart_page(columns_xml(CACHE), [])?
+    let h = bar_heights(page)
+    assert h.len() == 3 && warnings == 0
+    assert (h[1] / h[0] - 2.0).abs() < 0.01 && (h[2] / h[0] - 4.0).abs() < 0.01
+    assert page.text.contains("4.5") && !page.text.contains("Sales")
+}
+test "values come from the caller where the chart has none" {
+    let xml = columns_xml("")
+    let package = office.opc.Package.open(chart_package(xml)?, .{})?
+    let warnings = office.base.Warnings.new()
+    assert missing_ranges(package, "chart.xml", mut warnings) == ["S!A1:A3"]
+    let (page, clean) = chart_page(xml, [.{ formula: "S!A1:A3", columns: 1, values: [.Some("3"), .None, .Some("6")] }])?
+    assert bar_heights(page).len() == 2 && clean == 0
+    let (empty, warned) = chart_page(xml, [])?
+    assert bar_heights(empty).is_empty() && warned == 1
+}
+test "every type of chart draws, and odd ones do not trap" {
+    for kind in ["barChart", "bar3DChart", "lineChart", "line3DChart", "areaChart", "area3DChart", "pieChart", "pie3DChart", "doughnutChart", "ofPieChart", "radarChart", "stockChart", "surfaceChart", "surface3DChart"] {
+        for cache in [CACHE, "<c:numCache><c:ptCount val='0'/></c:numCache>", "<c:numCache><c:ptCount val='2'/><c:pt idx='0'><c:v>-1e308</c:v></c:pt><c:pt idx='1'><c:v>1e308</c:v></c:pt></c:numCache>"] {
+            let s = series_xml("A", cache)
+            let (page, _) = chart_page("$HEAD<c:chart><c:plotArea><c:$kind>$s$s<c:axId val='1'/><c:axId val='2'/></c:$kind></c:plotArea><c:legend><c:legendPos val='r'/></c:legend></c:chart></c:chartSpace>", [])?
+            assert page.ops.len() > 1
+        }
+    }
+}
+
+priv const LINES_HEAD: str = "<c:chart><c:autoTitleDeleted val='1'/><c:plotArea>"
+priv const AXES: str = "<c:catAx><c:axId val='1'/><c:crossAx val='2'/></c:catAx><c:valAx><c:axId val='2'/><c:axPos val='l'/><c:crossAx val='1'/></c:valAx></c:plotArea>"
+test "series with hidden cells are left out" {
+    let hidden = series_xml("Hidden", "").replace("S!A1:A3", "S!B1:B3")
+    let xml = "$HEAD$LINES_HEAD<c:barChart>$hidden${series_xml("Shown", CACHE)}<c:axId val='1'/><c:axId val='2'/></c:barChart>$AXES<c:legend><c:legendPos val='r'/></c:legend></c:chart></c:chartSpace>"
+    let (page, warnings) = chart_page(xml, [])?
+    assert page.text.contains("Shown") && !page.text.contains("Hidden") && warnings == 0
+}
+test "error bars count for the scale" {
+    let bars = "<c:errBars><c:errBarType val='plus'/><c:errValType val='fixedVal'/><c:val val='6'/></c:errBars><c:val>"
+    let xml = columns_xml(CACHE)
+    let (plain, wide) = (bar_heights(chart_page(xml, [])?.0), bar_heights(chart_page(xml.replace("<c:val>", bars), [])?.0))
+    // The highest bar ends at 4 of 4.5, and at 4 of 12 with its error bar.
+    assert (plain[2] / wide[2] - 12.0 / 4.5).abs() < 0.2
+}

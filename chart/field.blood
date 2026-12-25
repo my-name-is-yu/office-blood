@@ -69,5 +69,5 @@ fn Field.label_edge(f: Field, run: Run, axis: Axis) -> Edge {
 fn Field.side_room(f: Field, axis: Axis, width: f64) -> f64 {
     let edge = f.label_edge(.Across, axis)
     let at = f.on(.Across, 0.0, edge.at).x
-    (if edge.out.x < 0.0 { at } else { width - at } - LABEL_GAP * 2.0).max(width * 0.05)
+    (if edge.out.x < 0.0 { at } else { width - at } - LABEL_GAP * 1.5).max(width * 0.05)
 }

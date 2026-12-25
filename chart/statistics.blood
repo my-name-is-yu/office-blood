@@ -8,7 +8,7 @@ fn draw_statistics(mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: 
     let slots = g.bar_slots(g.series.len())
     for k in 0..g.series.len() {
         let s = g.series[k]
-        if !t.has(s.node, "c:trendline") && !t.has(s.node, "c:errBars") { continue }
+        if !t.has(s.node, "c:trendline") && s.errors.is_empty() { continue }
         pen.limits.check_time()?
         // The place of every point along the axis, and its end on the value axis.
         let spots: Vec<(f64, f64)> = []
@@ -20,50 +20,74 @@ fn draw_statistics(mut pen: Pen, source: Source, looks: Looks, chart: Chart, g: 
             spots.push((x, if across { s.values.at(i) } else { stacks[k].high[i] }))
         }
         pen.page.push_clip_rect(field.box.outset(1.0))
-        for node in t.each(s.node, "c:errBars") { draw_error_bars(mut pen, source, looks, chart, s, node, field, spots, across)? }
+        for bars in s.errors { draw_error_bars(mut pen, looks, s, bars, field, spots) }
         pen.page.pop_clip()
-        for node in t.each(s.node, "c:trendline") { draw_trend(mut pen, source, looks, chart, s, node, field, across, count)? }
+        for node in t.each(s.node, "c:trendline") { draw_trend(mut pen, source, looks, chart, s, node, field, across, count) }
     }
 }
-priv fn draw_error_bars(
-    mut pen: Pen, source: Source, looks: Looks, chart: Chart, s: Series, node: office.opc.Node, field: Field, spots: [(f64, f64)], across: bool,
-) fails { office.base.Error } {
+/// `c:errBars` with their lengths worked out.
+struct ErrorBars {
+    node: office.opc.Node
+    /// Along the horizontal axis of a scatter chart.
+    along: bool
+    /// Bars of the standard deviation stand around the mean and not around their points.
+    mean: Option<f64>
+    /// How far each bar reaches above and below its middle, 0 for not at all.
+    up: Vec<f64>
+    down: Vec<f64>
+}
+/// The ends of the bar of point `i`, which stands at `v`: the middle, the low end and the high one.
+fn ErrorBars.ends(b: ErrorBars, i: u64, v: f64) -> (f64, f64, f64) {
+    let center = b.mean ?? v
+    if i >= b.up.len() || v.is_nan() { return (center, center, center) }
+    (center, center - b.down[i], center + b.up[i])
+}
+fn read_error_bars(source: Source, mut data: DataReader, s: Series, across: bool, mut warnings: office.base.Warnings) -> Vec<ErrorBars> fails { office.base.Error } {
     let t = source.tree
-    let along = across && t.child_val(node, "c:errDir") is .Some("x")
-    let kind = t.child_val(node, "c:errBarType") ?? "both"
-    let amount = t.attr_f64(t.child(node, "c:val"), "val") ?? 0.0
-    let way = t.child_val(node, "c:errValType") ?? "fixedVal"
-    let data = DataReader.new(source, [], chart.date_1904, pen.limits)
-    let plus = if way == "cust" { data.values(t.child(node, "c:plus"), mut pen.warnings)? } else { Values {} }
-    let minus = if way == "cust" { data.values(t.child(node, "c:minus"), mut pen.warnings)? } else { Values {} }
-    let own: Vec<f64> = []
-    for i in 0..spots.len() { own.push(if along { s.across_at(i) } else { s.values.at(i) }) }
-    let (mean, spread, n) = deviation(own)
-    let line = looks.of(.OtherLine, node, mut pen.warnings).line
-    let cap: f64 = if chart_flag(t, node, "c:noEndCap", false) { 0.0 } else { 3.0 }
+    let out: Vec<ErrorBars> = []
+    for node in t.each(s.node, "c:errBars") {
+        let along = across && t.child_val(node, "c:errDir") is .Some("x")
+        let kind = (t.child_val(node, "c:errBarType") ?? "both").to_owned()
+        let amount = t.attr_f64(t.child(node, "c:val"), "val") ?? 0.0
+        let way = (t.child_val(node, "c:errValType") ?? "fixedVal").to_owned()
+        let plus = if way == "cust" { data.values(t.child(node, "c:plus"), mut warnings)? } else { Values {} }
+        let minus = if way == "cust" { data.values(t.child(node, "c:minus"), mut warnings)? } else { Values {} }
+        let own: Vec<f64> = []
+        for i in 0..s.values.items.len() { own.push(if along { s.across_at(i) } else { s.values.at(i) }) }
+        let (mean, spread, n) = deviation(own)
+        let bars = ErrorBars { node, along, mean: if way == "stdDev" { .Some(mean) } else { .None }, up: [], down: [] }
+        for i in 0..own.len() {
+            let (up, down) = match way {
+                "percentage" => ((own[i] * amount / 100.0).abs(), (own[i] * amount / 100.0).abs()),
+                "stdDev" => (spread * amount, spread * amount),
+                "stdErr" => (spread / n.max(1.0).sqrt(), spread / n.max(1.0).sqrt()),
+                "cust" => (custom_error(plus, i), custom_error(minus, i)),
+                _ => (amount, amount),
+            }
+            bars.up.push(if kind == "minus" || up.is_nan() { 0.0 } else { up })
+            bars.down.push(if kind == "plus" || down.is_nan() { 0.0 } else { down })
+        }
+        out.push(move bars)
+    }
+    out
+}
+priv fn draw_error_bars(mut pen: Pen, looks: Looks, s: Series, bars: ErrorBars, field: Field, spots: [(f64, f64)]) {
+    let line = looks.of(.OtherLine, bars.node, mut pen.warnings).line
+    let cap: f64 = if chart_flag(looks.source.tree, bars.node, "c:noEndCap", false) { 0.0 } else { 3.0 }
     let path = office.base.Path.new()
     for i in 0..spots.len() {
-        let v = own[i]
+        let v = if bars.along { s.across_at(i) } else { spots[i].1 }
         if v.is_nan() || spots[i].1.is_nan() { continue }
-        let center = if along { v } else { spots[i].1 }
-        let (up, down) = match way {
-            "percentage" => ((v * amount / 100.0).abs(), (v * amount / 100.0).abs()),
-            "stdDev" => { center = mean; (spread * amount, spread * amount) },
-            "stdErr" => (spread / n.max(1.0).sqrt(), spread / n.max(1.0).sqrt()),
-            "cust" => (custom_error(plus, i), custom_error(minus, i)),
-            _ => (amount, amount),
-        }
-        let high = center + if kind == "minus" { 0.0 } else { up }
-        let low = center - if kind == "plus" { 0.0 } else { down }
+        let (center, low, high) = bars.ends(i, v)
         let ends: [f64; 2] = [low, high]
         let points: [office.base.Point; 2] = [.{}, .{}]
         for e in 0u64..2 {
-            points[e] = if along { field.place(field.x.at_inside(ends[e]), field.y.at_inside(spots[i].1)) }
+            points[e] = if bars.along { field.place(field.x.at_inside(ends[e]), field.y.at_inside(spots[i].1)) }
                 else { field.place(if field.x.reversed { 1.0 - spots[i].0 } else { spots[i].0 }, field.y.at_inside(ends[e])) }
         }
         path.move_to(points[0])
         path.line_to(points[1])
-        let flat = along != field.swap
+        let flat = bars.along != field.swap
         for e in 0u64..2 {
             if cap == 0.0 || ends[e] == center { continue }
             let c: office.base.Point = if flat { .{ x: 0.0, y: cap } } else { .{ x: cap, y: 0.0 } }
@@ -205,7 +229,7 @@ priv fn superscript(s: str) -> str {
 }
 priv fn draw_trend(
     mut pen: Pen, source: Source, looks: Looks, chart: Chart, s: Series, node: office.opc.Node, field: Field, across: bool, count: u64,
-) fails { office.base.Error } {
+) {
     let t = source.tree
     let points: Vec<(f64, f64)> = []
     for i in 0..s.values.items.len() {
