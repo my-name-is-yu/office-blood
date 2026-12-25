@@ -419,6 +419,9 @@ test "frames that ask for the same height follow each other, and text goes on be
         let at: [f64; 3] = [0.0, 0.0, 0.0]
         for (text, _, y) in page_texts(lay(m)?.pages[0]) { at[match text { "one" => 0u64, "two" => 1u64, _ => 2u64 }] = y }
         assert at[1] >= at[0] + 20.0 && at[2] >= at[1] + 20.0
+        // Text without wrapping runs through both.
+        for p in mut m.paras { if p.frame is .Some(x) { p.frame = .Some(.{ wrap: .None, ..x }) } }
+        for (text, _, y) in page_texts(lay(m)?.pages[0]) { if text == "line 2" { assert (y - at[0]).abs() < 0.1 } }
     }
 }
 test "what line spacing adds may stick out at the foot of a page" {

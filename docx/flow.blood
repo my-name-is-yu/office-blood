@@ -579,7 +579,7 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
         for x in f.outs { if x.source >= FRAME_SOURCE && x.source != source && (x.object ?? x.rect).intersect(rect).is_some() { rect.y = x.rect.bottom() } }
     }
     if f.is_known(source) is .Some(r) { rect = r }
-    let aside = frame.drop_cap == .InMargin
+    let aside = frame.drop_cap == .InMargin || frame.wrap == .None
     if !aside {
         let out = rect.inset(-frame.space_x, -frame.space_y, -frame.space_x, -frame.space_y)
         // The line under a drop cap starts at the edge again.
