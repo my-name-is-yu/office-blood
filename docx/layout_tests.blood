@@ -180,6 +180,19 @@ test "lines of a paragraph of many runs keep the colours of their runs" {
     }
     assert seen == 40
 }
+test "text begins below a header that goes around an object on the page" {
+    let m = sample(lines(1, 0))
+    m.paras[0] = even_lines()
+    m.stories = [[.Paragraph(Paragraph { props: 0, mark: 0, text: "*top", runs: [.{ end: 1, props: 0, kind: .Drawing(0) }, .{ end: 4, props: 0 }] })]]
+    m.sections[0].headers.normal = .Some(0)
+    let anchor = Anchor { horizontal: .{ from: .Page, at: .Offset(0.0) }, vertical: .{ from: .Page, at: .Offset(0.0) }, wrap: .TopAndBottom }
+    m.drawings = [Drawing { width: 200.0, height: 60.0, anchor: .Some(move anchor) }]
+    let seen = page_texts(lay(m)?.pages[0])
+    let (head, body) = (0.0f64, 0.0f64)
+    for x in seen { if x.0.starts_with("line") { body = x.2 } else { head = x.2 } }
+    // The header stands at 60, below the object, and the text one line lower.
+    assert (body - head - 20.0).abs() < 0.01
+}
 test "a continuous section begins a page when it turns the paper" {
     for turned in [false, true] {
         let m = sample(lines(2, 0))

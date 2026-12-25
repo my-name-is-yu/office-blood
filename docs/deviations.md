@@ -103,3 +103,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Inner shadows: drawn on the side that `dir` names, as PowerPoint does; LibreOffice leaves them out.
 - A fill or line whose `a:solidFill` names no colour: black, as PowerPoint exports it; LibreOffice draws nothing.
 - Equations on slides: set from their markup, as in PDFs that PowerPoint exported, not shown by the picture saved beside them.
+- DOCX headers: an object placed on the page does not move down with the header it hangs in, so text begins right below both, as in a PDF that Word exported.
