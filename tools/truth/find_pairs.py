@@ -44,7 +44,7 @@ LICENCES = (("GNU AFFERO", "AGPL"), ("GNU LESSER", "LGPL"), ("GNU GENERAL PUBLIC
 # Papers about a person are not pointed at in public.
 PERSONAL = re.compile(r"(?i)resume|r\xe9sum\xe9|curriculum.?vitae|(?<![a-z])cv(?![a-z])|cover.?letter|lebenslauf|\u5c65\u6b74|\u7b80\u5386|\u8077\u52d9\u7d4c\u6b74")
 lock = threading.Lock()
-checks = threading.Semaphore(3)     # they take processor time, everything else waits for the network
+checks = threading.Semaphore(6)     # they take processor time, everything else waits for the network
 
 
 def read(path):
