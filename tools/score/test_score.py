@@ -225,6 +225,8 @@ class Drawn(unittest.TestCase):
         # A program that leaves out what is clipped away anyway.
         r = self.compare([prose(6)[:3]], [prose(6)[:3] + [("raw", "3 Tr"), ("text", 72, 700, 11, "secret notes nobody sees"), ("raw", "0 Tr")]])
         self.assertEqual((r["lines"]["f1"], r["within"], r["aligned"]), (1.0, 1.0, 1.0))
+        note = lambda t: prose(6)[:3] + [("raw", "3 Tr"), ("text", 72, 700, 11, t), ("raw", "0 Tr")]
+        self.assertEqual(self.compare([note("printed at 09:26")], [note("by somebody else")])["lines"]["f1"], 1.0)
 
     def test_text_of_the_wrong_size(self):
         r = self.compare([prose(1, size=5)], [prose(1)])

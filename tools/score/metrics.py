@@ -158,7 +158,7 @@ def line_breaks(cand, ref, m):
         elif not (j >= 0 and _split_by_gap(ref, i) and cand.gap[j] > 1.0):
             fn += 1
     for j, end in enumerate(cand.end):
-        if not end:
+        if not end or not cand.shown[j]:
             continue
         i = back.get(j, -1)
         if i >= 0 and (ref.end[i] or not ref.shown[i + 1]):
