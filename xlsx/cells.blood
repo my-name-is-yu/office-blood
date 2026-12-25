@@ -10,6 +10,8 @@ pub struct Cells {
     /// The formulas of the cells that were saved without a value, or with a number written as text, by rising cell.
     missing: Vec<MissingFormula>
     last_column: u32
+    /// Row, column and the `vm` attribute of the cells that hold more than a value, such as a picture.
+    pub marked: Vec<(u32, u32, u32)>
     /// The first cell of each shared formula and the formula there.
     shared: Map<u64, SharedFormula>
 }
@@ -51,7 +53,7 @@ struct SharedFormula { row: u32, column: u32, formula: str }
 pub enum CellKind { Empty, Number, Bool, Error, Shared, Inline }
 
 
-pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new(), missing: [], last_column: 0, shared: Map.new() } }
+pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new(), missing: [], last_column: 0, marked: [], shared: Map.new() } }
 /// No cells yet; texts in them will have the colours and the standard font of the workbook.
 pub fn Cells.of_workbook(w: Workbook) -> Cells {
     Cells { strings: Strings.with(w.styles.colors.clone(), w.styles.normal_font.clone()), ..Cells.new() }
@@ -84,4 +86,11 @@ pub fn Cells.at(c: Cells, row: u32, column: u32) -> Option<Cell> {
 pub fn Cell.text_id(c: Cell) -> u32 { c.value.to_u32() }
 pub fn Cells.strings_of(c: Cells, cell: Cell, workbook: Workbook) -> view Strings {
     if cell.kind == .Inline { c.strings } else { workbook.strings }
+}
+/// Makes a cell empty and keeps its format.
+fn Cells.clear_value(mut c: Cells, row: u32, column: u32) {
+    let i = c.find_row(row) ?? { return }
+    for k in c.rows[i].first.to_u64()..(c.rows[i].first + c.rows[i].count).to_u64() {
+        if c.cells[k].column.to_u32() == column { c.cells[k].kind = .Empty }
+    }
 }

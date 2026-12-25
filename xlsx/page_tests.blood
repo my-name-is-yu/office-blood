@@ -2,15 +2,20 @@ namespace office.xlsx
 
 /// A workbook of one sheet: the XML inside its `x:worksheet`, that inside `x:workbook` after the sheets, and the styles.
 priv fn workbook_of(sheet: str, names: str, styles: str) -> office.opc.Package fails { office.base.Error, zip.Error } {
+    workbook_with(sheet, names, styles, "", [])?
+}
+/// The same with more relationships of the workbook, and more parts.
+priv fn workbook_with(sheet: str, names: str, styles: str, relationships: str, parts: [(str, str)]) -> office.opc.Package fails { office.base.Error, zip.Error } {
     let main = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""
     let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     let a = zip.Archive.new()
     a.put("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>", .Stored)?
     a.put("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"$rel/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>", .Stored)?
-    a.put("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"$rel/worksheet\" Target=\"sheet1.xml\"/><Relationship Id=\"r2\" Type=\"$rel/styles\" Target=\"styles.xml\"/></Relationships>", .Stored)?
+    a.put("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"$rel/worksheet\" Target=\"sheet1.xml\"/><Relationship Id=\"r2\" Type=\"$rel/styles\" Target=\"styles.xml\"/>$relationships</Relationships>", .Stored)?
     a.put("xl/workbook.xml", "<workbook $main><sheets><sheet name=\"One\" sheetId=\"1\" r:id=\"r1\"/></sheets>$names</workbook>", .Stored)?
     a.put("xl/sheet1.xml", "<worksheet $main>$sheet</worksheet>", .Stored)?
     a.put("xl/styles.xml", "<styleSheet $main><fonts><font><sz val=\"10\"/><name val=\"Test\"/></font></fonts>$styles</styleSheet>", .Stored)?
+    for (name, text) in parts { a.put(name, text, .Stored)? }
     office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
 }
 priv fn pages_of(sheet: str, names: str) -> office.scene.Document needs { std.tasks.Tasks } fails { office.base.Error, zip.Error } {
@@ -141,4 +146,23 @@ test "rows are as high as Excel makes them" {
     assert heights_of(0.952, 0.269, 0.0, [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0]) == "11.25 12.0 12.75 15.0 15.75 18.75 23.25 31.5 "
     assert heights_of(0.859, 0.141, 0.0, [9.0, 11.0, 12.0, 18.0]) == "11.25 13.5 14.25 21.0 "
     assert heights_of(1.205, 0.445, 0.0, [11.0, 14.0]) == "18.75 24.0 "
+}
+
+test "metadata leads from cells to their pictures" {
+    let types = "http://schemas.microsoft.com/office/2017/06/relationships"
+    let rels = "<Relationship Id='m' Type='$types/sheetMetadata' Target='m.xml'/><Relationship Id='v' Type='$types/rdRichValue' Target='v.xml'/><Relationship Id='s' Type='$types/rdRichValueStructure' Target='s.xml'/><Relationship Id='p' Type='$types/richValueRel' Target='p.xml'/><Relationship Id='w' Type='$types/rdRichValueWebImage' Target='w.xml'/>"
+    let r = "xmlns:r='http://schemas.openxmlformats.org/officeDocument/2006/relationships'"
+    let picture = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='i' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/image'"
+    let package = workbook_with("", "", "", rels, [
+        ("xl/m.xml", "<metadata xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:y='urn:y'><metadataTypes><metadataType name='XLDAPR'/><metadataType name='XLRICHVALUE'/></metadataTypes><futureMetadata name='XLRICHVALUE'><bk><extLst><ext><y:rvb i='0'/></ext></extLst></bk><bk><extLst><ext><y:rvb i='1'/></ext></extLst></bk></futureMetadata><valueMetadata><bk><rc t='2' v='1'/></bk><bk><rc t='1' v='0'/></bk><bk><rc t='2' v='0'/></bk><bk><rc t='2' v='7'/></bk></valueMetadata></metadata>"),
+        ("xl/s.xml", "<rvStructures xmlns='urn:y'><s><k n='CalcOrigin'/><k n='_rvRel:LocalImageIdentifier'/></s><s><k n='WebImageIdentifier'/></s></rvStructures>"),
+        ("xl/v.xml", "<rvData xmlns='urn:y'><rv s='0'><v>5</v><v>0</v></rv><rv s='1'><v>0</v></rv></rvData>"),
+        ("xl/p.xml", "<richValueRels xmlns='urn:y' $r><rel r:id='i'/></richValueRels>"),
+        ("xl/_rels/p.xml.rels", "$picture Target='placed.png'/></Relationships>"),
+        ("xl/w.xml", "<webImagesSrd xmlns='urn:y' $r><webImageSrd><address r:id='x'/><blip r:id='i'/></webImageSrd></webImagesSrd>"),
+        ("xl/_rels/w.xml.rels", "$picture Target='loaded.png'/></Relationships>"),
+    ])?
+    let warnings = office.base.Warnings.new()
+    let found = cell_picture_parts(package, "xl/workbook.xml", mut warnings)
+    assert found.len() == 4 && found[0] == "xl/loaded.png" && found[1].is_empty() && found[2] == "xl/placed.png" && found[3].is_empty()
 }

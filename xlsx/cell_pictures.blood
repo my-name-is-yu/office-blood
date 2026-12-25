@@ -1,0 +1,119 @@
+namespace office.xlsx
+
+/// The parts of the pictures that cells hold, by the number that the `vm` attribute of a cell gives, counted from 1.
+/// Empty names stand for values of other kinds. Metadata leads to a rich value, and that by a relationship to the picture.
+fn cell_picture_parts(package: office.opc.Package, main: str, mut warnings: office.base.Warnings) -> Vec<str> {
+    let out: Vec<str> = []
+    let rels = package.rels_or_empty(main, mut warnings)
+    let (metadata, values, structures) = (rich_part(rels, "sheetMetadata"), rich_part(rels, "rdRichValue"), rich_part(rels, "rdRichValueStructure"))
+    if metadata.is_empty() || values.is_empty() { return out }
+    let m = package.tree_or_empty(metadata, mut warnings)
+    // The number of the metadata type for rich values, counted from 1.
+    let (kind, n): (i64, i64) = (0, 0)
+    for t in m.each(m.child(m.root(), "x:metadataTypes"), "x:metadataType") {
+        n += 1
+        if m.attr(t, "name") is .Some("XLRICHVALUE") { kind = n }
+    }
+    let indexes: Vec<i64> = []
+    for f in m.each(m.root(), "x:futureMetadata") {
+        if !(m.attr(f, "name") is .Some("XLRICHVALUE")) { continue }
+        for b in m.each(f, "x:bk") {
+            let index: i64 = -1
+            for e in m.descendants(b, "x:ext") { index = m.attr_i64(m.first_child(e), "i") ?? -1 }
+            indexes.push(index)
+        }
+    }
+    let pictures = value_pictures(package, values, structures, rels, mut warnings)
+    for b in m.each(m.child(m.root(), "x:valueMetadata"), "x:bk") {
+        let name = ""
+        for rc in m.each(b, "x:rc") {
+            if m.attr_i64(rc, "t") != .Some(kind) { continue }
+            let v = m.attr_i64(rc, "v") ?? -1
+            if v < 0 || v >= indexes.len().to_i64() { continue }
+            let i = indexes[v.to_u64()]
+            if i >= 0 && i < pictures.len().to_i64() { name = pictures[i.to_u64()].clone() }
+        }
+        out.push(move name)
+    }
+    out
+}
+priv fn rich_part(rels: office.opc.Rels, kind: str) -> str { if rels.by_kind(kind) is .Some(rel) { rel.target.clone() } else { "" } }
+/// The pictures that the relationships of a part name, in the order of the children of its root: `r:id` stands on the
+/// children or, where `inside` is given, on their child of that name.
+priv fn listed_pictures(package: office.opc.Package, part: str, inside: str, mut warnings: office.base.Warnings) -> Vec<str> {
+    let out: Vec<str> = []
+    if part.is_empty() { return out }
+    let t = package.tree_or_empty(part, mut warnings)
+    let rels = package.rels_or_empty(part, mut warnings)
+    for one in t.children(t.root()) {
+        let node = one
+        if !inside.is_empty() { for c in t.children(one) { if t.name(c).ends_with(inside) { node = c } } }
+        out.push(if rels.by_id(t.attr(node, "r:id") ?? "") is .Some(rel) { rel.target.clone() } else { "" })
+    }
+    out
+}
+/// For every rich value the part of its picture, or an empty name. Pictures placed in a cell and those that the function
+/// `IMAGE` loaded are listed in different parts.
+priv fn value_pictures(package: office.opc.Package, values: str, structures: str, rels: office.opc.Rels, mut warnings: office.base.Warnings) -> Vec<str> {
+    let placed = listed_pictures(package, rich_part(rels, "richValueRel"), "", mut warnings)
+    let loaded = listed_pictures(package, rich_part(rels, "rdRichValueWebImage"), "blip", mut warnings)
+    let s = package.tree_or_empty(structures, mut warnings)
+    // The place of the picture among the values of each structure, and whether it is a loaded one.
+    let places: Vec<Option<(u64, bool)>> = []
+    for one in s.children(s.root()) {
+        let (place, k): (Option<(u64, bool)>, u64) = (.None, 0)
+        for key in s.children(one) {
+            match s.attr(key, "n") ?? "" {
+                "_rvRel:LocalImageIdentifier" => { place = .Some((k, false)) },
+                "WebImageIdentifier" => { place = .Some((k, true)) },
+                _ => {},
+            }
+            k += 1
+        }
+        places.push(place)
+    }
+    let v = package.tree_or_empty(values, mut warnings)
+    let out: Vec<str> = []
+    for value in v.children(v.root()) {
+        let shape = v.attr_i64(value, "s") ?? -1
+        let name = ""
+        if shape >= 0 && shape < places.len().to_i64() && places[shape.to_u64()] is .Some((place, web)) {
+            let k: u64 = 0
+            for field in v.children(value) {
+                if k == place {
+                    let i = office.opc.parse_whole(v.text(field)) ?? -1
+                    let parts = if web { loaded.view_of() } else { placed.view_of() }
+                    if i >= 0 && i < parts.len().to_i64() { name = parts[i.to_u64()].clone() }
+                }
+                k += 1
+            }
+        }
+        out.push(move name)
+    }
+    out
+}
+
+/// Draws the pictures that cells of the sheet hold, as large as their cells allow, and leaves the cells without text.
+fn place_cell_pictures(c: ControlContext, merges: Merges, parts: [str], mut kit: office.dml.DrawingKit, mut out: Vec<Floating>) fails { office.base.Error } {
+    let cells = c.v.all[c.v.index]
+    for (row, column, mark) in cells.marked {
+        c.options.limits.check_time()?
+        if mark == 0 || mark.to_u64() > parts.len() || parts[mark.to_u64() - 1].is_empty() { continue }
+        let area = c.v.grid.area(merges.at(row, column) ?? CellRange.cell(row, column)).inset(1.0, 1.0, 1.0, 1.0)
+        if area.is_empty() { continue }
+        let picture = kit.picture_part(c.package, parts[mark.to_u64() - 1]) ?? continue
+        let (w, h) = kit.picture_size(picture)
+        if w <= 0.0 || h <= 0.0 { continue }
+        let k = (area.w / w).min(area.h / h)
+        let look = if cells.at(row, column) is .Some(cell) { c.v.workbook.styles.cell(cell.style).align } else { Alignment {} }
+        let (free_x, free_y) = (area.w - w * k, area.h - h * k)
+        let box = office.base.Rect {
+            x: area.x + match look.horizontal { .Left => 0.0, .Right => free_x, _ => free_x / 2.0 },
+            y: area.y + match look.vertical { .Top => 0.0, .Center => free_y / 2.0, _ => free_y },
+            w: w * k, h: h * k,
+        }
+        let page = office.scene.PageBuilder.new(box.w.max(1.0), box.h.max(1.0))
+        draw_plain_picture(mut kit, mut page, c.package, c.v, c.fonts, c.options, picture, box)
+        out.push(.{ box, area: box, page: page.finish() })
+    }
+}

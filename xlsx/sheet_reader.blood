@@ -109,6 +109,7 @@ priv fn Cells.read_cell(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
         value: 0.0, style: std.num.min(r.attr_u64(s.names.s) ?? 0, 0xFFFFFFFF).to_u32(), column: column.to_u16(), kind: .Empty,
         phonetic: flag(r, s.names.ph), formula: false,
     }
+    if kind == .Error { if r.attr_u64("vm") is .Some(n) { c.marked.push((s.row, column, std.num.min(n, 0xFFFFFFFF).to_u32())) } }
     let shared: Option<u64> = .None
     let depth = r.depth
     let has_value = false

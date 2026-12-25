@@ -29,7 +29,14 @@ pub fn convert(
     compute_missing(workbook, mut all, options, mut warnings)?
 
     let properties = package.properties()
-    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: properties.application.starts_with("Microsoft") }
+    let pictures = cell_picture_parts(package, main, mut warnings)
+    // A cell with a picture shows no text of its own.
+    for cells in mut all {
+        for (row, column, mark) in cells.marked.clone() {
+            if mark > 0 && mark.to_u64() <= pictures.len() && !pictures[mark.to_u64() - 1].is_empty() { cells.clear_value(row, column) }
+        }
+    }
+    let source = Source { package, workbook, sheets, all, fonts, options, by_excel: properties.application.starts_with("Microsoft"), pictures }
     let printer = Printer.new(source)
     let jobs: Vec<SheetJob> = []
     let pages: u64 = 0
