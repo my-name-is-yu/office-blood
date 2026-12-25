@@ -1,8 +1,8 @@
 /// The formulas of `EQ` fields: ` EQ \f(1,2) `. They are older than Office Math and set all text in the font of the field.
 namespace office.math
 
-/// Reads and sets one formula. `at` goes through the text of the field.
-priv struct EqReader { text: view str, at: u64 }
+/// Reads and sets one formula. `at` goes through the text of the field, and `part` through the looks of its parts.
+priv struct EqReader { text: view str, at: u64, part: u64 = 0 }
 /// The look of a part of the code, up to byte `end`; a part starts where the one before ends.
 pub struct EqPart { pub end: u64, pub look: MathLook, pub italic: bool = false }
 /// An option such as `\up8` or `\lc\{`: its name, the number and the character after it.
@@ -28,10 +28,10 @@ pub fn layout_eq_field(
         box: move box,
     }
 }
-priv fn eq_part(parts: [EqPart], at: u64) -> u64 {
-    let i: u64 = 0
-    while i + 1 < parts.len() && parts[i].end <= at { i += 1 }
-    i
+/// The part of the next character.
+priv fn EqReader.look(mut r: EqReader, parts: [EqPart]) -> u64 {
+    while r.part + 1 < parts.len() && parts[r.part].end <= r.at { r.part += 1 }
+    r.part
 }
 priv fn EqReader.peek(r: EqReader) -> u32 { if r.at < r.text.len() { std.text.decode_char(r.text, r.at).c } else { 0 } }
 priv fn EqReader.take(mut r: EqReader) -> u32 {
@@ -85,7 +85,7 @@ priv fn eq_sign(options: [EqOption], name: str, default: u32) -> u32 {
 /// Sets text and commands up to the end or, inside brackets, up to the next separator or the closing bracket, which stays.
 priv fn MathWork.eq_sequence(mut w: MathWork, m: MathInput, parts: [EqPart], mut r: EqReader, inside: bool, depth: u64) -> MathBox fails { office.base.Error } {
     m.limits.check_depth(depth)?
-    let part = eq_part(parts, r.at)
+    let part = r.look(parts)
     let p = MathPlace { look: parts[part].look.clone(), level: .Text }
     let c = m.constants(p)
     let out = MathBox {}
@@ -106,7 +106,7 @@ priv fn MathWork.eq_sequence(mut w: MathWork, m: MathInput, parts: [EqPart], mut
             r.at += 1
             next = r.peek()
         } else if next == '(' { open += 1 } else if next == ')' && open > 0 { open -= 1 }
-        let here = eq_part(parts, r.at)
+        let here = r.look(parts)
         if here != part { part = here; p.look = parts[part].look.clone() }
         let _ = r.take()
         if next < 0x20 { continue }
@@ -132,7 +132,7 @@ priv fn eq_side(options: [EqOption]) -> f64 { if eq_option(options, "al") { 0.0 
 
 priv fn MathWork.eq_command(mut w: MathWork, m: MathInput, parts: [EqPart], mut r: EqReader, name: str, depth: u64) -> MathBox fails { office.base.Error } {
     let options = r.options()
-    let part = eq_part(parts, r.at)
+    let part = r.look(parts)
     let p = MathPlace { look: parts[part].look.clone(), level: .Text }
     let c = m.constants(p)
     let size = p.size(c)
