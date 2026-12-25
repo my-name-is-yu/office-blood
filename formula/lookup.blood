@@ -169,6 +169,11 @@ priv fn Evaluator.search<S: Source>(mut e: Evaluator<S>, want: Value, v: Value, 
     let best: Option<u32> = .None
     let best_value: Value = .Empty
     let at = Cursor {}
+    if (mode == .Exact && pattern.is_none() || mode == .Literal) && !backwards && v is .Ref(areas) {
+        let (place, rest) = e.find_equal(areas[0], want)?
+        if place.is_some() { return place }
+        at = rest
+    }
     let i: u64 = 0
     loop {
         let (place, x): (u32, Value) = match v {

@@ -137,12 +137,14 @@ priv fn Engine.draw_box_lines(
     mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, b: ParaBox, x: f64, y: f64, from: u64, to: u64,
 ) fails { office.base.Error } {
     if from >= b.lines.len() { return }
-    let paints: Vec<office.text.RunPaint> = Vec.with_capacity(b.runs.len())
-    let marks: Vec<office.text.RunMarks> = Vec.with_capacity(b.runs.len())
+    let (run, last_run) = b.runs_of_lines(from, to)
+    let paints: Vec<office.text.RunPaint> = Vec.with_capacity(last_run)
+    let marks: Vec<office.text.RunMarks> = Vec.with_capacity(last_run)
+    for _ in 0..run { paints.push(.{ paint: .None }); marks.push(.{}) }
     let marked = false
     let linked = false
     let special = false
-    for r in b.runs {
+    for r in b.runs[run..last_run] {
         let p = cx.run(r.props)
         let m = e.run_marks(p, r.lift)
         marked = marked || m.underline.is_some() || m.strike != .None || !m.highlight.is_invisible()

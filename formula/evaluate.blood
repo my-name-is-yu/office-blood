@@ -26,6 +26,7 @@ pub struct Evaluator<S> {
     deferred: Option<(u32, u32, u32)>
     /// By sheet, first row and columns: the last row and the sum of the area that was added up last.
     sums: Map<(u32, u32, u32, u32), RunningSum>
+    lines: LineCache
     steps: u64
     /// Kept from formula to formula, and by the caller from one evaluator to the next while the cells stay the same.
     pub counts: CountCache
@@ -48,7 +49,7 @@ const MAX_ITEMS: u64 = 2_000_000
 pub fn Evaluator.new<S>(move source: S, options: office.base.Options, date1904: bool) -> Evaluator<S> {
     Evaluator {
         source: move source, limits: options.limits, now: options.now, date1904, unknown: [], place: Place { sheet: 0, row: 0, column: 0, base_row: 0, base_column: 0 },
-        arrays: false, scope: [], computed: Map.new(), lists: Map.new(), dated: false, running: [], deferred: .None, sums: Map.new(), steps: 0, counts: CountCache.new(),
+        arrays: false, scope: [], computed: Map.new(), lists: Map.new(), dated: false, running: [], deferred: .None, sums: Map.new(), lines: LineCache.new(), steps: 0, counts: CountCache.new(),
     }
 }
 /// Computes a formula for one cell. The result is a single value: of a list or an area the one that Excel shows.

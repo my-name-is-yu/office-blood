@@ -210,6 +210,17 @@ struct CellBox {
 
 fn Story.empty() -> Story { Story {} }
 fn ParaBox.new() -> ParaBox { ParaBox { shaped: office.text.Shaped.new() } }
+/// The runs that the lines `from..to` have text of: the first, and the one after the last.
+fn ParaBox.runs_of_lines(b: ParaBox, from: u64, to: u64) -> (u64, u64) {
+    let (all, count) = (b.runs.len(), b.shaped.len())
+    let end = std.num.min(to, b.lines.len())
+    if from >= end || count == 0 { return (0, all) }
+    let (first, last) = (b.lines[from].from.to_u64(), b.lines[end - 1].to.to_u64())
+    if first >= count { return (0, all) }
+    let a = b.shaped.pieces[b.shaped.clusters[first].piece.to_u64()].run.to_u64()
+    let z = b.shaped.pieces[b.shaped.clusters[std.num.clamp(last, first + 1, count) - 1].piece.to_u64()].run.to_u64()
+    (std.num.min(a, all), std.num.min(std.num.max(a, z) + 1, all))
+}
 /// Empties the box but keeps its memory.
 fn ParaBox.reset(mut b: ParaBox) {
     b.runs.clear()

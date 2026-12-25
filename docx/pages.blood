@@ -157,15 +157,23 @@ priv fn pick_story(cx: Context, s: Section, set: Stories, first: bool, number: i
     if i is .Some(n) && n.to_u64() < cx.model.stories.len() { i } else { .None }
 }
 
+/// The left and right margins of a section on a page with an even or odd number, the gutter included.
+priv fn side_margins(cx: Context, s: Section, even: bool) -> (f64, f64) {
+    let set = cx.model.settings
+    let (left, right) = (s.margins.left, s.margins.right)
+    let mirrored = set.mirror_margins && even
+    if !set.gutter_at_top { if s.gutter_right != mirrored { right += s.gutter } else { left += s.gutter } }
+    if mirrored { let l = left; left = right; right = l }
+    if left + right > s.width - 10.0 { right = (s.width - left - 10.0).max(0.0) }
+    (left, right)
+}
 /// The margins of a page, moved by its headers and footers.
 priv fn Engine.page_area(mut e: Engine, cx: Context, section: u64, first: bool, number: i64) -> PageArea fails { office.base.Error } {
     let s = cx.model.sections[section]
     let set = cx.model.settings
     let even = number % 2 == 0
-    let (left, right, top) = (s.margins.left, s.margins.right, s.margins.top)
-    if set.gutter_at_top { top += s.gutter } else if s.gutter_right != (set.mirror_margins && even) { right += s.gutter } else { left += s.gutter }
-    if set.mirror_margins && even { let l = left; left = right; right = l }
-    if left + right > s.width - 10.0 { right = (s.width - left - 10.0).max(0.0) }
+    let (left, right) = side_margins(cx, s, even)
+    let top = s.margins.top + (if set.gutter_at_top { s.gutter } else { 0.0 })
     let margin = office.base.Rect.from_edges(left, top, std.num.max(s.width - right, left + 10.0), std.num.max(s.height - s.margins.bottom, top + 10.0))
     let area = PageArea {
         width: s.width, height: s.height, body: margin, margin, text: margin, turn: s.direction, even,
@@ -277,17 +285,17 @@ priv fn Engine.empty_page(mut e: Engine, mut p: OpenPage) {
 }
 
 /// The left edges and widths of the columns of a section on a page.
-priv fn column_places(s: Section, area: PageArea) -> Vec<(f64, f64)> {
+priv fn column_places(s: Section, text: office.base.Rect) -> Vec<(f64, f64)> {
     let out: Vec<(f64, f64)> = []
-    if s.columns.len() <= 1 { out.push((area.text.x, area.text.w)); return out }
+    if s.columns.len() <= 1 { out.push((text.x, text.w)); return out }
     let sum: f64 = 0.0
     for i in 0..s.columns.len() { sum += s.columns[i].width + (if i + 1 < s.columns.len() { s.columns[i].gap } else { 0.0 }) }
-    let k = if sum > 0.0 { area.text.w / sum } else { 0.0 }
+    let k = if sum > 0.0 { text.w / sum } else { 0.0 }
     if k > 0.98 && k < 1.02 { k = 1.0 }
-    let x = area.text.x
+    let x = text.x
     for c in s.columns {
         let w = (c.width * k).max(5.0)
-        out.push((if s.right_to_left { area.text.x * 2.0 + area.text.w - x - w } else { x }, w))
+        out.push((if s.right_to_left { text.x * 2.0 + text.w - x - w } else { x }, w))
         x += w + c.gap * k
     }
     out
@@ -299,7 +307,16 @@ priv fn Engine.fill_region(mut e: Engine, cx: Context, mut p: OpenPage, section:
     e.page.section = section
     e.page.format = s.page_format
     e.grid = s.grid
-    let places = column_places(s, p.area)
+    let text = p.area.text
+    if p.area.turn == .Horizontal {
+        // Sections that begin inside a page keep their own margins at the sides.
+        let (left, right) = side_margins(cx, s, p.area.even)
+        text.x = left
+        text.w = std.num.max(p.area.width - right - left, 10.0)
+        p.f.margin.x = text.x
+        p.f.margin.w = text.w
+    }
+    let places = column_places(s, text)
     let n = places.len()
     let bottom = p.area.text.bottom() - p.reserved
     e.vertical = stands_upright(p.area.turn)
@@ -399,7 +416,8 @@ priv fn Flow.begin(mut f: Flow, left: f64, width: f64, top: f64, bottom: f64) {
     f.top = top
     f.bottom = bottom
     f.y = top
-    f.at_top = true
+    // Below another region of the page, what does not fit can still go to the next one.
+    f.at_top = !f.body || top <= f.margin.y + 0.1
     f.marks.clear()
 }
 priv fn Flow.mark(f: Flow, block: u64) -> Mark {

@@ -166,6 +166,20 @@ test "distributions, their inverses and tests of samples" {
         ("ROUND(MIRR({-120000,39000,30000,21000,37000,46000},0.1,0.12),4)", "0.1261"), ("AGGREGATE(9,6,E1:E6)", "8"), ("AGGREGATE(14,6,A1:A5/(A1:A5<4),1)", "3"), ("AGGREGATE(9,4,E1:E6)", "#DIV/0!"),
     ])
 }
+test "long columns are searched through an index, also where cells are computed on the way" {
+    // Column M of the second sheet counts down from 5000, column A of the first ends early.
+    let e = Evaluator.new<TestBook>(book(), .{}, false)
+    let place = Place { sheet: 0, row: 0, column: 0, base_row: 0, base_column: 0 }
+    for (code, value) in [
+        ("MATCH(3,A1:A90,0)", "3"), ("MATCH(5,A1:A90,0)", "5"), ("MATCH(1,A1:A90,0)", "1"), ("MATCH(77,A1:A90,0)", "#N/A"), ("MATCH(77,A1:A90,0)", "#N/A"), ("MATCH(-0,E1:E90,0)", "#N/A"), ("MATCH(8,E1:E90,0)", "6"),
+        ("VLOOKUP(\"CHERRY\",B1:C90,2,FALSE)", "5"), ("VLOOKUP(\"apple\",B1:C90,2,FALSE)", "5"), ("VLOOKUP(\"app*e\",B1:C90,2,FALSE)", "5"), ("XLOOKUP(\"total\",B1:B90,C1:C90)", "26"), ("MATCH(\"12\",E1:E90,0)", "4"),
+        ("MATCH(4990,'My sheet'!M1:M90,0)", "11"), ("MATCH(4995,'My sheet'!M1:M90,0)", "6"), ("MATCH(4950,'My sheet'!M1:M90,0)", "51"), ("MATCH(4999,'My sheet'!M1:M90,0)", "2"), ("MATCH(1,'My sheet'!M1:M90,0)", "#N/A"),
+    ] {
+        let f = Formula.parse(code) ?? { assert false; return }
+        let got = show(e.run(f, place, false)?)
+        assert got == value
+    }
+}
 test "areas count item by item in array formulas" {
     assert compute_in("SUM(IF(A1:A5>2,A1:A5))", true) == "12" && compute_in("SUM(LEN(B2:B3))", true) == "11"
     assert compute_in("MAX((B2:B5=\"Cherry\")*C2:C5)", true) == "5" && compute_in("AND(A1:A5>0)", true) == "TRUE"

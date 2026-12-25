@@ -1,0 +1,68 @@
+/// Looking for equal values again and again in one long row or column, as columns of VLOOKUP do.
+namespace office.formula
+
+/// The rows and columns that lookups have walked, each as far as they had to.
+struct LineCache { lines: Map<Area, LineIndex>, size: u64 = 0 }
+/// Where the walk stands, and the first place of each value before it. Only values that are known are in it.
+priv struct LineIndex {
+    /// By the bits of the number, rounded as comparisons do.
+    numbers: Map<u64, u32>
+    /// In lower case.
+    texts: Map<str, u32>
+    at: Cursor = Cursor {}
+    /// A value before `at` depends on the date.
+    dated: bool = false
+}
+/// Shorter lines are walked each time.
+priv const INDEXED_CELLS: u64 = 64
+/// How many values all lines together may hold before no new ones are begun.
+priv const INDEXED_VALUES: u64 = 2_000_000
+
+fn LineCache.new() -> LineCache { LineCache { lines: Map.new() } }
+
+priv fn number_key(x: f64) -> u64 { (office.numfmt.round_digits(x) + 0.0).to_bits() }
+
+/// Looks for the first cell equal to a number or text in one row or column. Returns its place, or where the walk has to go on because
+/// a cell there is not computed yet; everything before that is something else.
+fn Evaluator.find_equal<S: Source>(mut e: Evaluator<S>, a: Area, want: Value) -> (Option<u32>, Cursor) fails { office.base.Error } {
+    if a.rows().to_u64() * a.columns().to_u64() < INDEXED_CELLS || !(want is .Number(_) | .Text(_)) { return (.None, .{}) }
+    if !e.lines.lines.contains(a) && e.lines.size >= INDEXED_VALUES { return (.None, .{}) }
+    let line = e.lines.lines.take_or(a, .{ numbers: Map.new(), texts: Map.new() })
+    let found = try e.walk_line(a, want, mut line)
+    e.dated = e.dated || line.dated
+    let at = line.at
+    e.lines.lines.insert(a, move line)
+    match found { .Ok(place) => (place, at), .Err(x) => fail x }
+}
+priv fn Evaluator.walk_line<S: Source>(mut e: Evaluator<S>, a: Area, want: Value, mut line: LineIndex) -> Option<u32> fails { office.base.Error } {
+    let (number, lower): (u64, str) = match want { .Number(x) => (number_key(x), ""), .Text(t) => (0, t.lower()), _ => return .None }
+    let by_text = want is .Text(_)
+    let known = if by_text { line.texts.lookup_str(lower) } else { line.numbers.lookup(number) }
+    if known.is_some() { return known }
+    loop {
+        e.tick()?
+        let next = line.at
+        let .Some(cell) = e.source.next_cell(a, mut next) else { line.at = next; return .None }
+        if cell.unsaved {
+            let .Some(done) = e.computed.get_view((a.sheet, cell.row, cell.column)) else { return .None }
+            line.dated = line.dated || done.1
+            cell.value = done.0.clone()
+        }
+        line.at = next
+        let place = if a.left == a.right { cell.row - a.top } else { cell.column - a.left }
+        match cell.value {
+            .Number(x) => {
+                let key = number_key(x)
+                if !line.numbers.contains(key) { line.numbers.insert(key, place); e.lines.size += 1 }
+                if !by_text && key == number { return .Some(place) }
+            },
+            .Text(t) => {
+                let key = t.lower()
+                let same = by_text && key == lower
+                if !line.texts.contains_str(key) { line.texts.insert(move key, place); e.lines.size += 1 }
+                if same { return .Some(place) }
+            },
+            _ => {},
+        }
+    }
+}
