@@ -222,6 +222,14 @@ priv fn Engine.place_box(
         k += 1
         if (ends == .PageBreak || ends == .ColumnBreak) && f.body { break }
     }
+    // A page break alone in its line needs no room at the end of a page.
+    if k == start && f.body && b.lines[k].ends == .PageBreak && b.lines[k].to == b.lines[k].from + 1 {
+        f.floats.truncate(floats)
+        f.outs.truncate(outs)
+        f.prev = .None
+        if k + 1 < n { pos.line = k + 1 } else { pos = .{ block: pos.block + 1 } }
+        return .Some(.PageBreak)
+    }
     if k < n && ends != .PageBreak && ends != .ColumnBreak {
         let found = k
         // Lines before a page break stay together with it only as far as the break.
@@ -513,6 +521,10 @@ fn Engine.used_width(e: Engine, cx: Context, s: Story) -> f64 {
     widest
 }
 
+/// Whether an item is a whole paragraph that stays with the next one.
+fn Engine.keeps_with_next(e: Engine, cx: Context, i: Item) -> bool {
+    i.kind is .Lines { para, from, .. } && from == 0 && cx.para(e.boxes[para.to_u64()].props).keep_next
+}
 /// Cuts a story: what lies below `height` moves to the result, with its first line at the top. Without anything to cut there is none.
 fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64) -> Option<Story> {
     let cut = s.items.len()
@@ -545,8 +557,12 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64) -> 
                 let y = it.y
                 let x = it.x
                 if s.items[i].take_row() is .Some(row) {
-                    if e.split_row(cx, mut row, height - y) is .Some(rest) {
+                    if e.split_row(cx, mut row, height - y, true) is .Some(rest) {
                         let (h, own) = (rest.height, row.height)
+                        // The two parts can be higher than the whole row: lines that may not stand alone leave room at the cut.
+                        let more = own + h - s.items[i].height
+                        for k in i + 1..s.items.len() { s.items[k].y += more }
+                        s.height += more
                         tail.push(.{ kind: .Row(move rest), x, y: y + own, height: h })
                         s.items[i].height = own
                         cut = i + 1
@@ -557,6 +573,11 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64) -> 
             .Rule { .. } => {},
         }
         break
+    }
+    if tail.is_empty() && cut < s.items.len() {
+        let k = cut
+        while k > 0 && e.keeps_with_next(cx, s.items[k - 1]) { k -= 1 }
+        if k > 0 { cut = k }
     }
     let floats = e.split_floats(cx, mut s, height, cut < s.items.len() || tail.len() > 0)
     if tail.is_empty() && cut >= s.items.len() {

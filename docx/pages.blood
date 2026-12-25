@@ -401,7 +401,6 @@ priv fn Engine.close_page(mut e: Engine, cx: Context, move p: OpenPage, mut out:
     let s = cx.model.sections[p.section]
     let bottom = p.area.body.bottom()
     let text_end = p.f.items.len()
-    let reach = p.f.y
     e.place_notes(cx, mut p.f, bottom)
     if s.align != .Top && text_end > 0 {
         let end: f64 = p.area.body.y
@@ -430,7 +429,7 @@ priv fn Engine.close_page(mut e: Engine, cx: Context, move p: OpenPage, mut out:
     out.push(.{ body: page.finish(), section: p.section, number: p.number, index: out.len(), area: p.area, first: p.first })
     e.held = .None
     e.release_done(p.f.items)
-    e.release_floats(p.f.floats)
+    e.release_floats_done(p.f.floats)
     Leftover {
         notes: std.mem.take(mut p.f.late_notes), floats: std.mem.take(mut p.f.late_floats), table: std.mem.take(mut p.f.table), table_goes_on: true,
     }
@@ -440,10 +439,13 @@ priv fn Engine.release_done(mut e: Engine, items: [Item]) {
     for i in items {
         match i.kind {
             .Lines { para, to, .. } => if to.to_u64() >= e.boxes[para.to_u64()].lines.len() { e.release(para) },
-            .Row(r) => for c in r.cells { e.release_done(c.story.items); e.release_floats(c.story.floats) },
+            .Row(r) => for c in r.cells { e.release_done(c.story.items); e.release_floats_done(c.story.floats) },
             .Rule { .. } => {},
         }
     }
+}
+priv fn Engine.release_floats_done(mut e: Engine, floats: [PlacedFloat]) {
+    for x in floats { for s in x.stories { e.release_done(s.items); e.release_floats_done(s.floats) } }
 }
 
 priv fn Engine.draw_line_numbers(mut e: Engine, cx: Context, mut page: office.scene.PageBuilder, items: [Item], how: LineNumbers) {
@@ -468,13 +470,11 @@ priv fn Engine.draw_line_numbers(mut e: Engine, cx: Context, mut page: office.sc
 /// Places the endnotes after the text and closes the last page.
 priv fn Engine.endnotes(mut e: Engine, cx: Context, move page: OpenPage, section: u64, mut out: Vec<PageDraft>) fails { office.base.Error } {
     let notes = cx.model.endnotes
-    let used = false
     if notes.len() > 0 && e.endnotes_seen {
         if page.f.prev is .Some(q) { page.f.y += q.after + q.edge; page.f.prev = .None }
         let head = e.rule_height(cx)
         page.f.items.push(.{ kind: .Rule { width: page.f.width.min(144.0) }, x: page.f.left, y: page.f.y + head * 0.55, height: 0.5 })
         page.f.y += head
-        used = true
         for i in 0..notes.len() {
             e.note_mark = e.note_number(cx, i.to_u32(), true)
             let blocks = notes[i].blocks

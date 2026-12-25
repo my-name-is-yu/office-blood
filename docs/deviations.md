@@ -50,3 +50,7 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - Path gradients without `fillToRect` start in the middle; LibreOffice starts them elsewhere.
 - XLSX print range: cells with any fill, white too, count up to the last one, as the scale that Excel saved for a fitted sheet shows; LibreOffice leaves out more than 84 equal rows at the end.
 - XLSX rows without a stored height: rows of the standard font have the default height of the sheet, and others the heights that Excel gives its fonts on the screen; LibreOffice measures them on the printer.
+- DOCX row heights: the lines between rows come on top of the height that the file asks for, as the page starts that Word saved show; LibreOffice counts them in.
+- DOCX floating tables: header rows do not repeat on the pages after the first; LibreOffice repeats them.
+- DOCX text boxes: the space after the last paragraph counts, also when the text stands in the middle or at the bottom, as the heights that Word saved for boxes which fit their text show; LibreOffice drops it.
+- DOCX shapes of VML in the line have no distance to the text; LibreOffice adds 9 pt on both sides.
