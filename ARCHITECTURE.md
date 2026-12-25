@@ -74,3 +74,7 @@ The doc comments in the source are the full contract; `blood map --sig DIR` prin
   `add_in(kind, place, detail)`. `Info` entries do not count against a clean conversion: a substituted font is one.
 - Loops that the input controls call `options.limits.check_time()` about once per page, row or thousand steps, and
   recursion passes a depth to `check_depth`.
+
+## Effect masks
+
+Blurred shadows, glows and soft edges are rasterised in one place, `raster`, so that PDF and PNG agree. `raster` exposes a function that takes a page, an op range, an effect and a scale in pixels per point, and returns the alpha mask (width, height, bytes) with the page rectangle it covers. The mask size is bounded. `pdf` embeds that mask as an image, so `pdf` may use `raster`.
