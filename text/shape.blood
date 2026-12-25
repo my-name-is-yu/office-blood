@@ -1,7 +1,7 @@
 namespace office.text
 
 pub fn Shaped.new() -> Shaped {
-    Shaped { text: "", clusters: [], glyphs: [], pieces: [], vertical: false, level: 0, mixed: false }
+    Shaped { text: "", clusters: [], glyphs: [], pieces: [], vertical: false, level: 0, mixed: false, narrows: false, eager: false }
 }
 
 /// Shapes one paragraph without remembering anything. For more than one, keep a `Shaper`.
@@ -36,6 +36,8 @@ pub fn Shaper.shape(
     out.vertical = options.vertical
     out.level = if options.right_to_left { 1 } else { 0 }
     out.mixed = false
+    out.narrows = false
+    out.eager = options.eager
     s.edge = .{}
     s.cut_end = 0
     // Offsets are 32 bits wide.
@@ -61,6 +63,7 @@ pub fn Shaper.shape(
             start = end
         }
         if options.half_width_spaces && !options.vertical { out.balance_spaces(runs) }
+        if options.narrow_gaps { for c in out.clusters { if c.kind == .Ideograph { out.narrows = true; break } } }
         // It was there for `kern_punctuation` alone.
         if options.kern_punctuation && !options.compress_punctuation { for c in mut out.clusters { c.blank = 0.0 } }
     }

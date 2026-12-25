@@ -64,7 +64,7 @@ test "Japanese lines with real fonts" {
 
         // Neighbours close up without `compress_punctuation` too, and then nothing gives way to fit.
         b.shape(fonts, "あ」「い。う", .{ kern_punctuation: true })
-        if b.real { assert near(b.shaped.width(0, 6, .{}), 55.0) && b.shaped.fit(0, 49.0, true).end == 5 && b.shaped.fit(0, 44.0, true).end == 3 }
+        if b.real { assert near(b.shaped.width(0, 6, .{}), 55.0) && b.shaped.fit(0, 49.0, true).end == 5 && b.shaped.fit(0, 44.0, true).end == 2 }
 
         // The character grid of Word: kana count as wide only in fonts that have all of them so.
         for (family, gap) in [("IPAGothic", 2.0f64), ("MS PGothic", 1.0f64)] {
@@ -86,6 +86,8 @@ test "Japanese lines with real fonts" {
         b.shape(fonts, "あ、い、うえ", .{ compress_punctuation: true })
         if b.real {
             assert b.shaped.fit(0, 45.5, true).end == 5 && b.shaped.fit(0, 44.0, true).end == 4
+            b.shape(fonts, "あ、い、うえ", .{ compress_punctuation: true, eager: true })
+            assert b.shaped.fit(0, 43.0, true).end == 5 && b.shaped.fit(0, 42.0, true).end == 4
             // What cannot begin a line comes in with what stands before it, all giving way alike.
             b.shape(fonts, "あ、い、う、え", .{ compress_punctuation: true, hanging_punctuation: true })
             let f = b.shaped.fit(0, 48.0, true)
@@ -159,6 +161,19 @@ test "Japanese lines with real fonts" {
             assert near(b.shaped.fit(0, 21.0, true).width, 20.0)
             let all = b.shaped.width(0, 6, .{})
             assert near(b.shaped.offset(0, 6, 4, .{}), all - 20.0)
+            // They may give half of what they are, and spaces a quarter, once punctuation has given its share.
+            b.shape(fonts, "日本PC、漢字語", .{ space_latin: true, narrow_gaps: true, compress_punctuation: true, eager: true })
+            let whole = b.shaped.width(0, 8, .{})
+            let tight = b.shaped.fit(0, whole - 5.45, true)
+            assert tight.end == 8 && tight.squeeze == 1.0 && near(tight.tight, 0.36)
+            assert near(b.shaped.width(0, 8, .{ squeeze: tight.squeeze, tight: tight.tight }), whole - 5.45)
+            b.shape(fonts, "日本PC漢字", .{ space_latin: true })
+            // In justified lines of Word the gaps between scripts widen first, up to a quarter of the type size.
+            let f = b.shaped.fit(0, 1000.0, true)
+            let some = b.shaped.justify(0, f, all + 3.0, .Word)
+            assert near(some.loose, 0.6) && some.ideograph == 0.0 && near(b.shaped.width(0, 6, some), all + 3.0)
+            let more = b.shaped.justify(0, f, all + 9.0, .Word)
+            assert near(more.loose, 1.0) && near(more.ideograph, 1.0) && near(b.shaped.width(0, 6, more), all + 9.0)
         }
 
         // A soft hyphen shows only at the end of a line, and needs room there.

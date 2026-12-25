@@ -312,7 +312,9 @@ priv fn Engine.place_box(
         let bottom = y + b.span(start, k + 1) - b.lines[k].spare
         let more: Option<f64> = if f.body { e.notes_of_line(cx, f, b, k, f.foot - bottom - height, at_top && k == start, mut notes)? } else { .Some(0.0) }
         let .Some(extra) = more else { break }
-        if (bottom > f.bottom + HAIR || bottom + height + extra > f.foot + HAIR) && !(at_top && k == start) { break }
+        // Above notes a line needs all of its room on the document grid.
+        let under = if height + extra > 0.0 && e.grid.kind != .None { b.lines[k].spare } else { 0.0 }
+        if (bottom > f.bottom + HAIR || bottom + under + height + extra > f.foot + HAIR) && !(at_top && k == start) { break }
         height += extra
         ends = b.lines[k].ends
         k += 1

@@ -130,7 +130,7 @@ priv fn Engine.fill_line(
             text_x = pen
             stretch = .Some(fit)
             if fit.visible_end > at || fit.end > at {
-                let gaps = office.text.Gaps { squeeze: fit.squeeze, start: at }
+                let gaps = office.text.Gaps { squeeze: fit.squeeze, tight: fit.tight, start: at }
                 b.segs.push(.{ from: at.to_u32(), to: std.num.max(fit.visible_end, at).to_u32(), x: pen, width: fit.width, gaps, tab: false, leader: .None })
                 pen += fit.width - fit.hanging
                 at = fit.end
@@ -138,7 +138,7 @@ priv fn Engine.fill_line(
             if fit.reason != .Tab { break }
             // Spaces before a tab do not hang.
             if fit.end > fit.visible_end {
-                let whole = b.shaped.width(text_from, fit.end, .{ squeeze: fit.squeeze, start: text_from })
+                let whole = b.shaped.width(text_from, fit.end, .{ squeeze: fit.squeeze, tight: fit.tight, start: text_from })
                 let last = b.segs.len() - 1
                 b.segs[last].to = fit.end.to_u32()
                 b.segs[last].width = whole
@@ -196,7 +196,7 @@ priv fn align_span(
     let slack = right - pen
     let last = b.segs.len() - 1
     let stretched: Option<office.text.Justify> = match pp.align {
-        .Both => match ends { .Wrap => .Some(.Full), .Break if !cx.model.settings.compat.do_not_expand_shift_return => .Some(.Full), _ => if slack < -0.01 { .Some(.Full) } else { .None } },
+        .Both => match ends { .Wrap => .Some(.Word), .Break if !cx.model.settings.compat.do_not_expand_shift_return => .Some(.Word), _ => if slack < -0.01 { .Some(.Word) } else { .None } },
         .Distribute => .Some(.Distributed),
         .ThaiDistribute => if ends == .Wrap { .Some(.Distributed) } else { .None },
         _ => .None,
@@ -206,14 +206,14 @@ priv fn align_span(
         if b.segs[last].tab { return 0.0 }
         let own = b.segs[last]
         let gaps = b.shaped.justify(own.from.to_u64(), f, right - text_x, how)
-        if slack < -0.01 && how == .Full {
+        if slack < -0.01 && how == .Word {
             // Narrower spaces took one more word in.
             let (spaces, _) = b.shaped.count_gaps(own.from.to_u64(), f.visible_end)
             if spaces > 0 { gaps.space = slack / spaces.to_f64() }
         }
         b.segs[last].gaps = gaps
         b.segs[last].width = right - text_x + f.hanging
-        if gaps.space == 0.0 && gaps.ideograph == 0.0 && gaps.letter == 0.0 { b.segs[last].width = f.width }
+        if gaps.space == 0.0 && gaps.ideograph == 0.0 && gaps.letter == 0.0 && gaps.loose == 0.0 { b.segs[last].width = f.width }
         return 0.0
     }
     let shift = match pp.align { .Center => slack / 2.0, .End => slack, _ => return 0.0 }

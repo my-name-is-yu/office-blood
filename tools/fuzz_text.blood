@@ -72,7 +72,7 @@ fn fuzz_text(fonts: office.font.Db, mut shaper: office.text.Shaper, seed: u64) -
         let fit = shaped.fit(from, width, true)
         let next = if fit.reason == .Tab { fit.end + 1 } else { fit.end }
         assert next > from && fit.end <= shaped.len()
-        let how: office.text.Justify = if roll(mut x, 3) == 0 { .Distributed } else { .Full }
+        let how: office.text.Justify = if roll(mut x, 3) == 0 { .Distributed } else if half(mut x) { .Word } else { .Full }
         let gaps = if half(mut x) { shaped.justify(from, fit, width, how) } else { office.text.Gaps { squeeze: fit.squeeze } }
         let place = office.base.Point { x: 20.0, y }
         shaped.draw_highlights(mut page, from, fit.visible_end, place, gaps, marks, 10.0, 3.0)

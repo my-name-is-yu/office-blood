@@ -71,6 +71,11 @@ pub struct ShapeOptions {
     pub script_gap: f64 = 0.25
     /// Lets `fit` take blank out of full-width punctuation, but not out of a bracket that starts the line.
     pub compress_punctuation: bool = false
+    /// Lets `fit` narrow the gaps between scripts to half in text with ideographs, once punctuation has given all it has.
+    pub narrow_gaps: bool = false
+    /// Fills lines as Word does since 2013: letters come in for more than what the line would lack without them, and beside ideographs
+    /// spaces narrow and widen like the gaps between scripts, narrow by a quarter of their width at most.
+    pub eager: bool = false
     /// Sets full-width punctuation closer where two meet in runs with kerning.
     pub kern_punctuation: bool = false
     /// Lets a full stop or comma stick out of the end of a line: Word's `overflowPunct`.
@@ -110,6 +115,9 @@ pub struct Shaped {
     pub level: u8
     /// Some piece runs against the paragraph's direction, or the paragraph runs from right to left.
     pub mixed: bool
+    /// `ShapeOptions.narrow_gaps`, in text with ideographs.
+    pub narrows: bool
+    pub eager: bool
 }
 
 /// `text` and `glyph` are where it starts in `Shaped.text` and `Shaped.glyphs`; it ends where the next one starts.
@@ -191,6 +199,8 @@ pub struct Fit {
     pub hanging: f64 = 0.0
     /// For `Gaps.squeeze`.
     pub squeeze: f64 = 0.0
+    /// For `Gaps.tight`.
+    pub tight: f64 = 0.0
     pub reason: FitReason
 }
 @derive(Copy, Eq, Show)
@@ -212,10 +222,14 @@ pub struct Gaps {
     pub space: f64 = 0.0
     /// After every `.Ideograph`, and between it and what follows, except at the end of the range.
     pub ideograph: f64 = 0.0
+    /// The part of what every `.Space` and gap between scripts may widen by before ideographs move apart, 0 to 1. It comes on top of the others.
+    pub loose: f64 = 0.0
     /// Between any two clusters, for distributed text.
     pub letter: f64 = 0.0
     /// The part of the blank of full-width punctuation to take out, 0 to 1.
     pub squeeze: f64 = 0.0
+    /// The part of what spaces and gaps between scripts may give that is taken out, 0 to 1. See `ShapeOptions.narrow_gaps`.
+    pub tight: f64 = 0.0
     /// The cluster that the line starts with. A bracket there keeps its blank.
     pub start: u64 = 0xFFFF_FFFF
 }
@@ -226,6 +240,9 @@ fn Gaps.taken(g: Gaps, i: u64, blank: f32) -> f64 { if g.squeeze == 0.0 || i == 
 pub enum Justify {
     /// Spaces and ideographs widen: `both` in Word, `just` in DrawingML.
     Full
+    /// `both` as Word sets it: beside ideographs, spaces and the gaps between scripts widen first, by a quarter of the type size at most, and
+    /// only what is left goes between all characters.
+    Word
     /// Every cluster widens: `distribute` and `dist`.
     Distributed
 }

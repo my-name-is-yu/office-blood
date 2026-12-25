@@ -18,6 +18,7 @@ MAX_OBJECTS = 4_000      # per page
 MAX_TEXTS = 200_000      # text objects per page
 INK = 8                  # change of a pixel, of 255, that shows that a character was drawn
 LINE_GAP = 1.5           # a gap wider than this many ems ends a line, as between table cells
+OVERLAP = 0.55           # Japanese punctuation that meets shares half an em; more than this is another line
 
 BULLETS = set("•●○◦▪■□▫◆◇❖➢➔✓✔·‣⁃∙⚫◾◼")
 
@@ -347,7 +348,7 @@ def _group(chars, number, out):
             em = max(c[5], last[5])
             dv = abs(c[4] - last[4])
             same = dv < 0.25 * em or (dv < 0.6 * em and min(c[5], last[5]) < 0.85 * em)
-            if same and -0.5 * em < c[2] - last[3] < LINE_GAP * em:
+            if same and -OVERLAP * em < c[2] - last[3] < LINE_GAP * em:
                 cur.append(i)
                 last = c
                 continue
@@ -438,7 +439,7 @@ def _join_runs(runs, chars):
                 p = done[-1]
                 em = max(size, p[2])
                 gap = (u0 - p[1]) / em
-                if -0.35 <= gap < LINE_GAP:
+                if -OVERLAP < gap < LINE_GAP:
                     best = p
                 elif gap > 0:
                     p[3] = gap

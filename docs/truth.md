@@ -165,16 +165,23 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
 - **A line around text** (`w:bdr`) makes the line of text higher by its width at both sides.
 - **Signs that a font lacks** (arrows, check marks, emoji) make lines as high as Segoe UI Symbol and Segoe UI Emoji ask, which Office takes them from.
 - **East Asian lines** (`compressPunctuation`): punctuation that meets is always set close when `w:kern` is on. Other punctuation gives way only to
-  bring one more character in, by up to the half of it that would otherwise stay empty; a full stop or comma comes in with the
-  character before it as long as there is room to squeeze, and else hangs in the margin.
+  bring more characters in: up to compatibility mode 14 when they need no more than what would stay empty without them (half of a character; hardly any of some
+  1,500 lines go beyond), since Word 2013 up to three times as much (three quarters of a character: 101 lines against 1 between a half and 0.72 and
+  none of 6 beyond, 5 documents). Where the line has spaces or gaps between scripts, it goes by how much of what each side can give would be used: about 1.5 to 1 (nine lines of ten). A full stop or comma comes in with the
+  character before it as long as there is room to squeeze, and else hangs in the margin. After punctuation the gaps between ideographs and Latin letters give up to half of
+  their width (0.125 of the type size; 4 documents), and since Word 2013 spaces a little.
 - **Punctuation at line ends** since Word 2013 (compatibility mode 15) hangs and gives way in justified lines alone: none of some 60 exports with ragged Japanese
   or Chinese lines has a mark in the margin, though many have a line that ends early for one, and those with justified lines do. Up to mode 14 all lines do so (4 documents).
 - **What hangs** besides full stops and commas: closing brackets (some 20 lines of 12 documents in compatibility modes 14 and 15), and question marks and colons (4 lines of 3), never the
   middle dot.
+- **Justified lines** with ideographs: the gaps between ideographs and Latin letters or digits, and since Word 2013 spaces, widen first, by a quarter of the type size at most (from 0.25 to 0.50);
+  only what is left goes evenly between all characters (some 700 lines of 24 Japanese and Chinese documents of every version).
 - **In the cells of tables** no punctuation hangs in the margin (30 lines of one document in mode 14; LibreOffice has the same rule).
 - **Marks that meet** close up in runs with `w:kern` also in files with `doNotCompress` (5 pairs of marks in 2 documents).
 - **The character grid** (`linesAndChars`) adds `w:charSpace` whole to Chinese characters, and to kana and full-width signs in fonts that have them all equally wide, and half of
   it to everything else: Latin letters, digits, and the kana of MS PGothic, MS PMincho and HGPGothicM, also those that are as wide as the type size (2 documents, to 0.05 pt).
+- **Missing fonts**: where `w:altName` says that Word put Cambria in the place of a font of the kind `roman`, Japanese letters are drawn in MS Mincho, with its lines (6 pages of one document).
+- **Lines above notes** need all of their room on the document grid (one page of 24; the last line of a page without notes does not).
 - **Rows over several pages** have the lines above and below them on each page, and both take room there (32 pages of one document).
 - **A switch of the document defaults** (`<w:caps/>` in `w:docDefaults`) ends where a style has `w:val="0"`.
 - **Floating tables** whose place would push the text they stand in off the page begin on the next page.

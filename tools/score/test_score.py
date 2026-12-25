@@ -443,6 +443,13 @@ class Edges(unittest.TestCase):
         pdfread._group(chars + [cell("t", 56.0, 59.0)], 0, text)
         self.assertEqual((text.lines, text.word), ([(0, 3)], [True, False, False]))
 
+    def test_japanese_marks_that_share_their_blank_stay_on_one_line(self):
+        cell = lambda f, u0: (f, 0, u0, u0 + 10.0, 700.0, 10.0, u0, 142.0, False, None)
+        for closer in (4.9, 5.0, 5.01):
+            text = pdfread.Text()
+            pdfread._group([cell("\u3042", 50.0), cell("\u3002", 60.0), cell(")", 70.0 - closer), cell("\u3044", 80.0 - closer)], 0, text)
+            self.assertEqual(text.lines, [(0, 4)])
+
     def test_page_edges_are_ignored(self):
         a = np.full((400, 300, 3), 90, dtype=np.uint8)
         b = a.copy()

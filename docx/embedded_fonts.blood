@@ -21,30 +21,37 @@ fn add_embedded_fonts(package: office.opc.Package, table: view str, mut fonts: o
 }
 /// Puts the font that the document names as an alternative (`w:altName`) in the place of one that nobody knows here. Word writes down what it
 /// took itself where the font was missing. Without one the name says nothing to Word: a font whose signature the table gives is Calibri when its
-/// kind is `swiss`, `script` or missing, and any other is Cambria.
-fn take_other_names(package: office.opc.Package, table: view str, fonts: office.font.Db, mut runs: Vec<RunProps>, mut warnings: office.base.Warnings) {
+/// kind is `swiss`, `script` or missing, and any other is Cambria. Neither has Japanese letters: those of a `japanese` document come from MS Mincho
+/// or MS Gothic.
+fn take_other_names(
+    package: office.opc.Package, table: view str, japanese: bool, fonts: office.font.Db, mut runs: Vec<RunProps>, mut warnings: office.base.Warnings,
+) {
     let t = package.tree_or_empty(table, mut warnings)
     let other: Map<str, str> = Map.new()
+    let asian: Map<str, str> = Map.new()
     for font in t.each(t.root(), "w:font") {
         let name = t.attr(font, "w:name") ?? ""
+        let family = (t.attr(t.child(font, "w:family"), "w:val") ?? "").to_owned()
         let list = (t.attr(t.child(font, "w:altName"), "w:val") ?? "").to_owned()
         for alternative in std.text.split_views(list, ",") {
             let known = alternative.trim_view()
             if name.is_empty() || known.is_empty() || !fonts.knows(known) || fonts.knows(name) || other.len() >= 1000 { continue }
             other.insert(name.to_owned(), known.to_owned())
+            if japanese && !fonts.find(known, .{}).east_asian { asian.insert(name.to_owned(), if family == "roman" { "MS Mincho" } else { "MS Gothic" }) }
             warnings.add(.FontSubstituted, "$name: $known")
             break
         }
         if name.is_empty() || fonts.is_measured(name) || other.contains(name) || other.len() >= 1000 { continue }
         let signed = t.child(font, "w:sig").exists()
-        let taken = match t.attr(t.child(font, "w:family"), "w:val") ?? "" { "" | "swiss" | "script" if signed => "Calibri", _ => "Cambria" }
+        let taken = match family { "" | "swiss" | "script" if signed => "Calibri", _ => "Cambria" }
         warnings.add(.FontSubstituted, "$name: $taken")
         other.insert(name.to_owned(), taken)
+        if japanese { asian.insert(name.to_owned(), if family == "roman" { "MS Mincho" } else { "MS Gothic" }) }
     }
     if other.is_empty() { return }
     for r in mut runs {
         r.fonts.latin = other.get(r.fonts.latin) ?? r.fonts.latin
-        r.fonts.east_asian = other.get(r.fonts.east_asian) ?? r.fonts.east_asian
+        r.fonts.east_asian = asian.get(r.fonts.east_asian) ?? other.get(r.fonts.east_asian) ?? r.fonts.east_asian
         r.fonts.complex = other.get(r.fonts.complex) ?? r.fonts.complex
         r.fonts.high_ansi = other.get(r.fonts.high_ansi) ?? r.fonts.high_ansi
     }

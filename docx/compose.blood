@@ -108,6 +108,8 @@ priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool, hang: bool, sq
         half_width_spaces: s.compat.balance_single_double_byte,
         compress_punctuation: s.compress_punctuation && squeeze,
         kern_punctuation: s.kern_punctuation,
+        narrow_gaps: pp.align == .Both && (s.compress_punctuation || s.mode >= 15),
+        eager: s.mode >= 15 && pp.align == .Both,
         hanging_punctuation: hang,
         hanging_questions: hang,
         hanging_brackets: hang,

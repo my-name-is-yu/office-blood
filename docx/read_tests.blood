@@ -307,3 +307,12 @@ test "a font that nobody knows is Calibri or Cambria, whatever its name says" {
         assert names.contains("$taken;") && names.contains("Verdana;") && !names.contains("Odd")
     }
 }
+test "Japanese letters of a font that Word replaced by a Latin one come from MS Mincho" {
+    let fonts = "<w:fonts $NS><w:font w:name='Noto Sans CJK JP'><w:altName w:val='Cambria'/><w:family w:val='roman'/></w:font></w:fonts>"
+    let settings = "<w:settings $NS><w:themeFontLang w:val='en-US' w:eastAsia='ja-JP'/></w:settings>"
+    let body = p("<w:r><w:rPr><w:rFonts w:ascii='Noto Sans CJK JP' w:eastAsia='Noto Sans CJK JP'/></w:rPr><w:t>a</w:t></w:r>")
+    let (model, _) = read(body, [("fontTable", fonts), ("settings", settings)])?
+    let names = ""
+    for r in model.runs { names.push("${r.fonts.latin}/${r.fonts.east_asian};") }
+    assert names.contains("Cambria/MS Mincho;")
+}
