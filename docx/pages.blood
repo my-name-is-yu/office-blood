@@ -67,11 +67,14 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
             e.empty_page(mut page)
             continue
         }
+        // An empty paragraph that only ends the section needs no page after a page break.
+        if stop == .PageBreak && pos.block + 1 == end && pos.para.is_none() && s + 1 < sections.len() && sections[s + 1].start != .Continuous
+            && cx.model.body[pos.block] is .Paragraph(p) && p.only_section_break { stop = .End }
         if stop != .End {
-            let (number, hard) = (page.number + 1, stop == .PageBreak)
+            let (number, hard) = (page.number + 1, stop == .PageBefore)
             let more = e.close_page(cx, move page, mut out)?
             page = e.open_page(cx, s, false, number, hard, pos, out.len())?
-            page.take(move more)
+            page = e.take_over(cx, move page, move more, pos, mut out)?
             continue
         }
         if s + 1 >= sections.len() { break }
@@ -88,7 +91,7 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
             if next.start == .EvenPage && number % 2 != 0 || next.start == .OddPage && number % 2 == 0 { number += 1 }
             let more = e.close_page(cx, move page, mut out)?
             page = e.open_page(cx, s, true, number, true, pos, out.len())?
-            page.take(move more)
+            page = e.take_over(cx, move page, move more, pos, mut out)?
         }
     }
     e.endnotes(cx, move page, s, mut out)?
@@ -96,18 +99,32 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
 
 /// The stories and floats that go on from the page before.
 struct Leftover { notes: Vec<Story>, floats: Vec<PlacedFloat>, table: Option<TableRun>, table_goes_on: bool }
-priv fn OpenPage.take(mut p: OpenPage, move l: Leftover) {
+/// Takes over what goes on from the page before. True when the page is full with it.
+priv fn OpenPage.take(mut p: OpenPage, mut e: Engine, cx: Context, move l: Leftover) -> bool fails { office.base.Error } {
     let Leftover { notes, floats, table, .. } = move l
     p.fixed = notes.len() > 0 || floats.len() > 0 || table.is_some()
     for n in move notes { p.f.late_notes.push(move n) }
-    for x in move floats {
-        let y = p.area.body.y
-        let r = office.base.Rect { y, ..x.rect }
-        p.f.outs.push(.{ rect: r.outset(4.0), side: .Both, full: false, source: x.source })
-        x.rect = r
-        p.f.floats.push(move x)
-    }
     p.f.table = move table
+    let more = false
+    for x in move floats {
+        x.rect.y = p.area.body.y
+        if e.settle_table(cx, mut p.f, move x)? { more = true }
+    }
+    more && !cx.model.settings.compat.text_after_floating_table_break
+}
+
+/// Takes over the rest of the page before, and goes on to the page where text can stand.
+priv fn Engine.take_over(
+    mut e: Engine, cx: Context, move page: OpenPage, move rest: Leftover, pos: Pos, mut out: Vec<PageDraft>,
+) -> OpenPage fails { office.base.Error } {
+    let p = move page
+    let more = move rest
+    loop {
+        if !p.take(mut e, cx, move more)? { return p }
+        let (section, number) = (p.section, p.number + 1)
+        more = e.close_page(cx, move p, mut out)?
+        p = e.open_page(cx, section, false, number, false, pos, out.len())?
+    }
 }
 
 /// Which header or footer a page has.
@@ -145,6 +162,7 @@ fn Engine.story_height(mut e: Engine, cx: Context, area: PageArea, story: u32, s
     let guessed = e.guessed
     let f = e.lay_on_page(cx, area, story, 0.0)?
     let h = f.y + (if f.prev is .Some(p) { p.after } else { 0.0 })
+    for x in f.floats { if x.kind is .Table | .Frame && x.rect.y < f.margin.bottom() { h = h.max(x.rect.bottom()) } }
     e.release_items(f.items)
     e.release_floats(f.floats)
     e.guessed = guessed
@@ -293,7 +311,7 @@ priv fn Engine.fill_columns(
     for c in first..places.len() {
         let (x, w) = places[c]
         p.f.begin(x, w, top, bottom)
-        if c > first { p.f.hard_top = stop == .ColumnBreak }
+        if c > first { p.f.hard_top = stop == .ColumnBreak && cx.model.settings.mode < 15 }
         e.place_late_notes(cx, mut p.f)
         stop = e.fill(cx, mut p.f, cx.model.body, mut pos, end)?
         reach = reach.max(p.f.y + (if p.f.prev is .Some(q) && stop == .End { q.after } else { 0.0 }))
@@ -301,7 +319,7 @@ priv fn Engine.fill_columns(
         if p.f.notes.len() > 0 { e.place_notes(cx, mut p.f, bottom) }
         p.f.prev = .None
         if stop == .ColumnBreak { breaks = true }
-        if stop == .End || stop == .PageBreak || stop == .Refill { p.column = c; break }
+        if stop == .End || stop == .PageBreak || stop == .PageBefore || stop == .Refill { p.column = c; break }
     }
     p.f.hard_top = hard
     p.reserved = p.reserved.max(reserved)
@@ -447,8 +465,8 @@ priv fn Engine.endnotes(mut e: Engine, cx: Context, move page: OpenPage, section
                 if stop == .Refill { page.f.refill = false; pos = Pos {}; if page.f.known.len() >= MAX_REFILLS { break }; continue }
                 let number = page.number + 1
                 let more = e.close_page(cx, move page, mut out)?
-                page = e.open_page(cx, section, false, number, stop == .PageBreak, pos, out.len())?
-                page.take(move more)
+                page = e.open_page(cx, section, false, number, stop == .PageBefore, pos, out.len())?
+                page = e.take_over(cx, move page, move more, pos, mut out)?
             }
         }
     }
@@ -457,7 +475,7 @@ priv fn Engine.endnotes(mut e: Engine, cx: Context, move page: OpenPage, section
         let more = e.close_page(cx, move page, mut out)?
         if more.notes.is_empty() && more.floats.is_empty() { return }
         page = e.open_page(cx, section, false, number, false, .{}, out.len())?
-        page.take(move more)
+        page = e.take_over(cx, move page, move more, .{}, mut out)?
         e.place_late_notes(cx, mut page.f)
     }
 }

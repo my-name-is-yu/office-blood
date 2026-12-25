@@ -31,6 +31,7 @@ fn read_settings(t: office.opc.Tree) -> Settings {
     for c in t.each(compat, "w:compatSetting") {
         match t.attr(c, "w:name") {
             .Some("compatibilityMode") => s.mode = std.num.clamp(t.attr_i64(c, "w:val") ?? 12, 11, 15).to_u32(),
+            .Some("allowTextAfterFloatingTableBreak") => s.compat.text_after_floating_table_break = t.attr_bool(c, "w:val") ?? false,
             .Some("overrideTableStyleFontSizeAndJustification") => s.compat.override_table_style_font_size = t.attr_bool(c, "w:val") ?? false,
             _ => {},
         }

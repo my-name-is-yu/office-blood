@@ -241,6 +241,8 @@ priv fn gather_edges(r: Row, below: bool, mut edges: Vec<Option<Border>>) {
 fn Engine.place_table(
     mut e: Engine, cx: Context, mut f: Flow, t: Table, blocks: [Block], mut pos: Pos,
 ) -> Option<Stop> fails { office.base.Error } {
+    if f.body && f.table.is_none() && !pos.broken && breaks_before(cx, t) && !f.items.is_empty() { return .Some(.PageBefore) }
+    pos.broken = false
     if t.rows.is_empty() { pos = .{ block: pos.block + 1 }; return .None }
     let run = if std.mem.take(mut f.table) is .Some(r) { r } else { e.start_table(cx, t, f.left, f.width)? }
     let start = f.items.len()
@@ -290,6 +292,7 @@ fn Engine.place_table(
             e.push_row(mut f, run.x, move row)
             run.placed += 1
         } else if force {
+            row.limit(room)
             for n in move notes { f.notes_height += n.height; let LineNote { story, .. } = n; f.notes.push(move story) }
             e.push_row(mut f, run.x, move row)
             run.placed += 1
@@ -322,6 +325,10 @@ fn Engine.place_table(
     f.prev = .Some(.{ props: .None, after: 0.0 })
     .None
 }
+/// Whether the first paragraph of the table starts a page, which moves the whole table.
+priv fn breaks_before(cx: Context, t: Table) -> bool {
+    t.rows.len() > 0 && t.rows[0].cells.len() > 0 && t.rows[0].cells[0].blocks.len() > 0 && t.rows[0].cells[0].blocks[0] is .Paragraph(p) && cx.para(p.props).page_break_before
+}
 priv fn has_merge(r: RowBox) -> bool {
     for c in r.cells { if c.merge != .None { return true } }
     false
@@ -333,7 +340,8 @@ priv fn Engine.push_row(mut e: Engine, mut f: Flow, x: f64, move row: RowBox) {
     f.at_top = false
 }
 
-/// Cuts a row at `height`. What does not fit is in the result, a row of its own. `.None` when some cell cannot begin above the cut.
+/// Cuts a row at `height`. What does not fit is in the result, a row of its own. `.None` when some cell cannot begin above the cut, or when
+/// all text stands above it.
 fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64) -> Option<RowBox> {
     let above = row.line_above
     // First see whether every cell has something to show above the cut.
@@ -342,6 +350,9 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, height: f64) ->
         if c.story.items.is_empty() { continue }
         if !e.can_begin(cx, c.story, height - above - c.margins.top) { return .None }
     }
+    let over = false
+    for c in row.cells { over = over || c.offset + c.story.height + c.margins.bottom > height + 0.1 && (c.story.items.len() > 0 || c.story.floats.len() > 0) }
+    if !over { return .None }
     let cells: Vec<CellBox> = []
     let rest: f64 = 0.0
     for c in mut row.cells {
@@ -431,11 +442,10 @@ priv fn Engine.split_merges(mut e: Engine, cx: Context, mut f: Flow, start: u64,
     for c in mut row.cells { c.height = h; if c.merge == .None { c.full_height = h } else { c.full_height = c.full_height.max(h) } }
 }
 
-/// Lays a floating table out and puts it beside the text.
-fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, block: u64) fails { office.base.Error } {
-    let .Some(p) = t.float else { return }
+/// Lays a floating table out and puts it beside the text. True when a part of it has to wait for the next page.
+fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, block: u64) -> bool fails { office.base.Error } {
+    let .Some(p) = t.float else { return false }
     let run = e.start_table(cx, t, 0.0, f.width)?
-    run.x = 0.0
     let own = Flow.box(f.width, f.margin.h)
     loop {
         let .Some(row) = e.next_row(cx, t, mut run)? else { break }
@@ -446,26 +456,97 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
     let after = if f.prev is .Some(q) { q.after } else { 0.0 }
     let frames = f.frames(f.y + after)
     let rect = office.base.Rect.new(frames.place_x(p.horizontal, w), frames.place_y(p.vertical, story.height), w, story.height)
-    // The text of the first column lines up with the place, not its border.
+    // Up to Word 2010 the text of the first column lines up with the place, later the border does.
     if p.horizontal.at is .Offset { .. } { rect.x -= if cx.model.settings.mode < 15 { t.margins.left } else { -left_line(t) / 2.0 } }
     let source = 0x80000000u32 | block.to_u32()
-    if f.body && rect.bottom() > f.bottom + 0.1 {
-        let room = f.bottom - rect.y
-        let rest: Option<Story> = if room > 0.0 && !cx.model.settings.compat.do_not_break_wrapped_tables { e.split_story(cx, mut story, room) } else { .None }
-        if move rest is .Some(tail) {
-            if story.items.len() > 0 {
-                rect.h = story.height
-                let left = office.base.Rect { x: rect.x, y: f.top, w, h: tail.height }
-                f.late_floats.push(.{ kind: .Table, rect: left, behind: false, order: 0, stories: [move tail], source })
-            } else { story = move tail; if story.height <= f.bottom - f.top { rect.y = f.bottom - story.height } }
-        } else {
-            if story.height <= f.bottom - f.top { rect.y = f.bottom - story.height }
+    e.settle_table(cx, mut f, .{ kind: .Table, rect, behind: false, order: 0, stories: [move story], source, gap: p.distance })?
+}
+/// Puts what fits of a floating table on the page and keeps the rest for the next one, which it says.
+fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFloat) -> bool fails { office.base.Error } {
+    let rest: Option<Story> = .None
+    let r = x.rect
+    if f.body && r.bottom() > f.bottom + 0.1 && r.h > 0.0 {
+        let room = f.bottom - r.y
+        let whole = cx.model.settings.compat.do_not_break_wrapped_tables
+        if !whole && room > 0.0 { rest = e.split_story(cx, mut x.stories[0], room) }
+        let none = x.stories[0].items.is_empty()
+        if rest.is_none() || none {
+            if none { if std.mem.take(mut rest) is .Some(all) { x.stories[0] = move all } }
+            if r.y > f.margin.y + 1.0 && f.late_floats.len() < 64 {
+                // It begins on the next page.
+                x.rect.y = f.margin.y
+                f.late_floats.push(move x)
+                return true
+            }
+            // A row that is higher than the page.
+            if !whole { rest = e.split_story_anyway(cx, mut x.stories[0], room) }
         }
+        x.rect.h = x.stories[0].height
     }
-    let d = p.distance
-    let out = rect.inset(-d.left, -d.top, -d.right, -d.bottom)
-    f.outs.push(.{ rect: out, side: .Both, full: false, source })
-    f.floats.push(.{ kind: .Table, rect, behind: false, order: 0, stories: [move story], source })
+    let d = x.gap
+    let more = rest.is_some()
+    if move rest is .Some(tail) {
+        e.repeat_headers(cx, x.source, f.bottom - f.margin.y, mut tail)?
+        f.late_floats.push(.{
+            kind: .Table, rect: .{ x: r.x, y: f.margin.y, w: r.w, h: tail.height }, behind: false, order: 0, stories: [move tail], source: x.source, gap: d,
+        })
+    }
+    f.keep_clear(.{ rect: x.rect.inset(-d.left, -d.top, -d.right, -d.bottom), side: .Both, full: false, source: x.source }, x.rect, f.y)
+    f.floats.push(move x)
+    more
+}
+/// Puts the header rows of a floating table of the body before the part that goes on.
+priv fn Engine.repeat_headers(mut e: Engine, cx: Context, source: u32, page: f64, mut s: Story) fails { office.base.Error } {
+    let block = (source & 0x7FFFFFFFu32).to_u64()
+    if block >= cx.model.body.len() { return }
+    let .Table(t) = cx.model.body[block] else { return }
+    let run = e.start_table(cx, t, 0.0, s.width)?
+    if run.headers == 0 { return }
+    let first = if s.items.len() > 0 && s.items[0].kind is .Row(r) { r.index.to_u64() } else { return }
+    if first < run.headers { return }
+    let rows = e.lay_rows(cx, t, TableGrid { edges: scaled(run.grid, s.width) }, 0, run.headers)?
+    let sum: f64 = 0.0
+    for r in rows { sum += r.height }
+    if sum > page * 0.75 { for r in rows { for c in r.cells { e.release_story(c.story) } }; return }
+    for i in mut s.items { i.y += sum }
+    let items: Vec<Item> = []
+    let y: f64 = 0.0
+    for r in move rows { let h = r.height; items.push(.{ kind: .Row(move r), y, height: h }); y += h }
+    for i in move std.mem.take(mut s.items) { items.push(move i) }
+    s.items = move items
+    s.height += sum
+}
+/// The edges of a grid stretched to a width.
+priv fn scaled(g: TableGrid, width: f64) -> Vec<f64> {
+    let k = if g.width() > 0.0 { width / g.width() } else { 1.0 }
+    let out: Vec<f64> = []
+    for x in g.edges { out.push(x * k) }
+    out
+}
+/// Cuts a table whose first row does not end on the page: the row keeps the room there is, and the others follow on the next page.
+priv fn Engine.split_story_anyway(mut e: Engine, cx: Context, mut s: Story, room: f64) -> Option<Story> {
+    if s.items.is_empty() || s.items[0].y + s.items[0].height <= room { return .None }
+    let after = s.items[0].y + s.items[0].height
+    if s.items[0].take_row() is .Some(row) {
+        row.limit(room)
+        s.items[0].height = row.height
+        s.items[0].kind = .Row(move row)
+    }
+    let less = after - s.items[0].y - s.items[0].height
+    for k in 1..s.items.len() { s.items[k].y -= less }
+    s.height -= less
+    if s.items.len() < 2 { return .None }
+    let h = s.items[0].y + s.items[0].height
+    e.split_story(cx, mut s, h)
+}
+/// A row whose text fits needs no more than the page has, whatever height the file asks for.
+priv fn RowBox.limit(mut r: RowBox, room: f64) {
+    let need: f64 = 1.0
+    for c in r.cells { need = need.max(c.offset + c.story.height + c.margins.bottom) }
+    let h = room.max(need)
+    if h >= r.height { return }
+    r.height = h
+    for c in mut r.cells { c.height = h; if c.merge == .None { c.full_height = h; place_cell_text(mut c, r.line_above) } }
 }
 
 // Drawing

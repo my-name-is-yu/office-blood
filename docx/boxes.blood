@@ -130,6 +130,8 @@ struct PlacedFloat {
     stories: Vec<Story>
     /// Which anchor asked for it: a drawing or, for a frame or table, its block.
     source: u32
+    /// The distances to the text around a table that goes on.
+    gap: Edges = Edges {}
 }
 @derive(Copy, Eq)
 enum FloatKind { Drawing { index: u32 }, Frame, Table }

@@ -583,6 +583,8 @@ pub struct Compat {
     pub do_not_snap_to_grid_in_cell: bool = false
     pub do_not_wrap_text_with_punct: bool = false
     pub override_table_style_font_size: bool = false
+    /// Text goes on beside every part of a floating table that is cut at the end of a page, not only beside the last.
+    pub text_after_floating_table_break: bool = false
     pub use_fe_layout: bool = false
     pub grow_autofit: bool = false
     pub do_not_vertically_align_cell_with_shape: bool = false

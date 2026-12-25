@@ -40,7 +40,7 @@ struct Flow {
     first_item: u64 = 0
 }
 @derive(Copy)
-struct Previous { props: Option<u32>, after: f64 }
+struct Previous { props: Option<u32>, after: f64, listed: bool = false, auto: bool = false }
 /// How things were before a block was placed.
 @derive(Copy)
 struct Mark { block: u64, items: u64, floats: u64, outs: u64, notes: u64, notes_height: f64, y: f64, prev: Option<Previous>, at_top: bool }
@@ -55,6 +55,8 @@ enum Stop {
     /// No room.
     Full
     PageBreak
+    /// The next paragraph asks for a page of its own; unlike after a break in the text, the space before it counts.
+    PageBefore
     ColumnBreak
     /// A floating object stands over text that is placed already.
     Refill
@@ -81,10 +83,18 @@ fn Engine.lay_story(mut e: Engine, cx: Context, blocks: [Block], within: Within)
         if stop == .End { break }
     }
     e.in_table = was
-    let height = f.y + (if f.prev is .Some(p) { p.after } else { 0.0 })
-    // Frames and shapes hold a box open when nothing else does.
-    if blocks.len() > 0 && f.items.is_empty() { for x in f.floats { height = height.max(x.rect.bottom()) } }
+    let height = f.y + (if f.prev is .Some(p) && !(p.auto && f.in_cell) { p.after } else { 0.0 })
+    // A cell grows with the tables and objects that text goes around in it.
+    for x in f.floats { if within.in_table && holds_open(cx, x) { height = height.max(x.rect.bottom()) } }
     Story { items: std.mem.take(mut f.items), floats: std.mem.take(mut f.floats), width: within.width, height }
+}
+
+/// Whether an object keeps the text away and so belongs to the size of its container.
+fn holds_open(cx: Context, x: PlacedFloat) -> bool {
+    match x.kind {
+        .Drawing { index } => if cx.model.drawings[index.to_u64()].anchor is .Some(a) { a.wrap != .None } else { false },
+        .Frame | .Table => true,
+    }
 }
 
 /// Places blocks from `pos` on until `end`, a break or the bottom of the column.
@@ -101,13 +111,21 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
         }
         let stop = match blocks[pos.block] {
             .Table(t) => {
-                if t.float.is_some() { e.place_float_table(cx, mut f, t, pos.block)?; pos = .{ block: pos.block + 1, broken: pos.broken }; continue }
+                if t.float.is_some() { 
+                    let cut = e.place_float_table(cx, mut f, t, pos.block)?
+                    pos = .{ block: pos.block + 1, broken: pos.broken }
+                    if f.refill { return .Refill }
+                    // The text after a table that goes on stands on the page where it ends.
+                    if cut && !cx.model.settings.compat.text_after_floating_table_break { return .Full }
+                    continue
+                }
                 e.place_table(cx, mut f, t, blocks, mut pos)?
             },
             .Paragraph(p) => {
                 let pp = cx.para(p.props)
                 if pp.frame.is_some() && pos.para.is_none() {
                     let n = e.place_frame(cx, mut f, blocks, pos.block, end)?
+                    if f.refill { return .Refill }
                     pos = .{ block: pos.block + n, broken: pos.broken }
                     continue
                 }
@@ -120,7 +138,7 @@ fn Engine.fill(mut e: Engine, cx: Context, mut f: Flow, blocks: [Block], mut pos
 }
 
 /// The space between a block and the one before it, which already ended at `Flow.y`.
-fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, broken: bool) -> f64 {
+fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, listed: bool) -> f64 {
     let .Some(p) = f.prev else {
         if f.body && !f.hard_top { return 0.0 }
         // HTML paragraphs leave no space at the top.
@@ -128,8 +146,10 @@ fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, broken: bool) -
         return before
     }
     let same = if p.props is .Some(q) { cx.para(q).style == pp.style } else { false }
-    let own = if pp.contextual_spacing && same { 0.0 } else { before }
-    let above = if same && p.props is .Some(q) && cx.para(q).contextual_spacing { 0.0 } else { p.after }
+    // HTML list items stand close together.
+    let items = p.listed && listed
+    let own = if pp.contextual_spacing && same || items && pp.before_auto { 0.0 } else { before }
+    let above = if same && p.props is .Some(q) && cx.para(q).contextual_spacing || items && p.auto { 0.0 } else { p.after }
     if cx.model.settings.compat.do_not_use_html_paragraph_auto_spacing { above + own } else { above.max(own) }
 }
 
@@ -139,7 +159,7 @@ priv fn Engine.place_para(
 ) -> Option<Stop> fails { office.base.Error } {
     let fresh = pos.para.is_none()
     if fresh {
-        if pp.page_break_before && f.body && !pos.broken && !(f.items.is_empty() && f.hard_top) { return .Some(.PageBreak) }
+        if pp.page_break_before && f.body && !pos.broken && !f.items.is_empty() { return .Some(.PageBefore) }
         let b = e.compose(cx, p, .{ width: f.width, height: f.margin.h, in_table: f.in_cell })?
         pos.para = .Some(e.keep(move b))
         pos.line = 0
@@ -156,7 +176,7 @@ priv fn Engine.place_box(
     mut e: Engine, cx: Context, mut f: Flow, mut b: ParaBox, pp: ParaProps, id: u32, blocks: [Block], mut pos: Pos,
 ) -> Option<Stop> fails { office.base.Error } {
     let start = pos.line
-    let gap = if start == 0 { gap_between(cx, f, pp, b.before, pos.broken) } else { 0.0 }
+    let gap = if start == 0 { gap_between(cx, f, pp, b.before, b.label.is_some()) } else { 0.0 }
     let edge = if start == 0 { border_gap(cx, f, pp) } else { 0.0 }
     let top = f.y + gap + edge
     let floats = f.floats.len()
@@ -229,7 +249,7 @@ priv fn Engine.place_box(
         f.prev = .None
         return .Some(match ends { .PageBreak => .PageBreak, .ColumnBreak => .ColumnBreak, _ => .Full })
     }
-    f.prev = .Some(.{ props: .Some(b.props), after: b.after + border_gap_after(pp) })
+    f.prev = .Some(.{ props: .Some(b.props), after: b.after + border_gap_after(pp), listed: b.label.is_some(), auto: pp.after_auto })
     pos = .{ block: pos.block + 1 }
     match ends { .PageBreak if f.body => .Some(.PageBreak), .ColumnBreak if f.body => .Some(.ColumnBreak), _ => .None }
 }
@@ -326,8 +346,7 @@ priv fn Engine.place_anchors(
                 }
             }
         }
-        let known: Option<office.base.Rect> = .None
-        for k in f.known { if k.source == a.drawing { known = .Some(k.rect) } }
+        let known = f.is_known(a.drawing)
         let size = frames.size_of(d, anchor)
         let (stories, height) = e.object_stories(cx, d, size)?
         size.1 = height
@@ -335,17 +354,24 @@ priv fn Engine.place_anchors(
         if known is .Some(r) { rect = .{ x: r.x, y: r.y, ..rect } } else {
             rect = f.keep_apart(anchor, rect)
             if exclusion_of(anchor, d, rect, a.drawing, f.page) is .Some(out) {
-                if f.body && out.rect.y < top - 1.0 && f.covers_text(out.rect) && f.known.len() < MAX_REFILLS {
-                    f.known.push(.{ source: a.drawing, rect, out: move out })
-                    f.refill = true
-                    for s in stories { e.release_story(s) }
-                    return
-                }
-                f.outs.push(move out)
+                f.keep_clear(move out, rect, top)
+                if f.refill { for s in stories { e.release_story(s) }; return }
             }
         }
         f.floats.push(.{ kind: .Drawing(a.drawing), rect, behind: anchor.behind, order: anchor.order, stories: move stories, source: a.drawing })
     }
+}
+/// Makes text go around `out`. When text that is placed already stands there, the page has to be filled again.
+fn Flow.keep_clear(mut f: Flow, move out: Exclusion, rect: office.base.Rect, top: f64) {
+    if f.is_known(out.source).is_some() { return }
+    if f.body && out.rect.y < top - 1.0 && f.known.len() < MAX_REFILLS && f.covers_text(out.rect) {
+        f.known.push(.{ source: out.source, rect, out: move out })
+        f.refill = true
+    } else { f.outs.push(move out) }
+}
+fn Flow.is_known(f: Flow, source: u32) -> Option<office.base.Rect> {
+    for k in f.known { if k.source == source { return .Some(k.rect) } }
+    .None
 }
 /// How often one page is laid out again because of floating objects.
 const MAX_REFILLS: u64 = 12
@@ -420,7 +446,7 @@ priv fn Engine.place_frame(mut e: Engine, cx: Context, mut f: Flow, blocks: [Blo
         if frame.drop_cap != .None { out.h = (out.h - 1.0).max(0.0) }
         let full = frame.wrap != .Around
         if full { out.x = f.page.x; out.w = f.page.w }
-        f.outs.push(.{ rect: out, side: .Both, full, source })
+        f.keep_clear(.{ rect: out, side: .Both, full, source }, rect, top)
     }
     f.floats.push(.{ kind: .Frame, rect, behind: false, order: -1, stories: [move story], source })
     to - from
@@ -504,7 +530,14 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64) -> 
         }
         break
     }
-    if tail.is_empty() && cut >= s.items.len() { return .None }
+    let floats = e.split_floats(cx, mut s, height, cut < s.items.len() || tail.len() > 0)
+    if tail.is_empty() && cut >= s.items.len() {
+        if floats.is_empty() { return .None }
+        let h: f64 = 0.0
+        for x in floats { h = h.max(x.rect.bottom()) }
+        s.height = height
+        return .Some(.{ items: [], floats: move floats, width: s.width, height: h })
+    }
     let more: Vec<Item> = []
     while s.items.len() > cut { more.push(s.items.pop() ?? { break }) }
     more.reverse()
@@ -515,5 +548,35 @@ fn Engine.split_story(mut e: Engine, cx: Context, mut s: Story, height: f64) -> 
     for x in s.items { own = own.max(x.y + x.height) }
     let whole = s.height
     s.height = own
-    .Some(.{ items: move tail, width: s.width, height: (whole - top).max(0.0) })
+    let h = (whole - top).max(0.0)
+    for x in floats { if holds_open(cx, x) { h = h.max(x.rect.bottom()) } }
+    for x in s.floats { if holds_open(cx, x) { s.height = s.height.max(x.rect.bottom().min(height)) } }
+    .Some(.{ items: move tail, floats: move floats, width: s.width, height: h })
+}
+/// Takes the floating objects below the cut out, and cuts the tables that cross it. `text` tells whether text moves too: without any, only
+/// tables that do not fit move.
+priv fn Engine.split_floats(mut e: Engine, cx: Context, mut s: Story, height: f64, text: bool) -> Vec<PlacedFloat> {
+    let out: Vec<PlacedFloat> = []
+    if s.floats.is_empty() { return out }
+    let all = std.mem.take(mut s.floats)
+    for x in move all {
+        if x.rect.bottom() <= height + 0.1 || !text && x.kind != .Table { s.floats.push(move x); continue }
+        if x.rect.y >= height - 0.1 {
+            x.rect.y -= height
+            out.push(move x)
+            continue
+        }
+        if x.kind != .Table || x.stories.is_empty() { s.floats.push(move x); continue }
+        let rest = e.split_story(cx, mut x.stories[0], height - x.rect.y)
+        let begun = x.stories[0].items.len() > 0
+        if move rest is .Some(tail) {
+            let y: f64 = 0.0
+            out.push(.{
+                kind: .Table, rect: .{ x: x.rect.x, y, w: x.rect.w, h: tail.height }, behind: x.behind, order: x.order, stories: [move tail],
+                source: x.source, gap: x.gap,
+            })
+        }
+        if begun { x.rect.h = x.stories[0].height; s.floats.push(move x) }
+    }
+    out
 }

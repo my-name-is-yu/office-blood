@@ -205,7 +205,6 @@ fn Engine.block_widths(mut e: Engine, cx: Context, blocks: [Block], room: f64) -
                 e.release(id)
             },
             .Table(t) => {
-                if t.float.is_some() { continue }
                 let g = e.table_grid(cx, t, room)?
                 least = least.max(g.width())
                 best = best.max(g.width())

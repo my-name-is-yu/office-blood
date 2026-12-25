@@ -50,7 +50,8 @@ fn Engine.break_lines(mut e: Engine, cx: Context, mut b: ParaBox, keep: u64, roo
 priv fn Engine.make_line(
     mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaProps, from: u64, top: f64, base: f64, guess: f64, room: Room, grid: f64,
 ) -> Line {
-    let first = b.lines.is_empty()
+    // Up to Word 2010 a page or column break starts the paragraph anew.
+    let first = b.lines.is_empty() || cx.model.settings.mode < 15 && match b.lines[b.lines.len() - 1].ends { .PageBreak | .ColumnBreak => true, _ => false }
     let left = b.indent_start + (if first { b.first_line } else { 0.0 })
     let right = room.width - b.indent_end
     // Negative room for text gives one character on each line.
@@ -97,7 +98,7 @@ priv fn Engine.fill_line(
         let (start, right) = spans[k]
         let begin = b.segs.len()
         let pen = start
-        if first && k == 0 { pen = e.place_label(cx, mut b, pp, start, right) }
+        if first && k == 0 && b.lines.is_empty() { pen = e.place_label(cx, mut b, pp, start, right) }
         // The last text that may be stretched, and whether it is.
         let stretch: Option<office.text.Fit> = .None
         let text_from = at
@@ -105,7 +106,7 @@ priv fn Engine.fill_line(
         let tabs = false
         loop {
             let room = right - pen
-            let force = !narrow && at == from && pen <= start + 0.01 || !narrow && at == from && first && b.label.is_some()
+            let force = !narrow && at == from && pen <= start + 0.01 || !narrow && at == from && b.lines.is_empty() && b.label.is_some()
             let fit = if !tabs && pp.align == .Both && cx.model.settings.mode >= 15 { fit_shrunk(b.shaped, at, room, force) } else { b.shaped.fit(at, room, force) }
             text_from = at
             text_x = pen
@@ -259,7 +260,9 @@ priv fn Engine.next_stop(mut e: Engine, cx: Context, b: ParaBox, pp: ParaProps, 
         if t.at > right + 0.05 { return (aligned_stop(b.shaped, after, pen, right, right, .End), t.leader) }
         return (aligned_stop(b.shaped, after, pen, t.at, right, t.kind), t.leader)
     }
-    let step = if cx.model.settings.default_tab > 0.05 { cx.model.settings.default_tab } else { 36.0 }
+    let step = cx.model.settings.default_tab
+    // Word lets tabs without any length be.
+    if !(step > 0.05) { return (pen, .None) }
     let k = ((pen + 0.05) / step).floor() + 1.0
     (k * step, .None)
 }
