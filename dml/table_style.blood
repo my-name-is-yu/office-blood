@@ -25,21 +25,9 @@ enum TableEdge { Left, Right, Top, Bottom, InsideH, InsideV, Down, Up }
 struct TablePartStyle {
     fill: Option<Fill> = .None
     edges: Vec<(TableEdge, LineStyle)> = []
-    text: TableText = TableText {}
+    /// Above the defaults of the presentation and below everything the cell says itself.
+    text: GivenLook = GivenLook {}
 }
-/// What a table style says about the text of a cell. It stands above the defaults of the presentation and below
-/// everything the cell says itself.
-pub struct TableText {
-    pub bold: Option<bool> = .None
-    pub italic: Option<bool> = .None
-    pub color: Option<office.base.Color> = .None
-    pub font: Option<ThemeFont> = .None
-    /// Font names, which may be theme names such as `+mn-lt`. They win over `font`; empty when not given.
-    pub latin: str = ""
-    pub east_asian: str = ""
-    pub complex: str = ""
-}
-
 pub fn TableStyles.empty() -> TableStyles { TableStyles { tree: office.opc.Tree.empty() } }
 /// Reads the part of table styles. A missing one leaves only the built-in styles.
 pub fn TableStyles.load(package: office.opc.Package, part: view str, mut warnings: office.base.Warnings) -> TableStyles {
@@ -128,26 +116,34 @@ priv fn read_table_edges(
     }
     out
 }
-priv fn read_table_text(t: office.opc.Tree, node: office.opc.Node, palette: Palette) -> TableText {
-    let out = TableText { bold: t.attr_bool(node, "b"), italic: t.attr_bool(node, "i"), color: read_color(t, node, palette) }
-    out.font = match t.attr(t.child(node, "a:fontRef"), "idx") ?? "" { "major" => .Some(.Major), "minor" => .Some(.Minor), _ => .None }
+priv fn read_table_text(t: office.opc.Tree, node: office.opc.Node, palette: Palette) -> GivenLook {
+    let out = GivenLook { bold: t.attr_bool(node, "b"), italic: t.attr_bool(node, "i"), color: read_color(t, node, palette) }
+    match t.attr(t.child(node, "a:fontRef"), "idx") ?? "" {
+        "major" => out.take_fonts("+mj-lt", "+mj-ea", "+mj-cs"),
+        "minor" => out.take_fonts("+mn-lt", "+mn-ea", "+mn-cs"),
+        _ => {},
+    }
     let own = t.child(node, "a:font")
     let from = if own.exists() { own } else { node }
-    out.latin = (t.attr(t.child(from, "a:latin"), "typeface") ?? "").to_owned()
-    out.east_asian = (t.attr(t.child(from, "a:ea"), "typeface") ?? "").to_owned()
-    out.complex = (t.attr(t.child(from, "a:cs"), "typeface") ?? "").to_owned()
+    let face = t.child(from, "a:latin")
+    if face.exists() {
+        out.take_fonts(t.attr(face, "typeface") ?? "", t.attr(t.child(from, "a:ea"), "typeface") ?? "", t.attr(t.child(from, "a:cs"), "typeface") ?? "")
+    }
     out
 }
-/// This text style with what it leaves open taken from `base`.
-fn TableText.over(text: TableText, base: TableText) -> TableText {
-    let named = text.font.is_some() || !text.latin.is_empty()
-    TableText {
-        bold: if text.bold.is_some() { text.bold } else { base.bold },
-        italic: if text.italic.is_some() { text.italic } else { base.italic },
-        color: if text.color.is_some() { text.color } else { base.color },
-        font: if named { text.font } else { base.font },
-        latin: if named { text.latin.clone() } else { base.latin.clone() },
-        east_asian: if named { text.east_asian.clone() } else { base.east_asian.clone() },
-        complex: if named { text.complex.clone() } else { base.complex.clone() },
-    }
+priv fn GivenLook.take_fonts(mut look: GivenLook, latin: view str, east_asian: view str, complex: view str) {
+    look.latin = .Some(latin.to_owned())
+    look.east_asian = .Some(east_asian.to_owned())
+    look.complex = .Some(complex.to_owned())
+}
+/// Puts what `other` says over the look.
+fn GivenLook.put(mut look: GivenLook, other: GivenLook) {
+    if other.size.is_some() { look.size = other.size }
+    if other.bold.is_some() { look.bold = other.bold }
+    if other.italic.is_some() { look.italic = other.italic }
+    if other.color.is_some() { look.color = other.color }
+    if other.latin.is_some() { look.latin = other.latin.clone() }
+    if other.east_asian.is_some() { look.east_asian = other.east_asian.clone() }
+    if other.complex.is_some() { look.complex = other.complex.clone() }
+    if other.align.is_some() { look.align = other.align }
 }

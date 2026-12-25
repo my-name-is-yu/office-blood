@@ -16,6 +16,7 @@ A module may use only modules listed before it (plus the Blood packages `zip xml
 | `pdf` | Scene to PDF 1.7: compressed streams, Type0 fonts with subsets and ToUnicode, images (JPEG passthrough, SMask), shadings, transparency, links, metadata |
 | `raster` | Scene page to RGBA at a DPI, then PNG |
 | `opc` | ZIP container with limits, content types, relationships, a compact read-only XML tree with resolved namespaces, `mc:AlternateContent` choice |
+| `math` | Office Math (`m:oMath`) to a measured box that draws itself; the caller's `MathHost` reads run properties |
 | `emf` | `render`: EMF, EMF+ and WMF pictures (also compressed) to a scene page. It takes the pattern and line helpers of `dml` |
 | `dml` | DrawingML shared by all formats: theme, colours and transforms, fills, lines, effects, preset and custom geometry, text body, tables, pictures, groups |
 | `chart` | Chart parts to scene ops |

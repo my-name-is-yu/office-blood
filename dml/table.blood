@@ -1,0 +1,147 @@
+namespace office.dml
+
+/// Draws an `a:tbl` with its top left corner at `at`, in the current coordinates of `page`. Rows grow with their text.
+/// `styles` are those of the presentation, and `defaults` what its text looks like without a style. Returns the box
+/// that the table took.
+pub fn draw_table(
+    mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, table: office.opc.Node, styles: TableStyles,
+    defaults: TextStyle, at: office.base.Point,
+) -> office.base.Rect fails { office.base.Error } {
+    let t = part.tree
+    let grid = TableGrid.read(t, table, part.options.limits, mut kit.warnings)?
+    let nothing = office.base.Rect { x: at.x, y: at.y, w: 0.0, h: 0.0 }
+    if grid.cells.is_empty() { return nothing }
+    let properties = t.child(table, "a:tblPr")
+    let style = if t.has(properties, "a:tableStyle") {
+        TableStyle.read(t, t.child(properties, "a:tableStyle"), part.theme, part.palette, mut kit.warnings)
+    } else { styles.find(t.text(t.child(properties, "a:tableStyleId")).trim(), part.theme, part.palette, mut kit.warnings) }
+    if read_fill(t, properties, part.palette, mut kit.warnings) is .Some(f) { style.background = .Some(move f) }
+    if read_effects(t, properties, part.palette, mut kit.warnings) is .Some(e) { style.effects = e }
+
+    let texts: Vec<TableCellText> = []
+    for cell in grid.cells {
+        part.options.limits.check_time()?
+        texts.push(TableCellText.set(mut kit, part, grid, style, cell, defaults)?)
+    }
+    let heights = grid.row_heights(texts)
+    let place = TablePlace { at, across: running_sums(grid.columns), down: running_sums(heights), right_to_left: grid.flags.right_to_left }
+    let whole = place.rect(0, 0, grid.rows.len(), grid.columns.len())
+    let m = page.transform()
+    let turn = m.b.atan2(m.a) / office.base.RADIANS
+    let layer = style.effects.layer(m.apply_rect(whole), turn, m.mean_scale())
+    if layer is .Some(l) { page.push_layer(l) }
+    if style.background is .Some(f) { fill_box(mut kit, mut page, part, f, whole) }
+    for cell in grid.cells {
+        let own = read_fill(t, t.child(cell.node, "a:tcPr"), part.palette, mut kit.warnings)
+        if own is .Some(f) { fill_box(mut kit, mut page, part, f, place.cell(cell)) } else {
+            if grid.style_fill(style, cell) is .Some(f) { fill_box(mut kit, mut page, part, f, place.cell(cell)) }
+        }
+    }
+    grid.draw_borders(mut kit, mut page, part, style, place)?
+    for i in 0..grid.cells.len() {
+        part.options.limits.check_time()?
+        let box = place.cell(grid.cells[i])
+        texts[i].fit(mut kit, part, defaults, box)?
+        texts[i].layout.draw(mut kit, mut page, part, box)
+    }
+    if layer.is_some() { page.pop_layer() }
+    whole
+}
+
+/// The text of one cell, set for the width of its columns.
+struct TableCellText { node: office.opc.Node, look: GivenLook, frame: TextFrame, layout: TextLayout, w: f64, h: f64 }
+fn TableCellText.set(
+    mut kit: DrawingKit, part: DrawingPart, grid: TableGrid, style: TableStyle, cell: TableCell, defaults: TextStyle,
+) -> TableCellText fails { office.base.Error } {
+    let t = part.tree
+    let look = grid.style_text(style, cell)
+    let base = defaults.clone()
+    base.push_given(look.clone())
+    let frame = cell_frame(t, t.child(cell.node, "a:tcPr"))
+    let (w, h): (f64, f64) = (0.0, 0.0)
+    for c in cell.column..cell.column + cell.columns { w += grid.columns[c] }
+    for r in cell.row..cell.row + cell.rows { h += grid.rows[r] }
+    let node = t.child(cell.node, "a:txBody")
+    let layout = layout_text(mut kit, part, node, base, frame, w, h)?
+    if frame.flow.is_vertical() {
+        // Lines run down the cell. Where they do not fit side by side, the row grows until they do.
+        let tries: u64 = 0
+        while layout.width + frame.left + frame.right > w + 0.01 && tries < 12 {
+            let more = (layout.width + frame.left + frame.right) / w.max(1.0)
+            h = (h * more.max(1.05).min(2.0)).max(12.0)
+            layout = layout_text(mut kit, part, node, base, frame, w, h)?
+            tries += 1
+        }
+    }
+    TableCellText { node, look: move look, frame: move frame, layout: move layout, w, h }
+}
+/// Sets vertical text again when the cell has not the height it was set for.
+fn TableCellText.fit(mut c: TableCellText, mut kit: DrawingKit, part: DrawingPart, defaults: TextStyle, box: office.base.Rect) fails { office.base.Error } {
+    if !c.frame.flow.is_vertical() || (box.h - c.h).abs() < 0.01 { return }
+    let base = defaults.clone()
+    base.push_given(c.look.clone())
+    c.layout = layout_text(mut kit, part, c.node, base, c.frame, box.w, box.h)?
+}
+/// The height that the text needs with the margins of the cell.
+priv fn TableCellText.height(c: TableCellText) -> f64 {
+    let text = if c.frame.flow.is_vertical() { std.num.max(c.layout.height, c.h - c.frame.top - c.frame.bottom) } else { c.layout.height }
+    text + c.frame.top + c.frame.bottom
+}
+priv fn cell_frame(t: office.opc.Tree, properties: office.opc.Node) -> TextFrame {
+    let f = TextFrame.new()
+    f.left = emu_attr(t, properties, "marL", f.left).max(0.0)
+    f.right = emu_attr(t, properties, "marR", f.right).max(0.0)
+    f.top = emu_attr(t, properties, "marT", f.top).max(0.0)
+    f.bottom = emu_attr(t, properties, "marB", f.bottom).max(0.0)
+    f.anchor = match t.attr(properties, "anchor") ?? "t" { "ctr" => .Middle, "b" => .Bottom, _ => .Top }
+    f.centered = flag_attr(t, properties, "anchorCtr", false)
+    f.flow = TextFlow.from_name(t.attr(properties, "vert") ?? "horz")
+    f
+}
+
+/// The heights with room for all text. What a cell over several rows lacks goes to its last row.
+fn TableGrid.row_heights(g: TableGrid, texts: [TableCellText]) -> Vec<f64> {
+    let out = g.rows.clone()
+    for i in 0..g.cells.len() {
+        let c = g.cells[i]
+        if c.rows == 1 { out[c.row] = out[c.row].max(texts[i].height()) }
+    }
+    for i in 0..g.cells.len() {
+        let c = g.cells[i]
+        if c.rows == 1 { continue }
+        let have: f64 = 0.0
+        for r in c.row..c.row + c.rows { have += out[r] }
+        let last = c.row + c.rows - 1
+        out[last] += (texts[i].height() - have).max(0.0)
+    }
+    out
+}
+
+/// Where the grid lines are.
+struct TablePlace {
+    at: office.base.Point
+    /// One more than there are columns or rows, from 0.
+    across: Vec<f64>
+    down: Vec<f64>
+    right_to_left: bool
+}
+priv fn running_sums(sizes: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = [0.0]
+    let sum: f64 = 0.0
+    for v in sizes { sum += v; out.push(sum) }
+    out
+}
+fn TablePlace.x(p: TablePlace, column: u64) -> f64 {
+    p.at.x + if p.right_to_left { p.across[p.across.len() - 1] - p.across[column] } else { p.across[column] }
+}
+fn TablePlace.y(p: TablePlace, row: u64) -> f64 { p.at.y + p.down[row] }
+priv fn TablePlace.rect(p: TablePlace, row: u64, column: u64, rows: u64, columns: u64) -> office.base.Rect {
+    office.base.Rect.from_corners(.{ x: p.x(column), y: p.y(row) }, .{ x: p.x(column + columns), y: p.y(row + rows) })
+}
+fn TablePlace.cell(p: TablePlace, c: TableCell) -> office.base.Rect { p.rect(c.row, c.column, c.rows, c.columns) }
+
+priv fn fill_box(mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, fill: Fill, box: office.base.Rect) {
+    if box.is_empty() { return }
+    let m = page.transform()
+    page.fill_rect(box, fill.paint(mut page, m.apply_rect(box), m.b.atan2(m.a) / office.base.RADIANS))
+}

@@ -1,0 +1,101 @@
+namespace office.dml
+
+/// The lines of a table along its grid.
+struct BorderGrid {
+    /// `width + 1` for each row, from the first column on.
+    upright: Vec<Option<LineStyle>>
+    /// `width` for each of the `rows + 1` horizontal grid lines.
+    level: Vec<Option<LineStyle>>
+}
+priv fn border_width(l: Option<LineStyle>) -> f64 { if l is .Some(s) { s.width ?? DEFAULT_LINE_WIDTH } else { 0.0 } }
+
+/// Draws the borders and diagonals. Stretches of one look are one line, so that dashes run on.
+fn TableGrid.draw_borders(
+    g: TableGrid, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, style: TableStyle, place: TablePlace,
+) fails { office.base.Error } {
+    let (width, height) = (g.columns.len(), g.rows.len())
+    let lines = BorderGrid { upright: [], level: [] }
+    for r in 0..=height {
+        part.options.limits.check_time()?
+        for c in 0..=width {
+            if r < height {
+                let before: Option<(u64, u64)> = if c > 0 { .Some((r, c - 1)) } else { .None }
+                let after: Option<(u64, u64)> = if c < width { .Some((r, c)) } else { .None }
+                lines.upright.push(g.border(part.tree, style, before, after, true, part.palette, mut kit.warnings))
+            }
+            if c < width {
+                let before: Option<(u64, u64)> = if r > 0 { .Some((r - 1, c)) } else { .None }
+                let after: Option<(u64, u64)> = if r < height { .Some((r, c)) } else { .None }
+                lines.level.push(g.border(part.tree, style, before, after, false, part.palette, mut kit.warnings))
+            }
+        }
+    }
+    for c in 0..=width {
+        let r: u64 = 0
+        while r < height {
+            let first = r
+            r += 1
+            let line = lines.upright[first * (width + 1) + c]
+            if line.is_none() { continue }
+            while r < height && lines.upright[r * (width + 1) + c] == line { r += 1 }
+            let .Some(l) = line else { continue }
+            let from = office.base.Point { x: place.x(c), y: place.y(first) - lines.end_beyond(width, height, first, c, true) }
+            draw_border(mut page, l, from, .{ x: place.x(c), y: place.y(r) + lines.end_beyond(width, height, r, c, true) })
+        }
+    }
+    for r in 0..=height {
+        let c: u64 = 0
+        while c < width {
+            let first = c
+            c += 1
+            let line = lines.level[r * width + first]
+            if line.is_none() { continue }
+            while c < width && lines.level[r * width + c] == line { c += 1 }
+            let .Some(l) = line else { continue }
+            let step = if place.right_to_left { -1.0 } else { 1.0 }
+            let from = office.base.Point { x: place.x(first) - step * lines.end_beyond(width, height, r, first, false), y: place.y(r) }
+            draw_border(mut page, l, from, .{ x: place.x(c) + step * lines.end_beyond(width, height, r, c, false), y: place.y(r) })
+        }
+    }
+    for cell in g.cells { g.draw_diagonals(mut kit, mut page, part, style, cell, place.cell(cell)) }
+}
+/// How far a line goes on past the crossing of grid line `r` and column line `c` where it ends: to the far side of a line that
+/// turns the corner with it. One that passes through covers the end by itself.
+priv fn BorderGrid.end_beyond(b: BorderGrid, width: u64, height: u64, r: u64, c: u64, upright: bool) -> f64 {
+    let (one, two) = if upright {
+        (if c > 0 { border_width(b.level[r * width + c - 1]) } else { 0.0 }, if c < width { border_width(b.level[r * width + c]) } else { 0.0 })
+    } else {
+        (if r > 0 { border_width(b.upright[(r - 1) * (width + 1) + c]) } else { 0.0 }, if r < height { border_width(b.upright[r * (width + 1) + c]) } else { 0.0 })
+    }
+    if one > 0.0 && two > 0.0 { 0.0 } else { one.max(two) / 2.0 }
+}
+priv fn TableGrid.draw_diagonals(
+    g: TableGrid, mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: DrawingPart, style: TableStyle, cell: TableCell,
+    box: office.base.Rect,
+) {
+    let properties = part.tree.child(cell.node, "a:tcPr")
+    for down in [true, false] {
+        let line = LineStyle.empty()
+        for i in 0..13 {
+            if g.stretch(TABLE_PARTS[i], cell.row, cell.column).is_none() { continue }
+            if style.parts[i].edge(if down { .Down } else { .Up }) is .Some(l) { line = l.over(line) }
+        }
+        let own = part.tree.child(properties, if down { "a:lnTlToBr" } else { "a:lnBlToTr" })
+        if own.exists() { line = LineStyle.read(part.tree, own, part.palette, mut kit.warnings).over(line) }
+        if !line.is_visible() { continue }
+        let (from, to) = if down { (box.y, box.bottom()) } else { (box.bottom(), box.y) }
+        draw_border(mut page, line, .{ x: box.x, y: from }, .{ x: box.right(), y: to })
+    }
+}
+priv fn draw_border(mut page: office.scene.PageBuilder, line: LineStyle, from: office.base.Point, to: office.base.Point) {
+    let .Some(fill) = line.fill else { return }
+    let path = office.base.Path.new()
+    path.move_to(from)
+    path.line_to(to)
+    let m = page.transform()
+    let paint = fill.paint(mut page, m.apply_rect(office.base.Rect.from_corners(from, to)), 0.0)
+    let stroke = line.stroke()
+    for band in compound_line(path, stroke.width, line.compound ?? .Single) {
+        page.stroke(band.path, office.scene.StrokeStyle { width: band.width, ..stroke.clone() }, paint)
+    }
+}

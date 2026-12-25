@@ -1,0 +1,41 @@
+namespace office.dml
+
+/// Draws a SmartArt diagram into `box`, in the current coordinates of `page`. `node` is its `dgm:relIds` or the
+/// `a:graphicData` around it.
+pub fn draw_diagram<H: DrawingHost>(
+    mut kit: DrawingKit, mut host: H, mut page: office.scene.PageBuilder, part: DrawingPart, node: office.opc.Node,
+    box: office.base.Rect,
+) fails { office.base.Error } {
+    let t = part.tree
+    let ids = if t.is(node, "dgm:relIds") { node } else { t.child(node, "dgm:relIds") }
+    let drawing = diagram_drawing(part, ids, mut kit.warnings)
+    if drawing.is_empty() { kit.warnings.add(.SmartArtNotStored, part.name.clone()); return }
+    let tree = part.package.tree_or_empty(drawing, mut kit.warnings)
+    let inner = DrawingPart {
+        package: part.package, tree, rels: part.package.rels_or_empty(drawing, mut kit.warnings), theme: part.theme,
+        palette: part.palette.clone(), fonts: part.fonts, options: part.options, name: drawing,
+    }
+    page.save()
+    page.translate(box.x, box.y)
+    draw_tree(mut kit, mut host, mut page, inner, tree.child(tree.root(), "dsp:spTree"))?
+    page.restore()
+}
+/// The part with the shapes that PowerPoint saved for a diagram; empty when there is none. The data model names its
+/// relationship, and files without that name have one drawing at most.
+priv fn diagram_drawing(part: DrawingPart, ids: office.opc.Node, mut warnings: office.base.Warnings) -> str {
+    if part.rels.by_id(part.tree.attr(ids, "r:dm") ?? "") is .Some(data) {
+        let model = part.package.tree_or_empty(data.target, mut warnings)
+        for e in model.descendants(model.root(), "dsp:dataModelExt") {
+            if part.rels.by_id(model.attr(e, "relId") ?? "") is .Some(rel) {
+                if part.package.has(rel.target) { return rel.target.clone() }
+            }
+        }
+    }
+    let (found, count): (str, u64) = ("", 0)
+    for rel in part.rels.items {
+        if rel.external { continue }
+        if rel.kind == "diagramDrawing" && part.package.has(rel.target) { found = rel.target.clone() }
+        if rel.kind == "diagramData" { count += 1 }
+    }
+    if count == 1 { found } else { "" }
+}

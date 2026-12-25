@@ -1,6 +1,7 @@
 namespace office.dml
 
 /// An `a:ln` or a line of the theme. `.None` marks what the node leaves to the style below it; `over` joins the two.
+@derive(Eq)
 pub struct LineStyle {
     /// In points.
     pub width: Option<f64>

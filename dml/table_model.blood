@@ -125,14 +125,14 @@ fn TableGrid.style_fill(g: TableGrid, style: TableStyle, cell: TableCell) -> Opt
     out
 }
 /// What the style says about the text of a cell.
-fn TableGrid.style_text(g: TableGrid, style: TableStyle, cell: TableCell) -> TableText {
-    let out = TableText {}
+fn TableGrid.style_text(g: TableGrid, style: TableStyle, cell: TableCell) -> GivenLook {
+    let out = GivenLook {}
     for i in 0..13 {
-        if g.stretch(TABLE_PARTS[i], cell.row, cell.column).is_some() { out = style.parts[i].text.over(out) }
+        if g.stretch(TABLE_PARTS[i], cell.row, cell.column).is_some() { out.put(style.parts[i].text) }
     }
     out
 }
-priv fn TablePartStyle.edge(p: TablePartStyle, edge: TableEdge) -> Option<view LineStyle> {
+fn TablePartStyle.edge(p: TablePartStyle, edge: TableEdge) -> Option<view LineStyle> {
     for i in 0..p.edges.len() { if p.edges[i].0 == edge { return .Some(p.edges[i].1) } }
     .None
 }

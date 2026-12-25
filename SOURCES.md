@@ -49,3 +49,8 @@ LibreOffice files consulted, by module.
 
 - `i18npool/source/defaultnumberingprovider/defaultnumberingprovider.cxx`: letters of the Arabic, Hebrew, Thai, Russian and Hindi number formats
 - `sw/source/writerfilter/dmapper/ConversionHelper.cxx`: names of number formats
+## dml tables
+
+- `oox/source/drawingml/table/predefined-table-styles.cxx`: ids of the built-in table styles. Their looks follow the definitions
+  that PowerPoint writes into its files
+- `oox/source/drawingml/table/{tablecell,tableproperties}.cxx`: order of the parts of a style, merged cells

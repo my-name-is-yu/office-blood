@@ -1,0 +1,41 @@
+/// Equations of Office Math (`m:oMath`, also inside `a14:m`) as measured boxes.
+///
+/// `layout_math` sets one equation on a baseline; what a paragraph is, only the caller knows. Sizes are in points.
+namespace office.math
+
+/// How the characters of an equation look where it says nothing itself.
+pub struct MathLook {
+    pub size: f64
+    pub paint: office.scene.Paint
+    pub bold: bool = false
+    /// The font of the symbols. A missing one is replaced by a font with mathematical characters.
+    pub family: str = "Cambria Math"
+    /// For runs of normal text, `m:nor`, and for East Asian characters. Empty for `family`.
+    pub text_latin: str = ""
+    pub text_east_asian: str = ""
+}
+/// Reads the run properties of the format around the equation.
+pub trait MathHost {
+    /// `base` with a `w:rPr` or `a:rPr` put over it. The default reads nothing.
+    fn look(h: Self, t: office.opc.Tree, properties: office.opc.Node, base: MathLook) -> MathLook { base.clone() }
+}
+/// A host that reads no properties.
+pub struct PlainMath {}
+impl MathHost for PlainMath {}
+
+/// An equation ready to be drawn: `ascent` above the baseline and `descent` below it are counted positive.
+pub struct MathLayout { pub width: f64, pub ascent: f64, pub descent: f64 }
+
+/// Sets an `m:oMath`. `display` equations stand alone in their paragraph (`m:oMathPara`): their fractions are
+/// larger, and limits stand above and below the operators.
+pub fn layout_math<H: MathHost>(
+    mut shaper: office.text.Shaper, fonts: office.font.Db, host: H, t: office.opc.Tree, node: office.opc.Node, look: MathLook,
+    display: bool, limits: office.base.Limits, mut warnings: office.base.Warnings,
+) -> MathLayout fails { office.base.Error } {
+    limits.check_time()?
+    warnings.add(.Math, t.name(node).to_owned())
+    MathLayout { width: 0.0, ascent: 0.0, descent: 0.0 }
+}
+/// Draws the equation with the start of its baseline at `at`.
+pub fn MathLayout.draw(l: MathLayout, mut page: office.scene.PageBuilder, at: office.base.Point) {
+}
