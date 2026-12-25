@@ -221,8 +221,24 @@ priv fn Engine.place_box(
         let from: u64 = if start == 0 { 0 } else { b.lines[start - 1].to.to_u64() }
         // Heights count from the space above the paragraph, the part that belongs to the one before left out.
         let above = if start > 0 { top } else { top.min(f.y + if f.prev is .Some(p) { p.after } else { 0.0 }) }
-        e.place_anchors(cx, mut f, mut b, from, start, top, above)?
-        if f.refill { return .Some(.Refill) }
+        // Objects of the text that goes on in the next column keep nothing away in this one.
+        let until = std.u64.MAX
+        if f.body && b.has_anchor(from + 1, until) {
+            e.break_lines(cx, mut b, start, .{ left: f.left, top, width: f.width, outs: f.outs })?
+            until = b.cluster_below(start, f.bottom - f.notes_height - top)
+        }
+        for _ in 0..2u64 {
+            e.place_anchors(cx, mut f, mut b, (from, until), start, top, above)?
+            if f.refill { return .Some(.Refill) }
+            if f.outs.len() == outs || !f.body || !b.has_anchor(from + 1, until) { break }
+            e.break_lines(cx, mut b, start, .{ left: f.left, top, width: f.width, outs: f.outs })?
+            let cut = b.cluster_below(start, f.bottom - f.notes_height - top)
+            if !b.has_anchor(cut, until) { break }
+            until = cut
+            e.release_floats(f.floats[floats..])
+            f.floats.truncate(floats)
+            f.outs.truncate(outs)
+        }
     }
     if b.lines.is_empty() || b.width != f.width || b.wrapped || touches(f.outs, top) {
         e.break_lines(cx, mut b, start, .{ left: f.left, top, width: f.width, outs: f.outs })?
@@ -298,6 +314,17 @@ priv fn Engine.place_box(
     pos = .{ block: pos.block + 1 }
     match ends { .PageBreak if f.body => .Some(.PageBreak), .ColumnBreak if f.body => .Some(.ColumnBreak), _ => .None }
 }
+/// Whether an object hangs on one of the clusters `from..to`.
+priv fn ParaBox.has_anchor(b: ParaBox, from: u64, to: u64) -> bool {
+    for a in b.anchors { if a.cluster.to_u64() >= from && a.cluster.to_u64() < to { return true } }
+    false
+}
+/// The first cluster of the first line, from line `start` on, that ends more than `height` below the top of that one. Beyond the text when all
+/// lines fit.
+priv fn ParaBox.cluster_below(b: ParaBox, start: u64, height: f64) -> u64 {
+    for k in start + 1..b.lines.len() { if b.span(start, k + 1) > height + 0.1 { return b.lines[k].from.to_u64() } }
+    std.u64.MAX
+}
 priv fn touches(outs: [Exclusion], y: f64) -> bool {
     for x in outs { if x.rect.bottom() > y { return true } }
     false
@@ -371,14 +398,14 @@ fn Engine.undo(mut e: Engine, mut f: Flow, m: Mark) {
     f.table = .None
 }
 
-/// Places the floating objects of a paragraph that hang on clusters from `from` on.
+/// Places the floating objects of a paragraph that hang on the clusters of `range`.
 priv fn Engine.place_anchors(
-    mut e: Engine, cx: Context, mut f: Flow, mut b: ParaBox, from: u64, line: u64, top: f64, above: f64,
+    mut e: Engine, cx: Context, mut f: Flow, mut b: ParaBox, range: (u64, u64), line: u64, top: f64, above: f64,
 ) fails { office.base.Error } {
     let lined = false
     for i in 0..b.anchors.len() {
         let a = b.anchors[i]
-        if a.cluster.to_u64() < from { continue }
+        if a.cluster.to_u64() < range.0 || a.cluster.to_u64() >= range.1 { continue }
         let d = cx.model.drawings[a.drawing.to_u64()]
         let .Some(anchor) = d.anchor else { continue }
         let frames = Frames { paragraph: above, ..f.frames(top) }
@@ -420,10 +447,16 @@ priv fn Engine.place_anchors(
             }
         }
         if known.is_none() { rect = to_lines(f.turn, width, height, rect) } else if f.turn != .Horizontal { rect = .{ x: rect.x, y: rect.y, w: size.1, h: size.0 } }
-        // Later versions put only objects without wrapping behind the text.
-        let behind = anchor.behind && (anchor.wrap == .None || cx.model.settings.mode < 15 || !f.body && !f.in_cell)
+        // Later versions put only objects without wrapping behind the text. One that text goes around stands in front of the shade of paragraphs.
+        let around = f.body && (anchor.wrap == .Square || anchor.wrap == .Tight && anchor.is_boxed())
+        let behind = anchor.behind && !around && (anchor.wrap == .None || cx.model.settings.mode < 15 || !f.body && !f.in_cell)
         f.floats.push(.{ kind: .Drawing(a.drawing), rect, behind, order: anchor.order, stories: move stories, source: a.drawing, turn: f.turn })
     }
+}
+/// Whether the outline that text follows is about the whole box, so that no text stands over the object.
+priv fn Anchor.is_boxed(a: Anchor) -> bool {
+    for p in a.polygon { if p.x > 0.05 && p.x < 0.95 && p.y > 0.05 && p.y < 0.95 { return false } }
+    true
 }
 /// Makes text go around `out`. When text that is placed already stands there, the page has to be filled again.
 fn Flow.keep_clear(mut f: Flow, move out: Exclusion, rect: office.base.Rect, top: f64) {

@@ -168,7 +168,7 @@ priv fn DocReader.read_vml_text(
         "vertical" => if upwards { .TurnedLeft } else if style.get("mso-layout-flow-alt") == .Some("top-to-bottom") { .TurnedRight } else { .Vertical },
         "vertical-ideographic" => .Vertical,
         "horizontal-ideographic" => .VerticalLeft,
-        _ => .Horizontal,
+        _ => if upwards { .TurnedLeft } else { .Horizontal },
     }
     box.grow = (style.get("mso-fit-shape-to-text") ?? shape_style.get("mso-fit-shape-to-text") ?? "").starts_with("t")
     box.wrap = shape_style.get("mso-wrap-style") != .Some("none")

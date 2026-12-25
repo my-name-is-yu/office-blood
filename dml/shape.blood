@@ -158,7 +158,7 @@ priv fn draw_shape<H: DrawingHost>(
     let t = part.tree
     let SourcedLook { look, source } = look_of(mut kit, part, node, bases)
     if t.is(node, "dsp:sp") { look.text_color = diagram_text_color(kit, look, t.attr(node, "modelId") ?? "", part.palette) }
-    let body = child_named(t, node, "txBody")
+    let body = shape_text(t, node)
     let frame = TextFrame.new()
     for b in bases { frame.apply(b.part.tree, body_properties(b.part.tree, b.node)) }
     frame.apply(t, body_properties(t, node))
@@ -204,6 +204,11 @@ priv fn diagram_text_color(kit: DrawingKit, look: Look, id: view str, palette: P
     if kit.diagram_text.get_view(id.to_owned()) is .Some(c) { return .Some(c.to_owned()) }
     look.text_color
 }
+/// The text body of a shape: `txBody`, or the one in the `a:txSp` of a shape in a locked canvas.
+fn shape_text(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {
+    let body = child_named(t, node, "txBody")
+    if body.exists() { body } else { t.child(t.child(node, "a:txSp"), "a:txBody") }
+}
 /// Whether a text body has any run, break or field. Empty paragraphs show nothing.
 priv fn has_text(t: office.opc.Tree, body: office.opc.Node) -> bool {
     for p in t.each(body, "a:p") { for c in t.children(p) { match t.name(c) { "a:pPr" | "a:endParaRPr" => {}, _ => return true } } }
@@ -234,7 +239,7 @@ priv fn draw_outside(
     }
     page.restore()
     if look.effects.reflection is .Some(r) {
-        if has_text(t, child_named(t, node, "txBody")) { kit.warnings.add(.ShapeEffect, "reflected text") }
+        if has_text(t, shape_text(t, node)) { kit.warnings.add(.ShapeEffect, "reflected text") }
         // The shape again, without the rest of its effects, on a page of its own.
         let alone = office.scene.PageBuilder.new(1.0, 1.0)
         alone.concat(own.matrix())
@@ -291,7 +296,7 @@ priv fn show_background(kit: DrawingKit, mut page: office.scene.PageBuilder, geo
 /// The `bodyPr` of a shape in any of its places.
 pub fn body_properties(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Node {
     let direct = child_named(t, node, "bodyPr")
-    if direct.exists() { direct } else { t.child(child_named(t, node, "txBody"), "a:bodyPr") }
+    if direct.exists() { direct } else { t.child(shape_text(t, node), "a:bodyPr") }
 }
 priv fn geometry_of(mut kit: DrawingKit, part: DrawingPart, node: office.opc.Node, bases: [Element], w: f64, h: f64) -> Geometry {
     if shape_geometry(part.tree, child_named(part.tree, node, "spPr"), w, h, mut kit.warnings) is .Some(g) { return g }

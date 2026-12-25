@@ -27,3 +27,18 @@ test "text that runs up a merged cell keeps its words whole" {
         assert page_texts(lay(m)?.pages[0]).len() <= 2
     }
 }
+test "an object of the text that goes on keeps nothing away on the page before" {
+    provide { std.tasks.PoolTasks } {
+        let long = "a"
+        for i in 1..12u64 { long.push("\u{2028}"); long.push("${i % 10}") }
+        long.push("*")
+        let n = long.len().to_u32()
+        let p = Paragraph { props: 0, mark: 0, text: move long, runs: [.{ end: n - 1, props: 0 }, .{ end: n, props: 0, kind: .Drawing(0) }] }
+        let m = sample([.Paragraph(move p)])
+        m.paras[0] = even_lines()
+        let anchor = Anchor { horizontal: .{ from: .Margin, at: .Low }, vertical: .{ from: .Paragraph, at: .Offset(20.0) }, wrap: .TopAndBottom }
+        m.drawings = [Drawing { width: 40.0, height: 30.0, anchor: .Some(move anchor) }]
+        let d = lay(m)?
+        assert page_texts(d.pages[0]).len() == 8 && page_texts(d.pages[0])[7].2 == 176.0
+    }
+}

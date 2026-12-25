@@ -354,6 +354,8 @@ priv fn read_vml_picture(t: office.opc.Tree, node: office.opc.Node, id: view str
         contrast: vml_contrast(vml_fraction(t.attr(node, "gain") ?? "1") ?? 1.0),
         replace: if vml_color(t.attr(node, "chromakey") ?? "", office.base.WHITE) is .Some(c) { .Some((c, office.base.TRANSPARENT)) } else { .None },
     }
+    // The washed out look of watermarks, as in DrawingML.
+    if (recolor.brightness - 0.7).abs() < 0.001 && (recolor.contrast + 0.7).abs() < 0.001 { recolor.brightness = 0.5 }
     .{ embed: id.to_owned(), crop, recolor }
 }
 /// The slope `gain` as a contrast from -1 to 1.

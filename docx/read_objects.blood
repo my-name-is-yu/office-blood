@@ -56,14 +56,20 @@ priv fn DocReader.read_object(
         },
         // An object that another program locked: its shapes are those of a group.
         "lc:lockedCanvas" => {
-            let space = office.dml.GroupSpace.new(place, office.dml.child_space(t, t.child(t.child(node, "a:grpSpPr"), "a:xfrm"), place.box))
+            // It scales like a picture, with its text and lines.
+            let inner = office.dml.child_space(t, t.child(t.child(node, "a:grpSpPr"), "a:xfrm"), place.box)
+            if !(inner.w > 0.0 && inner.h > 0.0) { return }
+            let whole = office.base.Matrix.translation(place.box.x, place.box.y).concat(office.base.Matrix.scaling(place.box.w / inner.w, place.box.h / inner.h))
+            let own_box = office.dml.Placement { box: .{ w: inner.w, h: inner.h } }
+            let space = office.dml.GroupSpace.new(own_box, inner)
             for c in t.children(node) {
                 let group = t.is(c, "a:grpSp")
                 let xfrm = t.child(t.child(c, if group { "a:grpSpPr" } else { "a:spPr" }), "a:xfrm")
                 if group || t.is(c, "a:sp") || t.is(c, "a:pic") || t.is(c, "a:cxnSp") {
-                    let own = if office.dml.Placement.read(t, xfrm) is .Some(p) { space.place(p) } else { place }
+                    let own = if office.dml.Placement.read(t, xfrm) is .Some(p) { space.place(p) } else { own_box }
                     let art = r.media.add(.Object { part: s.index, node: c, place: .{ turn: own.turn, flip_x: own.flip_x, flip_y: own.flip_y } })
-                    out.push(art_part(art, own))
+                    let matrix = whole.concat(office.base.Matrix.translation(own.box.x, own.box.y))
+                    out.push(.Art { art, width: own.box.w, height: own.box.h, matrix })
                 }
             }
             return

@@ -107,7 +107,7 @@ priv fn Engine.lay_rows(mut e: Engine, cx: Context, t: Table, grid: TableGrid, f
             if c.merge == .None { c.full_height = h }
             c.height = h
             c.offset = above + c.margins.top
-            place_cell_text(mut c, above)
+            place_cell_text(cx, mut c, above)
         }
     }
     rows
@@ -116,10 +116,19 @@ priv fn continues(r: RowBox, column: u32) -> bool {
     for c in r.cells { if c.column == column { return c.merge == .Continue } }
     false
 }
-/// Moves the text of a cell to the middle or the bottom.
-priv fn place_cell_text(mut c: CellBox, above: f64) {
+/// Moves the text of a cell to the middle or the bottom. Objects that stand in the cell without keeping text away move with it, but not out
+/// of the cell as long as there is room.
+priv fn place_cell_text(cx: Context, mut c: CellBox, above: f64) {
     if c.direction != .Horizontal { return }
-    let free = c.full_height - above - c.margins.top - c.margins.bottom - c.story.height
+    let height = c.story.height
+    if c.align == .Center || c.align == .Bottom {
+        for x in c.story.floats {
+            if x.kind is .Drawing { index } && cx.model.drawings[index.to_u64()].anchor is .Some(a) && a.layout_in_cell && !a.behind && a.vertical.from is .Paragraph | .Line {
+                height = height.max(x.rect.bottom())
+            }
+        }
+    }
+    let free = c.full_height - above - c.margins.top - c.margins.bottom - height
     c.offset = above + c.margins.top + match c.align { .Center if free > 0.0 => free / 2.0, .Bottom if free > 0.0 => free, _ => 0.0 }
 }
 
@@ -324,7 +333,7 @@ fn Engine.place_table(
             e.push_row(mut f, run.x, move row)
             run.placed += 1
         } else if force {
-            row.limit(room)
+            row.limit(cx, room)
             for n in move notes { f.notes_height += n.height; let LineNote { story, .. } = n; f.notes.push(move story) }
             e.push_row(mut f, run.x, move row)
             run.placed += 1
@@ -607,7 +616,7 @@ priv fn Engine.split_story_anyway(mut e: Engine, cx: Context, mut s: Story, room
     if s.items.is_empty() || s.items[0].y + s.items[0].height <= room { return .None }
     let after = s.items[0].y + s.items[0].height
     if s.items[0].take_row() is .Some(row) {
-        row.limit(room)
+        row.limit(cx, room)
         s.items[0].height = row.height
         s.items[0].kind = .Row(move row)
     }
@@ -619,13 +628,13 @@ priv fn Engine.split_story_anyway(mut e: Engine, cx: Context, mut s: Story, room
     e.split_story(cx, mut s, h)
 }
 /// A row whose text fits needs no more than the page has, whatever height the file asks for.
-priv fn RowBox.limit(mut r: RowBox, room: f64) {
+priv fn RowBox.limit(mut r: RowBox, cx: Context, room: f64) {
     let need: f64 = 1.0
     for c in r.cells { need = need.max(c.offset + c.story.height + c.margins.bottom) }
     let h = room.max(need)
     if h >= r.height { return }
     r.height = h
-    for c in mut r.cells { c.height = h; if c.merge == .None { c.full_height = h; place_cell_text(mut c, r.line_above) } }
+    for c in mut r.cells { c.height = h; if c.merge == .None { c.full_height = h; place_cell_text(cx, mut c, r.line_above) } }
 }
 
 // Drawing
