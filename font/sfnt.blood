@@ -52,6 +52,7 @@ struct Tables {
     cvt: Span = Span {}
     fpgm: Span = Span {}
     prep: Span = Span {}
+    math: Span = Span {}
     cff2: bool = false
     glyphs: u64 = 0
     upem: f64 = 1000.0
@@ -89,6 +90,7 @@ const TAG_FVAR: u64 = 0x66766172
 const TAG_CVT: u64 = 0x63767420
 const TAG_FPGM: u64 = 0x6670676d
 const TAG_PREP: u64 = 0x70726570
+const TAG_MATH: u64 = 0x4D415448
 const TAG_TTCF: u64 = 0x74746366
 
 /// The offsets of the faces in a file: several for a collection, none when it is no font.
@@ -146,6 +148,7 @@ fn read_tables(d: [u8], at: u64) -> Option<Tables> {
             TAG_CVT => { t.cvt = s }
             TAG_FPGM => { t.fpgm = s }
             TAG_PREP => { t.prep = s }
+            TAG_MATH => { t.math = s }
             _ => {}
         }
     }

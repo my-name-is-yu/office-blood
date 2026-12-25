@@ -1,0 +1,66 @@
+namespace office.math
+
+priv fn set(body: str, display: bool, mut w: office.base.Warnings) -> (MathLayout, str) needs { std.sys.Fs } fails { office.base.Error } {
+    let t = office.opc.Tree.parse("<m:oMath xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math' xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'>$body</m:oMath>", "t.xml", .{})?
+    let fonts = office.font.Db.scan(["/usr/share/fonts"])
+    let look = MathLook { size: 10.0, paint: .Solid(office.base.BLACK) }
+    let result = try layout_math(PlainMath {}, fonts, t, t.root(), look, display, .{}, mut w)
+    fonts.close()
+    let l = result?
+    let page = office.scene.PageBuilder.new(100.0, 100.0)
+    l.draw(mut page, .{ x: 10.0, y: 50.0 })
+    let text = page.finish().text.clone()
+    (move l, text)
+}
+priv fn run_xml(text: str) -> str { "<m:r><m:t>$text</m:t></m:r>" }
+
+test "letters of mathematics and plain ones turn into each other" {
+    assert math_letter('A', .Roman, false, true) == 0x1D434 && math_letter('h', .Roman, false, true) == 0x210E
+    assert math_letter('7', .DoubleStruck, false, false) == 0x1D7DF && math_letter('R', .DoubleStruck, false, false) == 0x211D
+    assert math_letter(0x3B1, .Roman, true, true) == 0x1D736 && math_letter('+', .Roman, true, true) == '+'
+    for cp in 0x1D400u32..0x1D800 {
+        let .Some((plain, alphabet, bold, italic)) = plain_letter(cp) else { assert false; return }
+        // The gaps hold the letters that have older codes; some sets have no code for a style.
+        let back = math_letter(plain, alphabet, bold, italic)
+        assert back == cp || back < 0x2200 || cp >= 0x1D6A4
+    }
+    assert plain_letter('x').is_none()
+}
+test "signs are spaced by what stands beside them" {
+    provide { std.sys.Host } {
+        assert class_gap(.Ordinary, .Relation, false) > class_gap(.Ordinary, .Binary, false)
+        assert class_gap(.Ordinary, .Relation, true) == 0.0 && class_gap(.Opening, .Ordinary, false) == 0.0
+        let w = office.base.Warnings.new()
+        let (lone, _) = set(run_xml("-x"), false, mut w)?
+        let (between, text) = set(run_xml("x-x"), false, mut w)?
+        let (one, _) = set(run_xml("x"), false, mut w)?
+        assert between.width - lone.width - one.width > 4.0
+        assert text == "x-x"
+    }
+}
+test "constructs keep their text and grow with their contents" {
+    provide { std.sys.Host } {
+        let w = office.base.Warnings.new()
+        let half = "<m:f><m:num>${run_xml("1")}</m:num><m:den>${run_xml("2")}</m:den></m:f>"
+        let (small, _) = set(half, false, mut w)?
+        let (large, _) = set(half, true, mut w)?
+        assert large.ascent > small.ascent && large.descent > small.descent
+        let (nested, text) = set("<m:rad><m:radPr><m:degHide m:val='1'/></m:radPr><m:e><m:sSup><m:e>$half</m:e><m:sup>${run_xml("3")}</m:sup></m:sSup></m:e></m:rad>", true, mut w)?
+        assert nested.width > large.width && nested.ascent > large.ascent
+        assert text.contains("1") && text.contains("3")
+        let (matrix, _) = set("<m:d><m:e><m:m><m:mr><m:e>$half</m:e></m:mr><m:mr><m:e>$half</m:e><m:e/></m:mr></m:m></m:e></m:d>", true, mut w)?
+        assert matrix.ascent + matrix.descent > 25.0 && w.is_clean()
+    }
+}
+test "broken equations are set as far as they go" {
+    provide { std.sys.Host } {
+        let w = office.base.Warnings.new()
+        for name in ["f", "rad", "sSup", "sSub", "sSubSup", "sPre", "nary", "d", "m", "eqArr", "func", "limLow", "limUpp", "acc", "bar", "groupChr", "borderBox", "box", "phant", "r"] {
+            let (l, _) = set("<m:$name/>", true, mut w)?
+            assert l.width.is_finite() && l.ascent.is_finite()
+        }
+        assert w.is_clean()
+        let _ = set("<m:unheard/>", true, mut w)?
+        assert w.has(.Math)
+    }
+}

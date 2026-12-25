@@ -1,0 +1,104 @@
+namespace office.math
+
+fn MathWork.fraction<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let properties = t.child(node, "m:fPr")
+    let kind = math_value(t, properties, "m:type") ?? "bar"
+    let signs = m.signs(host, p, properties)
+    let c = m.constants(p)
+    let size = p.size(c)
+    if kind == "lin" {
+        let out = w.sequence(m, host, p, t.child(node, "m:num"), depth)?
+        out.append(w.character(m, c, signs, '/', LetterStyle {}))
+        out.append(w.sequence(m, host, p, t.child(node, "m:den"), depth)?)
+        out.class = .Ordinary
+        return out
+    }
+    let top = w.sequence(m, host, p.fraction(false), t.child(node, "m:num"), depth)?
+    let bottom = w.sequence(m, host, p.fraction(true), t.child(node, "m:den"), depth)?
+    let axis = c.axis_height * size
+    let out = MathBox {}
+    if kind == "skw" {
+        // The two on either side of a slash, one raised and one lowered.
+        let rise = axis + 0.05 * size
+        let drop = axis * 0.6
+        let height = (top.ascent + top.descent + bottom.ascent + bottom.descent + 0.2 * size) * 0.75
+        let slash = w.stretched(m, c, signs, '/', height, true)
+        out.append(raised(move top, rise + 0.0))
+        out.width -= 0.08 * size
+        let half = slash.ascent / 2.0
+        out.append(raised(move slash, axis - half))
+        out.width -= 0.08 * size
+        out.append(raised(move bottom, -drop))
+        return out
+    }
+    let display = p.level == .Display
+    let line = kind != "noBar"
+    let half = if line { c.rule * size / 2.0 } else { 0.0 }
+    let gap_above = if display { c.numerator_gap_display } else { c.numerator_gap }
+    let gap_below = if display { c.denominator_gap_display } else { c.denominator_gap }
+    let up = (if display { c.numerator_shift_display } else { c.numerator_shift }) * size
+    let down = (if display { c.denominator_shift_display } else { c.denominator_shift }) * size
+    up = up.max(axis + half + gap_above * size + top.descent)
+    down = down.max(bottom.ascent + gap_below * size + half - axis)
+    if !line {
+        // Nothing between them, so the space between keeps them apart.
+        let short = 3.0 * c.rule * size - (up - top.descent - bottom.ascent + down)
+        if short > 0.0 { up += short / 2.0; down += short / 2.0 }
+    }
+    let (first, second) = (top.width + top.lean, bottom.width + bottom.lean)
+    let wide = first.max(second)
+    let side = 0.08 * size
+    out.width = wide + 2.0 * side
+    out.place(move top, side + (wide - first) / 2.0, -up)
+    if line { out.rule(.{ x: side * 0.5, y: -axis - half, w: wide + side, h: 2.0 * half }, signs.look.paint) }
+    out.place(move bottom, side + (wide - second) / 2.0, down)
+    out
+}
+/// The box with its baseline moved up by `by`.
+fn raised(move box: MathBox, by: f64) -> MathBox {
+    let out = MathBox { width: box.width, lean: box.lean, class: box.class }
+    out.place(move box, 0.0, -by)
+    out
+}
+
+fn MathWork.radical<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let properties = t.child(node, "m:radPr")
+    let signs = m.signs(host, p, properties)
+    let c = m.constants(p)
+    let size = p.size(c)
+    let inner = w.sequence(m, host, p.inside(true), t.child(node, "m:e"), depth)?
+    let gap = (if p.level == .Display { c.radical_gap_display } else { c.radical_gap }) * size
+    let rule = c.radical_rule * size
+    let height = (inner.ascent + inner.descent).max(0.5 * size) + gap + rule
+    let sign = w.stretched(m, c, signs, 0x221A, height, true)
+    let reach = sign.ascent.max(height)
+    // What the sign is higher than asked for goes above and below what it covers.
+    let spare = (reach - height) / 2.0
+    let low = inner.descent + spare
+    let out = MathBox {}
+    if !math_flag(t, properties, "m:degHide") {
+        let degree = MathPlace { look: p.look.clone(), level: .ScriptScript, cramped: true }
+        let box = w.sequence(m, host, degree, t.child(node, "m:deg"), depth)?
+        if !box.items.is_empty() {
+            let lift = 0.6 * reach - low
+            let wide = box.width + box.lean
+            out.place(move box, 0.1 * size, -lift)
+            // It stands over the foot of the sign.
+            out.width = (0.1 * size + wide - 0.45 * sign.width).max(0.0)
+        }
+    }
+    let at = out.width + sign.width
+    out.place(move sign, out.width, low)
+    let wide = inner.width + inner.lean
+    out.place(move inner, at + 0.05 * size, 0.0)
+    out.rule(.{ x: at - rule * 0.3, y: low - reach, w: wide + 0.1 * size + rule * 0.3, h: rule }, signs.look.paint)
+    out.width = at + wide + 0.15 * size
+    out.ascent += rule
+    out
+}

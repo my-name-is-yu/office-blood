@@ -1,0 +1,52 @@
+/// Development tool: draws every equation of Office files below each other, a file to a page, and prints the warnings.
+///
+///     blood build --release office.tools.math_scan.main -o out/math_scan
+///     ./out/math_scan OUT.pdf FILE...
+namespace office.tools.math_scan
+
+priv fn scan(
+    data: [u8], fonts: office.font.Db, mut page: office.scene.PageBuilder, mut warnings: office.base.Warnings,
+) fails { office.base.Error } {
+    let package = office.opc.Package.open(data, office.base.Limits.starting_now(30))?
+    let y: f64 = 20.0
+    let look = office.math.MathLook { size: 20.0, paint: .Solid(office.base.BLACK) }
+    for part in package.part_names() {
+        if !part.ends_with(".xml") { continue }
+        let t = package.tree_or_empty(part, mut warnings)
+        for node in t.descendants(t.root(), "m:oMath") {
+            let display = t.is(t.parent(node), "m:oMathPara")
+            let e = office.math.layout_math(office.math.PlainMath {}, fonts, t, node, look, display, .{}, mut warnings)?
+            y += e.ascent
+            page.fill_rect(.{ x: 20.0, y, w: e.width, h: 0.2 }, .Solid(office.base.Color.rgb(200, 220, 255)))
+            e.draw(mut page, .{ x: 20.0, y })
+            y += e.descent + 8.0
+        }
+    }
+}
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 { std.sys.Stdio.eprintln("usage: math_scan OUT.pdf FILE..."); return 2 }
+    let fonts = office.font.Db.scan(office.font.system_dirs(""))
+    let document = office.scene.Document.new()
+    for path in args[1..] {
+        let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read $path"); continue } }
+        let warnings = office.base.Warnings.new()
+        let page = office.scene.PageBuilder.new(500.0, 700.0)
+        try { scan(data, fonts, mut page, mut warnings)? } catch { e => std.sys.Stdio.eprintln("$path: ${e.message()}") }
+        document.pages.push(page.finish())
+        let line = "$path|"
+        for x in warnings.items { line.push("${x.level.name()}:${x.kind.name()}:${x.detail}(${x.count}); ") }
+        std.sys.Stdio.eprintln(line)
+    }
+    let status: u8 = 0
+    let ignored = office.base.Warnings.new()
+    try {
+        let pdf = provide { std.tasks.PoolTasks } { office.pdf.write(document, fonts, .{}, mut ignored)? }
+        office.cli.write_file(args[0], pdf)?
+    } catch {
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot write $path"); status = 1 },
+        e => { std.sys.Stdio.eprintln(e.message()); status = 1 },
+    }
+    fonts.close()
+    status
+}

@@ -1,0 +1,138 @@
+namespace office.math
+
+/// What a character is to its neighbours. It decides the space between them.
+@derive(Copy, Eq, Show)
+enum MathClass {
+    Ordinary
+    Operator
+    Binary
+    Relation
+    Opening
+    Closing
+    Punctuation
+    /// An operator with its operand, such as `sin x`: spaced like one, and complete.
+    Applied
+}
+
+fn MathClass.of(cp: u32) -> MathClass {
+    match cp {
+        '+' | '-' | '*' | 0xB1 | 0xB7 | 0xD7 | 0xF7 | 0x2020 | 0x2021 | 0x2022 | 0x2A2F => return .Binary,
+        '=' | '<' | '>' | ':' => return .Relation,
+        ',' | ';' => return .Punctuation,
+        '(' | '[' | '{' | 0x2308 | 0x230A | 0x27E8 | 0x27EA | 0x2329 => return .Opening,
+        ')' | ']' | '}' | 0x2309 | 0x230B | 0x27E9 | 0x27EB | 0x232A => return .Closing,
+        _ => {},
+    }
+    if cp < 0x2190 { return .Ordinary }
+    if cp <= 0x21FF || (cp >= 0x27F0 && cp <= 0x27FF) || (cp >= 0x2900 && cp <= 0x297F) { return .Relation }
+    if cp >= 0x2208 && cp <= 0x220D { return .Relation }
+    if (cp >= 0x220F && cp <= 0x2211) || (cp >= 0x222B && cp <= 0x2233) || (cp >= 0x22C0 && cp <= 0x22C3) || (cp >= 0x2A00 && cp <= 0x2A1C) { return .Operator }
+    if (cp >= 0x2212 && cp <= 0x2219) || (cp >= 0x2227 && cp <= 0x222A) || cp == 0x2238 || cp == 0x2240 { return .Binary }
+    if cp == 0x221D || (cp >= 0x2223 && cp <= 0x2226) || (cp >= 0x2234 && cp <= 0x2237) || (cp >= 0x2239 && cp <= 0x228B) { return .Relation }
+    if cp >= 0x228C && cp <= 0x22A1 { return .Binary }
+    if cp >= 0x22A2 && cp <= 0x22B8 && cp != 0x22A4 && cp != 0x22A5 { return .Relation }
+    if (cp >= 0x22BA && cp <= 0x22BD) || (cp >= 0x22C4 && cp <= 0x22C7) || (cp >= 0x22C9 && cp <= 0x22CC) || cp == 0x22CE || cp == 0x22CF { return .Binary }
+    if cp == 0x22A5 || cp == 0x22C8 || (cp >= 0x22CD && cp <= 0x22FF) || (cp >= 0x2A66 && cp <= 0x2AF0) { return .Relation }
+    if cp >= 0x2A1D && cp <= 0x2A65 { return .Binary }
+    .Ordinary
+}
+fn MathClass.is_operator(c: MathClass) -> bool { c == .Operator || c == .Applied }
+/// Between two neighbours, in parts of the font size. In scripts only operators keep a space.
+fn class_gap(left: MathClass, right: MathClass, script: bool) -> f64 {
+    let thin: f64 = 3.0 / 18.0
+    if left == .Opening || right == .Closing { return 0.0 }
+    if left.is_operator() || right.is_operator() {
+        if left != .Relation && right != .Relation && left != .Binary && right != .Binary { let gap = if right == .Punctuation { 0.0 } else { thin }; return gap }
+    }
+    if script { return 0.0 }
+    if left == .Relation || right == .Relation { return if left == right || right == .Punctuation { 0.0 } else { 5.0 / 18.0 } }
+    if left == .Binary || right == .Binary { return if right == .Punctuation { 0.0 } else { 4.0 / 18.0 } }
+    if left == .Punctuation { thin } else { 0.0 }
+}
+
+/// The alphabets that mathematics keeps apart.
+@derive(Copy, Eq, Show)
+enum Alphabet { Roman, Script, Fraktur, DoubleStruck, SansSerif, Monospace }
+fn Alphabet.from_name(name: view str) -> Alphabet {
+    match name {
+        "script" => .Script, "fraktur" => .Fraktur, "double-struck" => .DoubleStruck, "sans-serif" => .SansSerif, "monospace" => .Monospace,
+        _ => .Roman,
+    }
+}
+/// Letters that Unicode had before the blocks of mathematical letters, by the code that stays free there.
+priv const EARLY_LETTERS: [(u32, u32); 24] = [
+    (0x1D455, 0x210E), (0x1D49D, 0x212C), (0x1D4A0, 0x2130), (0x1D4A1, 0x2131), (0x1D4A3, 0x210B), (0x1D4A4, 0x2110), (0x1D4A7, 0x2112),
+    (0x1D4A8, 0x2133), (0x1D4AD, 0x211B), (0x1D4BA, 0x212F), (0x1D4BC, 0x210A), (0x1D4C4, 0x2134), (0x1D506, 0x212D), (0x1D50B, 0x210C),
+    (0x1D50C, 0x2111), (0x1D515, 0x211C), (0x1D51D, 0x2128), (0x1D53A, 0x2102), (0x1D53F, 0x210D), (0x1D545, 0x2115), (0x1D547, 0x2119),
+    (0x1D548, 0x211A), (0x1D549, 0x211D), (0x1D551, 0x2124),
+]
+/// A letter or digit in the look that its own code gives it, or `cp` itself where there is no such code.
+fn math_letter(cp: u32, alphabet: Alphabet, bold: bool, italic: bool) -> u32 {
+    let letter: u32 = if cp >= 'A' && cp <= 'Z' { cp - 'A' } else if cp >= 'a' && cp <= 'z' { cp - 'a' + 26 } else { 52 }
+    if letter < 52 {
+        let start: u32 = match alphabet {
+            .Roman => if bold && italic { 0x1D468 } else if bold { 0x1D400 } else if italic { 0x1D434 } else { return cp },
+            .Script => if bold { 0x1D4D0 } else { 0x1D49C },
+            .Fraktur => if bold { 0x1D56C } else { 0x1D504 },
+            .DoubleStruck => 0x1D538,
+            .SansSerif => if bold && italic { 0x1D63C } else if bold { 0x1D5D4 } else if italic { 0x1D608 } else { 0x1D5A0 },
+            .Monospace => 0x1D670,
+        }
+        for (free, known) in EARLY_LETTERS { if free == start + letter { return known } }
+        return start + letter
+    }
+    if cp >= '0' && cp <= '9' {
+        let start: u32 = match alphabet {
+            .DoubleStruck => 0x1D7D8, .SansSerif => if bold { 0x1D7EC } else { 0x1D7E2 }, .Monospace => 0x1D7F6,
+            _ => if bold { 0x1D7CE } else { return cp },
+        }
+        return start + cp - '0'
+    }
+    if cp == 0x131 && italic { return 0x1D6A4 }
+    if cp == 0x237 && italic { return 0x1D6A5 }
+    if greek_place(cp) is .Some(i) {
+        if !bold && !italic { return cp }
+        return (if bold && italic { 0x1D71Cu32 } else if bold { 0x1D6A8 } else { 0x1D6E2 }) + i
+    }
+    cp
+}
+/// The place of a Greek letter in a block of mathematical ones.
+priv fn greek_place(cp: u32) -> Option<u32> {
+    if cp >= 0x391 && cp <= 0x3A9 && cp != 0x3A2 { return .Some(cp - 0x391) }
+    if cp >= 0x3B1 && cp <= 0x3C9 { return .Some(cp - 0x3B1 + 26) }
+    let odd: [u32; 8] = [0x3F4, 0x2207, 0x2202, 0x3F5, 0x3D1, 0x3F0, 0x3D5, 0x3F1]
+    let places: [u32; 8] = [17, 25, 51, 52, 53, 54, 55, 56]
+    for i in 0..8 { if odd[i] == cp { return .Some(places[i]) } }
+    if cp == 0x3D6 { .Some(57) } else { .None }
+}
+priv const GREEK_ODD: [u32; 7] = [0x2202, 0x3F5, 0x3D1, 0x3F0, 0x3D5, 0x3F1, 0x3D6]
+
+/// Undoes `math_letter`: the plain character and its look.
+fn plain_letter(cp: u32) -> Option<(u32, Alphabet, bool, bool)> {
+    for (free, known) in EARLY_LETTERS { if known == cp { return plain_letter(free) } }
+    if cp < 0x1D400 || cp > 0x1D7FF { return .None }
+    if cp == 0x1D6A4 { return .Some((0x131, .Roman, false, true)) }
+    if cp == 0x1D6A5 { return .Some((0x237, .Roman, false, true)) }
+    if cp >= 0x1D7CE {
+        let i = cp - 0x1D7CE
+        let (alphabet, bold): (Alphabet, bool) = match i / 10 { 0 => (.Roman, true), 1 => (.DoubleStruck, false), 2 => (.SansSerif, false), 3 => (.SansSerif, true), _ => (.Monospace, false) }
+        return .Some(('0' + i % 10, alphabet, bold, false))
+    }
+    if cp >= 0x1D6A8 {
+        let i = (cp - 0x1D6A8) % 58
+        let (bold, italic): (bool, bool) = match (cp - 0x1D6A8) / 58 { 0 => (true, false), 1 => (false, true), 2 => (true, true), 3 => (true, false), _ => (true, true) }
+        let base = if i < 25 { 0x391 + i } else if i == 25 { 0x2207 } else if i < 51 { 0x3B1 + i - 26 } else { GREEK_ODD[(i - 51).to_u64()] }
+        return .Some((if i == 17 { 0x3F4 } else { base }, .Roman, bold, italic))
+    }
+    let i = (cp - 0x1D400) % 52
+    let (alphabet, bold, italic): (Alphabet, bool, bool) = match (cp - 0x1D400) / 52 {
+        0 => (.Roman, true, false), 1 => (.Roman, false, true), 2 => (.Roman, true, true), 3 => (.Script, false, false), 4 => (.Script, true, false),
+        5 => (.Fraktur, false, false), 6 => (.DoubleStruck, false, false), 7 => (.Fraktur, true, false), 8 => (.SansSerif, false, false),
+        9 => (.SansSerif, true, false), 10 => (.SansSerif, false, true), 11 => (.SansSerif, true, true), _ => (.Monospace, false, false),
+    }
+    .Some((if i < 26 { 'A' + i } else { 'a' + i - 26 }, alphabet, bold, italic))
+}
+/// Whether the character is a letter that variables use, which lean unless told otherwise.
+fn leans(cp: u32) -> bool {
+    (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || cp == 0x131 || cp == 0x237 || (greek_place(cp).is_some() && cp != 0x2207) || (cp >= 0xC0 && cp <= 0x24F && cp != 0xD7 && cp != 0xF7)
+}

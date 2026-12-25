@@ -1,0 +1,263 @@
+namespace office.math
+
+/// What stays the same while one equation is set.
+struct MathInput {
+    fonts: view office.font.Db
+    tree: view office.opc.Tree
+    limits: office.base.Limits
+    /// A face with the characters of mathematics and a `MATH` table, for what the font of the text lacks.
+    symbols: Option<office.font.Match>
+}
+/// Memory to use again, and the findings.
+struct MathWork {
+    warnings: office.base.Warnings
+    outline: office.base.Path
+    variants: Vec<(u16, f64)>
+    parts: Vec<office.font.GlyphPart>
+}
+/// Where in the equation something stands.
+struct MathPlace {
+    look: MathLook
+    level: MathLevel
+    /// Under a line or a root, where superscripts rise less.
+    cramped: bool = false
+}
+@derive(Copy, Eq, Show)
+enum MathLevel { Display, Text, Script, ScriptScript }
+/// How one run changes its letters.
+@derive(Copy)
+struct LetterStyle { alphabet: Alphabet = .Roman, bold: bool = false, italic: bool = true, normal: bool = false }
+
+/// Faces that carry equations, best first.
+priv const SYMBOL_FAMILIES: [str; 10] = [
+    "Cambria Math", "STIX Two Math", "Libertinus Math", "XITS Math", "Asana Math", "Latin Modern Math", "TeX Gyre Termes Math", "STIX Math",
+    "Noto Sans Math", "FreeSerif",
+]
+fn MathInput.new(fonts: office.font.Db, tree: office.opc.Tree, limits: office.base.Limits) -> MathInput {
+    let symbols: Option<office.font.Match> = .None
+    for name in SYMBOL_FAMILIES {
+        if !fonts.has(name) { continue }
+        symbols = .Some(fonts.find_latin(name, .{}))
+        break
+    }
+    MathInput { fonts, tree, limits, symbols }
+}
+fn MathInput.face(m: MathInput, look: MathLook, bold: bool, italic: bool) -> office.font.Match {
+    m.fonts.find_latin(look.family, office.font.Style.new(bold, italic))
+}
+/// The measures of the font of the equation when it is a font for equations, and good ones otherwise.
+fn MathInput.constants(m: MathInput, p: MathPlace) -> office.font.MathConstants {
+    let own = m.face(p.look, false, false)
+    if !own.substituted { if m.fonts.face(own.id).math() is .Some(t) { return t.constants } }
+    office.font.MathConstants {}
+}
+fn MathPlace.size(p: MathPlace, c: office.font.MathConstants) -> f64 {
+    p.look.size * match p.level { .Display | .Text => 1.0, .Script => c.script_scale, .ScriptScript => c.script_script_scale }
+}
+fn MathPlace.is_script(p: MathPlace) -> bool { p.level == .Script || p.level == .ScriptScript }
+/// The place of a script beside something that stands here.
+fn MathPlace.script(p: MathPlace, cramped: bool) -> MathPlace {
+    MathPlace { look: p.look.clone(), level: match p.level { .Display | .Text => .Script, _ => .ScriptScript }, cramped: cramped || p.cramped }
+}
+fn MathPlace.inside(p: MathPlace, cramped: bool) -> MathPlace { MathPlace { look: p.look.clone(), level: p.level, cramped: cramped || p.cramped } }
+/// The place of a numerator or denominator.
+fn MathPlace.fraction(p: MathPlace, cramped: bool) -> MathPlace {
+    MathPlace {
+        look: p.look.clone(), level: match p.level { .Display => .Text, .Text => .Script, _ => .ScriptScript }, cramped: cramped || p.cramped,
+    }
+}
+
+/// A glyph with its ink measured.
+fn MathWork.glyph(mut w: MathWork, m: MathInput, found: office.font.Match, gid: u16, character: u32, size: f64, paint: office.scene.Paint) -> MathBox {
+    let face = m.fonts.face(found.id)
+    let glyph = MathGlyph {
+        font: found.id, gid, character, size, paint, stretch_x: found.width_scale,
+        synthetic_bold: found.synthetic_bold, synthetic_italic: found.synthetic_italic,
+    }
+    let out = MathBox { width: face.advance(gid) * size * found.width_scale, single: true }
+    w.outline.clear()
+    let slant = if found.synthetic_italic { office.scene.SYNTHETIC_SLANT } else { 0.0 }
+    let _ = face.outline(gid, .{ a: size * found.width_scale, c: slant * size, d: -size }, mut w.outline)
+    if w.outline.tight_bounds() is .Some(ink) {
+        out.ascent = -ink.y
+        out.descent = ink.bottom()
+        out.lean = (ink.right() - out.width).max(0.0)
+    }
+    out.items.push(.Glyph(glyph))
+    out
+}
+/// The face and glyph for a character that no letter style changes: the font of the equation if it is there and has it, then the
+/// symbol face, then any other.
+priv fn MathInput.symbol(m: MathInput, look: MathLook, cp: u32, bold: bool) -> Option<(office.font.Match, u16)> {
+    let own = m.face(look, bold, false)
+    let gid = m.fonts.face(own.id).glyph(cp)
+    if gid != 0 && (!own.substituted || cp < 0x2000) { return .Some((own, gid)) }
+    if m.symbols is .Some(s) {
+        let g = m.fonts.face(s.id).glyph(cp)
+        if g != 0 { return .Some((s, g)) }
+    }
+    if gid != 0 { return .Some((own, gid)) }
+    let other = m.fonts.fallback_for(cp, office.font.Style.new(bold, false), own.id, .Japanese) ?? { return .None }
+    .Some((other, m.fonts.face(other.id).glyph(cp)))
+}
+/// One character of a run. Characters without a glyph give a warning and take no room.
+fn MathWork.character(mut w: MathWork, m: MathInput, c: office.font.MathConstants, p: MathPlace, written: u32, given: LetterStyle) -> MathBox {
+    let (cp, style) = (written, given)
+    let own = m.face(p.look, false, false)
+    if plain_letter(written) is .Some((plain, alphabet, bold, italic)) {
+        cp = plain
+        style = LetterStyle { alphabet, bold, italic, normal: false }
+    } else if !leans(written) { style.italic = false }
+    let size = p.size(c)
+    let class = MathClass.of(cp)
+    if !style.normal {
+        // Keyboards have the hyphen and the raised star.
+        if cp == '-' { cp = 0x2212 } else if cp == '*' { cp = 0x2217 }
+    }
+    let family = if style.normal && !p.look.text_latin.is_empty() { p.look.text_latin.clone() } else { p.look.family.clone() }
+    if cp >= 0x2E80 && !p.look.text_east_asian.is_empty() { family = p.look.text_east_asian.clone() }
+    let look = MathLook { family: move family, ..p.look.clone() }
+    let found: Option<(office.font.Match, u16)> = .None
+    if !style.normal && (style.alphabet != .Roman || !own.substituted || m.fonts.face(own.id).glyph(cp) == 0) {
+        // A font for equations has every look of a letter as a character of its own.
+        let special = math_letter(cp, style.alphabet, style.bold, style.italic)
+        if special != cp {
+            if !own.substituted {
+                let g = m.fonts.face(own.id).glyph(special)
+                if g != 0 { found = .Some((own, g)) }
+            }
+            if found.is_none() { found = m.symbol(look, special, false) }
+        }
+    }
+    if found.is_none() {
+        let face = m.face(look, style.bold, style.italic)
+        let g = m.fonts.face(face.id).glyph(cp)
+        let letter = style.italic || style.normal || (cp >= '0' && cp <= '9') || cp >= 0x2E80
+        found = if g != 0 && letter { .Some((face, g)) } else { m.symbol(look, cp, style.bold) }
+    }
+    let .Some((face, gid)) = found else {
+        w.warnings.add(.GlyphMissing, "character $cp")
+        return MathBox {}
+    }
+    let out = w.glyph(m, face, gid, written, size, p.look.paint)
+    out.class = class
+    out
+}
+
+/// A character made `height` points high or, when not `upright`, wide: a larger form or a composed one if the font has them,
+/// else the glyph stretched. Its ink begins at the baseline and goes up, or starts at 0.
+fn MathWork.stretched(mut w: MathWork, m: MathInput, c: office.font.MathConstants, p: MathPlace, cp: u32, length: f64, upright: bool) -> MathBox {
+    let size = p.size(c)
+    let out = MathBox {}
+    let (face, gid) = m.symbol(p.look, cp, false) ?? { return out }
+    let choice: [Option<(office.font.Match, u16)>; 2] = [.Some((face, gid)), if m.symbols is .Some(s) { .Some((s, m.fonts.face(s.id).glyph(cp))) } else { .None }]
+    for one in choice {
+        let .Some((f, g)) = one else { continue }
+        if g == 0 { continue }
+        let made = w.built(m, f, g, cp, size, p.look.paint, length, upright) ?? continue
+        return made
+    }
+    // Without larger forms.
+    let plain = w.glyph(m, face, gid, cp, size, p.look.paint)
+    let ink = w.outline.tight_bounds() ?? { return plain }
+    let have = if upright { ink.h } else { ink.w }
+    if have <= 0.0 { return plain }
+    let k = (length / have).max(1.0).min(1000.0)
+    let .Some(.Glyph(g)) = plain.items.try_pop() else { return plain }
+    if upright {
+        let shift = ink.bottom() * k
+        out.items.push(.Glyph(.{ stretch_y: g.stretch_y * k, y: -shift, ..g }))
+        out.width = plain.width
+        out.ascent = ink.h * k
+    } else {
+        out.items.push(.Glyph(.{ stretch_x: g.stretch_x * k, x: -ink.x * k, ..g }))
+        out.width = ink.w * k
+        out.ascent = -ink.y
+        out.descent = ink.bottom()
+    }
+    out
+}
+priv fn MathWork.built(
+    mut w: MathWork, m: MathInput, f: office.font.Match, gid: u16, cp: u32, size: f64, paint: office.scene.Paint, length: f64, upright: bool,
+) -> Option<MathBox> {
+    let face = m.fonts.face(f.id)
+    let table = face.math()?
+    face.math_variants(table, gid, upright, mut w.variants)
+    let best: Option<u16> = .None
+    w.outline.clear()
+    let _ = face.outline(gid, .{ a: size, d: -size }, mut w.outline)
+    if w.outline.tight_bounds() is .Some(ink) { if (if upright { ink.h } else { ink.w }) >= length * 0.98 { best = .Some(gid) } }
+    let count = w.variants.len()
+    for i in 0..count {
+        if best.is_some() { break }
+        let (g, reach) = w.variants[i]
+        if reach * size >= length * 0.98 { best = .Some(g) }
+    }
+    let overlap = face.math_parts(table, gid, upright, mut w.parts)
+    if best is .Some(g) { return .Some(w.standing(m, f, g, cp, size, paint, upright)) }
+    if w.parts.is_empty() {
+        // Close enough: stretching the largest form a little looks better than starting from the smallest.
+        if count == 0 { return .None }
+        let (g, reach) = w.variants[count - 1]
+        if reach * size < length * 0.7 { return .None }
+        return .Some(w.standing(m, f, g, cp, size, paint, upright))
+    }
+    .Some(w.composed(m, f, cp, size, paint, length, upright, overlap))
+}
+/// A form with its ink moved to begin where `stretched` promises.
+priv fn MathWork.standing(mut w: MathWork, m: MathInput, f: office.font.Match, gid: u16, cp: u32, size: f64, paint: office.scene.Paint, upright: bool) -> MathBox {
+    let g = w.glyph(m, f, gid, cp, size, paint)
+    let out = MathBox { width: g.width }
+    let ink = w.outline.tight_bounds() ?? { return g }
+    if upright { out.place(move g, 0.0, -ink.bottom()) } else {
+        out.width = ink.w
+        out.place(move g, -ink.x, 0.0)
+    }
+    out
+}
+priv fn MathWork.composed(
+    mut w: MathWork, m: MathInput, f: office.font.Match, cp: u32, size: f64, paint: office.scene.Paint, length: f64, upright: bool, overlap: f64,
+) -> MathBox {
+    let parts = w.parts.clone()
+    // Repeat the middle pieces until the least overlap reaches far enough, then let them overlap more.
+    let repeats: u64 = 0
+    let joints: u64 = 0
+    let sum: f64 = 0.0
+    loop {
+        joints = 0
+        sum = 0.0
+        for q in parts {
+            let n = if q.repeats { repeats } else { 1u64 }
+            joints += n
+            sum += q.full * size * n.to_f64()
+        }
+        let reach = sum - overlap * size * std.num.max(joints, 1).to_f64() + overlap * size
+        if reach >= length || repeats >= 200 { break }
+        repeats += 1
+    }
+    // No further than the straight ends of the pieces allow.
+    let most: f64 = 1000.0
+    for i in 0..parts.len() {
+        if i > 0 || parts[i].repeats { most = most.min(parts[i].start * size) }
+        if i + 1 < parts.len() || parts[i].repeats { most = most.min(parts[i].end * size) }
+    }
+    let lap = if joints > 1 { ((sum - length) / (joints - 1).to_f64()).min(most).max(overlap * size) } else { 0.0 }
+    let out = MathBox {}
+    let at: f64 = 0.0
+    let written = cp
+    for q in parts {
+        for _ in 0..if q.repeats { repeats } else { 1u64 } {
+            let g = w.standing(m, f, q.gid, written, size, paint, upright)
+            let reach = q.full * size
+            if upright {
+                out.width = out.width.max(g.width)
+                out.place(move g, 0.0, -at)
+            } else { out.place(move g, at, 0.0) }
+            at += (reach - lap.min(reach * 0.9)).max(0.0)
+            // The pieces stand for one character.
+            written = 0x200B
+        }
+    }
+    if !upright { out.width = at + lap }
+    out
+}

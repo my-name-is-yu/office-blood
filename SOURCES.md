@@ -60,3 +60,7 @@ LibreOffice files consulted, by module.
 - `sc/source/filter/oox/numberformatsbuffer.cxx`: built-in formats of East Asian Excel
 - `i18npool/source/localedata/data/*.xml`: names of months and weekdays, compiled into `numfmt/names_data.blood` by
   `tools/gen_numfmt_names.py`
+
+## math
+
+Written from the OpenType `MATH` specification, the rules of TeX and ECMA-376. No LibreOffice file was used.

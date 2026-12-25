@@ -1,0 +1,187 @@
+namespace office.math
+
+fn MathWork.delimited<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let properties = t.child(node, "m:dPr")
+    let signs = m.signs(host, p, properties)
+    let c = m.constants(p)
+    let axis = c.axis_height * p.size(c)
+    let parts: Vec<MathBox> = []
+    let (up, down): (f64, f64) = (0.0, 0.0)
+    for e in t.each(node, "m:e") {
+        let box = w.sequence(m, host, p.inside(false), e, depth)?
+        up = up.max(box.ascent - axis)
+        down = down.max(box.descent + axis)
+        parts.push(move box)
+    }
+    let grows = !t.has(properties, "m:grow") || math_flag(t, properties, "m:grow")
+    let reach = if grows { up.max(down) } else { 0.0 }
+    let out = MathBox {}
+    let between = math_character(t, properties, "m:sepChr", '|')
+    out.append(w.fence(m, c, signs, math_character(t, properties, "m:begChr", '('), reach, .Opening))
+    let first = true
+    for part in move parts {
+        if !first {
+            let gap = if between == '|' { 0.12 } else { 0.0 } * p.size(c)
+            out.width += gap
+            out.append(w.fence(m, c, signs, between, reach, .Punctuation))
+            out.width += gap.max(if MathClass.of(between) == .Punctuation { 0.17 * p.size(c) } else { 0.0 })
+        }
+        first = false
+        let lean = part.lean
+        out.append(move part)
+        out.width += lean
+    }
+    out.append(w.fence(m, c, signs, math_character(t, properties, "m:endChr", ')'), reach, .Closing))
+    out.lean = 0.0
+    out
+}
+/// A bracket or bar that covers `reach` above and below the middle line. Nothing for the character 0.
+priv fn MathWork.fence(
+    mut w: MathWork, m: MathInput, c: office.font.MathConstants, p: MathPlace, character: u32, reach: f64, class: MathClass,
+) -> MathBox {
+    if character == 0 { return MathBox {} }
+    let plain = w.character(m, c, p, character, LetterStyle { italic: false })
+    plain.class = class
+    let axis = c.axis_height * p.size(c)
+    let have = (plain.ascent - axis).min(plain.descent + axis)
+    // As in TeX, a sign may fall a little short of what it encloses.
+    let wanted = (2.0 * reach * 0.901).max(2.0 * reach - 0.4 * p.size(c))
+    if MathClass.of(character) == .Punctuation || 2.0 * have >= wanted || plain.ascent + plain.descent < 0.4 * p.size(c) { return plain }
+    let sign = w.stretched(m, c, p, character, wanted, true)
+    let half = sign.ascent / 2.0
+    let out = raised(move sign, axis - half)
+    out.class = class
+    out
+}
+
+/// Rows and columns of boxes around the middle line. `gaps` gives the space before each column but the first, and `sides` where
+/// the boxes of a column stand: 0 left, 0.5 in the middle, 1 right.
+priv fn lay_grid(move rows: Vec<Vec<MathBox>>, gaps: [f64], sides: [f64], leading: f64, least: f64, axis: f64) -> MathBox {
+    let columns = gaps.len()
+    let widths: Vec<f64> = Vec.filled(columns, 0.0)
+    let (heights, depths): (Vec<f64>, Vec<f64>) = ([], [])
+    for row in rows {
+        let (up, down): (f64, f64) = (0.0, 0.0)
+        for i in 0..std.num.min(row.len(), columns) {
+            widths[i] = widths[i].max(row[i].width + row[i].lean)
+            up = up.max(row[i].ascent)
+            down = down.max(row[i].descent)
+        }
+        heights.push(up)
+        depths.push(down)
+    }
+    // Baselines from that of the first row.
+    let places: Vec<f64> = []
+    let at: f64 = 0.0
+    for i in 0..heights.len() {
+        if i > 0 { at += leading.max(depths[i - 1] + heights[i] + least) }
+        places.push(at)
+    }
+    let out = MathBox {}
+    if places.is_empty() { return out }
+    let last = places.len() - 1
+    let shift = -axis - (places[last] + depths[last] - heights[0]) / 2.0
+    let i: u64 = 0
+    for row in move rows {
+        let x: f64 = 0.0
+        let k: u64 = 0
+        for box in move row {
+            if k >= columns { break }
+            x += gaps[k]
+            let room = widths[k] - box.width - box.lean
+            out.place(move box, x + room * sides[k], places[i] + shift)
+            x += widths[k]
+            k += 1
+        }
+        i += 1
+    }
+    for k in 0..columns { out.width += gaps[k] + widths[k] }
+    out
+}
+
+fn MathWork.matrix<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let c = m.constants(p)
+    let size = p.size(c)
+    let properties = t.child(node, "m:mPr")
+    let rows: Vec<Vec<MathBox>> = []
+    let columns: u64 = 0
+    let inside = MathPlace { look: p.look.clone(), level: if p.level == .Display { .Text } else { p.level }, cramped: p.cramped }
+    for r in t.each(node, "m:mr") {
+        let row: Vec<MathBox> = []
+        for e in t.each(r, "m:e") { row.push(w.sequence(m, host, inside, e, depth)?) }
+        columns = std.num.max(columns, row.len())
+        rows.push(move row)
+    }
+    let sides: Vec<f64> = []
+    for mc in t.each(t.child(properties, "m:mcs"), "m:mc") {
+        let own = t.child(mc, "m:mcPr")
+        let count = math_number(t, own, "m:count") ?? 1.0
+        let side = match math_value(t, own, "m:mcJc") ?? "center" { "left" => 0.0, "right" => 1.0, _ => 0.5 }
+        let n: f64 = 0.0
+        while n < count && sides.len() < columns { sides.push(side); n += 1.0 }
+    }
+    while sides.len() < columns { sides.push(0.5) }
+    let gap = grid_gap(t, properties, "m:cGpRule", "m:cGp", size, 1.0)
+    let gaps: Vec<f64> = []
+    for i in 0..columns { gaps.push(if i == 0 { 0.0 } else { gap }) }
+    let leading = grid_gap(t, properties, "m:rSpRule", "m:rSp", size, 1.2)
+    let out = lay_grid(move rows, gaps, sides, leading, 0.15 * size, c.axis_height * size)
+    match math_value(t, properties, "m:baseJc") { .Some("top" | "bot") => align_grid(move out, t, properties, size), _ => out }
+}
+priv fn align_grid(move box: MathBox, t: office.opc.Tree, properties: office.opc.Node, size: f64) -> MathBox {
+    let by = match math_value(t, properties, "m:baseJc") { .Some("top") => 0.8 * size - box.ascent, .Some("bot") => box.descent - 0.2 * size, _ => 0.0 }
+    raised(move box, by)
+}
+priv fn math_number(t: office.opc.Tree, properties: office.opc.Node, name: str) -> Option<f64> {
+    let v = (try std.num.parse_f64((math_value(t, properties, name)?).trim())).ok()?
+    if v.is_finite() { .Some(v) } else { .None }
+}
+/// A space given by a rule: 0 to 2 are 1, 1.5 and 2 times `usual` ems, 3 is a length in twips and 4 a multiple.
+priv fn grid_gap(t: office.opc.Tree, properties: office.opc.Node, rule: str, value: str, size: f64, usual: f64) -> f64 {
+    let v = math_number(t, properties, value) ?? 0.0
+    let gap = match (math_number(t, properties, rule) ?? 0.0).to_i64() {
+        1 => 1.5 * usual * size, 2 => 2.0 * usual * size, 3 => v / 20.0, 4 => v / 2.0 * usual * size, _ => usual * size,
+    }
+    gap.max(0.0).min(1584.0)
+}
+
+/// Equations below each other. `&` marks divide them into columns that meet at every other mark.
+fn MathWork.equation_array<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let c = m.constants(p)
+    let size = p.size(c)
+    let properties = t.child(node, "m:eqArrPr")
+    let rows: Vec<Vec<MathBox>> = []
+    let columns: u64 = 0
+    for e in t.each(node, "m:e") {
+        let atoms: Vec<MathBox> = []
+        w.collect(m, host, p, e, depth, mut atoms)?
+        let row: Vec<MathBox> = []
+        let part: Vec<MathBox> = []
+        for a in move atoms {
+            if !a.align_mark { part.push(move a); continue }
+            row.push(join_atoms(std.mem.take(mut part), size, p.is_script()))
+        }
+        row.push(join_atoms(move part, size, p.is_script()))
+        columns = std.num.max(columns, row.len())
+        rows.push(move row)
+    }
+    let gaps: Vec<f64> = []
+    let sides: Vec<f64> = []
+    for i in 0..columns {
+        // The marks usually stand before an equals sign.
+        gaps.push(if i % 2 == 1 { 5.0 / 18.0 * size } else { 0.0 })
+        sides.push(if columns == 1 { 0.5 } else if i % 2 == 0 { 1.0 } else { 0.0 })
+    }
+    let leading = grid_gap(t, properties, "m:rSpRule", "m:rSp", size, 1.2)
+    let out = lay_grid(move rows, gaps, sides, leading, 0.15 * size, c.axis_height * size)
+    align_grid(move out, t, properties, size)
+}

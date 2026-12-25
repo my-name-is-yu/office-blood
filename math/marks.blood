@@ -1,0 +1,133 @@
+namespace office.math
+
+fn MathWork.accent<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let properties = t.child(node, "m:accPr")
+    let signs = m.signs(host, p, properties)
+    let c = m.constants(p)
+    let size = p.size(c)
+    let base = w.sequence(m, host, p.inside(true), t.child(node, "m:e"), depth)?
+    let character = math_character(t, properties, "m:chr", 0x302)
+    if character == 0 { return base }
+    // The mark as it stands over one letter, then wider over more.
+    let mark = w.character(m, c, signs, character, LetterStyle { italic: false })
+    let ink = w.outline.tight_bounds() ?? { return base }
+    let room = base.width + base.lean
+    let spreads = match character { 0x302 | 0x303 | 0x305 | 0x332 | 0x20D0 | 0x20D1 | 0x20D6 | 0x20D7 | 0x20E1 | 0x20E9 | 0x23DE | 0x23DF => true, _ => false }
+    if spreads && ink.w < room * 0.75 && room > 0.9 * size {
+        mark = w.stretched(m, c, signs, character, room * 0.9, false)
+        // Stretched marks start at 0.
+        ink = office.base.Rect { x: 0.0, y: -mark.ascent, w: mark.width, h: mark.ascent + mark.descent }
+    }
+    let below = -ink.y < 0.0
+    let out = MathBox { width: base.width, lean: base.lean, class: base.class, single: base.single }
+    // Over the middle of what leans.
+    let middle = base.width / 2.0 + base.lean / 2.0 + if base.lean > 0.0 { 0.04 * size } else { 0.0 }
+    let lift = if below { -base.descent.max(0.0) } else { (base.ascent - c.accent_base_height * size).max(0.0) }
+    // Marks that sit too low in their font would touch the letter.
+    if !below && ink.bottom() > -c.accent_base_height * size { lift += ink.bottom() + (c.accent_base_height + 0.05) * size }
+    out.place(move base, 0.0, 0.0)
+    out.place(move mark, middle - ink.x - ink.w / 2.0, -lift)
+    out
+}
+fn MathWork.bar<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let properties = t.child(node, "m:barPr")
+    let signs = m.signs(host, p, properties)
+    let c = m.constants(p)
+    let size = p.size(c)
+    let above = math_value(t, properties, "m:pos") is .Some("top")
+    let base = w.sequence(m, host, p.inside(above), t.child(node, "m:e"), depth)?
+    let wide = base.width + base.lean
+    let rule = c.rule * size
+    let y = if above { -base.ascent - c.bar_gap * size - rule } else { base.descent + c.bar_gap * size }
+    base.rule(.{ x: 0.0, y, w: wide, h: rule }, signs.look.paint)
+    if above { base.ascent += rule } else { base.descent += rule }
+    base.single = false
+    base
+}
+fn MathWork.group_character<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let properties = t.child(node, "m:groupChrPr")
+    let signs = m.signs(host, p, properties)
+    let c = m.constants(p)
+    let size = p.size(c)
+    let above = math_value(t, properties, "m:pos") is .Some("top")
+    let base = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
+    let character = math_character(t, properties, "m:chr", 0x23DF)
+    if character == 0 { return base }
+    let sign = w.stretched(m, c, signs, character, (base.width + base.lean).max(0.5 * size), false)
+    let wide = (base.width + base.lean).max(sign.width)
+    let gap = 0.1 * size
+    let y = if above { -base.ascent - gap - sign.descent } else { base.descent + gap + sign.ascent }
+    // `vertJc` puts the baseline at the edge of the group that it names, on the side of the sign.
+    let edge = match (above, math_value(t, properties, "m:vertJc") ?? "bot") {
+        (true, "top") => -y,
+        (false, "bot") => -y,
+        _ => 0.0,
+    }
+    let out = MathBox { width: wide }
+    let (base_at, sign_at) = ((wide - base.width - base.lean) / 2.0, (wide - sign.width) / 2.0)
+    out.place(move base, base_at, edge)
+    out.place(move sign, sign_at, y + edge)
+    out
+}
+fn MathWork.border_box<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let properties = t.child(node, "m:borderBoxPr")
+    let paint = m.signs(host, p, properties).look.paint
+    let c = m.constants(p)
+    let size = p.size(c)
+    let base = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
+    let (gap, rule) = (0.15 * size, c.rule * size)
+    let out = MathBox { width: base.width + base.lean + 2.0 * (gap + rule) }
+    let (top, bottom, right) = (-base.ascent - gap - rule, base.descent + gap + rule, out.width)
+    out.place(move base, gap + rule, 0.0)
+    out.ascent = -top
+    out.descent = bottom
+    if !math_flag(t, properties, "m:hideTop") { out.rule(.{ x: 0.0, y: top, w: right, h: rule }, paint) }
+    if !math_flag(t, properties, "m:hideBot") { out.rule(.{ x: 0.0, y: bottom - rule, w: right, h: rule }, paint) }
+    if !math_flag(t, properties, "m:hideLeft") { out.rule(.{ x: 0.0, y: top, w: rule, h: bottom - top }, paint) }
+    if !math_flag(t, properties, "m:hideRight") { out.rule(.{ x: right - rule, y: top, w: rule, h: bottom - top }, paint) }
+    if math_flag(t, properties, "m:strikeH") { out.rule(.{ x: 0.0, y: (top + bottom - rule) / 2.0, w: right, h: rule }, paint) }
+    if math_flag(t, properties, "m:strikeV") { out.rule(.{ x: (right - rule) / 2.0, y: top, w: rule, h: bottom - top }, paint) }
+    for (name, from, to) in [("m:strikeTLBR", top, bottom), ("m:strikeBLTR", bottom, top)] {
+        if !math_flag(t, properties, name) { continue }
+        // A slanting bar of the thickness of the rules.
+        let long = office.base.Point { x: right, y: to - from }.length().max(0.001)
+        let (nx, ny) = ((to - from) / long * rule / 2.0, -right / long * rule / 2.0)
+        let path = office.base.Path.new()
+        path.move_to(.{ x: nx, y: from + ny })
+        path.line_to(.{ x: right + nx, y: to + ny })
+        path.line_to(.{ x: right - nx, y: to - ny })
+        path.line_to(.{ x: -nx, y: from - ny })
+        path.close()
+        out.items.push(.Shape { path: move path, paint })
+    }
+    out
+}
+/// Something that takes room without being seen, or is seen without taking room.
+fn MathWork.phantom<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let properties = t.child(node, "m:phantPr")
+    let out = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
+    if t.has(properties, "m:show") && !math_flag(t, properties, "m:show") {
+        // Kept as an empty rule, so that the space around it stays.
+        out.items.clear()
+        out.items.push(.Rule { rect: office.base.Rect {}, paint: .None })
+    }
+    if math_flag(t, properties, "m:zeroWid") { out.width = 0.0; out.lean = 0.0 }
+    if math_flag(t, properties, "m:zeroAsc") { out.ascent = 0.0 }
+    if math_flag(t, properties, "m:zeroDesc") { out.descent = 0.0 }
+    out
+}

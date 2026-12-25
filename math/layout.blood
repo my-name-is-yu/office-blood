@@ -1,6 +1,7 @@
 /// Equations of Office Math (`m:oMath`, also inside `a14:m`) as measured boxes.
 ///
 /// `layout_math` sets one equation on a baseline; what a paragraph is, only the caller knows. Sizes are in points.
+/// The rules are those of TeX with the measures of the font's `MATH` table.
 namespace office.math
 
 /// How the characters of an equation look where it says nothing itself.
@@ -24,18 +25,165 @@ pub struct PlainMath {}
 impl MathHost for PlainMath {}
 
 /// An equation ready to be drawn: `ascent` above the baseline and `descent` below it are counted positive.
-pub struct MathLayout { pub width: f64, pub ascent: f64, pub descent: f64 }
+pub struct MathLayout { pub width: f64, pub ascent: f64, pub descent: f64, priv box: MathBox }
 
 /// Sets an `m:oMath`. `display` equations stand alone in their paragraph (`m:oMathPara`): their fractions are
 /// larger, and limits stand above and below the operators.
 pub fn layout_math<H: MathHost>(
-    mut shaper: office.text.Shaper, fonts: office.font.Db, host: H, t: office.opc.Tree, node: office.opc.Node, look: MathLook,
+    host: H, fonts: office.font.Db, t: office.opc.Tree, node: office.opc.Node, look: MathLook,
     display: bool, limits: office.base.Limits, mut warnings: office.base.Warnings,
 ) -> MathLayout fails { office.base.Error } {
-    limits.check_time()?
-    warnings.add(.Math, t.name(node).to_owned())
-    MathLayout { width: 0.0, ascent: 0.0, descent: 0.0 }
+    let m = MathInput.new(fonts, t, limits)
+    let w = MathWork { warnings: .new(), outline: .new(), variants: [], parts: [] }
+    w.warnings.set_location(warnings.location())
+    let place = MathPlace { look: look.clone(), level: if display { .Display } else { .Text } }
+    let family = m.face(look, false, false)
+    if family.substituted { w.warnings.add(.FontSubstituted, "${look.family}: ${fonts.face(family.id).names().family}") }
+    let box = w.sequence(m, host, place, node, 0)?
+    warnings.merge(w.warnings)
+    MathLayout {
+        width: box.width + box.lean, ascent: box.ascent.max(family.line.ascent * look.size), descent: box.descent.max(family.line.descent * look.size),
+        box: move box,
+    }
 }
 /// Draws the equation with the start of its baseline at `at`.
-pub fn MathLayout.draw(l: MathLayout, mut page: office.scene.PageBuilder, at: office.base.Point) {
+pub fn MathLayout.draw(l: MathLayout, mut page: office.scene.PageBuilder, at: office.base.Point) { l.box.draw(mut page, at) }
+
+/// The value of a property such as `m:chr`, by the name of the element that holds it.
+fn math_value(t: office.opc.Tree, properties: office.opc.Node, name: str) -> Option<view str> {
+    let c = t.child(properties, name)
+    if t.attr(c, "m:val") is .Some(v) { return .Some(v) }
+    t.attr(c, "val")
+}
+/// An on/off property: on when it is there without a value.
+fn math_flag(t: office.opc.Tree, properties: office.opc.Node, name: str) -> bool {
+    if !t.has(properties, name) { return false }
+    match math_value(t, properties, name) ?? "1" { "0" | "off" | "false" => false, _ => true }
+}
+/// The first character of a property; `default` when it is not given, and 0 when it is empty.
+fn math_character(t: office.opc.Tree, properties: office.opc.Node, name: str, default: u32) -> u32 {
+    let s = math_value(t, properties, name) ?? { return default }
+    for c in s.chars() { return c }
+    0
+}
+
+/// Sets the elements inside `node` side by side.
+fn MathWork.sequence<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let atoms: Vec<MathBox> = []
+    w.collect(m, host, p, node, depth, mut atoms)?
+    join_atoms(move atoms, p.size(m.constants(p)), p.is_script())
+}
+/// Joins atoms with the space that their classes ask for.
+fn join_atoms(move atoms: Vec<MathBox>, size: f64, script: bool) -> MathBox {
+    let out = MathBox {}
+    let count = atoms.len()
+    let last: Option<MathClass> = .None
+    for i in 0..count {
+        if atoms[i].align_mark || atoms[i].items.is_empty() { continue }
+        let class = atoms[i].class
+        if class == .Binary {
+            // A sign in front of its number, not between two.
+            let lone = match last { .None | .Some(.Binary | .Relation | .Opening | .Operator | .Punctuation) => true, _ => i + 1 == count }
+            let closed = i + 1 < count && match atoms[i + 1].class { .Relation | .Closing | .Punctuation => true, _ => false }
+            if lone || closed { atoms[i].class = .Ordinary }
+        }
+        last = .Some(atoms[i].class)
+    }
+    last = .None
+    for a in move atoms {
+        if a.items.is_empty() { out.append(move a); continue }
+        if last is .Some(l) { out.width += class_gap(l, a.class, script) * size }
+        last = .Some(a.class)
+        out.append(move a)
+    }
+    if count == 1 { out.class = last ?? .Ordinary }
+    out
+}
+fn MathWork.collect<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64, mut out: Vec<MathBox>,
+) fails { office.base.Error } {
+    m.limits.check_depth(depth)?
+    m.limits.check_time()?
+    let t = m.tree
+    for c in t.children(node) {
+        match t.name(c) {
+            "m:r" => w.run(m, host, p, c, mut out),
+            "m:f" => out.push(w.fraction(m, host, p, c, depth + 1)?),
+            "m:rad" => out.push(w.radical(m, host, p, c, depth + 1)?),
+            "m:sSup" | "m:sSub" | "m:sSubSup" | "m:sPre" => out.push(w.scripts(m, host, p, c, depth + 1)?),
+            "m:nary" => out.push(w.nary(m, host, p, c, depth + 1)?),
+            "m:d" => out.push(w.delimited(m, host, p, c, depth + 1)?),
+            "m:m" => out.push(w.matrix(m, host, p, c, depth + 1)?),
+            "m:eqArr" => out.push(w.equation_array(m, host, p, c, depth + 1)?),
+            "m:func" => out.push(w.function(m, host, p, c, depth + 1)?),
+            "m:limLow" | "m:limUpp" => out.push(w.limit(m, host, p, c, depth + 1)?),
+            "m:acc" => out.push(w.accent(m, host, p, c, depth + 1)?),
+            "m:bar" => out.push(w.bar(m, host, p, c, depth + 1)?),
+            "m:groupChr" => out.push(w.group_character(m, host, p, c, depth + 1)?),
+            "m:borderBox" => out.push(w.border_box(m, host, p, c, depth + 1)?),
+            "m:box" => {
+                let box = w.sequence(m, host, p, t.child(c, "m:e"), depth + 1)?
+                if math_flag(t, t.child(c, "m:boxPr"), "m:opEmu") { box.class = .Operator }
+                out.push(move box)
+            },
+            "m:phant" => out.push(w.phantom(m, host, p, c, depth + 1)?),
+            // Groups without a look of their own, and marks of Word around runs.
+            "m:oMath" | "m:e" | "w:ins" | "w:moveTo" | "w:smartTag" | "w:sdt" | "w:sdtContent" | "w:hyperlink" | "w:customXml" => {
+                w.collect(m, host, p, c, depth + 1, mut out)?
+            },
+            "w:r" => {
+                let place = MathPlace { look: host.look(t, t.child(c, "w:rPr"), p.look), level: p.level, cramped: p.cramped }
+                let style = LetterStyle { italic: false, normal: true }
+                for s in t.each(c, "w:t") { w.letters(m, place, t.text(s), style, true, mut out) }
+            },
+            "m:ctrlPr" | "m:argPr" | "w:del" | "w:moveFrom" | "w:bookmarkStart" | "w:bookmarkEnd" | "w:proofErr" | "w:commentRangeStart"
+                | "w:commentRangeEnd" | "w:permStart" | "w:permEnd" | "w:sdtPr" | "w:sdtEndPr" => {},
+            name => if !name.ends_with("Pr") { w.warnings.add(.Math, name.to_owned()) },
+        }
+    }
+}
+/// What stands at `node`, with the look that the `m:ctrlPr` of `properties` gives the signs of a construct.
+fn MathInput.signs<H: MathHost>(m: MathInput, host: H, p: MathPlace, properties: office.opc.Node) -> MathPlace {
+    let t = m.tree
+    let control = t.child(properties, "m:ctrlPr")
+    let own = t.child(control, "w:rPr")
+    if !own.exists() { own = t.child(control, "a:rPr") }
+    if !own.exists() { return p.clone() }
+    // The size belongs to the contents: signs of another size would not fit around them.
+    MathPlace { look: MathLook { size: p.look.size, ..host.look(t, own, p.look) }, level: p.level, cramped: p.cramped }
+}
+priv fn MathWork.run<H: MathHost>(mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, mut out: Vec<MathBox>) {
+    let t = m.tree
+    let own = t.child(node, "w:rPr")
+    if !own.exists() { own = t.child(node, "a:rPr") }
+    let place = MathPlace { look: host.look(t, own, p.look), level: p.level, cramped: p.cramped }
+    let properties = t.child(node, "m:rPr")
+    let sty = math_value(t, properties, "m:sty")
+    let normal = math_flag(t, properties, "m:nor")
+    let style = LetterStyle {
+        alphabet: if math_value(t, properties, "m:scr") is .Some(s) { Alphabet.from_name(s) } else { .Roman },
+        bold: match sty { .Some("b" | "bi") => true, .Some("p" | "i") => false, _ => place.look.bold },
+        italic: match sty { .Some("p" | "b") => false, _ => !normal },
+        normal,
+    }
+    let literal = normal || math_flag(t, properties, "m:lit")
+    for s in t.each(node, "m:t") {
+        let text: view str = t.text(s)
+        if t.attr(s, "xml:space") is .None { text = text.trim_view() }
+        w.letters(m, place, text, style, literal, mut out)
+    }
+}
+/// `literal` characters are letters to their neighbours, whatever they are.
+priv fn MathWork.letters(mut w: MathWork, m: MathInput, p: MathPlace, text: view str, style: LetterStyle, literal: bool, mut out: Vec<MathBox>) {
+    let c = m.constants(p)
+    for cp in text.chars() {
+        if cp == '&' && !literal { out.push(MathBox { align_mark: true }); continue }
+        // Signs that only say how to read what follows, and controls.
+        if cp < 0x20 || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2061 && cp <= 0x2064) || cp == 0xFEFF { continue }
+        let box = w.character(m, c, p, cp, style)
+        if literal { box.class = .Ordinary }
+        out.push(move box)
+    }
 }

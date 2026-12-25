@@ -1,0 +1,161 @@
+namespace office.math
+
+/// Puts a superscript and a subscript beside `base`; either may be empty.
+fn MathWork.attach(mut w: MathWork, m: MathInput, p: MathPlace, move base: MathBox, move over: MathBox, move under: MathBox) -> MathBox {
+    let c = m.constants(p)
+    let size = p.size(c)
+    let up: f64 = 0.0
+    let down: f64 = 0.0
+    if !over.items.is_empty() {
+        up = (if p.cramped { c.superscript_shift_cramped } else { c.superscript_shift }) * size
+        if !base.single { up = up.max(base.ascent - c.superscript_drop_max * size) }
+        up = up.max(over.descent + c.superscript_bottom_min * size)
+    }
+    if !under.items.is_empty() {
+        down = c.subscript_shift * size
+        if !base.single { down = down.max(base.descent + c.subscript_drop_min * size) }
+        down = down.max(under.ascent - c.subscript_top_max * size)
+    }
+    if !over.items.is_empty() && !under.items.is_empty() {
+        let short = c.script_gap * size - (up - over.descent - under.ascent + down)
+        if short > 0.0 { down += short }
+    }
+    let out = MathBox { width: base.width, class: base.class }
+    let lean = base.lean
+    let after = (over.width + over.lean + lean).max(under.width + under.lean)
+    let any = !over.items.is_empty() || !under.items.is_empty()
+    let at = base.width
+    out.place(move base, 0.0, 0.0)
+    if !under.items.is_empty() { out.place(move under, at, down) }
+    if !over.items.is_empty() { out.place(move over, at + lean, -up) }
+    if any { out.width = at + after + c.space_after_script * size } else { out.lean = lean }
+    out
+}
+fn MathWork.scripts<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let before = t.is(node, "m:sPre")
+    let base = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
+    let one = single_child(t, t.child(node, "m:e"))
+    base.single = one
+    let over = w.sequence(m, host, p.script(false), t.child(node, "m:sup"), depth)?
+    let under = w.sequence(m, host, p.script(true), t.child(node, "m:sub"), depth)?
+    if !before { return w.attach(m, p, move base, move over, move under) }
+    // Scripts in front: an empty base as high as the real one carries them, set to the right.
+    let wide = (over.width + over.lean).max(under.width + under.lean)
+    let (over_at, under_at) = (wide - over.width - over.lean, wide - under.width - under.lean)
+    let ghost = MathBox { ascent: base.ascent, descent: base.descent, single: base.single }
+    let out = w.attach(m, p, move ghost, indented(move over, over_at), indented(move under, under_at))
+    out.append(move base)
+    out.class = .Ordinary
+    out
+}
+priv fn indented(move box: MathBox, by: f64) -> MathBox {
+    let out = MathBox { width: box.width + by, lean: box.lean }
+    out.place(move box, by, 0.0)
+    out
+}
+/// Whether an argument is one run of one character.
+priv fn single_child(t: office.opc.Tree, node: office.opc.Node) -> bool {
+    let count: u64 = 0
+    for c in t.children(node) {
+        if t.name(c).ends_with("Pr") { continue }
+        if !t.is(c, "m:r") { return false }
+        for s in t.each(c, "m:t") { for _ in t.text(s).trim().chars() { count += 1; if count > 1 { return false } } }
+    }
+    count == 1
+}
+
+fn MathWork.nary<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let properties = t.child(node, "m:naryPr")
+    let signs = m.signs(host, p, properties)
+    let c = m.constants(p)
+    let size = p.size(c)
+    let character = math_character(t, properties, "m:chr", 0x222B)
+    let integral = character >= 0x222B && character <= 0x2233
+    let sign = if character == 0 { MathBox {} } else { w.operator(m, c, signs, character, integral) }
+    let over = if math_flag(t, properties, "m:supHide") { MathBox {} } else { w.sequence(m, host, p.script(false), t.child(node, "m:sup"), depth)? }
+    let under = if math_flag(t, properties, "m:subHide") { MathBox {} } else { w.sequence(m, host, p.script(true), t.child(node, "m:sub"), depth)? }
+    let stacked = match math_value(t, properties, "m:limLoc") { .Some("undOvr") => true, .Some("subSup") => false, _ => !integral && p.level == .Display }
+    let out = if stacked { stack_limits(c, size, move sign, move over, move under) } else { w.attach(m, p, move sign, move over, move under) }
+    out.class = .Operator
+    let rest = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
+    if !rest.items.is_empty() {
+        out.width += 3.0 / 18.0 * size
+        out.append(move rest)
+    }
+    out.class = .Applied
+    out
+}
+/// A sum, integral or other sign that is larger than text, in the middle between the lines.
+priv fn MathWork.operator(mut w: MathWork, m: MathInput, c: office.font.MathConstants, p: MathPlace, character: u32, integral: bool) -> MathBox {
+    let size = p.size(c)
+    let plain = w.character(m, c, p, character, LetterStyle { italic: false })
+    if p.level == .Display {
+        let wanted = c.display_operator_height * size * if integral { 1.5 } else { 1.0 }
+        let height = plain.ascent + plain.descent
+        if height > 0.0 && height < wanted {
+            let bigger = w.stretched(m, c, p, character, wanted, true)
+            let k = wanted / height
+            // Stretched upwards alone, a sign looks wrong: enlarge it both ways.
+            let grown = false
+            for item in mut bigger.items {
+                if item is .Glyph(g) { if g.stretch_y > g.stretch_x * 1.01 { item = .Glyph(.{ stretch_x: g.stretch_x * k, x: g.x * k, ..g }); grown = true } }
+            }
+            if grown { bigger.width *= k }
+            plain = move bigger
+        }
+    }
+    let middle = (plain.ascent - plain.descent) / 2.0
+    let out = raised(move plain, c.axis_height * size - middle)
+    out.single = false
+    out
+}
+/// Limits above and below a sign, all centred.
+fn stack_limits(c: office.font.MathConstants, size: f64, move base: MathBox, move over: MathBox, move under: MathBox) -> MathBox {
+    let wide = base.width.max(over.width + over.lean).max(under.width + under.lean)
+    let out = MathBox { width: wide, class: base.class }
+    let (ascent, descent) = (base.ascent, base.descent)
+    let base_at = (wide - base.width) / 2.0
+    out.place(move base, base_at, 0.0)
+    if !over.items.is_empty() {
+        let up = ascent + (c.upper_limit_gap * size + over.descent).max(c.upper_limit_rise * size)
+        let at = (wide - over.width - over.lean) / 2.0
+        out.place(move over, at, -up)
+    }
+    if !under.items.is_empty() {
+        let down = descent + (c.lower_limit_gap * size + under.ascent).max(c.lower_limit_drop * size)
+        let at = (wide - under.width - under.lean) / 2.0
+        out.place(move under, at, down)
+    }
+    out
+}
+fn MathWork.limit<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let above = t.is(node, "m:limUpp")
+    let c = m.constants(p)
+    let base = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
+    let limit = w.sequence(m, host, p.script(!above), t.child(node, "m:lim"), depth)?
+    let empty = MathBox {}
+    let out = if above { stack_limits(c, p.size(c), move base, move limit, move empty) } else { stack_limits(c, p.size(c), move base, move empty, move limit) }
+    out
+}
+fn MathWork.function<H: MathHost>(
+    mut w: MathWork, m: MathInput, host: H, p: MathPlace, node: office.opc.Node, depth: u64,
+) -> MathBox fails { office.base.Error } {
+    let t = m.tree
+    let c = m.constants(p)
+    let out = w.sequence(m, host, p, t.child(node, "m:fName"), depth)?
+    let argument = w.sequence(m, host, p, t.child(node, "m:e"), depth)?
+    // Brackets stand close to the name.
+    if !argument.items.is_empty() && !out.items.is_empty() && argument.class != .Opening { out.width += 3.0 / 18.0 * p.size(c) }
+    out.append(move argument)
+    out.class = .Applied
+    out
+}

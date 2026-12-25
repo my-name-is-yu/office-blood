@@ -1,0 +1,112 @@
+namespace office.math
+
+/// A piece of an equation around its own origin, the start of its baseline. Sizes are in points, y down.
+struct MathBox {
+    width: f64 = 0.0
+    /// Above and below the baseline. Either may be negative.
+    ascent: f64 = 0.0
+    descent: f64 = 0.0
+    /// How far the ink leans out past `width`: superscripts move right by this much.
+    lean: f64 = 0.0
+    class: MathClass = .Ordinary
+    /// One character, whose scripts sit at fixed heights.
+    single: bool = false
+    /// Where the columns of an equation array meet.
+    align_mark: bool = false
+    items: Vec<MathItem> = []
+}
+enum MathItem {
+    Glyph { glyph: MathGlyph }
+    Rule { rect: office.base.Rect, paint: office.scene.Paint }
+    Shape { path: office.base.Path, paint: office.scene.Paint }
+}
+/// `x` and `y` are its origin; the glyph is stretched about it.
+@derive(Copy)
+struct MathGlyph {
+    font: office.base.FontId
+    gid: u16
+    character: u32
+    x: f64 = 0.0
+    y: f64 = 0.0
+    size: f64
+    stretch_x: f64 = 1.0
+    stretch_y: f64 = 1.0
+    paint: office.scene.Paint
+    synthetic_bold: bool = false
+    synthetic_italic: bool = false
+}
+
+/// Puts `inner` into the box with its origin at (`dx`, `dy`) and makes the box as high as needed; `width` stays.
+fn MathBox.place(mut b: MathBox, move inner: MathBox, dx: f64, dy: f64) {
+    if b.items.is_empty() && b.ascent == 0.0 && b.descent == 0.0 {
+        b.ascent = inner.ascent - dy
+        b.descent = inner.descent + dy
+    } else {
+        b.ascent = b.ascent.max(inner.ascent - dy)
+        b.descent = b.descent.max(inner.descent + dy)
+    }
+    let MathBox { items, .. } = move inner
+    for item in move items {
+        match move item {
+            .Glyph(g) => b.items.push(.Glyph(.{ x: g.x + dx, y: g.y + dy, ..g })),
+            .Rule { rect, paint } => b.items.push(.Rule { rect: rect.translate(dx, dy), paint }),
+            .Shape { path, paint } => {
+                path.transform(office.base.Matrix.translation(dx, dy))
+                b.items.push(.Shape { path: move path, paint })
+            },
+        }
+    }
+}
+/// Puts `inner` at the end of the baseline and moves on by its width.
+fn MathBox.append(mut b: MathBox, move inner: MathBox) {
+    let at = b.width
+    b.width += inner.width
+    b.lean = inner.lean
+    b.place(move inner, at, 0.0)
+}
+fn MathBox.rule(mut b: MathBox, rect: office.base.Rect, paint: office.scene.Paint) {
+    b.items.push(.Rule { rect, paint })
+    b.ascent = b.ascent.max(-rect.y)
+    b.descent = b.descent.max(rect.bottom())
+}
+
+fn MathBox.draw(b: MathBox, mut page: office.scene.PageBuilder, at: office.base.Point) {
+    let glyphs: Vec<office.scene.Glyph> = []
+    let text = ""
+    let first: Option<MathGlyph> = .None
+    for item in b.items {
+        match item {
+            .Glyph(g) => {
+                if first is .Some(f) {
+                    let same = f.font == g.font && f.size == g.size && f.stretch_x == g.stretch_x && f.stretch_y == g.stretch_y
+                        && f.paint == g.paint && f.synthetic_bold == g.synthetic_bold && f.synthetic_italic == g.synthetic_italic
+                    if !same { flush_glyphs(mut page, f, at, mut glyphs, mut text); first = .Some(g) }
+                } else { first = .Some(g) }
+                let f = first ?? g
+                glyphs.push(.{
+                    x: ((g.x - f.x) / f.stretch_x).to_f32(), y: ((g.y - f.y) / f.stretch_y).to_f32(), cluster: text.len().to_u32(), id: g.gid,
+                })
+                if std.text.Char.check(g.character) is .Some(c) { std.text.push_char(mut text, c) }
+            },
+            .Rule { rect, paint } => page.fill_rect(rect.translate(at.x, at.y), paint),
+            .Shape { path, paint } => {
+                page.save()
+                page.translate(at.x, at.y)
+                page.fill(path, .NonZero, paint)
+                page.restore()
+            },
+        }
+    }
+    if first is .Some(f) { flush_glyphs(mut page, f, at, mut glyphs, mut text) }
+}
+priv fn flush_glyphs(
+    mut page: office.scene.PageBuilder, first: MathGlyph, at: office.base.Point, mut glyphs: Vec<office.scene.Glyph>, mut text: str,
+) {
+    let run = office.scene.GlyphRun.at(first.font, first.size, .{}, first.paint)
+    run.matrix = office.base.Matrix { a: first.stretch_x, d: first.stretch_y, e: at.x + first.x, f: at.y + first.y }
+    run.synthetic_bold = first.synthetic_bold
+    run.synthetic_italic = first.synthetic_italic
+    page.glyphs(run, glyphs, text)
+    glyphs.clear()
+    text.clear()
+}

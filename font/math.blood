@@ -1,0 +1,134 @@
+namespace office.font
+
+/// The `MATH` table of a face: how to build equations with it.
+@derive(Copy)
+pub struct MathTable {
+    pub constants: MathConstants
+    priv variants: u64
+}
+/// Distances for equations as parts of the font size, all counted positive. The defaults are those of a book face.
+@derive(Copy, Eq, Show)
+pub struct MathConstants {
+    /// The size of scripts, and of scripts in scripts.
+    pub script_scale: f64 = 0.73
+    pub script_script_scale: f64 = 0.6
+    pub display_operator_height: f64 = 1.3
+    pub axis_height: f64 = 0.28
+    pub accent_base_height: f64 = 0.47
+    pub subscript_shift: f64 = 0.21
+    pub subscript_top_max: f64 = 0.37
+    pub subscript_drop_min: f64 = 0.16
+    pub superscript_shift: f64 = 0.36
+    pub superscript_shift_cramped: f64 = 0.3
+    pub superscript_bottom_min: f64 = 0.12
+    pub superscript_drop_max: f64 = 0.23
+    pub script_gap: f64 = 0.17
+    pub space_after_script: f64 = 0.04
+    pub upper_limit_gap: f64 = 0.11
+    pub upper_limit_rise: f64 = 0.23
+    pub lower_limit_gap: f64 = 0.11
+    pub lower_limit_drop: f64 = 0.6
+    pub numerator_shift: f64 = 0.42
+    pub numerator_shift_display: f64 = 0.6
+    pub denominator_shift: f64 = 0.36
+    pub denominator_shift_display: f64 = 0.65
+    pub numerator_gap: f64 = 0.065
+    pub numerator_gap_display: f64 = 0.13
+    pub denominator_gap: f64 = 0.065
+    pub denominator_gap_display: f64 = 0.13
+    pub rule: f64 = 0.065
+    pub bar_gap: f64 = 0.15
+    pub radical_gap: f64 = 0.08
+    pub radical_gap_display: f64 = 0.15
+    pub radical_rule: f64 = 0.065
+}
+/// A piece of a glyph that can be made any length. Neighbours overlap by up to `start` and `end`, at their joints.
+@derive(Copy, Eq, Show)
+pub struct GlyphPart { pub gid: u16, pub start: f64, pub end: f64, pub full: f64, pub repeats: bool }
+
+/// The table, if the face has one.
+pub fn Face.math(f: Face) -> Option<MathTable> {
+    let s = f.info.tables.math
+    if !s.is_some() || s.len() < 10 { return .None }
+    let from = u16_at(f.data, s.at + 4)
+    let variants = u16_at(f.data, s.at + 8)
+    .Some(.{
+        constants: if from == 0 { MathConstants {} } else { math_constants(f, s.at + from) },
+        variants: if variants == 0 { 0 } else { s.at + variants },
+    })
+}
+priv fn math_constants(f: Face, at: u64) -> MathConstants {
+    MathConstants {
+        script_scale: (i16_at(f.data, at) / 100.0).max(0.3).min(1.0),
+        script_script_scale: (i16_at(f.data, at + 2) / 100.0).max(0.3).min(1.0),
+        display_operator_height: u16_at(f.data, at + 6).to_f64() / f.info.tables.upem,
+        axis_height: math_value(f, at, 1),
+        accent_base_height: math_value(f, at, 2),
+        subscript_shift: math_value(f, at, 4),
+        subscript_top_max: math_value(f, at, 5),
+        subscript_drop_min: math_value(f, at, 6),
+        superscript_shift: math_value(f, at, 7),
+        superscript_shift_cramped: math_value(f, at, 8),
+        superscript_bottom_min: math_value(f, at, 9),
+        superscript_drop_max: math_value(f, at, 10),
+        script_gap: math_value(f, at, 11),
+        space_after_script: math_value(f, at, 13),
+        upper_limit_gap: math_value(f, at, 14),
+        upper_limit_rise: math_value(f, at, 15),
+        lower_limit_gap: math_value(f, at, 16),
+        lower_limit_drop: math_value(f, at, 17),
+        numerator_shift: math_value(f, at, 28),
+        numerator_shift_display: math_value(f, at, 29),
+        denominator_shift: math_value(f, at, 30),
+        denominator_shift_display: math_value(f, at, 31),
+        numerator_gap: math_value(f, at, 32),
+        numerator_gap_display: math_value(f, at, 33),
+        rule: math_value(f, at, 34),
+        denominator_gap: math_value(f, at, 35),
+        denominator_gap_display: math_value(f, at, 36),
+        bar_gap: math_value(f, at, 39),
+        radical_gap: math_value(f, at, 45),
+        radical_gap_display: math_value(f, at, 46),
+        radical_rule: math_value(f, at, 47),
+    }
+}
+/// Record `i` of the value records that follow the first four numbers.
+priv fn math_value(f: Face, at: u64, i: u64) -> f64 { (i16_at(f.data, at + 8 + 4 * i) / f.info.tables.upem).max(-1.0).min(4.0) }
+
+/// The larger forms of a glyph, smallest first, each with its height, or its width when not `upright`.
+pub fn Face.math_variants(f: Face, table: MathTable, gid: u16, upright: bool, mut out: Vec<(u16, f64)>) {
+    out.clear()
+    let at = f.math_construction(table, gid, upright) ?? { return }
+    for i in 0..std.num.min(u16_at(f.data, at + 2), 64) {
+        let r = at + 4 + 4 * i
+        out.push((u16_at(f.data, r).to_u16(), u16_at(f.data, r + 2).to_f64() / f.info.tables.upem))
+    }
+}
+/// The pieces that make the glyph any size, from the bottom up or from left to right, and how much neighbours must overlap at
+/// least. No pieces when the font has none.
+pub fn Face.math_parts(f: Face, table: MathTable, gid: u16, upright: bool, mut out: Vec<GlyphPart>) -> f64 {
+    out.clear()
+    let at = f.math_construction(table, gid, upright) ?? { return 0.0 }
+    let from = u16_at(f.data, at)
+    if from == 0 { return 0.0 }
+    let upem = f.info.tables.upem
+    for i in 0..std.num.min(u16_at(f.data, at + from + 4), 32) {
+        let r = at + from + 6 + 10 * i
+        out.push(.{
+            gid: u16_at(f.data, r).to_u16(), start: u16_at(f.data, r + 2).to_f64() / upem, end: u16_at(f.data, r + 4).to_f64() / upem,
+            full: u16_at(f.data, r + 6).to_f64() / upem, repeats: u16_at(f.data, r + 8) & 1 == 1,
+        })
+    }
+    u16_at(f.data, table.variants).to_f64() / upem
+}
+priv fn Face.math_construction(f: Face, table: MathTable, gid: u16, upright: bool) -> Option<u64> {
+    let v = table.variants
+    if v == 0 { return .None }
+    let covered = u16_at(f.data, v + if upright { 2 } else { 4 })
+    if covered == 0 { return .None }
+    let i = coverage(f.data, v + covered, gid.to_u64())?
+    let count = u16_at(f.data, v + 6)
+    if i >= u16_at(f.data, v + if upright { 6 } else { 8 }) { return .None }
+    let to = u16_at(f.data, v + 10 + 2 * (i + if upright { 0 } else { count }))
+    if to == 0 { .None } else { .Some(v + to) }
+}
