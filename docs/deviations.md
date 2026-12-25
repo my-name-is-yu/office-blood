@@ -60,3 +60,4 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX objects at the right of the margin or column stand at its edge; LibreOffice before 25.2 keeps their distance to the text free as well.
 - DOCX frames that follow each other at the same height keep the order of the text; LibreOffice puts the last one on top.
 - DOCX sections with vertical text: full-width characters are one type size apart; LibreOffice sets them wider with some fonts.
+- XLSX formulas: results that depend on today are computed again, and all of them when the file asks for it (`fullCalcOnLoad`, as Python libraries write), as Excel does on opening.

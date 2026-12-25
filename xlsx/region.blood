@@ -379,7 +379,7 @@ priv fn RegionDrawer.draw_text(
         }
     }
     d.writer.place(mut kit, mut page, fonts, v.grid, look, area, reach)
-    if c.phonetic && look.align.rotation == 0 && (c.kind == .Shared || c.kind == .Inline) {
+    if c.is_phonetic() && look.align.rotation == 0 && (c.kind == .Shared || c.kind == .Inline) {
         d.writer.draw_reading(mut kit, mut page, fonts, v.all[v.index].strings_of(c, v.workbook), c.text_id())
     }
 }

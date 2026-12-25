@@ -1,0 +1,74 @@
+namespace office.xlsx
+
+/// The formulas of a sheet, kept until the values that depend on them are settled.
+struct SheetFormulas {
+    /// By rising cell.
+    items: Vec<CellFormula>
+    /// The formulas one after the other.
+    text: std.bytes.Bytes
+    /// The first cell of each shared formula.
+    shared: Map<u64, CellFormula>
+    /// The areas of array formulas.
+    arrays: Vec<CellRange>
+    /// Some cells have no value, or one that cannot be believed.
+    unsaved: bool
+    /// Some formula asks for the date.
+    dated: bool
+}
+/// `text[start..end]` is the formula; an empty one stands for the shared formula with the number `shared`, or for the
+/// formula of the array `arrays[array - 1]` when the cell is not the first one of it.
+@derive(Copy)
+struct CellFormula { row: u32, column: u32, start: u32, end: u32, shared: u32, array: u32, trust: Trust }
+@derive(Copy, Eq)
+enum Trust {
+    Saved
+    /// Saved as text that reads as a number: only a number may replace it.
+    Doubtful
+    /// Saved without a value.
+    None
+}
+
+fn SheetFormulas.new() -> SheetFormulas { SheetFormulas { items: [], text: .new(), shared: Map.new(), arrays: [], unsaved: false, dated: false } }
+/// Adds the formula of a cell. `area` is that of an array formula.
+fn SheetFormulas.add(mut f: SheetFormulas, row: u32, column: u32, formula: [u8], shared: Option<u64>, area: Option<CellRange>, trust: Trust) {
+    let start = f.text.len().to_u32()
+    f.text.push_bytes(formula)
+    let item = CellFormula { row, column, start, end: f.text.len().to_u32(), shared: (shared ?? 0).to_u32(), array: 0, trust }
+    if area is .Some(a) { f.arrays.push(a); item.array = f.arrays.len().to_u32() }
+    if shared is .Some(n) { if formula.len() > 0 && !f.shared.contains(n) { f.shared.insert(n, item) } }
+    if trust != .Saved { f.unsaved = true }
+    f.dated = f.dated || asks_for_date(formula)
+    f.items.push(item)
+}
+/// Whether a formula holds a call of TODAY or NOW, in capitals as files have them.
+fn asks_for_date(formula: [u8]) -> bool {
+    for i in 3..formula.len() {
+        if formula[i] != '(' { continue }
+        if formula[i - 1] == 'W' && formula[i - 2] == 'O' && formula[i - 3] == 'N' { return true }
+        if i >= 5 && formula[i - 1] == 'Y' && formula[i - 2] == 'A' && formula[i - 3] == 'D' && formula[i - 4] == 'O' && formula[i - 5] == 'T' { return true }
+    }
+    false
+}
+fn SheetFormulas.sort(mut f: SheetFormulas) { f.items.sort_by { a, b => a.row.cmp(b.row).then(a.column.cmp(b.column)) } }
+fn SheetFormulas.find(f: SheetFormulas, row: u32, column: u32) -> Option<CellFormula> {
+    let (lo, hi) = (0u64, f.items.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let m = f.items[mid]
+        if m.row < row || m.row == row && m.column < column { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < f.items.len() && f.items[lo].row == row && f.items[lo].column == column { .Some(f.items[lo]) } else { .None }
+}
+/// A formula with the cell that its references are relative to, and the area of its array.
+fn SheetFormulas.written(f: SheetFormulas, item: CellFormula) -> office.formula.Unsaved {
+    let array: Option<CellRange> = if item.array > 0 { .Some(f.arrays[item.array.to_u64() - 1]) } else { .None }
+    let from = item
+    if item.start == item.end {
+        if array is .Some(a) { from = f.find(a.top, a.left) ?? item } else { from = f.shared.lookup(item.shared.to_u64()) ?? item }
+    }
+    let text: [u8] = f.text
+    .{
+        formula: std.text.from_utf8_lossy(text[from.start.to_u64()..from.end.to_u64()]), row: from.row, column: from.column,
+        array: if array is .Some(a) { .Some(.{ sheet: 0, top: a.top, left: a.left, bottom: a.bottom, right: a.right }) } else { .None },
+    }
+}

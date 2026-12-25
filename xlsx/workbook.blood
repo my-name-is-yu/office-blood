@@ -16,6 +16,10 @@ pub struct Workbook {
     /// The part, the source of the relationships of `sheets`.
     pub part: str
     pub active: u64
+    /// The file asks for all formulas to be computed when it is opened.
+    pub recalculate: bool = false
+    /// Formulas are computed only when the user asks.
+    pub manual: bool = false
 }
 pub struct SheetEntry {
     pub name: str
@@ -76,6 +80,7 @@ pub fn Workbook.load(package: office.opc.Package, main: str, options: office.bas
             hidden: t.attr_bool(n, "hidden") ?? false,
         })
     }
+    let mode = t.child(root, "x:calcPr")
     let view = t.child(t.child(root, "x:bookViews"), "x:workbookView")
     let active = std.num.max(t.attr_i64(view, "activeTab") ?? 0, 0).to_u64()
     let japanese = styles.japanese
@@ -84,5 +89,6 @@ pub fn Workbook.load(package: office.opc.Package, main: str, options: office.bas
     Workbook {
         sheets: move sheets, styles: move styles, strings: move strings, names: move names, tables: move tables, theme: move theme, palette,
         date1904: t.attr_bool(t.child(root, "x:workbookPr"), "date1904") ?? false, japanese, part: main.clone(), active,
+        recalculate: t.attr_bool(mode, "fullCalcOnLoad") ?? false, manual: t.attr(mode, "calcMode") is .Some("manual"),
     }
 }

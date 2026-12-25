@@ -14,7 +14,12 @@ pub struct Evaluator<S> {
     arrays: bool
     /// The names that LET has given, the latest last.
     scope: Vec<(str, Value)>
-    computed: Map<(u32, u32, u32), Value>
+    /// The values of cells, and whether they depend on the date.
+    computed: Map<(u32, u32, u32), (Value, bool)>
+    /// The lists that array formulas gave, by sheet and first cell.
+    lists: Map<(u32, u32, u32), (Array, bool)>
+    /// Set when a formula, or one it depends on, asks for the date.
+    pub dated: bool
     /// Cells and names whose formula is being computed, to end circles.
     running: Vec<(u32, u32, u32)>
     /// A cell that was met too deep in others: it is computed first, and what asked for it again.
@@ -27,7 +32,7 @@ pub struct Evaluator<S> {
 }
 /// A sum of numbers with what rounding has lost so far.
 @derive(Copy)
-struct RunningSum { bottom: u32, count: u64, sum: f64, lost: f64 }
+struct RunningSum { bottom: u32, count: u64, sum: f64, lost: f64, dated: bool }
 fn RunningSum.add(mut r: RunningSum, x: f64) { let y = x - r.lost; let t = r.sum + y; r.lost = (t - r.sum) - y; r.sum = t; r.count += 1 }
 /// Digits that only the binary form of the numbers brings in are dropped, as in Excel.
 fn RunningSum.total(r: RunningSum) -> f64 { if r.count > 1 && r.sum.is_finite() { office.numfmt.round_digits(r.sum) } else { r.sum } }
@@ -43,7 +48,7 @@ const MAX_ITEMS: u64 = 2_000_000
 pub fn Evaluator.new<S>(move source: S, options: office.base.Options, date1904: bool) -> Evaluator<S> {
     Evaluator {
         source: move source, limits: options.limits, now: options.now, date1904, unknown: [], place: Place { sheet: 0, row: 0, column: 0, base_row: 0, base_column: 0 },
-        arrays: false, scope: [], computed: Map.new(), running: [], deferred: .None, sums: Map.new(), steps: 0, counts: CountCache.new(),
+        arrays: false, scope: [], computed: Map.new(), lists: Map.new(), dated: false, running: [], deferred: .None, sums: Map.new(), steps: 0, counts: CountCache.new(),
     }
 }
 /// Computes a formula for one cell. The result is a single value: of a list or an area the one that Excel shows.
@@ -81,7 +86,7 @@ pub fn Evaluator.cell<S: Source>(mut e: Evaluator<S>, sheet: u32, row: u32, colu
         if e.deferred is .Some(first) {
             e.deferred = .None
             // Cells that ask for each other in a circle count as 0.
-            if waiting.contains(first) { e.computed.insert(first, .Number(0.0)) } else { waiting.push(first) }
+            if waiting.contains(first) { e.computed.insert(first, (.Number(0.0), false)) } else { waiting.push(first) }
             continue
         }
         let _ = waiting.try_pop()
@@ -91,20 +96,47 @@ pub fn Evaluator.cell<S: Source>(mut e: Evaluator<S>, sheet: u32, row: u32, colu
 /// How many cells may be computed inside each other.
 priv const MAX_CELLS_DEEP: u64 = 50
 priv fn Evaluator.compute<S: Source>(mut e: Evaluator<S>, key: (u32, u32, u32)) -> Value fails { office.base.Error } {
-    if e.computed.get_view(key) is .Some(v) { return v.to_owned() }
+    if e.computed.get_view(key) is .Some(known) { e.dated = e.dated || known.1; return known.0.clone() }
     if e.running.contains(key) || e.deferred.is_some() { return .Number(0.0) }
     if e.running.len() >= MAX_CELLS_DEEP { e.deferred = .Some(key); return .Number(0.0) }
     let (sheet, row, column) = key
     let .Some(u) = e.source.unsaved(sheet, row, column) else { return .Empty }
     e.running.push(key)
-    let f = Formula.parse(u.formula) ?? Formula { nodes: [.Error(BAD_NAME)], args: [], texts: [], refs: [], root: 0 }
     let scope = std.mem.take(mut e.scope)
-    let v = e.run(f, .{ sheet, row, column, base_row: u.row, base_column: u.column }, u.array)?
+    let before = std.mem.replace(mut e.dated, false)
+    let v = if u.array is .Some(a) { e.array_item(key, a, u)? } else {
+        e.run(read_or_name(u.formula), .{ sheet, row, column, base_row: u.row, base_column: u.column }, false)?
+    }
     e.scope = move scope
     let _ = e.running.try_pop()
     let out: Value = if v is .Empty { .Number(0.0) } else { move v }
-    if e.deferred.is_none() { e.computed.insert(key, out.clone()) }
+    if e.deferred.is_none() { e.computed.insert(key, (out.clone(), e.dated)) }
+    e.dated = e.dated || before
     out
+}
+/// What cannot be read gives `#NAME?`.
+priv fn read_or_name(formula: str) -> Formula { Formula.parse(formula) ?? Formula { nodes: [.Error(BAD_NAME)], args: [], texts: [], refs: [], root: 0 } }
+/// The value of one cell of an array formula: a single row, column or value repeats, and places beyond the list give `#N/A`.
+priv fn Evaluator.array_item<S: Source>(mut e: Evaluator<S>, key: (u32, u32, u32), a: Area, u: Unsaved) -> Value fails { office.base.Error } {
+    let (sheet, row, column) = key
+    let first = (sheet, a.top, a.left)
+    if !e.lists.contains(first) {
+        let (place, mode) = (e.place, e.arrays)
+        e.place = .{ sheet, row: a.top, column: a.left, base_row: u.row, base_column: u.column }
+        e.arrays = true
+        let f = read_or_name(u.formula)
+        let v = e.node(f, f.root, 0)?
+        let list = e.to_array(v)?
+        e.place = place
+        e.arrays = mode
+        if e.deferred.is_some() { return .Number(0.0) }
+        e.lists.insert(first, (move list, e.dated))
+    }
+    let known = e.lists.get_view(first) ?? { return .Empty }
+    e.dated = e.dated || known.1
+    let list = known.0
+    let (r, c) = (if list.rows == 1 { 0 } else { row - a.top }, if list.columns == 1 { 0 } else { column - a.left })
+    if r < list.rows && c < list.columns { list.items[(r * list.columns + c).to_u64()].clone() } else { error(NOT_FOUND) }
 }
 fn Evaluator.tick<S>(mut e: Evaluator<S>) fails { office.base.Error } {
     e.steps += 1
@@ -345,6 +377,7 @@ fn Evaluator.call<S: Source>(mut e: Evaluator<S>, f: Formula, name: str, kind: F
         .Unknown => { e.note_unknown(name); error(BAD_NAME) },
         .Lazy => e.lazy_function(f, name, args, depth)?,
         .Scalar => {
+            if name == "TODAY" || name == "NOW" { e.dated = true }
             let values: Vec<Value> = []
             let lists = false
             for a in args {

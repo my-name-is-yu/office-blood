@@ -1,0 +1,84 @@
+namespace office.xlsx
+
+/// Which results of formulas are taken over.
+@derive(Copy, Eq)
+priv enum Taken {
+    /// Those of cells that were saved without a value.
+    Unsaved
+    /// All, for a file that asks to be computed when it is opened.
+    All
+    /// Those that depend on the date.
+    Dated
+}
+priv struct Result { sheet: u64, row: u32, column: u32, trust: Trust, value: office.formula.Value }
+
+/// Sets the values of formulas as Excel does when it opens the file: those saved without one, all when the file asks for
+/// it, and those that depend on the date. Call it once all sheets are read and before `SheetFormats.prepare`. A formula
+/// that cannot be computed gives a warning when it had no value.
+pub fn compute_missing(workbook: Workbook, mut sheets: Vec<Cells>, options: office.base.Options, mut warnings: office.base.Warnings) fails { office.base.Error } {
+    let (unsaved, dated) = (false, false)
+    for s in sheets { unsaved = unsaved || s.formulas.unsaved; dated = dated || s.formulas.dated }
+    for n in workbook.names { dated = dated || asks_for_date(n.formula) }
+    if workbook.recalculate { compute_again(workbook, mut sheets, .All, options, mut warnings)? } else {
+        if unsaved { compute_again(workbook, mut sheets, .Unsaved, options, mut warnings)? }
+        if dated && !workbook.manual { compute_again(workbook, mut sheets, .Dated, options, mut warnings)? }
+    }
+    for s in mut sheets { s.formulas = .new() }
+}
+priv fn compute_again(workbook: Workbook, mut sheets: Vec<Cells>, taken: Taken, options: office.base.Options, mut warnings: office.base.Warnings) fails { office.base.Error } {
+    let results: Vec<Result> = []
+    let unknown: Vec<str> = []
+    // Half of the time stays for the pages.
+    let limits = options.limits
+    let now = std.perf.now_ns()
+    if limits.deadline_ns != std.u64.MAX && limits.deadline_ns > now { limits.deadline_ns = now + (limits.deadline_ns - now) / 2 }
+    let done = try { compute_all(workbook, sheets, taken, .{ limits, ..options.clone() }, mut results, mut unknown)?; true } catch {
+        office.base.Error.LimitExceeded(limit) => { if limit != .Time { fail .LimitExceeded(limit) }; options.limits.check_time()?; false },
+        _ => ?,
+    }
+    let lost = false
+    for r in results { if !sheets[r.sheet].take_result(r, taken) { lost = true } }
+    if taken == .Unsaved || lost { for name in unknown { warnings.add(.FormulaWithoutValue, name) } }
+    if !done && taken != .Dated { warnings.add(.FormulaWithoutValue, "too many to compute in time") }
+}
+/// Computes the formulas of all sheets into `results`, with the names of functions that are not known.
+priv fn compute_all(
+    workbook: Workbook, sheets: Vec<Cells>, taken: Taken, options: office.base.Options, mut results: Vec<Result>, mut unknown: Vec<str>,
+) fails { office.base.Error } {
+    let e = office.formula.Evaluator.new<BookSource>(BookSource { workbook, sheets, all_open: taken != .Unsaved }, options, workbook.date1904)
+    // Cells with a text that may stay come last, as what is missing for them needs no warning.
+    for doubtful in [false, true] {
+        for i in 0..sheets.len() {
+            for f in sheets[i].formulas.items {
+                options.limits.check_time()?
+                if (f.trust == .Doubtful) != doubtful || taken == .Unsaved && f.trust == .Saved { continue }
+                e.dated = false
+                let value = e.cell(i.to_u32(), f.row, f.column)?
+                if taken == .Dated && !e.dated { continue }
+                results.push(.{ sheet: i, row: f.row, column: f.column, trust: f.trust, value: move value })
+            }
+        }
+        if !doubtful { unknown = e.unknown.clone() }
+    }
+}
+/// Puts a result into its cell, unless what was saved is better. False when the cell now shows something wrong.
+priv fn Cells.take_result(mut c: Cells, r: Result, taken: Taken) -> bool {
+    let at = c.find_row(r.row) ?? { return true }
+    let i = c.rows[at].first.to_u64() + c.first_cell_from(c.rows[at], r.column)
+    let before = c.cells[i]
+    if taken == .Unsaved && r.trust == .Doubtful && !(r.value is .Number(_)) { return true }
+    if before.kind != .Empty && taken != .Unsaved {
+        // Functions that are missing here, and other workbooks. Libraries that compute nothing write 0.
+        if r.value is .Error(fault) { if fault.code == 4 || fault.code == 3 || taken == .Dated { return before.kind != .Number || before.value != 0.0 } }
+    }
+    let (kind, value): (CellKind, f64) = match r.value {
+        .Number(value) => (.Number, value),
+        .Bool(value) => (.Bool, if value { 1.0 } else { 0.0 }),
+        .Error(fault) => if fault.code == 4 { (.Empty, 0.0) } else { (.Error, fault.code.to_f64()) },
+        .Text(value) => (.Inline, c.strings.add_plain(value).to_f64()),
+        _ => (.Number, 0.0),
+    }
+    c.cells[i].kind = kind
+    c.cells[i].value = value
+    true
+}

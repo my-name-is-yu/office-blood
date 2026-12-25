@@ -25,15 +25,15 @@ test "cells of every type are read" {
     let c = test_cells("<row r='2' ht='20' customHeight='1' s='3' customFormat='1'><c r='B2' s='4'><v>1.5</v></c><c r='C2' t='s'><v>7</v></c><c t='b'><v>1</v></c><c t='e'><v>#N/A</v></c><c r='G2' t='str'><f>A1</f><v>ab &amp; c</v></c><c t='inlineStr' ph='1'><is><t>in_x000A_line</t></is></c><c t='d'><v>2023-03-15T12:00:00</v></c></row><row hidden='1'><c/><c><f>1+1</f></c></row>")?
     assert c.rows.len() == 2 && c.rows[0].index == 1 && c.rows[0].height == 20.0 && c.rows[0].style == .Some(3) && c.rows[0].custom_height
     assert c.rows[1].index == 2 && c.rows[1].hidden && c.rows[1].style.is_none() && c.rows[1].height < 0.0
-    assert c.at(1, 1) == .Some(Cell { value: 1.5, style: 4, column: 1, kind: .Number, phonetic: false, formula: false })
+    assert c.at(1, 1) == .Some(Cell { value: 1.5, style: 4, column: 1, kind: .Number })
     let shared = c.at(1, 2) ?? { assert false; return }
     assert shared.kind == .Shared && shared.text_id() == 7
     assert (c.at(1, 3) ?? shared).kind == .Bool && (c.at(1, 4) ?? shared).kind == .Error && (c.at(1, 4) ?? shared).value == 6.0
-    assert text(c.strings, (c.at(1, 6) ?? shared).text_id()) == "ab & c" && (c.at(1, 6) ?? shared).formula
-    assert text(c.strings, (c.at(1, 7) ?? shared).text_id()) == "in\nline" && (c.at(1, 7) ?? shared).phonetic
+    assert text(c.strings, (c.at(1, 6) ?? shared).text_id()) == "ab & c" && (c.at(1, 6) ?? shared).is_formula()
+    assert text(c.strings, (c.at(1, 7) ?? shared).text_id()) == "in\nline" && (c.at(1, 7) ?? shared).is_phonetic()
     assert (c.at(1, 8) ?? shared).value == 45000.5
     assert c.at(1, 5).is_none() && c.at(0, 0).is_none() && c.row(1).len() == 7 && c.row(9).is_empty()
-    assert c.missing.len() == 1 && c.missing[0].row == 2 && c.missing[0].column == 1 && c.missing[0].formula == "1+1"
+    assert c.formulas.unsaved && c.formulas.items.len() == 2 && c.formulas.written(c.formulas.find(2, 1) ?? c.formulas.items[0]).formula == "1+1"
 }
 test "rows and cells out of order are sorted, and those beyond the sheet are dropped" {
     let c = test_cells("<row r='5'><c r='C5'><v>3</v></c><c r='A5'><v>1</v></c><c r='C5'><v>4</v></c></row><row r='2'><c r='XFE2'><v>9</v></c><c r='B2'><v>2</v></c></row><row r='5'><c r='B5'><v>7</v></c></row><row r='1048577'><c><v>1</v></c></row><row r='0'><c><v>1</v></c></row>")?
@@ -56,19 +56,24 @@ test "numbers that formulas left as text are computed again" {
     for c in sheets[0].cells { got.push(if c.kind == .Number { "${c.value} " } else { "t " }) }
     assert got == "2.0 4.0 6.0 t 7.0 t " && w.is_clean()
 }
-test "subtotals leave out other subtotals and hidden rows, and an empty value is none" {
+test "files that ask for it are computed again, with their array formulas, and dates are always up to date" {
     let theme = office.dml.Theme.standard()
     let palette = theme.palette(office.dml.ColorMap.standard())
     let book = Workbook {
         sheets: [SheetEntry { name: "S", part: "s", kind: .Worksheet, hidden: false }], styles: test_styles("")?, strings: Strings.new(), names: [], tables: [],
         theme: move theme, palette, date1904: false, japanese: false, part: "", active: 0,
     }
-    let sheets: Vec<Cells> = [test_cells("<row><c><v>2</v></c></row><row hidden='1'><c><v>3</v></c></row><row><c><f>SUBTOTAL(9,A1:A2)</f></c></row><row><c><f>1/0</f></c></row><row><c><f>SUBTOTAL(9,A1:A3)</f></c><c><f>SUBTOTAL(109,A1:A3)</f></c><c><f>_xlfn.AGGREGATE(9,6,A1:A4)</f></c><c><f>SUBTOTAL(9,A1:A4)</f><v></v></c></row>")?]
-    let w = office.base.Warnings.new()
-    compute_missing(book, mut sheets, .{}, mut w)?
-    let got = ""
-    for c in sheets[0].row(4) { got.push(if c.kind == .Number { "${c.value} " } else { "error " }) }
-    assert got == "5.0 2.0 10.0 error "
+    let rows = "<row><c><v>2</v></c><c><f>A1+1</f><v>0</v></c><c><f>NOPE(1)</f><v>9</v></c><c><f>TODAY()+A1</f><v>1</v></c><c><f>YEAR(D1)*0+B1</f><v>0</v></c></row><row><c r='A2'><f t='array' ref='A2:C2'>A1:B1*{10}</f><v>0</v></c><c><v>0</v></c><c><v>0</v></c></row>"
+    let options = office.base.Options { now: 1_700_000_000 }
+    for (all, want) in [(true, "2.0 3.0 9.0 45246.0 3.0 20.0 30.0 e "), (false, "2.0 0.0 9.0 45246.0 3.0 0.0 0.0 0.0 ")] {
+        let sheets: Vec<Cells> = [test_cells(rows)?]
+        let w = office.base.Warnings.new()
+        book.recalculate = all
+        compute_missing(book, mut sheets, options, mut w)?
+        let got = ""
+        for c in sheets[0].cells { got.push(if c.kind == .Number { "${c.value} " } else { "e " }) }
+        assert got == want && w.is_clean()
+    }
 }
 test "shared strings keep their runs and guides" {
     let s = test_strings("<si><t>plain</t></si><si><r><t xml:space='preserve'>a </t></r><r><rPr><b/><sz val='14'/><color rgb='FFFF0000'/><rFont val='Arial'/></rPr><t>bé</t></r></si><si/><si><t>東京都</t><rPh sb='0' eb='2'><t>トウキョウ</t></rPh><rPh sb='2' eb='9'><t>ト</t></rPh><phoneticPr fontId='1'/></si>")?

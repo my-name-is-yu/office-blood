@@ -4,6 +4,8 @@ namespace office.xlsx
 pub struct BookSource {
     workbook: view Workbook
     sheets: [Cells]
+    /// Every formula counts as not yet computed, and not only those saved without a value.
+    all_open: bool = false
 }
 fn cell_value(workbook: Workbook, cells: Cells, c: Cell) -> office.formula.Value {
     match c.kind {
@@ -29,7 +31,7 @@ impl office.formula.Source for BookSource {
         if sheet.to_u64() >= s.sheets.len() { return .Empty }
         let cells = s.sheets[sheet.to_u64()]
         let .Some(c) = cells.at(row, column) else { return .Empty }
-        if cells.is_open(c, row) { return .Empty }
+        if s.is_open(c) { return .Empty }
         cell_value(s.workbook, cells, c)
     }
     fn next_cell(s: BookSource, area: office.formula.Area, mut at: office.formula.Cursor) -> Option<office.formula.Found> {
@@ -45,8 +47,8 @@ impl office.formula.Source for BookSource {
                 let c = cells.cells[row.first.to_u64() + at.cell]
                 if c.column.to_u32() > area.right { break }
                 at.cell += 1
-                if c.kind == .Empty && !c.formula { continue }
-                return .Some(.{ row: row.index, column: c.column.to_u32(), value: cell_value(s.workbook, cells, c), unsaved: cells.is_open(c, row.index) })
+                if c.kind == .Empty && !c.is_formula() { continue }
+                return .Some(.{ row: row.index, column: c.column.to_u32(), value: cell_value(s.workbook, cells, c), unsaved: s.is_open(c) })
             }
             at.row += 1
             at.cell = std.u64.MAX
@@ -60,17 +62,13 @@ impl office.formula.Source for BookSource {
     fn unsaved(s: BookSource, sheet: u32, row: u32, column: u32) -> Option<office.formula.Unsaved> {
         if sheet.to_u64() >= s.sheets.len() { return .None }
         let cells = s.sheets[sheet.to_u64()]
-        let i = cells.find_missing(row, column)?
-        let m = cells.missing[i]
-        if m.formula.is_empty() {
-            let shared = cells.shared.get_view(m.shared?)?
-            return .Some(.{ formula: shared.formula.clone(), row: shared.row, column: shared.column, array: false })
-        }
-        .Some(.{ formula: m.formula.clone(), row, column, array: m.array })
+        let item = cells.formulas.find(row, column)?
+        if !s.all_open && item.trust == .Saved { return .None }
+        .Some(cells.formulas.written(item))
     }
     fn has_formula(s: BookSource, sheet: u32, row: u32, column: u32) -> bool {
         if sheet.to_u64() >= s.sheets.len() { return false }
-        if s.sheets[sheet.to_u64()].at(row, column) is .Some(c) { c.formula } else { false }
+        if s.sheets[sheet.to_u64()].at(row, column) is .Some(c) { c.is_formula() } else { false }
     }
     fn hidden(s: BookSource, sheet: u32, row: u32) -> office.formula.Hiding {
         if sheet.to_u64() >= s.sheets.len() { return .None }
@@ -113,7 +111,7 @@ fn Cells.first_row_from(c: Cells, row: u32) -> u64 {
     while lo < hi { let mid = (lo + hi) / 2; if c.rows[mid].index < row { lo = mid + 1 } else { hi = mid } }
     lo
 }
-priv fn Cells.first_cell_from(c: Cells, row: Row, column: u32) -> u64 {
+fn Cells.first_cell_from(c: Cells, row: Row, column: u32) -> u64 {
     let (lo, hi) = (0u64, row.count.to_u64())
     while lo < hi { let mid = (lo + hi) / 2; if c.cells[row.first.to_u64() + mid].column.to_u32() < column { lo = mid + 1 } else { hi = mid } }
     lo
@@ -124,68 +122,4 @@ pub fn Cells.extent(c: Cells) -> (u32, u32) {
     (c.rows[c.rows.len() - 1].index, c.last_column)
 }
 /// Whether the value of a cell is still to be computed.
-priv fn Cells.is_open(c: Cells, cell: Cell, row: u32) -> bool {
-    cell.formula && (cell.kind == .Empty || cell.kind == .Inline && c.missing.len() > 0 && c.find_missing(row, cell.column.to_u32()).is_some())
-}
-priv fn Cells.find_missing(c: Cells, row: u32, column: u32) -> Option<u64> {
-    let (lo, hi) = (0u64, c.missing.len())
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        let m = c.missing[mid]
-        if m.row < row || m.row == row && m.column < column { lo = mid + 1 } else { hi = mid }
-    }
-    if lo < c.missing.len() && c.missing[lo].row == row && c.missing[lo].column == column { .Some(lo) } else { .None }
-}
-
-/// Sets the values of formulas that were saved without one. Call it once all sheets are read and before
-/// `SheetFormats.prepare`. A formula that cannot be computed gives a warning and an empty cell.
-pub fn compute_missing(workbook: Workbook, mut sheets: Vec<Cells>, options: office.base.Options, mut warnings: office.base.Warnings) fails { office.base.Error } {
-    let any = false
-    for s in sheets { if s.missing.len() > 0 { any = true } }
-    if !any { return }
-    let results: Vec<(u64, u32, u32, office.formula.Value)> = []
-    let unknown: Vec<str> = []
-    // Half of the time stays for the pages.
-    let limits = options.limits
-    let now = std.perf.now_ns()
-    if limits.deadline_ns != std.u64.MAX && limits.deadline_ns > now { limits.deadline_ns = now + (limits.deadline_ns - now) / 2 }
-    let done = try { compute_all(workbook, sheets, .{ limits, ..options.clone() }, mut results, mut unknown)?; true } catch {
-        office.base.Error.LimitExceeded(limit) => { if limit != .Time { fail .LimitExceeded(limit) }; options.limits.check_time()?; false },
-        _ => ?,
-    }
-    for (i, row, column, value) in results { sheets[i].set_computed(row, column, value) }
-    for s in mut sheets { s.missing.clear() }
-    for name in unknown { warnings.add(.FormulaWithoutValue, name) }
-    if !done { warnings.add(.FormulaWithoutValue, "too many to compute in time") }
-}
-/// Computes the missing values of all sheets into `results`, with the names of functions that are not known.
-priv fn compute_all(
-    workbook: Workbook, sheets: Vec<Cells>, options: office.base.Options, mut results: Vec<(u64, u32, u32, office.formula.Value)>, mut unknown: Vec<str>,
-) fails { office.base.Error } {
-    let e = office.formula.Evaluator.new<BookSource>(BookSource { workbook, sheets }, options, workbook.date1904)
-    // Cells with a text that may stay come last, as what is missing for them needs no warning.
-    for with_text in [false, true] {
-        for i in 0..sheets.len() {
-            for m in sheets[i].missing {
-                options.limits.check_time()?
-                if (sheets[i].at(m.row, m.column) ?? continue).kind == .Inline != with_text { continue }
-                let v = e.cell(i.to_u32(), m.row, m.column)?
-                if !with_text || v is .Number(_) { results.push((i, m.row, m.column, move v)) }
-            }
-        }
-        if !with_text { unknown = e.unknown.clone() }
-    }
-}
-priv fn Cells.set_computed(mut c: Cells, row: u32, column: u32, v: office.formula.Value) {
-    let r = c.find_row(row) ?? { return }
-    let i = c.rows[r].first.to_u64() + c.first_cell_from(c.rows[r], column)
-    let (kind, value): (CellKind, f64) = match v {
-        .Number(value) => (.Number, value),
-        .Bool(value) => (.Bool, if value { 1.0 } else { 0.0 }),
-        .Error(fault) => if fault.code == 4 { (.Empty, 0.0) } else { (.Error, fault.code.to_f64()) },
-        .Text(value) => (.Inline, c.strings.add_plain(value).to_f64()),
-        _ => (.Number, 0.0),
-    }
-    c.cells[i].kind = kind
-    c.cells[i].value = value
-}
+priv fn BookSource.is_open(s: BookSource, c: Cell) -> bool { c.is_formula() && (s.all_open || c.is_unsaved()) }

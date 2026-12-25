@@ -12,7 +12,29 @@ pub fn Cells.read(mut c: Cells, mut r: office.opc.Reader, limits: office.base.Li
         let r = c.rows[i]
         if r.count > 0 { c.last_column = std.num.max(c.last_column, c.cells[(r.first + r.count - 1).to_u64()].column.to_u32()) }
     }
+    if c.formulas.arrays.len() > 0 { c.join_arrays() }
     out?
+}
+/// Makes the other cells of array formulas formulas too.
+priv fn Cells.join_arrays(mut c: Cells) {
+    let firsts: Vec<CellFormula> = []
+    for f in c.formulas.items { if f.array > 0 { firsts.push(f) } }
+    for f in firsts {
+        let a = c.formulas.arrays[f.array.to_u64() - 1]
+        if a.top == a.bottom && a.left == a.right { continue }
+        let i = c.first_row_from(a.top)
+        while i < c.rows.len() && c.rows[i].index <= a.bottom {
+            let row = c.rows[i]
+            i += 1
+            for k in row.first.to_u64()..(row.first + row.count).to_u64() {
+                let column = c.cells[k].column.to_u32()
+                if column < a.left || column > a.right || c.cells[k].is_formula() { continue }
+                c.cells[k].marks |= if f.trust == .Saved { FORMULA } else { FORMULA | UNSAVED }
+                c.formulas.items.push(.{ row: row.index, column, start: 0, end: 0, ..f })
+            }
+        }
+    }
+    c.formulas.sort()
 }
 priv fn Cells.read_rows(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan, limits: office.base.Limits) fails { office.base.Error } {
     let depth = r.depth
@@ -54,12 +76,14 @@ priv struct SheetNames {
     row: office.opc.Key, c: office.opc.Key, v: office.opc.Key, f: office.opc.Key, is: office.opc.Key,
     r: office.opc.Key, s: office.opc.Key, t: office.opc.Key, ph: office.opc.Key, si: office.opc.Key,
     ht: office.opc.Key, hidden: office.opc.Key, custom_height: office.opc.Key, custom_format: office.opc.Key,
+    r#ref: office.opc.Key,
 }
 priv fn SheetNames.new() -> SheetNames {
     SheetNames {
         row: office.opc.key("x:row"), c: office.opc.key("x:c"), v: office.opc.key("x:v"), f: office.opc.key("x:f"), is: office.opc.key("x:is"),
         r: office.opc.key("r"), s: office.opc.key("s"), t: office.opc.key("t"), ph: office.opc.key("ph"), si: office.opc.key("si"),
         ht: office.opc.key("ht"), hidden: office.opc.key("hidden"), custom_height: office.opc.key("customHeight"), custom_format: office.opc.key("customFormat"),
+        r#ref: office.opc.key("ref"),
     }
 }
 priv fn flag(r: office.opc.Reader, name: office.opc.Key) -> bool {
@@ -107,11 +131,10 @@ priv fn Cells.read_cell(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
     let kind = value_type(r.attr_raw(s.names.t))
     let cell = Cell {
         value: 0.0, style: std.num.min(r.attr_u64(s.names.s) ?? 0, 0xFFFFFFFF).to_u32(), column: column.to_u16(), kind: .Empty,
-        phonetic: flag(r, s.names.ph), formula: false,
+        marks: if flag(r, s.names.ph) { PHONETIC } else { 0 },
     }
     if kind == .Error { if r.attr_u64("vm") is .Some(n) { c.marked.push((s.row, column, std.num.min(n, 0xFFFFFFFF).to_u32())) } }
-    let shared: Option<u64> = .None
-    let array = false
+    let (is_formula, shared, area): (bool, Option<u64>, Option<CellRange>) = (false, .None, .None)
     let depth = r.depth
     let has_value = false
     loop {
@@ -126,17 +149,13 @@ priv fn Cells.read_cell(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
                     has_value = s.scratch.text.len() > 0 || kind == .Text
                     c.set_value(mut cell, kind, s.scratch.text)
                 } else if r.key == s.names.f {
-                    cell.formula = true
-                    let is_shared = r.attr_raw(s.names.t) is .Some(raw) && std.slice.eq(raw, b"shared")
-                    array = r.attr_raw(s.names.t) is .Some(raw) && std.slice.eq(raw, b"array")
-                    shared = if is_shared { r.attr_u64(s.names.si) } else { .None }
+                    let how: [u8] = r.attr_raw(s.names.t) ?? b""
+                    // The cells of a data table keep their values.
+                    is_formula = !std.slice.eq(how, b"dataTable")
+                    shared = if std.slice.eq(how, b"shared") { r.attr_u64(s.names.si) } else { .None }
+                    area = if std.slice.eq(how, b"array") { CellRange.parse(std.text.from_utf8_lossy(r.attr_raw(s.names.r#ref) ?? b"")) } else { .None }
                     s.scratch.read_text(mut r)?
                     std.mem.swap(mut s.scratch.text, mut s.formula)
-                    if shared is .Some(n) {
-                        if s.formula.len() > 0 && !c.shared.contains(n) {
-                            c.shared.insert(n, .{ row: s.row, column, formula: s.formula.clone().into_str_lossy() })
-                        }
-                    }
                 } else if r.key == s.names.is {
                     cell.value = c.strings.add_item(mut r, mut s.scratch)?.to_f64()
                     cell.kind = .Inline
@@ -146,11 +165,12 @@ priv fn Cells.read_cell(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
         }
     }
     // Some programs save the numbers that formulas give as text; Excel computes such files again when it opens them.
-    let doubtful = cell.formula && kind == .Text && s.scratch.text.len() < 25 && looks_numeric(s.scratch.text)
-    if cell.formula && (!has_value || doubtful) {
-        let formula = if s.formula.len() > 0 { s.formula.clone().into_str_lossy() } else { "" }
-        c.missing.push(.{ row: s.row, column, formula, shared, array })
+    if is_formula {
+        let trust: Trust = if !has_value { .None } else if kind == .Text && s.scratch.text.len() < 25 && looks_numeric(s.scratch.text) { .Doubtful } else { .Saved }
+        cell.marks |= if trust == .Saved { FORMULA } else { FORMULA | UNSAVED }
+        c.formulas.add(s.row, column, s.formula, shared, area, trust)
     }
+    s.formula.clear()
     c.cells.push(cell)
 }
 priv fn looks_numeric(text: [u8]) -> bool { (try std.num.parse_f64_bytes(text)).is_ok() }
@@ -256,5 +276,5 @@ priv fn Cells.put_in_order(mut c: Cells) {
     }
     c.rows = move rows
     c.cells = move cells
-    c.missing.sort_by { a, b => a.row.cmp(b.row).then(a.column.cmp(b.column)) }
+    c.formulas.sort()
 }

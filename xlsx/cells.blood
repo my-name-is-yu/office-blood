@@ -7,13 +7,10 @@ pub struct Cells {
     pub cells: Vec<Cell>
     /// The texts of `.Inline` cells.
     pub strings: Strings
-    /// The formulas of the cells that were saved without a value, or with a number written as text, by rising cell.
-    missing: Vec<MissingFormula>
+    formulas: SheetFormulas
     last_column: u32
     /// Row, column and the `vm` attribute of the cells that hold more than a value, such as a picture.
     pub marked: Vec<(u32, u32, u32)>
-    /// The first cell of each shared formula and the formula there.
-    shared: Map<u64, SharedFormula>
     /// What the filter of the sheet covers.
     filter: Option<CellRange>
 }
@@ -39,25 +36,23 @@ pub struct Cell {
     pub style: u32
     pub column: u16
     pub kind: CellKind
-    /// `phonetic`: shows the reading of its text. `formula`: computed, whether or not the value was saved.
-    pub phonetic: bool
-    pub formula: bool
+    /// `PHONETIC`, `FORMULA` and `UNSAVED` together.
+    pub marks: u8 = 0
 }
-struct MissingFormula {
-    row: u32
-    column: u32
-    /// Empty when the formula is the shared one with this number.
-    formula: str
-    shared: Option<u64>
-    /// An array formula: `t="array"`.
-    array: bool
-}
-struct SharedFormula { row: u32, column: u32, formula: str }
+/// The cell shows the reading of its text.
+const PHONETIC: u8 = 1
+/// The value is computed, whether or not it was saved.
+const FORMULA: u8 = 2
+/// It was saved without a value, or with one that cannot be believed.
+const UNSAVED: u8 = 4
+fn Cell.is_phonetic(c: Cell) -> bool { c.marks & PHONETIC != 0 }
+fn Cell.is_formula(c: Cell) -> bool { c.marks & FORMULA != 0 }
+fn Cell.is_unsaved(c: Cell) -> bool { c.marks & UNSAVED != 0 }
 @derive(Copy, Eq, Show)
 pub enum CellKind { Empty, Number, Bool, Error, Shared, Inline }
 
 
-pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new(), missing: [], last_column: 0, marked: [], shared: Map.new(), filter: .None } }
+pub fn Cells.new() -> Cells { Cells { rows: [], cells: [], strings: Strings.new(), formulas: .new(), last_column: 0, marked: [], filter: .None } }
 /// No cells yet; texts in them will have the colours and the standard font of the workbook.
 pub fn Cells.of_workbook(w: Workbook) -> Cells {
     Cells { strings: Strings.with(w.styles.colors.clone(), w.styles.normal_font.clone()), ..Cells.new() }

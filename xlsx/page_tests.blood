@@ -104,7 +104,7 @@ test "blanks at the end of a cell count, and a tab does not start a line" {
     let tabbed = cells.strings.add(b"a\tb").to_f64()
     let widths: Vec<f64> = []
     for (value, style, kind) in [(7.0f64, 0u32, CellKind.Number), (7.0f64, 1, .Number), (id, 0, .Inline), (tabbed, 0, .Inline)] {
-        let c = Cell { value, style, column: 0, kind, phonetic: false, formula: false }
+        let c = Cell { value, style, column: 0, kind }
         assert w.load(mut kit, fonts, book, cells, c, style, book.styles.cell(style), 9, .Displayed, .None)
         w.break_lines(.None)
         assert w.lines.len() == 1

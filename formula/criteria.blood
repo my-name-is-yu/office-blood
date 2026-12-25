@@ -164,7 +164,9 @@ fn Evaluator.conditional<S: Source>(mut e: Evaluator<S>, name: str, args: [Value
 }
 
 /// How often each value stands in an area, for areas that formulas ask about again and again.
-pub struct CountCache { priv areas: Map<Area, Map<str, u32>> }
+pub struct CountCache { priv areas: Map<Area, AreaCount> }
+/// `dated` is set when values in the area depend on the date.
+priv struct AreaCount { counts: Map<str, u32>, dated: bool }
 pub fn CountCache.new() -> CountCache { CountCache { areas: Map.new() } }
 /// Smaller areas are walked through each time, and no more than so many are remembered.
 priv const COUNTED_CELLS: u64 = 100
@@ -177,6 +179,7 @@ priv fn Evaluator.count_equal<S: Source>(mut e: Evaluator<S>, area: Area, c: Cri
     if !e.counts.areas.contains(area) {
         if e.counts.areas.len() >= COUNTED_AREAS { return .None }
         let counts: Map<str, u32> = Map.new()
+        let earlier = std.mem.replace(mut e.dated, false)
         let at = Cursor {}
         loop {
             let .Some(x) = e.next(area, mut at)? else { break }
@@ -189,10 +192,14 @@ priv fn Evaluator.count_equal<S: Source>(mut e: Evaluator<S>, area: Area, c: Cri
                 _ => {},
             }
         }
-        e.counts.areas.insert(area, move counts)
+        // While cells wait for others, some values are not there yet.
+        if e.deferred.is_some() { return .None }
+        e.counts.areas.insert(area, .{ counts: move counts, dated: e.dated })
+        e.dated = e.dated || earlier
     }
-    let .Some(counts) = e.counts.areas.get_view(area) else { return .None }
-    .Some(counts.lookup_str(key) ?? 0)
+    let .Some(known) = e.counts.areas.get_view(area) else { return .None }
+    e.dated = e.dated || known.dated
+    .Some(known.counts.lookup_str(key) ?? 0)
 }
 priv fn add_one(mut counts: Map<str, u32>, key: str) { counts.insert(key.clone(), (counts.lookup_str(key) ?? 0) + 1) }
 
