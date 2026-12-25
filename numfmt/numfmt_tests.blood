@@ -1,0 +1,192 @@
+namespace office.numfmt
+
+priv fn shows(code: str, v: f64) -> str { shows_in(code, v, Context {}) }
+priv fn shows_in(code: str, v: f64, context: Context) -> str {
+    let s = Format.parse(code).number(v, context)
+    if s.overflow { "####" } else { s.text }
+}
+priv fn check(code: str, v: f64, want: str) {
+    let got = shows(code, v)
+    if got != want { let _ = dbg("$code of $v: [$got], not [$want]"); assert false }
+}
+
+test "digits, zeros, spaces and groups follow their placeholders" {
+    check("0", 0.0, "0")
+    check("0.00", 1234.565, "1234.57")
+    check("0.00", 1.005, "1.01")
+    check("#,##0", 1234567.0, "1,234,567")
+    check("#,##0.00", -1234.5, "-1,234.50")
+    check("0,000", 5.0, "0,005")
+    check("000", 5.0, "005")
+    check("#.##", 0.0, ".")
+    check("#.##", 12.0, "12.")
+    check("0.0#", 1.5, "1.5")
+    check("?0.0?", 1.5, " 1.5 ")
+    check("???,??0", 12.0, "     12")
+    check("000-0000", 1234567.0, "123-4567")
+    check("(000) 000-0000", 5551234567.0, "(555) 123-4567")
+    check("#", 0.0, "")
+    check("0.0", 0.05, "0.1")
+    check("0", 0.5, "1")
+    check("0", -0.4, "-0")
+    check("0.00000000000000000000", 0.1 + 0.2, "0.30000000000000000000")
+    check("0", 1234567890123456789.0, "1234567890123460000")
+}
+test "percent signs and commas after the digits scale" {
+    check("0%", 0.256, "26%")
+    check("0.0%", 0.2567, "25.7%")
+    check("0.00%", 1.1, "110.00%")
+    check("#,##0,", 1234567.0, "1,235")
+    check("0.0,,", 1234567.0, "1.2")
+    check("0.0,,\"M\"", 12345678.0, "12.3M")
+    check("#,##0,\"千円\"", 1234567.0, "1,235千円")
+}
+test "powers of ten" {
+    check("0.00E+00", 12345.0, "1.23E+04")
+    check("0.00E+00", 0.00012345, "1.23E-04")
+    check("0.0E-0", 12345.0, "1.2E4")
+    check("##0.0E+0", 12345.0, "12.3E+3")
+    check("##0.0E+0", 1234567.0, "1.2E+6")
+    check("0E+0", 9.9e9, "1E+10")
+    check("0.00E+00", 0.0, "0.00E+00")
+    check("0.00E+00", 1.0e123, "1.00E+123")
+}
+test "fractions take the nearest one with the digits given" {
+    check("# ?/?", 1.5, "1 1/2")
+    check("# ?/?", 0.3333, " 1/3")
+    check("# ??/??", 3.14159265, "3 14/99")
+    check("?/?", 1.25, "5/4")
+    check("# ?/?", 5.0, "5    ")
+    check("# ??/100", 1.25, "1 25/100")
+    check("# ?/8", 0.99, "1    ")
+    check("# ???/???", 0.123, " 100/813")
+    check("??/??", 0.5, " 1/2 ")
+}
+test "sections are for positive, negative and zero, or for their conditions" {
+    check("0;(0)", -5.0, "(5)")
+    check("0;(0);\"-\"", 0.0, "-")
+    check("0.0;-0.0;\"zero\"", 0.0, "zero")
+    check(";;;", 5.0, "")
+    check("0;;", -5.0, "")
+    check("[>100]\"big\";[<0]\"neg\";0", 5.0, "5")
+    check("[>100]\"big\";[<0]\"neg\";0", 500.0, "big")
+    check("[>=1000]#,##0,\"K\";0", 1500.0, "2K")
+    check("[=1]\"yes\";[=0]\"no\";0", 0.0, "no")
+    check("[<1]0.00%;0", 0.5, "50.00%")
+    check("\"▲\"0", -5.0, "-▲5")
+    check("0;\"▲\"0", -5.0, "▲5")
+    let red = Format.parse("0;[Red]-0")
+    assert red.number(-1.0, .{}).color == .Some(office.base.Color.rgb(255, 0, 0)) && red.number(1.0, .{}).color.is_none()
+    assert Format.parse("[Color10]0").number(1.0, .{}).color == .Some(office.base.Color.rgb(0, 128, 0))
+}
+test "text goes to the fourth section or the one with an at sign" {
+    assert Format.parse("0;0;0;\"<\"@\">\"").text("abc").text == "<abc>"
+    assert Format.parse("0;-0").text("abc").text == "abc"
+    assert Format.parse(";;;").text("abc").text == ""
+    assert Format.parse("@\"様\"").text("山田").text == "山田様"
+    assert Format.parse("0;@").text("x").text == "x"
+    assert Format.parse("@").number(12.5, .{}).text == "12.5"
+    assert Format.parse("@").is_text && Format.parse("@").keeps_text() && !Format.parse("0").is_text
+}
+test "spaces as wide as a character and fill characters are marked" {
+    let s = Format.parse("_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"??_);_(@_)").number(1234.0, .{})
+    assert s.text == " 1,234 " && s.fill == .Some(.{ at: 1, ch: ' ' })
+    assert s.gaps == [Mark { at: 0, ch: '(' }, Mark { at: 6, ch: ')' }]
+    let zero = Format.parse("_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"??_);_(@_)").number(0.0, .{})
+    assert zero.text == " -   "
+}
+test "general uses the digits that fit" {
+    let cases: Vec<(f64, str)> = [
+        (0.1, "0.1"), (123456789.123, "123456789.1"), (1234567890123.0, "1.23457E+12"), (99999999999.0, "99999999999"), (100000000000.0, "1E+11"),
+        (0.0001, "0.0001"), (0.00001, "1E-05"), (0.000012345, "1.2345E-05"), (0.00012345678, "0.000123457"), (1.0 / 3.0, "0.333333333"),
+        (-1.0 / 3.0, "-0.333333333"), (2.0e-10, "2E-10"), (1.5, "1.5"), (0.1 + 0.2, "0.3"), (1.0e100, "1E+100"),
+    ]
+    for (v, want) in cases { check("General", v, want) }
+    assert general(1234.5678, 6) == .Some("1234.6") && general(1234.5678, 4) == .Some("1235") && general(123456.0, 5) == .Some("1E+05")
+    assert general(123456.0, 4).is_none() && general(0.123, 3) == .Some("0.1") && general(-5.0, 1).is_none()
+    check("General\"円\"", 1500.0, "1500円")
+    check("\"約\"G/標準", 3.0, "約3")
+}
+test "dates and times" {
+    check("yyyy/m/d", 45000.0, "2023/3/15")
+    check("yy-mm-dd", 45000.0, "23-03-15")
+    check("d-mmm-yy", 45000.0, "15-Mar-23")
+    check("dddd, mmmm dd, yyyy", 45000.0, "Wednesday, March 15, 2023")
+    check("mmmmm", 45000.0, "M")
+    check("yyyy.mm.dd", 45000.0, "2023.03.15")
+    check("h:mm AM/PM", 0.5, "12:00 PM")
+    check("h:mm A/P", 0.0, "12:00 A")
+    check("hh:mm:ss", 0.75, "18:00:00")
+    check("h:mm:ss.00", 0.123456, "2:57:46.60")
+    check("mm:ss", 0.123456, "57:47")
+    check("[h]:mm:ss", 1.5, "36:00:00")
+    check("[mm]:ss", 0.0625, "90:00")
+    check("[ss]", 0.001, "86")
+    check("yyyy-mm-dd hh:mm", 45000.99999, "2023-03-15 23:59")
+    check("yyyy/m/d", 60.0, "1900/2/29")
+    check("yyyy/m/d", 59.0, "1900/2/28")
+    check("yyyy/m/d", 61.0, "1900/3/1")
+    check("yyyy/m/d", 1.0, "1900/1/1")
+    check("yyyy/m/d", 0.0, "1900/1/0")
+    check("yyyy/m/d", 2958465.0, "9999/12/31")
+    check("yyyy/m/d", 2958466.0, "####")
+    check("yyyy/m/d", -1.0, "####")
+    check("m/d/yyyy h:mm", 44196.5, "12/31/2020 12:00")
+    assert shows_in("yyyy/m/d", 0.0, .{ date1904: true }) == "1904/1/1"
+    assert shows_in("yyyy/m/d", -1.0, .{ date1904: true }) == "-1904/1/2"
+    let days = [36585i64, 36586, 73050, 1, 60, 61, 45000]
+    for d in days {
+        let p = date_of(d) ?? { assert false; return }
+        assert day_of(p.year, p.month.to_i64(), p.day.to_i64()) == d
+    }
+    assert day_of(2023, 14, 1) == day_of(2024, 2, 1) && day_of(2024, 1, 0) == day_of(2023, 12, 31)
+}
+test "Japanese eras, weekdays and languages" {
+    check("[$-411]ggge\"年\"m\"月\"d\"日\"", 43586.0, "令和1年5月1日")
+    check("[$-ja-JP-x-gannen]ggge\"年\"m\"月\"d\"日\";@", 43586.0, "令和元年5月1日")
+    check("[$-411]ggge\"年\"", 43585.0, "平成31年")
+    check("[$-411]ge.m.d", 32516.0, "H1.1.8")
+    check("[$-411]ge.m.d", 32515.0, "S64.1.7")
+    check("[$-411]ggee", 9856.0, "昭01")
+    check("[$-411]ggge", 9855.0, "大正15")
+    check("[$-411]gge", 4594.0, "明45")
+    check("[$-411]aaa", 45000.0, "水")
+    check("yyyy/m/d(aaaa)", 45000.0, "2023/3/15(Wednesday)")
+    assert shows_in("yyyy/m/d(aaa)", 45000.0, .{ japanese: true }) == "2023/3/15(水)"
+    assert shows_in("ddd mmm", 45000.0, .{ japanese: true }) == "Wed Mar"
+    check("[$-411]AM/PM h:mm", 0.75, "午後 6:00")
+    check("[$-407]d. mmmm yyyy", 45000.0, "15. März 2023")
+    check("[$-de-DE]ddd", 45000.0, "Mi")
+    check("[$-40C]dddd d mmmm", 45000.0, "mercredi 15 mars")
+    check("[$€-407]#,##0.00", 5.0, "€5.00")
+    check("#,##0.00 [$€-407]", 5.0, "5.00 €")
+    check("[$-404]e/m/d", 45000.0, "112/3/15")
+    check("[$-F800]dddd, mmmm dd, yyyy", 45000.0, "Wednesday, March 15, 2023")
+    assert shows_in("[$-F800]", 45000.0, .{ japanese: true }) == "2023年3月15日"
+    check("[$-1070000]d/mm/yyyy", 45000.0, "15/03/2566")
+}
+test "numerals of other scripts" {
+    check("[DBNum1][$-411]General", 1234.0, "千二百三十四")
+    check("[DBNum1][$-411]General", 12345678.0, "一千二百三十四万五千六百七十八")
+    check("[DBNum2][$-411]General", 1234.0, "壱阡弐百参拾四")
+    check("[DBNum3][$-411]0", 1234.0, "１２３４")
+    check("[DBNum1][$-804]General", 1005.0, "一千○五")
+    check("[DBNum1][$-411]ggge\"年\"m\"月\"d\"日\"", 45000.0, "令和五年三月十五日")
+    check("[DBNum1][$-411]yyyy\"年\"", 45000.0, "二〇二三年")
+    check("[$-2000401]0", 120.0, "١٢٠")
+}
+test "built-in codes" {
+    assert builtin_code(14, false) == .Some("m/d/yyyy") && builtin_code(14, true) == .Some("yyyy/m/d")
+    check(builtin_code(28, true) ?? "", 45000.0, "令和5年3月15日")
+    check(builtin_code(37, false) ?? "", -1234.0, "(1,234)")
+    assert builtin_code(164, false).is_none()
+    for id in 0u64..60 { if builtin_code(id, true) is .Some(code) { let _ = Format.parse(code).number(-1.5, .{}) } }
+}
+test "broken codes show something and do not trap" {
+    let codes = ["[", "\"abc", "\\", "_", "*", "[$", "[$-", "[>", "[>x]0", "/", "0/", "E+", "0E+", "0/0/0", "?/?/?", "ss.000000", "[hhhhhhhhhhhhhhhh]", ";;;;;;;", "0.0.0.0", ",,,", "0,,,,,,,,,,,,,,,,", "%%%%%%%%0", "aa", "日本語", "yyyyyyyyyyyyyyyyyyyyyyy", "@@@@", "0@0", "[DBNum1]0.00", "# ?/0", "# ?/00000000000000000009"]
+    for code in codes {
+        let f = Format.parse(code)
+        for v in [0.0f64, -1.0, 1.5, 1e300, -1e-300, 45000.123, 99999999999.0, 1e18] { let _ = f.number(v, .{}); let _ = f.number(v, .{ date1904: true, japanese: true, width: 0 }) }
+        let _ = f.text("x")
+    }
+}

@@ -1,0 +1,184 @@
+namespace office.numfmt
+
+/// Shows a number with a section that is not a date.
+fn show_number(s: Section, value: f64, context: Context) -> Shown {
+    let out = Shown { color: s.color }
+    let d = Decimal.of(value)
+    d.shift(2 * s.percents.to_i64() - 3 * s.thousands.to_i64())
+    if value < 0.0 { out.text.push("-") }
+    if s.fraction { show_fraction(s, d, mut out) } else if s.exponent && s.whole + s.parts > 0 { show_scientific(s, d, mut out) }
+        else { show_plain(s, mut d, value, context, mut out) }
+    if s.locale.shape != 0 { out.replace_text(shape_digits(out.text, s.locale.shape)) }
+    out
+}
+/// Digits of other scripts take more bytes, so the marks move.
+priv fn Shown.replace_text(mut s: Shown, move text: str) {
+    let old = std.mem.replace(mut s.text, move text)
+    let (new_at, i) = (0u64, 0u64)
+    for c in s.text.chars() {
+        // Both texts have the same characters but for their size.
+        for g in mut s.gaps { if g.at == i { g.at = new_at } }
+        if s.fill is .Some(f) { if f.at == i { s.fill = .Some(.{ at: new_at, ch: f.ch }) } }
+        i += std.text.decode_char(old, i).len
+        new_at += (if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 })
+    }
+    if s.fill is .Some(f) { if f.at == old.len() { s.fill = .Some(.{ at: s.text.len(), ch: f.ch }) } }
+}
+
+priv fn show_plain(s: Section, mut d: Decimal, value: f64, context: Context, mut out: Shown) {
+    if s.whole + s.parts > 0 { d.round(s.parts.to_i64()) }
+    let (left, right) = (s.whole.to_i64(), 0i64)
+    for t in s.tokens {
+        match t {
+            .Whole(ch) => {
+                let first = left == s.whole.to_i64()
+                push_whole(s, d, ch, left, first, mut out.text)
+                left -= 1
+            },
+            .Part(ch) => {
+                // Digits before the point with no placeholder still show.
+                right += 1
+                push_part(d, ch, right, s, mut out.text)
+            },
+            .Point => {
+                if s.whole == 0 && d.whole_len() > 0 { push_digits(s, d, d.whole_len().to_i64(), 0, mut out.text) }
+                out.text.push(".")
+            },
+            .Percent => out.text.push("%"),
+            .General | .At => {
+                if s.locale.digits != 0 && value.abs() < 1e16 && value == value.trunc() {
+                    push_numerals(mut out.text, number_text(value.abs()), s.locale, true)
+                } else {
+                    let width = std.num.max(context.width, out.text.len()) - out.text.len()
+                    if general(d.value(), width) is .Some(text) { out.text.push(text) } else { out.overflow = true }
+                }
+            },
+            _ => out.push_fixed(s, t),
+        }
+    }
+}
+/// Writes the placeholder that stands `place` digits before the point; the first one takes all digits above it.
+priv fn push_whole(s: Section, d: Decimal, ch: u8, place: i64, first: bool, mut out: str) {
+    let len = d.whole_len().to_i64()
+    if first && len > place { push_digits(s, d, len, place, mut out) }
+    if place <= len { push_digits(s, d, place, place - 1, mut out) } else if ch == '0' { push_digits(s, d, place, place - 1, mut out) }
+        else if ch == '?' { out.push(if s.grouped && place % 3 == 1 && place > 1 { "  " } else { " " }) }
+}
+/// Writes the digits from `from` places before the point down to those after `to`, with commas between groups.
+priv fn push_digits(s: Section, d: Decimal, from: i64, to: i64, mut out: str) {
+    let place = from
+    while place > to {
+        push_digit(s, d.digit(place - 1), mut out)
+        if s.grouped && place > 1 && place % 3 == 1 { out.push(",") }
+        place -= 1
+    }
+}
+priv fn push_digit(s: Section, digit: u8, mut out: str) {
+    if s.locale.digits == 0 { push_ch(mut out, '0' + digit.to_u32()) } else { push_numerals(mut out, "$digit", s.locale, false) }
+}
+priv fn push_part(d: Decimal, ch: u8, place: i64, s: Section, mut out: str) {
+    if ch == '0' || place <= d.part_len().to_i64() { push_digit(s, d.digit(-place), mut out) } else if ch == '?' { out.push(" ") }
+}
+
+priv fn show_scientific(s: Section, d: Decimal, mut out: Shown) {
+    let whole = std.num.max(s.whole.to_i64(), 1)
+    // With several digits before the point the exponent is a multiple of their number.
+    let power: i64 = 0
+    if !d.is_zero() {
+        power = (d.exp - 1).div_floor(whole) * whole
+        let m = d.clone()
+        m.shift(-power)
+        m.round(s.parts.to_i64())
+        if m.exp > whole { power += whole }
+    }
+    let m = d.clone()
+    m.shift(-power)
+    m.round(s.parts.to_i64())
+    let digits = "${power.abs()}"
+    let (left, right, powers) = (s.whole.to_i64(), 0i64, 0u64)
+    for t in s.tokens { if t is .Power(_) { powers += 1 } }
+    let first_power = true
+    for t in s.tokens {
+        match t {
+            .Whole(ch) => { push_whole(s, m, ch, left, left == s.whole.to_i64(), mut out.text); left -= 1 },
+            .Part(ch) => { right += 1; push_part(m, ch, right, s, mut out.text) },
+            .Point => out.text.push("."),
+            .Percent => out.text.push("%"),
+            .Exponent(plus) => out.text.push(if power < 0 { "E-" } else if plus { "E+" } else { "E" }),
+            .Power(ch) => {
+                if first_power && digits.len() > powers { out.text.push(digits[0..digits.len() - powers]) }
+                first_power = false
+                if digits.len() >= powers { out.text.push(digits[digits.len() - powers..digits.len() - powers + 1]) } else if ch == '0' { out.text.push("0") } else if ch == '?' { out.text.push(" ") }
+                powers -= 1
+            },
+            _ => out.push_fixed(s, t),
+        }
+    }
+}
+
+priv fn show_fraction(s: Section, d: Decimal, mut out: Shown) {
+    let (tops, bottoms, fixed) = (0u64, 0u64, 0u32)
+    for t in s.tokens {
+        match t { .Numerator(_) => tops += 1, .Denominator(_) => bottoms += 1, .FixedDenominator(value) => fixed = value, _ => {} }
+    }
+    let v = d.value()
+    let whole = if s.whole > 0 { v.floor() } else { 0.0 }
+    let rest = v - whole
+    let (top, bottom): (f64, f64) = if fixed > 0 { ((rest * fixed.to_f64()).round(), fixed.to_f64()) } else {
+        nearest_fraction(rest, match std.num.max(bottoms, 1) { 1 => 9.0, 2 => 99.0, 3 => 999.0, 4 => 9999.0, _ => 99999.0 })
+    }
+    if s.whole > 0 && top == bottom { whole += 1.0; top = 0.0 }
+    let count = Decimal.of(whole)
+    // A whole number leaves the place of the fraction empty.
+    let empty = s.whole > 0 && top == 0.0
+    let (numerator, denominator) = (Decimal.of(top), "${bottom.to_u64()}")
+    let (left, top_left, shown) = (s.whole.to_i64(), tops.to_i64(), 0u64)
+    let after_whole = false
+    for t in s.tokens {
+        match t {
+            .Whole(ch) => {
+                // `# ?/?` shows a proper fraction without a zero before it.
+                push_whole(s, count, ch, left, left == s.whole.to_i64(), mut out.text)
+                left -= 1
+                after_whole = true
+            },
+            .Numerator(ch) => {
+                if empty { out.text.push(" ") } else if numerator.is_zero() { out.text.push(if top_left == 1 { "0" } else if ch == '0' { "0" } else if ch == '?' { " " } else { "" }) }
+                    else { push_whole(s, numerator, ch, top_left, top_left == tops.to_i64(), mut out.text) }
+                top_left -= 1
+            },
+            .Slash => out.text.push(if empty { " " } else { "/" }),
+            .Denominator(ch) => {
+                // Written from the left; `?` fills up behind.
+                shown += 1
+                if empty { out.text.push(" ") } else if shown == bottoms && denominator.len() > bottoms { out.text.push(denominator[shown - 1..]) }
+                    else if shown <= denominator.len() { out.text.push(denominator[shown - 1..shown]) } else if ch == '?' { out.text.push(" ") }
+            },
+            .FixedDenominator(_) => { if empty { for _ in 0..denominator.len() { out.text.push(" ") } } else { out.text.push(denominator) } },
+            .Percent => out.text.push("%"),
+            _ => out.push_fixed(s, t),
+        }
+    }
+}
+/// The fraction closest to `x`, with the smallest denominator up to `limit`.
+fn nearest_fraction(x: f64, limit: f64) -> (f64, f64) {
+    if !(x >= 0.0) || x > 1e15 { return (x.round(), 1.0) }
+    // Convergents of the continued fraction, and at the end the best step between two of them.
+    let (p0, q0, p1, q1) = (0.0f64, 1.0f64, 1.0f64, 0.0f64)
+    let r = x
+    for _ in 0..64 {
+        let a = r.floor()
+        let (p2, q2) = (a * p1 + p0, a * q1 + q0)
+        if q2 > limit {
+            let k = ((limit - q0) / q1).floor()
+            let (p, q) = (k * p1 + p0, k * q1 + q0)
+            if q > 0.0 && (p / q - x).abs() < (p1 / q1 - x).abs() { return (p, q) }
+            return (p1, q1)
+        }
+        p0 = p1; q0 = q1; p1 = p2; q1 = q2
+        let part = r - a
+        if part < 1e-11 || (p1 / q1 - x).abs() < 1e-14 { break }
+        r = 1.0 / part
+    }
+    (p1, q1)
+}

@@ -1,0 +1,362 @@
+namespace office.numfmt
+
+@derive(Copy, Eq, Show)
+enum Token {
+    /// A range of `Section.literals`.
+    Text { from: u32, to: u32 }
+    Gap { ch: u32 }
+    Fill { ch: u32 }
+    At
+    General
+    Percent
+    // Numbers. `ch` is the placeholder: `0`, `#` or `?`.
+    Whole { ch: u8 }
+    Point
+    Part { ch: u8 }
+    /// `plus`: the sign shows for positive exponents too.
+    Exponent { plus: bool }
+    Power { ch: u8 }
+    Numerator { ch: u8 }
+    Slash
+    Denominator { ch: u8 }
+    FixedDenominator { value: u32 }
+    /// Only while parsing.
+    Comma
+    // Dates. `n` is the number of letters.
+    Year { n: u8 }
+    BuddhistYear { n: u8 }
+    Month { n: u8 }
+    Day { n: u8 }
+    Weekday { n: u8 }
+    Era { n: u8 }
+    EraYear { n: u8 }
+    Hour { n: u8 }
+    Minute { n: u8 }
+    Second { n: u8 }
+    /// The point and digits after the seconds.
+    SubSecond { n: u8 }
+    /// Hours, minutes or seconds in all: `h`, `m` or `s`.
+    Elapsed { unit: u8, n: u8 }
+    HalfDay { short: bool }
+}
+
+struct Section {
+    tokens: Vec<Token>
+    literals: str
+    condition: Option<Condition>
+    color: Option<office.base.Color>
+    locale: Locale
+    is_date: bool
+    has_text: bool
+    /// Groups of three digits.
+    grouped: bool
+    percents: u32
+    /// Commas after the digits: each divides by a thousand.
+    thousands: u32
+    /// Placeholders before and after the point, and after the slash.
+    whole: u32
+    parts: u32
+    fraction: bool
+    exponent: bool
+}
+@derive(Copy)
+struct Condition { op: Compare, limit: f64 }
+@derive(Copy, Eq)
+enum Compare { Equal, NotEqual, Less, NotGreater, Greater, NotLess }
+fn Condition.holds(c: Condition, v: f64) -> bool {
+    match c.op {
+        .Equal => v == c.limit,
+        .NotEqual => v != c.limit,
+        .Less => v < c.limit,
+        .NotGreater => v <= c.limit,
+        .Greater => v > c.limit,
+        .NotLess => v >= c.limit,
+    }
+}
+
+fn Section.new() -> Section {
+    Section {
+        tokens: [], literals: "", condition: .None, color: .None, locale: Locale {}, is_date: false, has_text: false, grouped: false,
+        percents: 0, thousands: 0, whole: 0, parts: 0, fraction: false, exponent: false,
+    }
+}
+fn Section.is_number(s: Section) -> bool { s.whole + s.parts > 0 || s.is_date }
+fn Section.is_plain_general(s: Section) -> bool { s.tokens.len() == 1 && s.tokens[0] == .General && s.color.is_none() && s.condition.is_none() && s.locale.digits == 0 && s.locale.shape == 0 }
+
+/// The sections of a code, at least one.
+fn parse_sections(code: view str) -> Vec<Section> {
+    let out: Vec<Section> = []
+    let p = Parser { at: 0, section: Section.new() }
+    while p.at < code.len() {
+        if code.byte(p.at) == ';' {
+            p.at += 1
+            p.section.finish()
+            out.push(std.mem.replace(mut p.section, Section.new()))
+        } else { p.step(code) }
+    }
+    p.section.finish()
+    out.push(move p.section)
+    // An empty code is `General`.
+    if code.is_empty() { out[0].tokens.push(.General) }
+    out
+}
+
+priv struct Parser { at: u64, section: Section }
+
+/// Reads one element of the code.
+priv fn Parser.step(mut p: Parser, code: view str) {
+    let c = code.byte(p.at)
+    match c {
+        '"' => {
+            let end = code.find_from("\"", p.at + 1) ?? code.len()
+            p.section.add_text(code[p.at + 1..end])
+            p.at = std.num.min(end + 1, code.len())
+        },
+        '\\' | '!' => { p.at += 1; if p.at < code.len() { p.section.add_char(p.next_char(code)) } },
+        '_' => { p.at += 1; if p.at < code.len() { p.section.tokens.push(.Gap(p.next_char(code))) } },
+        '*' => { p.at += 1; if p.at < code.len() { p.section.tokens.push(.Fill(p.next_char(code))) } },
+        '[' => {
+            let end = code.find_from("]", p.at) ?? code.len()
+            p.section.read_bracket(code[p.at + 1..end])
+            p.at = std.num.min(end + 1, code.len())
+        },
+        '@' => { p.at += 1; p.section.has_text = true; p.section.tokens.push(.At) },
+        '%' => { p.at += 1; p.section.percents += 1; p.section.tokens.push(.Percent) },
+        '0' | '#' | '?' => p.digit(code, c),
+        '.' | ',' | '/' => { p.at += 1; p.section.punctuation(c) },
+        _ => p.letter(code, c),
+    }
+}
+priv fn Parser.next_char(mut p: Parser, code: view str) -> u32 {
+    let d = std.text.decode_char(code, p.at)
+    p.at += d.len
+    d.c
+}
+/// Counts a letter repeated in either case, and passes it.
+priv fn Parser.repeats(mut p: Parser, code: view str) -> u8 {
+    let c = lower(code.byte(p.at))
+    let n: u8 = 0
+    while p.at < code.len() && lower(code.byte(p.at)) == c { p.at += 1; if n < 9 { n += 1 } }
+    n
+}
+/// Whether the code goes on with `word`, given in lower case, whatever the case.
+priv fn Parser.sees(p: Parser, code: view str, word: str) -> bool {
+    if p.at + word.len() > code.len() { return false }
+    for i in 0..word.len() { if lower(code.byte(p.at + i)) != word.byte(i) { return false } }
+    true
+}
+/// Adds a character; what is none is left out.
+fn push_ch(mut out: str, c: u32) { if std.text.Char.check(c) is .Some(ch) { out.push_char(ch) } }
+fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+priv fn Parser.digit(mut p: Parser, code: view str, c: u8) {
+    // In a date a digit after the seconds is a part of a second, and any other stands for itself.
+    if p.section.is_date {
+        let n: u8 = 0
+        while p.at < code.len() && code.byte(p.at) == '0' { p.at += 1; if n < 3 { n += 1 } }
+        if n == 0 { p.at += 1; p.section.add_char(c.to_u32()); return }
+        let point = p.section.take_point()
+        if point { p.section.tokens.push(.SubSecond(n)) } else { for _ in 0..n { p.section.add_char('0') } }
+        return
+    }
+    p.at += 1
+    p.section.tokens.push(if p.section.exponent { .Power(c) } else if p.section.fraction { .Denominator(c) }
+        else if p.section.tokens.contains(.Point) { .Part(c) } else { .Whole(c) })
+}
+priv fn Parser.letter(mut p: Parser, code: view str, c: u8) {
+    if p.sees(code, "general") { p.at += 7; p.section.tokens.push(.General); return }
+    if c == 'G' && code[p.at..].starts_with("G/標準") { p.at += "G/標準".len(); p.section.tokens.push(.General); return }
+    if p.sees(code, "am/pm") { p.at += 5; p.section.add_date(.HalfDay(false)); return }
+    if p.sees(code, "a/p") { p.at += 3; p.section.add_date(.HalfDay(true)); return }
+    if code[p.at..].starts_with("上午/下午") { p.at += "上午/下午".len(); p.section.add_date(.HalfDay(false)); return }
+    if (c == 'E' || c == 'e') && p.at + 1 < code.len() && p.section.has_digits() && !p.section.exponent {
+        let sign = code.byte(p.at + 1)
+        if sign == '+' || sign == '-' { p.at += 2; p.section.exponent = true; p.section.tokens.push(.Exponent(sign == '+')); return }
+    }
+    if p.section.fraction && c >= '1' && c <= '9' {
+        let value: u32 = 0
+        while p.at < code.len() && code.byte(p.at) >= '0' && code.byte(p.at) <= '9' {
+            if value < 100_000 { value = value * 10 + (code.byte(p.at) - '0').to_u32() }
+            p.at += 1
+        }
+        p.section.tokens.push(.FixedDenominator(value))
+        return
+    }
+    match lower(c) {
+        'y' => { let n = p.repeats(code); p.section.add_date(.Year(n)) },
+        'm' => { let n = p.repeats(code); p.section.add_date(if n <= 2 && p.section.after_hour() { .Minute(n) } else { .Month(n) }) },
+        'd' => { let n = p.repeats(code); p.section.add_date(.Day(n)) },
+        'h' => { let n = p.repeats(code); p.section.add_date(.Hour(n)) },
+        's' => { let n = p.repeats(code); p.section.make_minutes(); p.section.add_date(.Second(n)) },
+        'g' => { let n = p.repeats(code); p.section.add_date(.Era(n)) },
+        'e' => { let n = p.repeats(code); p.section.add_date(.EraYear(n)) },
+        'b' => { let n = p.repeats(code); p.section.add_date(.BuddhistYear(n)) },
+        'r' => {
+            let n = p.repeats(code)
+            if n > 1 { p.section.add_date(.Era(3)) }
+            p.section.add_date(.EraYear(2))
+        },
+        'a' => {
+            if !p.sees(code, "aaa") { p.at += 1; p.section.add_char(c.to_u32()); return }
+            let n = p.repeats(code)
+            p.section.add_date(.Weekday(n))
+        },
+        _ => p.section.add_char(p.next_char(code)),
+    }
+}
+
+fn Section.add_text(mut s: Section, text: view str) {
+    if text.is_empty() { return }
+    let from = s.literals.len().to_u32()
+    s.literals.push(text)
+    let to = s.literals.len().to_u32()
+    if s.tokens.len() > 0 && s.tokens[s.tokens.len() - 1] is .Text { from: before, to: end } {
+        if end == from { s.tokens[s.tokens.len() - 1] = .Text { from: before, to }; return }
+    }
+    s.tokens.push(.Text { from, to })
+}
+fn Section.add_char(mut s: Section, ch: u32) {
+    let text = ""
+    push_ch(mut text, ch)
+    s.add_text(text)
+}
+priv fn Section.add_date(mut s: Section, t: Token) { s.is_date = true; s.tokens.push(t) }
+priv fn Section.has_digits(s: Section) -> bool {
+    for t in s.tokens { if t is .Whole(_) | .Part(_) { return true } }
+    false
+}
+/// The unit of time before the end is the hour, so that `m` means minutes.
+priv fn Section.after_hour(s: Section) -> bool {
+    let i = s.tokens.len()
+    while i > 0 {
+        i -= 1
+        match s.tokens[i] {
+            .Hour(_) => return true,
+            .Elapsed { unit, .. } => return unit == 'h',
+            .Year(_) | .Month(_) | .Day(_) | .Minute(_) | .Second(_) => return false,
+            _ => {},
+        }
+    }
+    false
+}
+/// A month before the seconds is really the minutes.
+priv fn Section.make_minutes(mut s: Section) {
+    let i = s.tokens.len()
+    while i > 0 {
+        i -= 1
+        match s.tokens[i] {
+            .Month(n) => { if n <= 2 { s.tokens[i] = .Minute(n) }; return },
+            .Year(_) | .Day(_) | .Hour(_) | .Minute(_) | .Second(_) => return,
+            _ => {},
+        }
+    }
+}
+/// Takes back a point that was read as text just after the seconds.
+priv fn Section.take_point(mut s: Section) -> bool {
+    let n = s.tokens.len()
+    if n < 2 || !(s.tokens[n - 1] is .Point) || !(s.tokens[n - 2] is .Second(_) | .Elapsed { .. }) { return false }
+    let _ = s.tokens.try_pop()
+    true
+}
+priv fn Section.punctuation(mut s: Section, c: u8) {
+    if c == ',' { s.tokens.push(.Comma); return }
+    if c == '.' { if s.is_date || !s.tokens.contains(.Point) { s.tokens.push(.Point) } else { s.add_char('.') }; return }
+    if s.is_date || s.fraction || s.exponent || !s.has_digits() { s.add_char('/'); return }
+    // The digits just before the slash are the numerator.
+    let i = s.tokens.len()
+    while i > 0 && s.tokens[i - 1] is .Whole(ch) { i -= 1; s.tokens[i] = .Numerator(ch) }
+    if i == s.tokens.len() { s.add_char('/'); return }
+    s.fraction = true
+    s.tokens.push(.Slash)
+}
+
+/// What stands between brackets: a colour, a condition, a currency and language, elapsed time or numerals.
+priv fn Section.read_bracket(mut s: Section, text: view str) {
+    if text.is_empty() { return }
+    let c = text.byte(0)
+    if c == '$' {
+        let dash = text.find("-") ?? text.len()
+        s.add_text(text[1..dash])
+        if dash < text.len() { s.locale = s.locale.read(text[dash + 1..]) }
+        return
+    }
+    if c == '<' || c == '>' || c == '=' { s.condition = parse_condition(text); return }
+    let word = lower_text(text)
+    if word == "dbnum1" || word == "dbnum2" || word == "dbnum3" || word == "dbnum4" { s.locale.digits = word.byte(5) - '0'; return }
+    let first = word.byte(0)
+    if first == 'h' || first == 'm' || first == 's' {
+        let same = true
+        for i in 0..word.len() { if word.byte(i) != first { same = false } }
+        if same {
+            if first == 's' { s.make_minutes() }
+            s.add_date(.Elapsed { unit: first, n: std.num.min(word.len(), 9).to_u8() })
+            return
+        }
+    }
+    if named_color(word) is .Some(color) { s.color = .Some(color) }
+}
+fn lower_text(s: view str) -> str {
+    let out = ""
+    for c in s.chars() { push_ch(mut out, if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    out
+}
+priv fn parse_condition(text: view str) -> Option<Condition> {
+    let two = if text.len() > 1 { text.byte(1) } else { 0 }
+    let (op, skip): (Compare, u64) = match text.byte(0) {
+        '<' => if two == '=' { (.NotGreater, 2) } else if two == '>' { (.NotEqual, 2) } else { (.Less, 1) },
+        '>' => if two == '=' { (.NotLess, 2) } else { (.Greater, 1) },
+        _ => (.Equal, 1),
+    }
+    let limit = std.num.parse_f64(text[skip..].trim()) ?? { return .None }
+    if limit.is_finite() { .Some(.{ op, limit }) } else { .None }
+}
+/// `Red`, `Color 10` or `Color10`, in lower case, with the colours of the standard palette.
+priv fn named_color(word: str) -> Option<office.base.Color> {
+    let rgb: u32 = match word {
+        "black" | "黒" => 0x000000,
+        "blue" | "青" => 0x0000FF,
+        "cyan" | "水" => 0x00FFFF,
+        "green" | "緑" => 0x00FF00,
+        "magenta" | "紫" => 0xFF00FF,
+        "red" | "赤" => 0xFF0000,
+        "white" | "白" => 0xFFFFFF,
+        "yellow" | "黄" => 0xFFFF00,
+        _ => {
+            if !word.starts_with("color") { return .None }
+            let n = std.num.parse_u64(word[5..].trim()) ?? { return .None }
+            if n < 1 || n > 56 { return .None }
+            return .Some(palette_color(n + 7))
+        },
+    }
+    .Some(office.base.Color.from_rgb24(rgb))
+}
+
+/// Settles what the parts mean together once the section is complete.
+priv fn Section.finish(mut s: Section) {
+    if s.locale.system != 0 { s.is_date = true }
+    s.settle_commas()
+    let tokens = std.mem.take(mut s.tokens)
+    for t in move tokens {
+        match t {
+            .Point => { if s.is_date || s.fraction { s.add_char('.') } else { s.tokens.push(t) } },
+            .Whole(_) => { s.whole += 1; s.tokens.push(t) },
+            .Part(_) => { s.parts += 1; s.tokens.push(t) },
+            _ => s.tokens.push(t),
+        }
+    }
+}
+/// Commas between digits group, those after the digits divide, and all others are text.
+priv fn Section.settle_commas(mut s: Section) {
+    if !s.tokens.contains(.Comma) { return }
+    let tokens = std.mem.take(mut s.tokens)
+    let last: u64 = 0
+    for i in 0..tokens.len() { if tokens[i] is .Whole(_) { last = i + 1 } }
+    let after_digit = false
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        if t != .Comma {
+            if t is .Whole(_) | .Part(_) | .General { after_digit = true } else if !(t is .Gap(_)) { after_digit = false }
+            s.tokens.push(t)
+        } else if s.is_date || !after_digit { s.add_char(',') } else if i < last { s.grouped = true } else { s.thousands += 1 }
+    }
+}

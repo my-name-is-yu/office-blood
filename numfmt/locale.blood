@@ -1,0 +1,146 @@
+namespace office.numfmt
+
+/// What `[$-411]`, `[$-ja-JP]` and `[DBNum1]` ask for.
+@derive(Copy)
+struct Locale {
+    /// The primary language id of Windows, 0 for that of the reader.
+    language: u16 = 0
+    /// The whole language id, which tells Taiwan from China.
+    territory: u16 = 0
+    calendar: u8 = 0
+    /// Digits of another script: the zero of its row in Unicode.
+    shape: u32 = 0
+    /// 1 to 3 for `[DBNum1]` to `[DBNum3]`; 4 is Hangul.
+    digits: u8 = 0
+    /// The first year of an era is not written 1.
+    first_year: bool = false
+    /// The long date or the time format of the system.
+    system: u8 = 0
+}
+const JAPANESE: u16 = 0x11
+const CHINESE: u16 = 0x04
+const KOREAN: u16 = 0x12
+
+fn Locale.has_unknown_calendar(l: Locale) -> bool { l.calendar > 7 || l.calendar == 6 || l.calendar == 5 }
+
+/// Reads what follows the `-`: hexadecimal digits, or a language tag.
+fn Locale.read(l: Locale, text: view str) -> Locale {
+    let out = l
+    let v = parse_hex(text) ?? { return l.read_tag(text) }
+    let id = (v & 0xFFFF).to_u16()
+    if id == 0xF800 { return Locale { system: 1, ..l } }
+    if id == 0xF400 { return Locale { system: 2, ..l } }
+    out.territory = id
+    out.language = id & 0x3FF
+    out.calendar = (v >> 16 & 0xFF).to_u8()
+    let shape = v >> 24 & 0xFF
+    out.shape = match shape {
+        2 => 0x660, 3 => 0x6F0, 4 => 0x966, 5 => 0x9E6, 6 => 0xA66, 7 => 0xAE6, 8 => 0xB66, 9 => 0xBE6, 10 => 0xC66, 11 => 0xCE6,
+        12 => 0xD66, 13 => 0xE50, 14 => 0xED0, 15 => 0xF20, 16 => 0x1040, 17 => 0x1369, 18 => 0x17E0, 19 => 0x1810, _ => 0,
+    }
+    // From 0x1B on the numerals are those of `[DBNum1]` to `[DBNum4]`, by language.
+    if shape >= 0x1B && shape <= 0x29 { out.digits = ((shape - 0x1B) % 4 + 1).to_u8() }
+    out
+}
+priv fn parse_hex(s: view str) -> Option<u64> {
+    if s.is_empty() || s.len() > 8 { return .None }
+    let v: u64 = 0
+    for i in 0..s.len() {
+        let c = lower(s.byte(i))
+        let d = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return .None }
+        v = v << 4 | d.to_u64()
+    }
+    .Some(v)
+}
+priv fn Locale.read_tag(l: Locale, text: view str) -> Locale {
+    let out = l
+    let tag = lower_text(text)
+    if tag.contains("x-sysdate") { out.system = 1; return out }
+    if tag.contains("x-systime") { out.system = 2; return out }
+    if tag.ends_with("gannen") { out.first_year = true }
+    let name = tag.split("-").get(0) ?? ""
+    let id: u16 = match name {
+        "ar" => 0x01, "bg" => 0x02, "ca" => 0x03, "zh" => 0x04, "cs" => 0x05, "da" => 0x06, "de" => 0x07, "el" => 0x08, "en" => 0x09,
+        "es" => 0x0A, "fi" => 0x0B, "fr" => 0x0C, "he" => 0x0D, "hu" => 0x0E, "is" => 0x0F, "it" => 0x10, "ja" => 0x11, "ko" => 0x12,
+        "nl" => 0x13, "nb" | "nn" | "no" => 0x14, "pl" => 0x15, "pt" => 0x16, "ro" => 0x18, "ru" => 0x19, "hr" | "sr" | "bs" => 0x1A,
+        "sk" => 0x1B, "sq" => 0x1C, "sv" => 0x1D, "th" => 0x1E, "tr" => 0x1F, "ur" => 0x20, "id" => 0x21, "uk" => 0x22, "be" => 0x23,
+        "sl" => 0x24, "et" => 0x25, "lv" => 0x26, "lt" => 0x27, "fa" => 0x29, "vi" => 0x2A, "hy" => 0x2B, "eu" => 0x2D, "mk" => 0x2F,
+        "af" => 0x36, "ka" => 0x37, "hi" => 0x39, "ms" => 0x3E, "kk" => 0x3F, "sw" => 0x41, "gl" => 0x56,
+        _ => return out,
+    }
+    out.language = id
+    out.territory = if tag == "zh-tw" || tag == "zh-hant" { 0x404 } else { 0x400 | id }
+    out
+}
+
+/// Item `n` of names set apart by `|`.
+fn pick(names: view str, n: u64) -> str {
+    let i: u64 = 0
+    let from: u64 = 0
+    loop {
+        let to = names.find_from("|", from) ?? names.len()
+        if i == n { break names[from..to].clone() }
+        if to == names.len() { break "" }
+        i += 1
+        from = to + 1
+    }
+}
+
+/// A number below ten thousand millions in the numerals of `[DBNum1]` to `[DBNum3]`. `units` writes tens, hundreds and so on
+/// between the digits, as for numbers without a format; otherwise the digits follow each other.
+fn push_numerals(mut out: str, digits: str, l: Locale, units: bool) {
+    let set = numeral_set(l)
+    if !units || digits.len() > 16 {
+        for c in digits.chars() { if c >= '0' && c <= '9' { out.push(pick(set.digits, (c - '0').to_u64())) } else { push_ch(mut out, c) } }
+        return
+    }
+    if digits == "0" || digits.is_empty() { out.push(pick(set.digits, 0)); return }
+    let n = digits.len()
+    let (group_used, gap) = (false, false)
+    for i in 0..n {
+        let d = (digits.byte(i) - '0').to_u64()
+        let place = n - 1 - i
+        let small = place % 4
+        if d > 0 {
+            // Chinese writes one zero for places left out, and the one before tens.
+            if gap && set.writes_zero { out.push(pick(set.digits, 0)) }
+            gap = false
+            group_used = true
+            if d > 1 || small == 0 || set.writes_one || (small == 3 && place > 3) { out.push(pick(set.digits, d)) }
+            if small > 0 { out.push(pick(set.small, small - 1)) }
+        } else if !out.is_empty() { gap = true }
+        if small == 0 && place > 0 {
+            if group_used { out.push(pick(set.large, place / 4 - 1)) }
+            group_used = false
+        }
+    }
+}
+priv struct Numerals { digits: str, small: str, large: str, writes_one: bool, writes_zero: bool }
+priv fn numeral_set(l: Locale) -> Numerals {
+    let chinese = l.language == CHINESE
+    let traditional = l.territory == 0x404 || l.territory == 0xC04 || l.territory == 0x1404
+    if l.digits == 3 {
+        return Numerals { digits: "０|１|２|３|４|５|６|７|８|９", small: "十|百|千", large: "万|億|兆", writes_one: true, writes_zero: false }
+    }
+    if l.language == KOREAN || l.digits == 4 {
+        if l.digits == 4 { return Numerals { digits: "영|일|이|삼|사|오|육|칠|팔|구", small: "십|백|천", large: "만|억|조", writes_one: true, writes_zero: false } }
+        if l.digits == 2 { return Numerals { digits: "零|壹|貳|參|四|五|六|七|八|九", small: "拾|百|阡", large: "萬|億|兆", writes_one: true, writes_zero: false } }
+        return Numerals { digits: "０|一|二|三|四|五|六|七|八|九", small: "十|百|千", large: "万|億|兆", writes_one: true, writes_zero: false }
+    }
+    if chinese && traditional {
+        if l.digits == 2 { return Numerals { digits: "零|壹|貳|參|肆|伍|陸|柒|捌|玖", small: "拾|佰|仟", large: "萬|億|兆", writes_one: true, writes_zero: true } }
+        return Numerals { digits: "○|一|二|三|四|五|六|七|八|九", small: "十|百|千", large: "萬|億|兆", writes_one: true, writes_zero: true }
+    }
+    if chinese {
+        if l.digits == 2 { return Numerals { digits: "零|壹|贰|叁|肆|伍|陆|柒|捌|玖", small: "拾|佰|仟", large: "万|亿|兆", writes_one: true, writes_zero: true } }
+        return Numerals { digits: "○|一|二|三|四|五|六|七|八|九", small: "十|百|千", large: "万|亿|兆", writes_one: true, writes_zero: true }
+    }
+    if l.digits == 2 { return Numerals { digits: "〇|壱|弐|参|四|伍|六|七|八|九", small: "拾|百|阡", large: "萬|億|兆", writes_one: true, writes_zero: false } }
+    Numerals { digits: "〇|一|二|三|四|五|六|七|八|九", small: "十|百|千", large: "万|億|兆", writes_one: false, writes_zero: false }
+}
+/// Digits of another script in place of the European ones.
+fn shape_digits(text: str, zero: u32) -> str {
+    let out = ""
+    for c in text.chars() { push_ch(mut out, if c >= '0' && c <= '9' { zero + (c - '0') } else { c }) }
+    out
+}

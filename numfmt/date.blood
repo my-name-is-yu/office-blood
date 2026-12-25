@@ -1,0 +1,183 @@
+namespace office.numfmt
+
+/// A moment in the calendar of Excel, where 1900 is a leap year and its January has a day 0.
+@derive(Copy, Eq, Show)
+pub struct DateParts {
+    pub year: i64
+    pub month: u64
+    pub day: u64
+    /// 0 is Sunday.
+    pub weekday: u64
+}
+/// The last day Excel knows: 9999-12-31.
+pub const LAST_DAY: i64 = 2_958_465
+
+/// The date of a day number of the 1900 system; 1462 less than that is its number in the 1904 system.
+/// `.None` outside 0 to `LAST_DAY`.
+pub fn date_of(day: i64) -> Option<DateParts> {
+    if day < 0 || day > LAST_DAY { return .None }
+    let weekday = ((day + 6) % 7).to_u64()
+    if day == 60 { return .Some(.{ year: 1900, month: 2, day: 29, weekday }) }
+    if day == 0 { return .Some(.{ year: 1900, month: 1, day: 0, weekday }) }
+    // Days since 0000-03-01 in the proleptic Gregorian calendar; 1899-12-30 is 693_899.
+    let n = (if day < 60 { day + 1 } else { day }) + 693_899
+    let era = n / 146_097
+    let of_era = n - era * 146_097
+    let years = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365
+    let of_year = of_era - (365 * years + years / 4 - years / 100)
+    let m = (5 * of_year + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    .Some(.{
+        year: years + era * 400 + (if month <= 2 { 1 } else { 0 }),
+        month: month.to_u64(),
+        day: (of_year - (153 * m + 2) / 5 + 1).to_u64(),
+        weekday,
+    })
+}
+/// The day number of a date in the 1900 system. Months and days beyond their range count on, as in the function DATE.
+pub fn day_of(year: i64, month: i64, day: i64) -> i64 {
+    let months = std.num.clamp(year, -100_000, 100_000) * 12 + std.num.clamp(month, -1_000_000, 1_000_000) - 1
+    let (y, m) = (months.div_floor(12), months - months.div_floor(12) * 12 + 1)
+    let shifted = if m <= 2 { y - 1 } else { y }
+    let era = shifted.div_floor(400)
+    let of_era_year = shifted - era * 400
+    let of_year = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5
+    let first = era * 146_097 + of_era_year * 365 + of_era_year / 4 - of_era_year / 100 + of_year - 693_899
+    // The first of the month decides on which side of the day that never was the count starts.
+    let base = if first < 61 { first - 2 } else { first - 1 }
+    base + std.num.clamp(day, -10_000_000, 10_000_000)
+}
+
+/// Shows a number as a date, a time or a duration.
+fn show_date(s: Section, value: f64, context: Context) -> Shown {
+    let out = Shown { color: s.color }
+    let (decimals, elapsed) = (0u32, false)
+    for t in s.tokens {
+        if t is .SubSecond(n) { decimals = std.num.max(decimals, n.to_u32()) }
+        if t is .Elapsed { .. } { elapsed = true }
+    }
+    if value.abs() > 1e10 { return Shown { overflow: true, ..out } }
+    if value < 0.0 {
+        if !context.date1904 { return Shown { overflow: true, ..out } }
+        out.text.push("-")
+    }
+    let unit = [1i64, 10, 100, 1000][decimals.to_u64()]
+    let ticks = (value.abs() * 86400.0 * unit.to_f64() + 1e-6).round().to_i64()
+    let seconds = ticks / unit
+    let days = seconds / 86400 + (if context.date1904 { 1462 } else { 0 })
+    let clock = seconds % 86400
+    let date = date_of(days) ?? { if !elapsed { return Shown { overflow: true, ..out } }; .{ year: 1900, month: 1, day: 0, weekday: 0 } }
+    if s.locale.system != 0 { return show_system(s, value, context) }
+    let half = false
+    for t in s.tokens { if t is .HalfDay(_) { half = true } }
+    let japanese = s.locale.language == JAPANESE || (s.locale.language == 0 && context.japanese)
+    let names = names_of(s.locale.language)
+    for t in s.tokens {
+        match t {
+            .Year(n) => push_year(s, date, n, mut out.text),
+            .BuddhistYear(n) => { let y = date.year + 543; push_count(s, if n <= 2 { y % 100 } else { y }, 2, mut out.text) },
+            .Month(n) => match n {
+                1 | 2 => push_count(s, date.month.to_i64(), n.to_u64(), mut out.text),
+                3 => out.text.push(if names is .Some(x) { pick(x.short_months, date.month - 1) } else { english_month(date.month)[0..3].clone() }),
+                5 => out.text.push(first_letter(if names is .Some(x) { pick(x.months, date.month - 1) } else { english_month(date.month) })),
+                _ => out.text.push(if names is .Some(x) { pick(x.months, date.month - 1) } else { english_month(date.month) }),
+            },
+            .Day(n) => match n {
+                1 | 2 => push_count(s, date.day.to_i64(), n.to_u64(), mut out.text),
+                3 => out.text.push(if names is .Some(x) { pick(x.short_days, date.weekday) } else { english_day(date.weekday)[0..3].clone() }),
+                _ => out.text.push(if names is .Some(x) { pick(x.days, date.weekday) } else { english_day(date.weekday) }),
+            },
+            .Weekday(n) => {
+                if japanese {
+                    out.text.push(pick("日|月|火|水|木|金|土", date.weekday))
+                    if n > 3 { out.text.push("曜日") }
+                } else if names is .Some(x) { out.text.push(pick(if n > 3 { x.days } else { x.short_days }, date.weekday)) }
+                    else { let day = english_day(date.weekday); out.text.push(if n > 3 { day.clone() } else { day[0..3].clone() }) }
+            },
+            .Era(n) => push_era(s, date, days, n, japanese, mut out.text),
+            .EraYear(n) => push_era_year(s, date, days, n, japanese, mut out.text),
+            .Hour(n) => {
+                let h = clock / 3600
+                push_count(s, if half { (h + 11) % 12 + 1 } else { h }, n.to_u64(), mut out.text)
+            },
+            .Minute(n) => push_count(s, clock / 60 % 60, n.to_u64(), mut out.text),
+            .Second(n) => push_count(s, clock % 60, n.to_u64(), mut out.text),
+            .SubSecond(n) => {
+                let part = "${ticks % unit + unit}"
+                out.text.push(".")
+                out.text.push(part[1..std.num.min(1 + n.to_u64(), part.len())])
+            },
+            .Elapsed { unit: u, n } => {
+                let total = match u { 'h' => seconds / 3600, 'm' => seconds / 60, _ => seconds }
+                push_count(s, total, n.to_u64(), mut out.text)
+            },
+            .HalfDay(short) => out.text.push(half_day(s.locale.language, clock >= 43200, short)),
+            _ => out.push_fixed(s, t),
+        }
+    }
+    if s.locale.shape != 0 { out.text = shape_digits(out.text, s.locale.shape) }
+    out
+}
+/// The long date and the time as Windows shows them, for `[$-F800]` and `[$-F400]`.
+priv fn show_system(s: Section, value: f64, context: Context) -> Shown {
+    let code = if s.locale.system == 2 { if context.japanese { "h:mm:ss" } else { "h:mm:ss AM/PM" } }
+        else if context.japanese { "yyyy\"年\"m\"月\"d\"日\"" } else { "dddd, mmmm d, yyyy" }
+    let sections = parse_sections(code)
+    Shown { color: s.color, ..show_date(sections[0], value, context) }
+}
+/// Writes a count with at least `width` digits.
+priv fn push_count(s: Section, n: i64, width: u64, mut out: str) {
+    let digits = "$n"
+    if s.locale.digits != 0 { push_numerals(mut out, digits, s.locale, true); return }
+    if width > 1 && digits.len() < 2 { out.push("0") }
+    out.push(digits)
+}
+priv fn push_year(s: Section, date: DateParts, n: u8, mut out: str) {
+    let year = date.year
+    if s.locale.calendar == 7 { year += 543 }
+    if s.locale.digits != 0 {
+        let digits = "${if n <= 2 { year % 100 } else { year }}"
+        push_numerals(mut out, digits, s.locale, false)
+        return
+    }
+    if n <= 2 { push_count(s, year % 100, 2, mut out) } else { out.push("$year") }
+}
+/// First day, letter and names of the Japanese eras.
+priv fn era_of(day: i64) -> Option<(i64, str, str)> {
+    if day >= 43586 { return .Some((2018, "R", "令和")) }
+    if day >= 32516 { return .Some((1988, "H", "平成")) }
+    if day >= 9856 { return .Some((1925, "S", "昭和")) }
+    if day >= 4595 { return .Some((1911, "T", "大正")) }
+    if day >= 0 { return .Some((1867, "M", "明治")) }
+    .None
+}
+priv fn is_taiwanese(s: Section) -> bool { s.locale.territory == 0x404 }
+priv fn push_era(s: Section, date: DateParts, day: i64, n: u8, japanese: bool, mut out: str) {
+    if is_taiwanese(s) { if date.year > 1911 { out.push(if n >= 3 { "中華民國" } else { "民國" }) }; return }
+    if !japanese { return }
+    let .Some((_, letter, name)) = era_of(day) else { return }
+    out.push(match n { 1 => letter, 2 => first_letter(name), _ => name })
+}
+priv fn push_era_year(s: Section, date: DateParts, day: i64, n: u8, japanese: bool, mut out: str) {
+    if is_taiwanese(s) && date.year > 1911 { push_count(s, date.year - 1911, n.to_u64(), mut out); return }
+    if !japanese { push_year(s, date, 4, mut out); return }
+    let .Some((before, _, _)) = era_of(day) else { return }
+    let year = date.year - before
+    if year == 1 && s.locale.first_year { out.push("元") } else { push_count(s, year, n.to_u64(), mut out) }
+}
+priv fn first_letter(name: str) -> str {
+    let out = ""
+    for c in name.chars() { push_ch(mut out, c); break }
+    out
+}
+priv fn half_day(language: u16, afternoon: bool, short: bool) -> str {
+    if short { return if afternoon { "P" } else { "A" } }
+    if language == JAPANESE || language == CHINESE || language == KOREAN || language == 1 {
+        if names_of(language) is .Some(x) { return pick(x.half_days, if afternoon { 1 } else { 0 }) }
+    }
+    if afternoon { "PM" } else { "AM" }
+}
+priv fn english_month(month: u64) -> str {
+    pick("January|February|March|April|May|June|July|August|September|October|November|December", month - 1)
+}
+priv fn english_day(day: u64) -> str { pick("Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday", day) }

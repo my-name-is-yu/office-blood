@@ -25,23 +25,103 @@ pub struct Context {
     pub date1904: bool = false
     /// Month, weekday and AM/PM names without a locale of their own are Japanese.
     pub japanese: bool = false
-    /// The most characters `General` may use, sign and point included: as many digits as fit in the column.
-    pub width: u64 = 11
+    /// How many digits fit in the column, sign and point counted as one each; `General` writes no more than that.
+    pub width: u64 = 255
 }
 
-/// A number format that has been read. Reading never fails: what makes no sense gives `General` and `is_valid` false.
+/// A number format that has been read. Reading never fails: a code that makes no sense shows its letters.
 pub struct Format {
-    pub is_valid: bool
+    /// `General` alone, whose digits depend on the width of the column.
     pub is_general: bool
     /// The first section shows a date, a time or a duration.
     pub is_date: bool
+    /// Text is shown and numbers look as with `General`: the format `@`.
+    pub is_text: bool
+    /// Asks for a calendar that is not known here; its dates are Gregorian.
+    pub unknown_calendar: bool
+    /// Up to three for numbers.
+    priv sections: Vec<Section>
+    priv text_section: Option<Section>
 }
+/// Reads a format code as files hold it, in the English notation.
 pub fn Format.parse(code: view str) -> Format {
-    Format { is_valid: true, is_general: code == "General", is_date: false }
+    if code.len() > MAX_CODE_BYTES { return Format.parse("General") }
+    let sections = parse_sections(code)
+    let text_section: Option<Section> = .None
+    if sections.len() >= 4 {
+        sections.truncate(4)
+        text_section = sections.try_pop()
+    } else if sections[sections.len() - 1].has_text && (sections.len() > 1 || !sections[0].is_number()) {
+        text_section = .Some(sections[sections.len() - 1].clone())
+        if sections.len() > 1 { let _ = sections.try_pop() }
+    }
+    let first = sections[0]
+    let (is_general, is_date) = (sections.len() == 1 && first.is_plain_general(), first.is_date)
+    let is_text = sections.len() == 1 && first.has_text && !first.is_date
+    let unknown_calendar = false
+    for s in sections { if s.is_date && s.locale.has_unknown_calendar() { unknown_calendar = true } }
+    Format { is_general, is_date, is_text, unknown_calendar, sections: move sections, text_section: move text_section }
 }
+/// Excel takes no codes above 255 characters.
+priv const MAX_CODE_BYTES: u64 = 4096
+
 /// Shows a number.
-pub fn Format.number(f: Format, value: f64, context: Context) -> Shown { Shown { text: "$value" } }
+pub fn Format.number(f: Format, value: f64, context: Context) -> Shown {
+    if !value.is_finite() { return Shown { overflow: true } }
+    let (index, bare) = f.choose(value)
+    let .Some(section) = f.sections.get_view(index) else { return Shown { text: "", overflow: true } }
+    // With a section of its own for them, negative numbers have no sign but the one the section writes.
+    let v = if bare { value.abs() } else { value }
+    if section.is_date { return show_date(section, v, context) }
+    show_number(section, v, context)
+}
+/// The section for a number, and whether it is one for negative numbers only.
+priv fn Format.choose(f: Format, v: f64) -> (u64, bool) {
+    let n = f.sections.len()
+    let first = f.sections[0].condition
+    let second: Option<Condition> = if n > 1 { f.sections[1].condition } else { .None }
+    if first.is_none() && second.is_none() {
+        if n == 1 { return (0, false) }
+        if v < 0.0 { return (1, true) }
+        return (if v == 0.0 && n > 2 { 2 } else { 0 }, false)
+    }
+    // A first section without a condition is for what is above zero, a second one for what is below.
+    let c = first ?? Condition { op: if n > 2 { .Greater } else { .NotLess }, limit: 0.0 }
+    if c.holds(v) { return (0, c.limit == 0.0 && (c.op == .Less || c.op == .NotGreater)) }
+    if n == 1 { return (0, false) }
+    let rest_negative = c.limit == 0.0 && (c.op == .Greater || c.op == .NotLess)
+    if n == 2 && second.is_none() { return (1, rest_negative && v < 0.0) }
+    let d = second ?? Condition { op: .Less, limit: 0.0 }
+    if d.holds(v) { return (1, d.limit <= 0.0 && (d.op == .Less || d.op == .NotGreater)) }
+    if n > 2 { (2, false) } else { (NO_SECTION, false) }
+}
+/// No section takes the number: the cell fills with `#`.
+priv const NO_SECTION: u64 = 99
+
 /// Shows text: only a section for text changes it.
-pub fn Format.text(f: Format, value: view str) -> Shown { Shown { text: value.to_owned() } }
-/// The code of a built-in `numFmtId`, those of East Asian Excel included. `.None` for ids that a workbook defines.
-pub fn builtin_code(id: u64, japanese: bool) -> Option<str> { if id == 0 { .Some("General") } else { .None } }
+pub fn Format.text(f: Format, value: view str) -> Shown {
+    let .Some(section) = f.text_section else { return Shown { text: value.to_owned() } }
+    let out = Shown { color: section.color }
+    for t in section.tokens {
+        match t {
+            .At | .General => out.text.push(value),
+            _ => out.push_fixed(section, t),
+        }
+    }
+    out
+}
+/// Whether `Format.text` gives the text back unchanged and without a colour.
+pub fn Format.keeps_text(f: Format) -> bool {
+    let .Some(s) = f.text_section else { return true }
+    s.color.is_none() && s.tokens.len() == 1 && (s.tokens[0] == .At || s.tokens[0] == .General)
+}
+
+/// Adds a token that does not depend on the value.
+fn Shown.push_fixed(mut s: Shown, section: Section, t: Token) {
+    match t {
+        .Text { from, to } => s.text.push(section.literals[from.to_u64()..to.to_u64()]),
+        .Gap(ch) => { s.gaps.push(.{ at: s.text.len(), ch }); s.text.push(" ") },
+        .Fill(ch) => { if s.fill.is_none() { s.fill = .Some(.{ at: s.text.len(), ch }) } },
+        _ => {},
+    }
+}
