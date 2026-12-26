@@ -143,6 +143,18 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     let fed = TestPart.new("<p:txBody><a:p><a:pPr><a:spcBef><a:spcPts val='800'/></a:spcBef></a:pPr><a:r><a:t>one\ntwo</a:t></a:r></a:p><a:p><a:r><a:rPr sz='1000'/><a:t/></a:r></a:p><a:p><a:r><a:t>end</a:t></a:r></a:p></p:txBody>")
     let part = DrawingPart { tree: fed.tree, ..part }
     let set = layout_text(mut kit, part, fed.tree.first_child(fed.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?
+    let last = set.lines.len() - 1
+    assert (set.lines[1].y - set.lines[0].y - 29.6).abs() < 1e-6 && (set.lines[last].y - set.lines[1].y - 33.6).abs() < 1e-6
+    let bare = TestPart.new("<p:txBody><a:p><a:r><a:rPr sz='1000'/><a:t>one</a:t></a:r></a:p><a:p/><a:p><a:r><a:rPr sz='1000'/><a:t>two</a:t></a:r></a:p></p:txBody>")
+    let part = DrawingPart { tree: bare.tree, ..part }
+    let set = layout_text(mut kit, part, bare.tree.first_child(bare.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?
+    assert (set.lines[2].y - set.lines[0].y - 24.0).abs() < 1e-6
+    // The space before a paragraph is left out where that is an equation.
+    let math = "<a14:m xmlns:a14='http://schemas.microsoft.com/office/drawing/2010/main'><m:oMathPara xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara></a14:m>"
+    let spaced = TestPart.new("<p:txBody><a:p><a:r><a:t>one</a:t></a:r></a:p><a:p><a:pPr><a:spcBef><a:spcPts val='800'/></a:spcBef></a:pPr>$math</a:p></p:txBody>")
+    let part = DrawingPart { tree: spaced.tree, ..part }
+    let set = layout_text(mut kit, part, spaced.tree.first_child(spaced.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?
+    assert (set.lines[1].y - set.lines[0].y - 21.6).abs() < 0.5
     // Small kana begin a line only in text that is not marked as Japanese.
     if fonts.has("IPAGothic") {
         let japanese = TestPart.new("<p:txBody><a:p><a:r><a:rPr lang='ja-JP'><a:ea typeface='IPAGothic'/></a:rPr><a:t>\u{3042}\u{3042}\u{3042}\u{3042}\u{3063}\u{3042}</a:t></a:r></a:p></p:txBody>")
@@ -152,8 +164,6 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
         let part = DrawingPart { tree: english.tree, ..part }
         assert (layout_text(mut kit, part, english.tree.first_child(english.tree.root()), TextStyle.empty(), plain, 75.0, 50.0)?.lines[0].width - 72.0).abs() < 1e-6
     }
-    let last = set.lines.len() - 1
-    assert (set.lines[1].y - set.lines[0].y - 29.6).abs() < 1e-6 && (set.lines[last].y - set.lines[1].y - 33.6).abs() < 1e-6
     true
 }
 test "Yu Gothic stands lower in slides than its line in Word has it" {
@@ -169,7 +179,7 @@ test "a baseline stands at three quarters of a line that is spaced out" {
         assert (even_ascent(0.936, 1.2, part) - depth).abs() < 1e-9
     }
     // Meiryo reaches so far down that its baseline stands higher than that, and lifts it at 105 per cent.
-    assert (even_ascent(0.848, 1.2, 1.0) - 0.848).abs() < 1e-9 && (even_ascent(0.848, 1.2, 1.1) - 0.968).abs() < 1e-9
+    assert (even_ascent(0.848, 1.2, 1.0) - 0.848).abs() < 1e-9 && (even_ascent(0.848, 1.2, 1.1) - 0.968).abs() < 1e-9 && (even_ascent(0.848, 1.2, 0.9) - 0.7632).abs() < 1e-9
     assert (even_ascent(0.848, 1.2, 1.05) - 0.908).abs() < 1e-9
 }
 test "a line of several fonts takes the highest and the lowest of them" {

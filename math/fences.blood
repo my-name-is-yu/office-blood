@@ -20,8 +20,8 @@ fn MathWork.delimited<H: MathHost>(
     let grows = !t.has(properties, "m:grow") || math_flag(t, properties, "m:grow")
     let reach = if grows { up.max(down) } else { 0.0 }
     let (first_sign, last_sign) = (math_character(t, properties, "m:begChr", '('), math_character(t, properties, "m:endChr", ')'))
-    // In slides brackets are higher than those inside them; bars are not, and in Word none is.
-    if grows && inside > 0.0 && !p.look.word && first_sign != '|' && first_sign != 0x2016 { reach = reach.max(inside * 1.02 / COVERED) }
+    // In slides round brackets are higher than any inside them; bars and braces are not, and in Word none is.
+    if grows && inside > 0.0 && !p.look.word && first_sign == '(' { reach = reach.max(inside * 1.02 / COVERED) }
     let out = MathBox {}
     // Around low contents the brackets are text, and scripts beside them sit as beside letters.
     let plain = true

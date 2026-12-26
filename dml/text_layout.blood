@@ -124,7 +124,8 @@ priv const EVEN_HEIGHT: f64 = 1.2
 /// The descent of the font always has room in the line.
 priv fn even_ascent(ascent: f64, natural: f64, part: f64) -> f64 {
     let usual = natural * part * EVEN_BASELINE
-    if part > 1.0 { usual.min(natural * part - (natural - ascent)) } else { usual.max(ascent - natural * (1.0 - part)).min(ascent) }
+    // Fonts that reach far down keep their own share of a low line.
+    if part > 1.0 { usual.min(natural * part - (natural - ascent)) } else { usual.min(ascent * part).max(ascent - natural * (1.0 - part)) }
 }
 priv const EVEN_BASELINE: f64 = 0.75
 /// Whether an equation among the clusters `from..to` makes their line as high as it is.
@@ -206,7 +207,9 @@ priv fn TextLayout.set(
         if i % 16 == 0 { part.options.limits.check_time()? }
         let p = paragraphs[i]
         let size = scale.apply(if p.runs.is_empty() { p.look.run.size } else { p.largest_size() })
-        if i > 0 || l.frame.outer_space { s.y += s.space(p.look.before, size) }
+        // PowerPoint leaves out the space before a paragraph that is an equation.
+        let equation = s.rule == .Even && p.runs.len() == 1 && p.runs[0].equation.exists()
+        if (i > 0 || l.frame.outer_space) && !equation { s.y += s.space(p.look.before, size) }
         l.set_paragraph(mut kit, part, p, i, mut s)?
         if i + 1 < paragraphs.len() || l.frame.outer_space { s.y += s.space(p.look.after, size) }
         if l.frame.outer_space { l.depth = l.depth.max(s.y) }
