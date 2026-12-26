@@ -74,7 +74,7 @@ priv fn row_pitch(exact: bool, line: Option<Border>) -> f64 fails { office.base.
     distance(lay(m)?)
 }
 test "the height that a file asks for leaves out margins of the cells" {
-    assert row_pitch(true, .None)? == 37.0 && row_pitch(false, .None)? == 37.0
+    assert row_pitch(true, .None)? == 37.0 && row_pitch(false, .None)? == 42.0
     assert row_pitch(false, .Some(.{ width: 1.0 }))? == 43.0
 }
 /// How many texts stand on the first page when a row of four lines that asks for `least` points follows five lines on a page of eight.
@@ -397,4 +397,26 @@ test "a row that stays with the next goes on with the paragraph behind the table
     let after: Block = .Paragraph(words("b", 0))
     assert kept_rows(3, 9, after)?[0] == 8
     assert kept_rows(3, 2, after)?[0] == 7
+}
+test "a row of merged cells alone is as high as their empty paragraphs" {
+    let rows: Vec<Row> = []
+    for merges in [[Merge.Start, .None], [Merge.Continue, .Start], [Merge.None, .Continue]] {
+        let cells: Vec<Cell> = []
+        for m in merges { cells.push(Cell { width: .Points(40.0), merge: m, blocks: if m == .Continue { [.Paragraph(words("", 0))] } else { lines(1, 0) } }) }
+        rows.push(.{ cells: move cells })
+    }
+    let m = sample([.Table(Table { grid: [40.0, 40.0], rows: move rows })])
+    m.paras[0] = even_lines()
+    let seen = page_texts(lay(m)?.pages[0])
+    // The start and its neighbour, the merged cell of the second row, and the first one of the third.
+    assert seen.len() == 4 && (seen[3].2 - seen[0].2 - 40.0).abs() < 0.01
+}
+test "a table that goes on in the next column stands there" {
+    let rows: Vec<Row> = []
+    for i in 0..12u64 { rows.push(.{ cells: [Cell { width: .Points(40.0), blocks: [.Paragraph(words("$i", 0))] }] }) }
+    let m = sample([.Table(Table { grid: [40.0], rows: move rows })])
+    m.paras[0] = even_lines()
+    m.sections[0].columns = [.{ width: 70.0, gap: 20.0 }, .{ width: 70.0 }]
+    let seen = page_texts(lay(m)?.pages[0])
+    assert seen.len() == 12 && (seen[11].1 - seen[0].1 - 90.0).abs() < 0.01
 }

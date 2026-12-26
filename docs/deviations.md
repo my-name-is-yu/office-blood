@@ -72,7 +72,7 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - XLSX rows without a stored height in files that Excel wrote have the usual height of the sheet, whatever font they hold, as Excel stores every other height; LibreOffice measures them.
 - XLSX empty pages before the last page that has something are printed, as Microsoft's article 277601 says and a PDF that Excel exported shows; LibreOffice leaves them out.
 - XLSX columns wider than a page are cut to it, with their text in the part that is left, as PDFs that Excel exported show; LibreOffice prints them over several pages.
-- DOCX row heights: the height that the file asks for leaves out the lower cell margin, and a least height also the lines above the row and, with lines, the upper margin, as the page starts that Word saved show; LibreOffice before 25.8 counts them in.
+- DOCX row heights: the height that the file asks for leaves out the lower cell margin, and a least height also the lines above the row and the upper margin, as the page starts that Word saved show; LibreOffice before 25.8 counts them in.
 - DOCX text boxes: the space after the last paragraph counts, also when the text stands in the middle or at the bottom, as the heights that Word saved for boxes which fit their text show; LibreOffice drops it.
 - DOCX shapes of VML in the line have no distance to the text; LibreOffice adds 9 pt on both sides.
 - DOCX objects at the right of the margin or column stand at its edge; LibreOffice before 25.2 keeps their distance to the text free as well.

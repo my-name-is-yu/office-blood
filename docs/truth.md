@@ -218,7 +218,7 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
   of each cell take room of their own, and all of it counts for how wide a column has to be (8 documents, to 0.1 pt).
 - **Chinese characters that a Japanese font lacks** come from Microsoft YaHei, whose line makes theirs higher. Missing Arial Unicode MS is drawn as Arial.
 - **Full stops and commas of Latin text** hang in the margin with `w:useFELayout` when the default language is East Asian.
-- **A page break** alone in its line needs no room at the foot of a page after a paragraph (4 documents), but after a table it does and makes an empty page (1).
+- **A page break** alone in its line needs no room at the foot of a page after a paragraph from Word 2013 on (8 documents, 1 against), but before (3 documents) and after a table (1) it does and makes an empty page.
 - **Borders** of `w:sz="1"`, which some libraries write, are 0.125 pt wide, though the standard begins at a quarter; rows are lower accordingly.
 - **Widow control** does nothing in the cells of tables up to Word 2010 (compatibility mode 14: rows of two documents end with one line), and holds
   there too from Word 2013 on (rows of two others move for want of a second line).
@@ -241,6 +241,8 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
 - **Percentages** up to Word 2010 count the margins of the outer cells in, and a table grows by itself as far as the text of its last cell may line up with the margin.
 - **Tables in cells** without fixed columns give way to the width that the cell asks for, down to their own words (4 probes).
 - **Contextual spacing** also takes the space after the last paragraph of a cell away when the next cell begins in the same style (2 documents), but not in the last cell before a paragraph of that style (2 probes).
+- **Least heights of rows** leave out both margins of the cells and the lines above (6 rows of a probe, documents with lines). A row of merged cells alone is as high as the empty
+  paragraphs of those that go on (1 probe).
 - **Borders of cells** that are `none` without colour, width and distance are not set: Word draws the line of the table there. `nil`, or `none` with a colour, takes it away (3 documents).
 - **Rows that stay with the next** (`w:keepNext` in the first paragraph of the first cell) are not cut either, and the last of them goes with the paragraph behind the table.
 - **Floating tables** with a place on the page over text that is there already: from Word 2013 on they begin on the next page when they are longer than this one; before, they
