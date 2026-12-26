@@ -220,6 +220,8 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
 - **Justified lines** with ideographs: the gaps between ideographs and Latin letters or digits, and since Word 2013 spaces, widen first, by a quarter of the type size at most (from 0.25 to 0.50);
   only what is left goes evenly between all characters (some 700 lines of 24 Japanese and Chinese documents of every version).
 - **In the cells of tables** no punctuation hangs in the margin (30 lines of one document in mode 14; LibreOffice has the same rule).
+- **Punctuation of proportional fonts** (MS PGothic, MS PMincho, Meiryo UI, HGPGothicM) keeps its width: none of 157 marks that meet closes up, and 4 of 1,277 others
+  give way (12 documents).
 - **Marks that meet** close up in runs with `w:kern` also in files with `doNotCompress` (5 pairs of marks in 2 documents).
 - **The character grid** (`linesAndChars`) adds `w:charSpace` whole to Chinese characters, and to kana and full-width signs in fonts that have them all equally wide, and half of
   it to everything else: Latin letters, digits, and the kana of MS PGothic, MS PMincho and HGPGothicM, also those that are as wide as the type size (2 documents, to 0.05 pt).

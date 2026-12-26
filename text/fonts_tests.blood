@@ -89,6 +89,15 @@ test "Japanese lines with real fonts" {
             assert f.end == 8 && near(f.hanging, 10.0)
         }
 
+        // Nothing closes up in proportional fonts.
+        let even = b.style.east_asian
+        b.style.east_asian = fonts.find("Meiryo UI", .{})
+        b.shape(fonts, "\u{3042}\u{FF09}\u{FF08}\u{3042}", .{})
+        let loose = b.shaped.width(0, 4, .{})
+        b.shape(fonts, "\u{3042}\u{FF09}\u{FF08}\u{3042}", .{ compress_punctuation: true, kern_punctuation: true })
+        if b.real { assert near(b.shaped.width(0, 4, .{}), loose) && b.shaped.fit(0, loose - 1.0, true).end < 4 }
+        b.style.east_asian = even
+
         // Families without a bold face: PowerPoint sets the letters that it makes bold farther apart. Their backslash is a yen sign.
         let gothic = b.style.east_asian
         b.style.east_asian = fonts.find("MS Gothic", .{ weight: 700 })

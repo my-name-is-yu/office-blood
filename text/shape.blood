@@ -433,14 +433,16 @@ priv fn Shaper.single(
     out.clusters[k].hangs = options.hanging_punctuation && info.hangs()
         || options.hanging_questions && (cp == 0xFF01 || cp == 0xFF1A || cp == 0xFF1B || cp == 0xFF1F)
         || options.hanging_brackets && info.line_class() == LB_CL && side == .After
-    if (options.compress_punctuation || options.kern_punctuation) && full {
+    // Punctuation of proportional fonts such as MS PGothic and Meiryo UI never gives way, although brackets may be full wide there.
+    let gives = full && side != .None && s.has_even_kana(face, how.font)
+    if (options.compress_punctuation || options.kern_punctuation) && gives {
         let half = (0.5 * scale).to_f32()
         out.clusters[k].blank = match side { .Before => -half, .After => half, .None => 0.0 }
     }
-    s.glue(options, style, info, side, how.size, full, mut out)
+    s.glue(options, style, info, side, how.size, gives, mut out)
     s.edge = Edge {
         info, side, size: how.size, font: how.font.id, gid: look.gid, cp: shown, kerned: style.kern && how.level % 2 == 0 && !column,
-        full_width: full, tight: style.kern,
+        full_width: gives, tight: style.kern,
     }
 }
 
