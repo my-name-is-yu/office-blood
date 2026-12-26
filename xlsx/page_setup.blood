@@ -61,8 +61,9 @@ pub fn PageSetup.read(t: office.opc.Tree, root: office.opc.Node, chart: bool, us
     let first = t.attr_bool(setup, "useFirstPageNumber") ?? false
     PageSetup {
         width, height,
-        left: margin_attr(t, margins, "left", 0.75), right: margin_attr(t, margins, "right", 0.75), top: margin_attr(t, margins, "top", 1.0), bottom: margin_attr(t, margins, "bottom", 1.0),
-        header: margin_attr(t, margins, "header", 0.5), footer: margin_attr(t, margins, "footer", 0.5),
+        // Those of a new sheet, where the file has none.
+        left: margin_attr(t, margins, "left", 0.7), right: margin_attr(t, margins, "right", 0.7), top: margin_attr(t, margins, "top", 0.75), bottom: margin_attr(t, margins, "bottom", 0.75),
+        header: margin_attr(t, margins, "header", 0.3), footer: margin_attr(t, margins, "footer", 0.3),
         scale: if percent <= 0 { 1.0 } else { std.num.clamp(percent, 10, 400).to_f64() / 100.0 },
         fit: if fits && !chart { .Some((pages_attr(t, setup, "fitToWidth"), pages_attr(t, setup, "fitToHeight"))) } else { .None },
         center_x: t.attr_bool(options, "horizontalCentered") ?? false,
@@ -97,11 +98,19 @@ priv fn stated_paper(t: office.opc.Tree, root: office.opc.Node) -> Option<(f64, 
 }
 /// Excel no longer writes this attribute; programs that do mean that the settings do not count.
 priv fn counts(t: office.opc.Tree, setup: office.opc.Node) -> bool { !(t.attr(setup, "usePrinterDefaults") is .Some("0")) }
-/// The paper of sheets that ask for none. Excel takes that of the printer, which the other sheets of the workbook tell; else it is A4, as in
-/// most places.
-pub fn printer_paper(sheets: [Sheet]) -> (f64, f64) {
+/// The paper of sheets that ask for none. Excel takes that of the printer, which the other sheets of the workbook tell. Else what is known
+/// of its author does: when nothing speaks against the United States it is Letter in two of three workbooks that say it and have the margins of a new one.
+pub fn printer_paper(sheets: [Sheet], styles: Styles, by_excel: bool) -> (f64, f64) {
     for s in sheets { if stated_paper(s.tree, s.tree.root()) is .Some(p) { return p } }
-    (office.base.mm(210.0), office.base.mm(297.0))
+    // The United States, Canada and Mexico.
+    let american = by_excel && !styles.japanese && styles.author.country.id is 0x409 | 0x1009 | 0xC0C | 0x80A && !office.font.is_east_asian(styles.normal_font.name)
+    for s in sheets {
+        let margins = s.element("x:pageMargins")
+        let top = s.tree.attr_f64(margins, "top") ?? continue
+        let left = s.tree.attr_f64(margins, "left") ?? continue
+        if !((left - 0.7).abs() < 0.001 && (top - 0.75).abs() < 0.001 || (left - 0.75).abs() < 0.001 && (top - 1.0).abs() < 0.001) { american = false }
+    }
+    if american { (office.base.inches(8.5), office.base.inches(11.0)) } else { (office.base.mm(210.0), office.base.mm(297.0)) }
 }
 /// An `ST_PositiveUniversalMeasure` such as `210mm`, in points.
 fn paper_length(s: view str) -> Option<f64> {

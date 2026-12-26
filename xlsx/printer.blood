@@ -9,10 +9,11 @@ struct Source {
     all: view Vec<Cells>
     fonts: view office.font.Db
     options: view office.base.Options
-    /// Excel wrote the file, and not another program.
-    by_excel: bool
+    maker: Maker
     /// Rows without a height have the usual one of their sheet where Excel wrote it, which stores all others.
     told_heights: bool
+    /// Excel 2010 or later wrote the file, by its version.
+    by_new_excel: bool
     /// What cells hold beyond their values, as `read_rich_values` gives it.
     rich_values: view Vec<RichValue>
     /// What sheets without a paper of their own are printed on: `printer_paper`.
@@ -44,7 +45,14 @@ struct SheetJob {
     links: Vec<CellLink>
 }
 
-fn Printer.new(s: Source) -> Printer { Printer { kit: .new(), drawer: .new(), measures: .new(s.workbook, s.sheets.view_of(), s.fonts, s.by_excel), total: 0, next: 1 } }
+fn Printer.new(s: Source) -> Printer {
+    let (measures, had_font) = Measures.new(s.workbook, s.sheets.view_of(), s.fonts, s.maker)
+    let drawer = RegionDrawer.new()
+    if !had_font { drawer.writer.shelf.absent = s.workbook.styles.normal_font.name.clone() }
+    let kit = office.dml.DrawingKit.new()
+    kit.lines = .Leaded
+    Printer { kit: move kit, drawer: move drawer, measures, total: 0, next: 1 }
+}
 fn Printer.finish(move p: Printer, mut warnings: office.base.Warnings) -> office.scene.ImageStore {
     let Printer { kit, .. } = move p
     kit.finish(mut warnings)
@@ -115,7 +123,7 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     let grid = Grid.new(sheet, usual, measures)
     let heights = {
         let v = s.view_of(index, grid, merges, setup)
-        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, s.told_heights && t.attr(sheet.element("x:sheetFormatPr"), "x14ac:dyDescent").is_some(), p.measures, limits)?
+        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, s.told_heights && (s.by_new_excel || t.attr(sheet.element("x:sheetFormatPr"), "x14ac:dyDescent").is_some()), p.measures, limits)?
     }
     grid.set_heights(cells, heights, measures)
 
@@ -172,7 +180,7 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
         }
     }
     let pages: Vec<PagePart> = []
-    for a in areas { paging.pages(grid, a, scale, setup.fit.is_none(), mut pages) }
+    for a in areas { paging.pages(grid, a, scale, .of(setup.fit), mut pages) }
     if whole { drop_blank_pages(s.view_of(index, grid, merges, setup), mut formats, mut p.drawer.writer, mut p.kit, s.fonts, objects, mut pages, limits)? }
     limits.check_pages(pages.len())?
     let extra = if setup.comments == .AtEnd {
@@ -199,7 +207,10 @@ priv fn drop_blank_pages(
         let area = v.grid.area(page.cells)
         let shows = false
         for l in formats.sparklines() { if page.cells.contains(l.row, l.column) { shows = true; break } }
-        for o in objects { if o.box.intersect(area).is_some() { shows = true; break } }
+        for o in objects {
+            let b = office.base.Rect { x: o.box.x - REACH, y: o.box.y - REACH, w: o.box.w + 2.0 * REACH, h: o.box.h + 2.0 * REACH }
+            if b.intersect(area).is_some() { shows = true; break }
+        }
         if !shows && !v.shows_cells(mut formats, mut writer, mut ends, mut kit, fonts, page.cells, limits)? { continue }
         if i < limits.pages && kept.is_empty() { pages.truncate(i + 1); return }
         if kept.is_empty() { last = i }
@@ -249,7 +260,7 @@ fn Printer.print(mut p: Printer, s: Source, mut job: SheetJob, mut document: off
     let limits = s.options.limits
     let sheet = s.sheets[job.index]
     p.kit.warnings.set_location(sheet.part)
-    p.drawer.begin_sheet(DOT / job.scale)
+    p.drawer.begin_sheet(if s.maker.on_mac() { 0.0 } else { DOT / job.scale })
     if job.setup.first_page is .Some(n) { p.next = n }
     let first = document.pages.len()
     let body = job.setup.body()

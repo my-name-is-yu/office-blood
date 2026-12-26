@@ -50,12 +50,14 @@ fn used_range(
     if used is .Some(u) { used = .Some(.{ right: v.text_edge(mut formats, mut writer, mut kit, fonts, u, limits)?, ..u }) }
     for o in objects {
         if !v.grid.mirrored && o.box.x < 0.0 || o.box.y < 0.0 { continue }
-        // An edge on the line between two cells belongs to the first.
-        let (column, row) = (v.grid.column_at((if v.grid.mirrored { -o.box.x } else { o.box.right() } - 0.01).max(0.0)), v.grid.row_at((o.box.bottom() - 0.01).max(0.0)))
+        let (column, row) = (v.grid.column_at((if v.grid.mirrored { -o.box.x } else { o.box.right() } + REACH).max(0.0)), v.grid.row_at((o.box.bottom() + REACH).max(0.0)))
         used = .Some(extended(used, row, column))
     }
     used
 }
+/// Objects reach a pixel further than they are drawn: Excel prints one page more for those that end on the line between two cells, or 0.7 pixels
+/// before it (3 workbooks of 2 repositories).
+const REACH: f64 = 0.74
 priv fn extended(used: Option<CellRange>, row: u32, column: u32) -> CellRange {
     let u = used ?? CellRange { top: 0, left: 0, bottom: 0, right: 0 }
     CellRange { top: 0, left: 0, bottom: std.num.max(u.bottom, row), right: std.num.max(u.right, column) }

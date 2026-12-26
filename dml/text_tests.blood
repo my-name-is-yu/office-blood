@@ -13,6 +13,13 @@ fn lone_package() -> office.opc.Package fails { office.base.Error } {
     office.opc.Package.open(zip.Archive.to_bytes(a), .{})?
 }
 
+test "lines of East Asian fonts in shapes of Excel are 1.3 sizes apart" {
+    let m = leaded(.{ ascent: 0.859 * 18.0, descent: 0.141 * 18.0, line_gap: 0.0, leading: 0.3 })
+    assert (m.height() - 23.4).abs() < 1e-9 && (m.ascent - 18.162).abs() < 1e-9
+    let latin = office.font.LineMetrics { ascent: 10.0, descent: 2.0, line_gap: 0.5 }
+    assert leaded(latin) == latin
+}
+
 test "numbering labels" {
     assert number_label("arabicPeriod", 12) == "12."
     assert number_label("alphaLcParenBoth", 28) == "(bb)"

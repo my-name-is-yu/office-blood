@@ -26,9 +26,13 @@ pub enum LineRule {
     Font
     /// In PowerPoint 1.2 times the type size, whatever the font. See `docs/truth.md`.
     Even
+    /// In Excel as the font says, and lines of East Asian fonts have room above and below as in Word: 23.4 points for MS PGothic of 18.
+    Leaded
     /// In diagrams as the font says, while the baseline follows line spacing as it does in PowerPoint.
     Diagram
 }
+/// Whether lines are those of the font, with the space of line spacing above the text.
+fn LineRule.by_font(r: LineRule) -> bool { r == .Font || r == .Leaded }
 /// What drawing changes and keeps for the whole conversion: the pictures of the document, the warnings, and memory of
 /// shaped words and opened pictures. It borrows nothing. One of them serves one thread.
 pub struct DrawingKit {

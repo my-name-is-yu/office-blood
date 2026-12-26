@@ -12,6 +12,8 @@ struct ReadyFont {
     stretch: f64
     /// All letters are one or two halves of the size wide, as in MS Mincho: Excel prints the wide ones two rounded halves wide, 9 pt as 76 dots.
     paired: bool
+    /// Its measures: lines are as far apart as rows of the font are high in print.
+    rows: StandardFont
 }
 /// How far superscripts stand above the line, in sizes of the text: 0.48 to 0.53 in three workbooks that Excel exported.
 priv const SUPERSCRIPT: f64 = 0.5
@@ -26,8 +28,10 @@ struct FontShelf {
     shared: Vec<u32>
     /// Font sizes are multiples of this; 0 for any size.
     step: f64
+    /// The family that the machine of the author lacked, and Excel drew in Arial.
+    absent: str
 }
-fn FontShelf.new() -> FontShelf { FontShelf { fonts: [], known: Map.new(), looks: [], shared: [], step: 0.0 } }
+fn FontShelf.new() -> FontShelf { FontShelf { fonts: [], known: Map.new(), looks: [], shared: [], step: 0.0, absent: "" } }
 /// Forgets the numbers of looks, which belong to one sheet. `step` is 0, or the dots of the printer at the scale of the
 /// sheet: Excel prints letters in sizes of whole dots, 11 points as 11.04.
 fn FontShelf.begin_sheet(mut s: FontShelf, step: f64) {
@@ -50,13 +54,14 @@ fn FontShelf.of_shared(mut s: FontShelf, fonts: office.font.Db, number: u32, fon
 fn FontShelf.of(mut s: FontShelf, fonts: office.font.Db, font: CellFont, mut warnings: office.base.Warnings) -> u64 {
     let key = "$font ${s.step}"
     if s.known.lookup_str(key) is .Some(i) { return i.to_u64() }
+    let name = if !s.absent.is_empty() && font.name == s.absent { "Arial" } else { font.name.clone() }
     // Superscripts and subscripts are two thirds as large.
     let small = font.script != .Baseline
     let size = std.num.clamp(font.size, 1.0, 409.0)
     let natural = size
     if s.step > 0.0 { size = (size / s.step).round().max(1.0) * s.step }
     let style = office.text.RunStyle.new(
-        fonts, .{ latin: font.name.clone(), east_asian: font.name.clone() }, .new(font.bold, font.italic),
+        fonts, .{ latin: name.clone(), east_asian: name.clone() }, .new(font.bold, font.italic),
         if small { size * 2.0 / 3.0 } else { size }, mut warnings,
     )
     let paired = {
@@ -65,6 +70,7 @@ fn FontShelf.of(mut s: FontShelf, fonts: office.font.Db, font: CellFont, mut war
     }
     s.fonts.push(.{
         runs: [.{ end: 0, style: move style }], color: font.color, underline: font.underline, strike: font.strike, stretch: size / natural, paired,
+        rows: StandardFont.new(fonts, name, .new(font.bold, font.italic)),
         raise: match font.script { .Superscript => size * SUPERSCRIPT, .Subscript => size * -0.14, .Baseline => 0.0 },
     })
     s.known.insert(move key, (s.fonts.len() - 1).to_u32())

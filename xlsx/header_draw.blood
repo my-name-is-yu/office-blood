@@ -125,8 +125,10 @@ priv fn Headers.draw_part(
     w.marks.clear()
     let shown: Option<(u64, u64)> = .None
     let before = std.u64.MAX
+    let first: Option<u64> = .None
     for r in runs {
         let i = w.shelf.of(fonts, r.font, mut kit.warnings)
+        if first.is_none() { first = .Some(i) }
         let object: Option<f64> = .None
         if r.content == .Picture {
             let k = picture ?? continue
@@ -146,6 +148,7 @@ priv fn Headers.draw_part(
     kit.shaper.shape(fonts, w.text, w.runs, .{}, mut w.shaped, mut kit.warnings)
     w.stacked = false
     w.break_lines(.None)
+    if first is .Some(i) { w.space_lines(i, scale) }
     let spot = if shown is .Some((byte, _)) { w.shaped.cluster_at(byte) } else { std.u64.MAX }
     // Pictures change their proportions with the cells. The line grows to hold them.
     let (wide, tall): (f64, f64) = if shown is .Some((_, k)) { (h.pictures[k].width * v.grid.widening, h.pictures[k].height * v.grid.heightening) } else { (0.0, 0.0) }

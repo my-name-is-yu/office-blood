@@ -2,17 +2,18 @@ namespace office.font
 
 /// The advance of digits, in parts of the font size, of families that may be missing here and whose usual stand-ins have
 /// digits of another width. Excel measures columns by the digits of the standard font of a workbook.
-priv const DIGITS: [(str, f64); 34] = [
+priv const DIGITS: [(str, f64); 37] = [
     ("comicsansms", 0.6104), ("comicsans", 0.6104), ("verdana", 0.6357), ("tahoma", 0.5459), ("segoeui", 0.5391), ("trebuchetms", 0.5244),
     ("centurygothic", 0.5542), ("georgia", 0.6138), ("lucidasansunicode", 0.6323), ("palatinolinotype", 0.5), ("bookantiqua", 0.5),
     ("garamond", 0.4697), ("bookmanoldstyle", 0.6201), ("century", 0.5562), ("centuryschoolbook", 0.5562), ("consolas", 0.5498),
     ("aptosnarrow", 0.511), ("arialnarrow", 0.4561), ("msgothic", 0.5), ("mspgothic", 0.5), ("msuigothic", 0.5), ("msmincho", 0.5),
     ("mspmincho", 0.5), ("gulimche", 0.5), ("dotumche", 0.5), ("batangche", 0.5), ("simsun", 0.5), ("nsimsun", 0.5), ("simhei", 0.5),
-    ("mingliu", 0.5), ("pmingliu", 0.5), ("malgungothic", 0.5508), ("meiryoui", 0.5391), ("microsoftyaheiui", 0.5391),
+    ("mingliu", 0.5), ("pmingliu", 0.47), ("malgungothic", 0.5508), ("meiryoui", 0.621), ("meiryo", 0.621), ("yugothic", 0.5557), ("dengxian", 0.527),
+    ("microsoftyaheiui", 0.5391),
 ]
 /// The advance of the digits of a family by its name, in any language; `.None` where nothing is known.
 pub fn digit_advance(family: view str) -> Option<f64> {
-    let key = english_key(name_key(family))
+    let key = family_key(family)
     for (name, width) in DIGITS { if name == key { return .Some(width) } }
     .None
 }

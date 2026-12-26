@@ -307,11 +307,30 @@ make of the rest. LibreOffice has no column of its own here.
   14, 18 give 20, 21, 25, 31 pixels; Arial 10 and Times New Roman 10 give 17; Consolas 12 gives 21.
 - A row with two or three lines is two or three times as high as one with one line (30 and 45 pt with Calibri 11).
 - Empty cells with a font of their own count for the height of their row (`tdf91332.xlsx`: 36.75 pt for empty Arial Black 24).
-- **Pages** are laid out for a printer of 600 dots per inch, with measures of their own (from ten PDFs that Excel 2010 to 365 exported, by
-  the places of borders and text; `xlsx/measures.blood`). The widest digit of the standard font at `round(size * 600 / 72)` pixels per em, rounded to whole dots, is what widths count:
-  47 dots for Calibri 11, 46 for Arial 10, 51 for Arial 11. All rows shrink or grow by one factor, custom heights too: the height of a row of the
-  standard font on the printer (121 dots for Calibri 11, 103 for Arial 10) over that on the screen, cut to whole dots. So the same workbook gives rows of 14.52 pt
-  whether the screen made them 15, 14.4 or 14.5 pt. No exported PDF with MS Gothic, Yu Gothic or another font of much lower or higher lines was at hand: 0.96 is a guess for them. The scale of the sheet multiplies the dots of a row afterwards, rounded again: 121 dots at 55% are 67. PDFs made through a printer driver of 300 or 1200 dots differ by up to a percent.
+- **Pages** are laid out for a printer of 600 dots per inch, with measures of their own (from PDFs that Excel 2010 to 365 exported, by the places of borders,
+  fills and text; `xlsx/measures.blood`). The widest digit of the standard font at `round(size * 600 / 72)` pixels per em, rounded to whole dots, is what widths count: 47 dots for Calibri 11
+  and PMingLiU 12, 46 for Arial 10 and MS PGothic 11, 51 for Arial 11 and Yu Gothic 11, 38 for MS Mincho 9.
+- **All rows shrink or grow by one factor**, custom heights too: the height of a row of the standard font on the printer over that on the screen of the author, then cut to whole dots.
+  So PMingLiU 12 gives rows of 130 dots whether the screen made them 16.5, 16.2 or 17 pt. On the printer a row is as high as the line of the font and ten dots, in every font and size:
+  em + 10 for MS Gothic, MS Mincho and their relatives (102 dots for 11 pt, 85 for 9 pt), 121 for Calibri 11, 154 for Yu Gothic 11, 155 for Yu Mincho 11, 145 for Meiryo 10.5, 119 for Century Gothic 11. The lines of most fonts are not
+  exactly what their tables say, so common sizes are listed in dots. The same numbers are how far apart the lines of a cell are. The scale of the sheet multiplies the dots of a row afterwards, rounded again: 121 dots at 55% are 67.
+  Sources: some 50 exported workbooks; a table of 16 fonts in 7 sizes that the project ibis-office measured in PDFs of Excel 365 (only the numbers were taken); and the scales that Excel saved for
+  fitted sheets with a print area, which need no PDF: of 40 sheets in Calibri 11 from 16 workbooks 32 have exactly the scale that 47 and 121 dots give, and MS PGothic 11 and Yu Gothic 11 come out as 46 and 102, 51 and 152 to 154.
+- **Other printers**: one workbook was exported at 360 dots per inch, which its `horizontalDpi` says. Five others say 300 or 1200 and have pages of 600 all the same, so the attribute is not followed.
+- **Absent fonts**: when the machine of the author lacked the standard font, such as Aptos Narrow in Excel 2016, everything is in Arial, on the screen and in print. The widths and
+  heights in the file tell: they fit the pixels of Arial and not those of the font (3 workbooks of one author).
+- Yu Gothic 11 has rows of 154 dots with Excel 365 and 2019 and of 152 in one export of Excel 2016 and by scales that older versions saved; the font changed. We take 154.
+- **Screens** scaled by 100, 125, 150, 175, 200, 225 and 250% all occur; heights are stored in steps of 0.05 pt (14.35 for 43 pixels at 225%). The rows of the standard font that Excel stored in hundreds of public
+  workbooks agree with `xlsx/row_heights.blood` at every one of them for Calibri, Aptos Narrow, Arial, MS PGothic, Yu Gothic and Meiryo UI.
+- **Manual breaks** of rows count on sheets that are fitted to the width only (`fitToHeight="0"`): 3 workbooks of 2 repositories.
+- **Lines in shapes** with East Asian fonts are 1.3 sizes apart for MS PGothic, MS Mincho and HGPGothicM (8, 9 and 18 pt), as in Word.
+- **Excel for Mac** counts in points: a digit of Arial 10, MS PGothic 11 or 12, Calibri 12 or Aptos Narrow 12 is 6 pt wide, and pages are scaled without rounding cells or letters. Version 16 prints rows of 15 and 16 pt
+  as 14 and 15 (4 workbooks), those of 13 and 14 pt as they are (4), and earlier versions all as they are (5). All 13 workbooks that name it were also exported by it, so the program in the file decides.
+- **A sheet without `pageMargins`** has those of a new one, 0.7 and 0.75 inches (one workbook with 11 sheets, made for the purpose).
+- **Objects reach a pixel further than they are drawn**: for a chart that ends on the line between two cells, or 0.7 pixels before it, a page more is printed, with the line at its edge or nothing at all (3 exports of 2 repositories).
+- **Default columns** have the base number of digits, a quarter of a digit on each side and a line, up to the next multiple of 8 pixels: 64, 80, 96 and 136 pixels at 100, 125, 150 and 200%.
+- **Rows without `ht`** in files of Excel 2010 and later have the usual height of the sheet also where their text needs more. The version of the program tells such files, or `x14ac:dyDescent`, which newer versions leave out.
+- Not settled: a sheet of 4256 dots was broken before its last column although 4260 have room (`0556fc5961`), so the line at its right edge seems to need room too; 13 dots left are enough.
 - Text is set in sizes of whole dots at the scale of the sheet: 11 pt is 11.04, and 9.96 at 90%.
 - Baselines: 11.57 pt below the top of the cell for Calibri 11 at the top, 3.3 pt above the bottom at the bottom.
 - **Wrapped lines** (8 workbooks): a word stays on its line when 4.4 pt of the column remain, and moves on at 4.2 pt. This holds at 56, 75 and 100% alike when
@@ -335,4 +354,6 @@ make of the rest. LibreOffice has no column of its own here.
   sheets; the others were changed after the last look at their pages. Excel for Mac saves 100 and works the scale out when it exports. Excel 2013 and PDFMaker now and then
   enlarge the page instead (`d2499bf2e1`: A4 / 0.86 and text at full size).
 - **Paper**: `pageSetup` without `paperSize` is Letter, as the standard says, in 19 of 21 exports. Sheets without any `pageSetup` take the paper of the printer of their author:
-  that of the other sheets of the workbook where these say it, otherwise A4 and Letter are as frequent.
+  that of the other sheets of the workbook where these say it. Otherwise what else is known of the author tells most: of 400 workbooks from public repositories that do say a paper, all with East Asian
+  fonts say A4, those whose normal style has a name in another language nearly all, and of those in English with the margins of a new sheet two thirds say Letter; so do 4 of 5 exports.
+  Machines whose printer holds the other of A4 and Letter print a sheet on that and scale it to fit (`Allow A4/Letter paper resizing`): 7 workbooks of 4 repositories, which no file tells.

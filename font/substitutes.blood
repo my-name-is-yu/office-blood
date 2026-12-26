@@ -237,6 +237,14 @@ fn english_key(key: str) -> str {
     }
     key.clone()
 }
+/// The key by which tables list a family, for its name in any language.
+pub fn family_key(family: view str) -> str { english_key(name_key(family)) }
+/// Whether a family is one of Japanese, Korean or Chinese, by what is known of it or by its name.
+pub fn is_east_asian(family: view str) -> bool {
+    let key = family_key(family)
+    let group = if known_font(key) is .Some(known) { known.group } else { guess_group(key) }
+    group.is_east_asian()
+}
 /// LibreOffice's list of stand-ins for a family.
 fn listed_substitutes(key: str) -> Option<str> { table_find(LISTED, key) }
 

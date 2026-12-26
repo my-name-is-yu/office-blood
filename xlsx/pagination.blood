@@ -69,15 +69,20 @@ priv fn cut_span(first: u32, last: u32, room: f64, breaks: [u32], title: Option<
 /// Beyond any number of pages that can be written.
 priv const MAX_PIECES: u64 = 20_000
 
+/// Which of the breaks that the user made count. On sheets fitted to pages it is those of the direction that may take any number of pages.
+@derive(Copy)
+pub struct Breaks { pub rows: bool, pub columns: bool }
+pub fn Breaks.of(fit: Option<(u32, u32)>) -> Breaks {
+    match fit { .Some((across, down)) => .{ rows: down == 0, columns: across == 0 }, .None => .{ rows: true, columns: true } }
+}
 /// The pieces of rows and of columns of `area` at `scale`.
-priv fn Paging.pieces(p: Paging, grid: Grid, area: CellRange, scale: f64, manual: bool) -> (Vec<Span>, Vec<Span>) {
+priv fn Paging.pieces(p: Paging, grid: Grid, area: CellRange, scale: f64, manual: Breaks) -> (Vec<Span>, Vec<Span>) {
     let none: Vec<u32> = []
-    let rows = cut_span(area.top, area.bottom, p.height / scale - p.heading_height, if manual { p.row_breaks } else { none }, p.title_rows) { r => grid.y(r) }
-    let columns = cut_span(area.left, area.right, p.width / scale - p.heading_width, if manual { p.column_breaks } else { none }, p.title_columns) { c => grid.x(c) }
+    let rows = cut_span(area.top, area.bottom, p.height / scale - p.heading_height, if manual.rows { p.row_breaks } else { none }, p.title_rows) { r => grid.y(r) }
+    let columns = cut_span(area.left, area.right, p.width / scale - p.heading_width, if manual.columns { p.column_breaks } else { none }, p.title_columns) { c => grid.x(c) }
     (move rows, move columns)
 }
 /// The largest scale in whole percent, at most 100, at which every area takes no more pages than allowed.
-/// Manual breaks do not count then, as in Excel.
 pub fn Paging.fit_scale(p: Paging, grid: Grid, areas: [CellRange], across: u32, down: u32) -> f64 {
     let (low, high): (u32, u32) = (10, 100)
     while low < high {
@@ -88,14 +93,15 @@ pub fn Paging.fit_scale(p: Paging, grid: Grid, areas: [CellRange], across: u32, 
 }
 /// Whether every area takes no more pages than allowed at `scale`.
 fn Paging.fits(p: Paging, grid: Grid, areas: [CellRange], across: u32, down: u32, scale: f64) -> bool {
+    let manual = Breaks.of(.Some((across, down)))
     for a in areas {
-        let (rows, columns) = p.pieces(grid, a, scale, false)
+        let (rows, columns) = p.pieces(grid, a, scale, manual)
         if across > 0 && columns.len() > across.to_u64() || down > 0 && rows.len() > down.to_u64() { return false }
     }
     true
 }
 /// The pages of an area in the order in which they are printed.
-pub fn Paging.pages(p: Paging, grid: Grid, area: CellRange, scale: f64, manual: bool, mut out: Vec<PagePart>) {
+pub fn Paging.pages(p: Paging, grid: Grid, area: CellRange, scale: f64, manual: Breaks, mut out: Vec<PagePart>) {
     let (rows, columns) = p.pieces(grid, area, scale, manual)
     let (outer, inner) = if p.over_then_down { (rows.len(), columns.len()) } else { (columns.len(), rows.len()) }
     for i in 0..outer {

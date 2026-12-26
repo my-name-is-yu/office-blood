@@ -153,6 +153,7 @@ fn EvenMix.metrics(m: EvenMix) -> office.font.LineMetrics {
 }
 /// What the clusters `from..to` ask of the height of their line, and `mark`, the paragraph mark behind them.
 priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from: u64, to: u64, mark: Option<TextMark>) -> office.font.LineMetrics {
+    if s.rule == .Leaded { return leaded(shaped.line_metrics(from, to)) }
     if s.rule != .Even { return shaped.line_metrics(from, to) }
     if shaped.pieces.is_empty() { return .{ ascent: 0.0, descent: 0.0, line_gap: 0.0 } }
     let mix = EvenMix {}
@@ -175,6 +176,12 @@ priv fn TextSetter.line_metrics(s: TextSetter, shaped: office.text.Shaped, from:
 }
 /// The line of Cambria and of the letters of Cambria Math, which an equation asks for if it is no higher.
 priv const EQUATION_LINE: office.font.LineMetrics = office.font.LineMetrics { ascent: 0.950, descent: 0.222, line_gap: 0.0 }
+/// A line with the room that Word and Excel give one in an East Asian font.
+fn leaded(m: office.font.LineMetrics) -> office.font.LineMetrics {
+    if m.leading <= 0.0 { return m }
+    let (ascent, descent) = m.in_word()
+    .{ ascent, descent, line_gap: 0.0 }
+}
 /// The metrics of an even line of a font with the proportions of `line`.
 priv fn even_metrics(line: office.font.LineMetrics, size: f64) -> office.font.LineMetrics {
     let whole = line.ascent + line.descent
@@ -206,7 +213,7 @@ priv fn TextLayout.set(
     l.to_edge = -std.f64.INFINITY
     for line in l.lines {
         // Below the last line PowerPoint keeps only the descent of its fonts, however far it spaces them, but not below equations.
-        let short = s.rule != .Font && !paragraphs[line.paragraph.to_u64()].has_equation()
+        let short = !s.rule.by_font() && !paragraphs[line.paragraph.to_u64()].has_equation()
         l.depth = l.depth.max(line.top + if short { line.height.min(line.y - line.top + line.descent) } else { line.height })
         let shift = line.column.to_f64() * (width + l.frame.column_gap)
         l.from_edge = l.from_edge.min(line.x + shift)
@@ -286,7 +293,8 @@ priv fn TextLayout.set_paragraph(
         let m = style.latin.line
         let size = style.size
         l.paragraphs.push(move set)
-        let metrics = if s.rule == .Even { even_metrics(m, size) } else { office.font.LineMetrics { ascent: m.ascent * size, descent: m.descent * size, line_gap: m.line_gap * size } }
+        let own = office.font.LineMetrics { ascent: m.ascent * size, descent: m.descent * size, line_gap: m.line_gap * size, leading: m.leading }
+        let metrics = match s.rule { .Even => even_metrics(m, size), .Leaded => leaded(own), _ => own }
         l.place_line(mut s, p.look, metrics, SetLine {
             paragraph: index.to_u32(), column: 0, from: 0, to: 0, x: 0.0, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,
             width: 0.0, gaps: .{}, share: 0.0, shift: 0.0, first: false,
@@ -453,12 +461,13 @@ priv fn TextLayout.settle_lines(mut l: TextLayout, mut s: TextSetter, look: Para
             let part = (part - s.scale.cut).max(0.1)
             height = natural * part
             // The spacing of an equation goes to or comes off its top.
-            if s.tall { ascent += height - natural } else if s.rule != .Font { ascent = even_ascent(ascent, natural, part) } else if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
+            if s.tall { ascent += height - natural } else if !s.rule.by_font() { ascent = even_ascent(ascent, natural, part) } else if part < 1.0 { ascent = ascent.min(height * 0.8) } else { ascent += height - natural }
         },
         .Points(points) => {
             // PowerPoint rounds these to whole points as well, and stands the text in them as if they were a part of its own height.
-            height = (if s.rule == .Font { points } else { points.round().max(1.0) }) * (1.0 - s.scale.cut)
-            if s.rule == .Font || s.tall || natural <= 0.0 { ascent += height - natural } else { ascent = even_ascent(ascent, natural, height / natural) }
+            let plain = s.rule.by_font()
+            height = (if plain { points } else { points.round().max(1.0) }) * (1.0 - s.scale.cut)
+            if plain || s.tall || natural <= 0.0 { ascent += height - natural } else { ascent = even_ascent(ascent, natural, height / natural) }
         },
     }
     if l.frame.columns > 1 && s.y > 0.0 && s.y + height > s.limit + 0.01 && s.column.to_u64() + 1 < l.frame.columns {

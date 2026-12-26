@@ -417,7 +417,7 @@ test "a rule of the font with thousands of actions ends" {
 }
 
 test "digits of missing families are known by any name" {
-    assert digit_advance("Comic Sans MS") == .Some(0.6104) && digit_advance("新細明體") == .Some(0.5)
+    assert digit_advance("Comic Sans MS") == .Some(0.6104) && digit_advance("新細明體") == .Some(0.47)
     assert digit_advance("Calibri").is_none()
 }
 

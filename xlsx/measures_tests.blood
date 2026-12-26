@@ -1,8 +1,12 @@
 namespace office.xlsx
 
 /// Calibri and Arial by the digits and lines of the fonts themselves.
-priv fn calibri(zoom: f64) -> Measures { .of(0.5068, 1.2207, 11.0, zoom) }
-priv fn arial(size: f64) -> Measures { .of(0.5562, 1.149, size, 1.0) }
+const CALIBRI: StandardFont = .{ digit: 0.5068, line: 1.2207, printed: 1.2025 }
+priv const PMINGLIU: StandardFont = .{ digit: 0.47, line: 1.29, printed: 1.2 }
+priv const YU_GOTHIC: StandardFont = .{ digit: 0.5557, line: 1.65, printed: 1.565 }
+priv fn calibri(zoom: f64) -> Measures { .of(CALIBRI, 11.0, zoom, .None) }
+priv fn arial(size: f64) -> Measures { .of(.{ digit: 0.5562, line: 1.149, printed: 1.135, dots: [85, 0, 103, 0, 114, 0, 0, 0] }, size, 1.0, .None) }
+priv fn ms(size: f64, digit: f64) -> Measures { .of(.{ digit, line: 1.0, printed: 1.0, whole: digit == 0.5 }, size, 1.0, .None) }
 priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.005 }
 
 test "columns and rows are printed as in the PDFs of Excel" {
@@ -13,8 +17,15 @@ test "columns and rows are printed as in the PDFs of Excel" {
     assert calibri(1.0).printed_height(0.0) == 0.0
     // Whole dots on pages of 55%: 67 of them.
     assert near(Measures { scale: 0.55, ..calibri(1.0) }.printed_height(15.0) * 0.55, 8.04)
-    // Low and high lines, as of MS Gothic and Yu Gothic.
-    assert near(Measures.of(0.5, 1.0, 11.0, 1.0).printed_height(13.5), 12.96) && near(Measures.of(0.555, 1.65, 11.0, 1.0).printed_height(18.75), 18.0)
+    // Heights between the pixels stay as they are: 273.9 dots.
+    assert near(calibri(1.0).printed_height(33.95), 32.76) && near(calibri(1.25).printed_height(12.6), 12.72)
+}
+test "East Asian fonts print as in the PDFs and saved scales of Excel" {
+    assert near(ms(9.0, 0.5).digit, 38.0 * DOT) && near(ms(9.0, 0.5).printed_height(24.0), 181.0 * DOT) && near(ms(9.0, 0.5).printed_height(36.0), 272.0 * DOT)
+    assert near(ms(11.0, 0.5).digit, 46.0 * DOT) && near(ms(11.0, 0.5).printed_height(13.5), 102.0 * DOT)
+    assert near(Measures.of(PMINGLIU, 12.0, 1.0, .None).digit, 47.0 * DOT)
+    for (zoom, height) in [(1.0f64, 16.5f64), (1.25, 16.2), (1.5, 17.0)] { assert near(Measures.of(PMINGLIU, 12.0, zoom, .Some(height)).printed_height(height), 130.0 * DOT) }
+    assert near(Measures.of(YU_GOTHIC, 11.0, 1.0, .None).digit, 51.0 * DOT) && near(Measures.of(YU_GOTHIC, 11.0, 1.0, .None).printed_height(18.75), 154.0 * DOT)
 }
 
 priv fn sheet_of(columns: str, usual: str) -> Sheet fails { office.base.Error } {
@@ -24,10 +35,19 @@ priv fn sheet_of(columns: str, usual: str) -> Sheet fails { office.base.Error } 
 }
 test "the widths in a file tell the screen on which it was saved" {
     let wide = [sheet_of("<col min='1' max='1' width='9.109375'/><col min='2' max='2' width='14.33203125'/><col min='3' max='3' width='20'/>", "defaultRowHeight='14.4'")?]
-    assert screen_zoom(wide, 0.5068, 1.2207, 11.0) == 1.25
+    assert screen_zoom(wide, CALIBRI, 11.0).0 == 1.25
     let plain = [sheet_of("<col min='1' max='1' width='9.140625'/><col min='2' max='2' width='14.28515625'/>", "defaultRowHeight='15'")?]
-    assert screen_zoom(plain, 0.5068, 1.2207, 11.0) == 1.0 && screen_zoom([], 0.5068, 1.2207, 11.0) == 1.0
-    // 64, 80 and 96 pixels.
+    assert screen_zoom(plain, CALIBRI, 11.0).0 == 1.0 && screen_zoom([], CALIBRI, 11.0).0 == 1.0
+    // 64, 80, 96 and 136 pixels.
     assert near(default_column_width(plain[0], calibri(1.0)), 9.1429) && near(default_column_width(wide[0], calibri(1.25)), 8.8889)
-        && near(default_column_width(wide[0], calibri(1.5)), 8.7273)
+        && near(default_column_width(wide[0], calibri(1.5)), 8.7273) && near(default_column_width(wide[0], calibri(2.0)), 9.0667)
+}
+
+test "Excel for Mac counts in points" {
+    assert Maker.of("Microsoft Macintosh Excel", "16.0300") == .ExcelForMac && Maker.of("Microsoft Macintosh Excel", "14.0300").on_mac() && Maker.of("Microsoft Excel", "3.1") == .Excel
+    assert Maker.of("LibreOffice/7.3", "12.0000") == .Other && Maker.of("", "16.0300") == .Excel && !is_new_excel("12.0000")
+    let mac = Measures { digit: 6.0, digit_pixels: 6.0, indent: 9.0, pixel: 1.0, rows: 1.0, dot: 1.0, scale: 0.75 }
+    assert mac.printed_width(8.83203125) == 53.0 && mac.printed_height(24.0) == 24.0
+    let sheet = sheet_of("", "baseColWidth='10' defaultRowHeight='16'")?
+    assert near(default_column_width(sheet, mac), 65.0 / 6.0)
 }

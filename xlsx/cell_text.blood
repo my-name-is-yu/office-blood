@@ -275,12 +275,14 @@ priv fn CellWriter.let_hyphens_hang(mut w: CellWriter) {
     let text: [u8] = w.shaped.text
     for i in 0..w.shaped.len() { if text[w.shaped.clusters[i].text.to_u64()] == '-' { w.shaped.clusters[i].hangs = true } }
 }
-/// Sets the lines of a cell as far apart as the rows of its font are high, as Excel does.
-priv fn CellWriter.space_lines(mut w: CellWriter) {
-    let size = w.shelf.fonts[w.font].runs[0].style.size
+/// Sets the lines of a cell as far apart as the rows of its font are high, as Excel does. Headers are measured at the `scale` at which they
+/// are drawn, cells before scaling.
+fn CellWriter.space_lines(mut w: CellWriter, font: u64, scale: f64) {
+    let f = w.shelf.fonts[font]
+    let apart = f.rows.printed_row(f.runs[0].style.size * scale) / scale
     for i in 1..w.lines.len() {
         let own = w.lines[i - 1].height
-        let height = printed_row(own / size, size).max(own)
+        let height = apart.max(own)
         w.lines[i - 1].height = height
         w.height += height - own
     }
@@ -306,7 +308,7 @@ fn CellWriter.place(
     if wraps && !a.stacked { w.let_hyphens_hang() }
     let rest = WRAP_REST + (if indent > 0.0 { WRAP_REST_INDENT } else { 0.0 })
     w.break_lines(if wraps { .Some(if upright { along } else { along - rest }) } else { .None })
-    if !a.stacked { w.space_lines() }
+    if !a.stacked { w.space_lines(w.font, 1.0) }
     if w.is_number && turn == 0 && !a.stacked && !a.shrink && w.fill.is_none() && w.lines[0].width > area.w + 0.01 {
         w.load_hashes(mut kit, fonts, across + PAD_RIGHT)
         w.break_lines(.None)
