@@ -26,6 +26,8 @@ test "kerning measured in PDFs of Office counts inside words and at their ends" 
         let b = bench(fonts)
         b.style.latin = fonts.find_latin("Aptos", .{})
         let known = b.style.latin
+        // Where Aptos itself is there, its own tables count.
+        assert known.advances != 0 || !known.substituted
         if known.advances != 0 {
             b.shape(fonts, "Te.", .{})
             assert near(b.shaped.width(0, 3, .{}), plain(known, 'T') + plain(known, 'e') + plain(known, '.'))
