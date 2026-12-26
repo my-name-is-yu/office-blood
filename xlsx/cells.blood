@@ -9,6 +9,8 @@ pub struct Cells {
     pub strings: Strings
     formulas: SheetFormulas
     last_column: u32
+    /// Whether rows say what columns they span, as Excel always writes; programs that only call themselves Excel leave it out.
+    spanned: bool = false
     /// Row, column and the `vm` attribute of the cells that hold more than a value, such as a picture.
     pub marked: Vec<(u32, u32, u32)>
     /// What the filter of the sheet covers.

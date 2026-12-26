@@ -368,7 +368,9 @@ make of the rest. LibreOffice has no column of its own here.
   exactly what their tables say, so common sizes are listed in dots. The same numbers are how far apart the lines of a cell are. The scale of the sheet multiplies the dots of a row afterwards, rounded again: 121 dots at 55% are 67.
   Sources: some 50 exported workbooks; a table of 16 fonts in 7 sizes that the project ibis-office measured in PDFs of Excel 365 (only the numbers were taken); and the scales that Excel saved for
   fitted sheets with a print area, which need no PDF: of 40 sheets in Calibri 11 from 16 workbooks 32 have exactly the scale that 47 and 121 dots give, and MS PGothic 11 and Yu Gothic 11 come out as 46 and 102, 51 and 152 to 154.
-- **Other printers**: one workbook was exported at 360 dots per inch, which its `horizontalDpi` says. Five others say 300 or 1200 and have pages of 600 all the same, so the attribute is not followed.
+- **Segoe UI, Malgun Gothic, Arial Narrow**: rows of 11 pt have 138, 139 and 116 dots. Segoe UI stands for a missing Aptos Narrow in a Thai workbook, whose widths and heights all fit it.
+- **Other printers**: a workbook whose `horizontalDpi` is 360 was exported at 360 dots per inch (2 of 2), and so were three of five that say 0. Those that say 300 or 1200 have pages of 600
+  all the same. At 360 a row has 6 dots beside its line in place of 10. Five workbooks of one author, exported at 300 dots, do not say so.
 - **Absent fonts**: when the machine of the author lacked the standard font, such as Aptos Narrow in Excel 2016, everything is in Arial, on the screen and in print. The widths and
   heights in the file tell: they fit the pixels of Arial and not those of the font (3 workbooks of one author).
 - Yu Gothic 11 has rows of 154 dots with Excel 365 and 2019 and of 152 in one export of Excel 2016 and by scales that older versions saved; the font changed. We take 154.
@@ -381,7 +383,7 @@ make of the rest. LibreOffice has no column of its own here.
 - **A sheet without `pageMargins`** has those of a new one, 0.7 and 0.75 inches (one workbook with 11 sheets, made for the purpose).
 - **Objects reach a pixel further than they are drawn**: for a chart that ends on the line between two cells, or 0.7 pixels before it, a page more is printed, with the line at its edge or nothing at all (3 exports of 2 repositories).
 - **Default columns** have the base number of digits, a quarter of a digit on each side and a line, up to the next multiple of 8 pixels: 64, 80, 96 and 136 pixels at 100, 125, 150 and 200%.
-- **Rows without `ht`** in files of Excel 2010 and later have the usual height of the sheet also where their text needs more. The version of the program tells such files, or `x14ac:dyDescent`, which newer versions leave out.
+- **Rows without `ht`** in files of Excel 2010 and later have the usual height of the sheet also where their text needs more. The version of the program tells such files, or `x14ac:dyDescent`, which newer versions leave out. Files written by hand that name the version have rows without `spans`, which Excel gives in all 137 files we have; Excel measures their rows when it opens them (4 pairs).
 - Not settled: a sheet of 4256 dots was broken before its last column although 4260 have room (`0556fc5961`), so the line at its right edge seems to need room too; 13 dots left are enough.
 - Text is set in sizes of whole dots at the scale of the sheet: 11 pt is 11.04, and 9.96 at 90%.
 - Baselines: 11.57 pt below the top of the cell for Calibri 11 at the top, 3.3 pt above the bottom at the bottom.

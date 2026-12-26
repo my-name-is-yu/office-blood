@@ -28,10 +28,22 @@ test "East Asian fonts print as in the PDFs and saved scales of Excel" {
     assert near(Measures.of(YU_GOTHIC, 11.0, 1.0, .None).digit, 51.0 * DOT) && near(Measures.of(YU_GOTHIC, 11.0, 1.0, .None).printed_height(18.75), 154.0 * DOT)
 }
 
-priv fn sheet_of(columns: str, usual: str) -> Sheet fails { office.base.Error } {
+test "a printer of 360 dots per inch has its own dots" {
+    let m = Measures.of(StandardFont { dot: 0.2, ..CALIBRI }, 11.0, 1.0, .None)
+    assert near(m.digit, 28.0 * 0.2) && near(m.printed_height(15.0), 72.0 * 0.2)
+    assert printer_dot([sheet_of("", "", "<pageSetup horizontalDpi='360'/>")?]) == 0.2 && printer_dot([sheet_of("", "", "<pageSetup horizontalDpi='300'/>")?]) == DOT && printer_dot([]) == DOT
+}
+test "the usual height in the file decides for fonts whose rows are not known" {
+    let narrow = StandardFont { digit: 0.456, line: 1.148, printed: 1.148 }
+    assert near(Measures.of(narrow, 11.0, 1.0, .Some(16.5)).printed_height(16.5), 116.0 * DOT)
+    // Half as high again is another font.
+    assert near(Measures.of(narrow, 11.0, 1.0, .Some(24.0)).rows, Measures.of(narrow, 11.0, 1.0, .None).rows)
+}
+
+priv fn sheet_of(columns: str, usual: str, end: str = "") -> Sheet fails { office.base.Error } {
     let cells = Cells.new()
     let warnings = office.base.Warnings.new()
-    Sheet.parse("<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetFormatPr $usual/><cols>$columns</cols><sheetData/></worksheet>", "s", "One", mut cells, .{}, mut warnings)?
+    Sheet.parse("<worksheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'><sheetFormatPr $usual/><cols>$columns</cols><sheetData/>$end</worksheet>", "s", "One", mut cells, .{}, mut warnings)?
 }
 test "the widths in a file tell the screen on which it was saved" {
     let wide = [sheet_of("<col min='1' max='1' width='9.109375'/><col min='2' max='2' width='14.33203125'/><col min='3' max='3' width='20'/>", "defaultRowHeight='14.4'")?]
@@ -41,6 +53,14 @@ test "the widths in a file tell the screen on which it was saved" {
     // 64, 80, 96 and 136 pixels.
     assert near(default_column_width(plain[0], calibri(1.0)), 9.1429) && near(default_column_width(wide[0], calibri(1.25)), 8.8889)
         && near(default_column_width(wide[0], calibri(1.5)), 8.7273) && near(default_column_width(wide[0], calibri(2.0)), 9.0667)
+}
+test "widths that fit another font alone tell that the machine lacked the named one" {
+    let columns = ""
+    for (i, w) in [(1u32, "15.3984375"), (2, "22.19921875"), (3, "22.796875"), (4, "27.59765625")] { columns.push("<col min='$i' max='$i' width='$w'/>") }
+    let sheets = [sheet_of(columns, "defaultRowHeight='16.8'")?]
+    let (zoom, fit, told) = screen_zoom(sheets, .{ digit: 0.539, line: 1.42, printed: 1.39 }, 11.0)
+    assert zoom == 1.25 && fit == 1.0 && told == 5.0
+    assert screen_zoom(sheets, .{ digit: 0.5107, line: 1.28, printed: 1.28 }, 11.0).1 < 0.95
 }
 
 test "Excel for Mac counts in points" {

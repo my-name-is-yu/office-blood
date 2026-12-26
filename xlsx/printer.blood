@@ -123,7 +123,7 @@ fn Printer.plan(mut p: Printer, s: Source, index: u64) -> Option<SheetJob> fails
     let grid = Grid.new(sheet, usual, measures)
     let heights = {
         let v = s.view_of(index, grid, merges, setup)
-        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, s.told_heights && (s.by_new_excel || t.attr(sheet.element("x:sheetFormatPr"), "x14ac:dyDescent").is_some()), p.measures, limits)?
+        stored_row_heights(v, mut formats, mut p.drawer.writer, mut p.kit, s.fonts, usual, s.told_heights && ((s.by_new_excel && s.all[index].spanned) || t.attr(sheet.element("x:sheetFormatPr"), "x14ac:dyDescent").is_some()), p.measures, limits)?
     }
     grid.set_heights(cells, heights, measures)
 
@@ -260,7 +260,7 @@ fn Printer.print(mut p: Printer, s: Source, mut job: SheetJob, mut document: off
     let limits = s.options.limits
     let sheet = s.sheets[job.index]
     p.kit.warnings.set_location(sheet.part)
-    p.drawer.begin_sheet(if s.maker.on_mac() { 0.0 } else { DOT / job.scale })
+    p.drawer.begin_sheet(if s.maker.on_mac() { 0.0 } else { p.measures.dot / job.scale })
     if job.setup.first_page is .Some(n) { p.next = n }
     let first = document.pages.len()
     let body = job.setup.body()

@@ -41,6 +41,14 @@ pub fn is_new_excel(version: view str) -> bool { version.len() == 7 && version.s
 
 /// The points in a dot of the printer.
 const DOT: f64 = 0.12
+/// The same for the printer that sheets were set up for. Exports have 360 dots per inch where the file says 360; all
+/// other numbers go with 600.
+priv fn printer_dot(sheets: [Sheet]) -> f64 {
+    for s in sheets {
+        if s.tree.attr(s.element("x:pageSetup"), "horizontalDpi") is .Some("360") { return 0.2 }
+    }
+    DOT
+}
 /// How much larger than at 96 dots per inch Windows draws, by the scaling that people choose.
 priv const ZOOMS: [f64; 7] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5]
 
@@ -50,7 +58,8 @@ pub fn Measures.new(workbook: Workbook, sheets: [Sheet], fonts: office.font.Db, 
     let font = workbook.styles.normal_font
     let style = office.font.Style.new(font.bold, font.italic)
     let size = font.size.max(1.0)
-    let named = StandardFont.new(fonts, font.name, style)
+    let dot = printer_dot(sheets)
+    let named = StandardFont { dot, ..StandardFont.new(fonts, font.name, style) }
     if maker.on_mac() {
         let digit = (named.digit * size).round().max(1.0)
         // Rows of 15 and 16 points, for Calibri 11 and 12, are printed as 14 and 15 (4 workbooks), those of 13 and 14 as they are (4).
@@ -59,12 +68,15 @@ pub fn Measures.new(workbook: Workbook, sheets: [Sheet], fonts: office.font.Db, 
         return (Measures { digit, digit_pixels: digit, indent: digit * 1.5, pixel: 1.0, rows, dot: 1.0 }, true)
     }
     if maker == .Other { return (Measures.of(named, size, 1.0, .None), true) }
-    let (zoom, fit) = screen_zoom(sheets, named, size)
-    if fit < 0.5 {
-        // Excel takes Arial for a font that the machine lacks, on the screen and in print.
-        let other = StandardFont.new(fonts, "Arial", style)
-        let (its_zoom, its_fit) = screen_zoom(sheets, other, size)
-        if its_fit > 0.75 { return (Measures.of(other, size, its_zoom, told_height(sheets)), false) }
+    let (zoom, fit, _) = screen_zoom(sheets, named, size)
+    if fit < 0.95 {
+        // Excel takes Arial for a font that the machine lacks, on the screen and in print, or Segoe UI (a Thai workbook in Aptos Narrow).
+        // Without its own digits few numbers fit, or several of them all fit the other font alone.
+        for name in ["Arial", "Segoe UI"] {
+            let other = StandardFont { dot, ..StandardFont.new(fonts, name, style) }
+            let (its_zoom, its_fit, told) = screen_zoom(sheets, other, size)
+            if (fit < 0.5 && its_fit > 0.75) || (its_fit == 1.0 && told > 3.0) { return (Measures.of(other, size, its_zoom, told_height(sheets)), false) }
+        }
     }
     (Measures.of(named, size, zoom, told_height(sheets)), true)
 }
@@ -87,16 +99,16 @@ priv fn Sheet.standard_height(s: Sheet) -> Option<f64> {
     s.tree.attr_f64(format, "defaultRowHeight")
 }
 /// For a font of `size` points on a screen scaled by `zoom`. `told` is the height that the workbook gives for rows of this font: it is used where ours is
-/// not sure and less than a tenth away.
+/// not sure and less than a fifth away: rows of Arial Narrow 11 have 18 or 22 pixels, by its version.
 fn Measures.of(font: StandardFont, size: f64, zoom: f64, told: Option<f64>) -> Measures {
-    let em = (size / DOT).round()
-    let digit = (font.digit * em).round().max(1.0) * DOT
+    let em = (size / font.dot).round()
+    let digit = (font.digit * em).round().max(1.0) * font.dot
     let pixel = 0.75 / zoom
     let row = row_height_for(font.line, size, pixel)
-    if told is .Some(h) { if !font.sure && (h - row).abs() < row * 0.1 { row = (h / pixel).round() * pixel } }
+    if told is .Some(h) { if !font.sure && (h - row).abs() < row * 0.2 { row = (h / pixel).round() * pixel } }
     Measures {
-        digit, digit_pixels: font.digit_on_screen(size, zoom), indent: (digit * 1.5 / DOT).floor() * DOT, pixel,
-        rows: font.printed_row(size) / row,
+        digit, digit_pixels: font.digit_on_screen(size, zoom), indent: (digit * 1.5 / font.dot).floor() * font.dot, pixel,
+        rows: font.printed_row(size) / row, dot: font.dot,
     }
 }
 /// What decides about the cells of a workbook in its standard font, in parts of the type size.
@@ -106,7 +118,7 @@ struct StandardFont {
     digit: f64
     /// A line on the screen, as `row_height_for` takes it.
     line: f64
-    /// A line in print. A row is ten dots higher, whatever the size.
+    /// A line in print. A row is ten dots of 600 per inch higher, whatever the size.
     printed: f64
     /// The screen draws digits for whole type sizes, as in fonts whose digits are half an em wide.
     whole: bool = false
@@ -114,13 +126,18 @@ struct StandardFont {
     sure: bool = false
     /// The dots of rows by `ROW_SIZES` where they are known better than that; 0 where not.
     dots: [u16; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    /// Of the printer, in points.
+    dot: f64 = DOT
 }
 /// A line of a family in print and the dots of its rows, read off PDFs that Excel for Windows exported at 600 dots per inch.
 priv struct PrintedRows { key: str, line: f64, dots: [u16; 8] }
 priv const ROW_SIZES: [f64; 8] = [8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 20.0]
-priv const PRINTED_ROWS: [PrintedRows; 13] = [
+priv const PRINTED_ROWS: [PrintedRows; 16] = [
     .{ key: "calibri", line: 1.2025, dots: [0, 99, 109, 116, 121, 130, 150, 212] },
     .{ key: "arial", line: 1.135, dots: [85, 93, 103, 110, 114, 123, 143, 200] },
+    .{ key: "liberationsans", line: 1.135, dots: [85, 93, 103, 110, 114, 123, 143, 200] },
+    .{ key: "segoeui", line: 1.39, dots: [0, 0, 0, 0, 138, 0, 0, 0] },
+    .{ key: "malgungothic", line: 1.4, dots: [0, 0, 0, 0, 139, 0, 0, 0] },
     .{ key: "timesnewroman", line: 1.1575, dots: [0, 96, 106, 112, 116, 126, 145, 203] },
     .{ key: "aptosnarrow", line: 1.28, dots: [95, 106, 116, 122, 127, 137, 159, 225] },
     .{ key: "aptos", line: 1.28, dots: [95, 106, 116, 122, 127, 137, 159, 225] },
@@ -135,9 +152,9 @@ priv const PRINTED_ROWS: [PrintedRows; 13] = [
 ]
 /// The same on the screen where the line of Word is no guide: rows of PMingLiU 12 have 22, 27 and 34 pixels at 100, 125 and 150%, those of
 /// DengXian 11 have 19 and 28 at 100 and 150%, and those of Times New Roman 12 have 21 and 31;
-/// Century Gothic 11 has 23 and 27 at 125 and 150%.
-priv const SCREEN_LINES: [(str, f64); 6] =
-    [("centurygothic", 1.13), ("pmingliu", 1.29), ("mingliu", 1.29), ("meiryoui", 1.28), ("dengxian", 1.18), ("timesnewroman", 1.16)]
+/// Century Gothic 11 has 23 and 27 at 125 and 150%; Segoe UI 10 and 11 have 20 at 100% and 28 at 125%.
+priv const SCREEN_LINES: [(str, f64); 7] =
+    [("segoeui", 1.42), ("centurygothic", 1.13), ("pmingliu", 1.29), ("mingliu", 1.29), ("meiryoui", 1.28), ("dengxian", 1.18), ("timesnewroman", 1.16)]
 /// Fonts for which the rows of the screen are known to come out right (the usual heights in hundreds of workbooks of public repositories). A
 /// workbook in which most sheets have other rows was set so.
 priv const SURE: [str; 12] =
@@ -162,8 +179,10 @@ fn StandardFont.new(fonts: office.font.Db, name: view str, style: office.font.St
 }
 /// The height that the printer gives a row with a line of a font.
 fn StandardFont.printed_row(f: StandardFont, size: f64) -> f64 {
-    for i in 0..ROW_SIZES.len() { if ROW_SIZES[i] == size && f.dots[i] > 0 { return f.dots[i].to_f64() * DOT } }
-    ((f.printed * (size / DOT).round()).round() + 10.0) * DOT
+    if f.dot == DOT {
+        for i in 0..ROW_SIZES.len() { if ROW_SIZES[i] == size && f.dots[i] > 0 { return f.dots[i].to_f64() * DOT } }
+    }
+    ((f.printed * (size / f.dot).round()).round() + (10.0 * DOT / f.dot).round()) * f.dot
 }
 /// The pixels of a digit. Letters of the screen are fitted to its pixels; without rounding the size first this gives the 7, 9, 11 and 15 pixels of
 /// Calibri 11 at 100, 125, 150 and 200%. MS PGothic, SimSun and DengXian have them drawn for whole sizes: 8 of 15.
@@ -173,10 +192,10 @@ priv fn StandardFont.digit_on_screen(f: StandardFont, size: f64, zoom: f64) -> f
     (f.digit * em).round().max(1.0)
 }
 
-/// The scaling at which the widths of columns and the usual heights of rows come to whole pixels, and the part of them that do. Excel stores a
+/// The scaling at which the widths of columns and the usual heights of rows come to whole pixels, the part of them that do, and how many there are. Excel stores a
 /// width as pixels divided by the pixels of a digit, cut off at the 256th part.
-fn screen_zoom(sheets: [Sheet], font: StandardFont, size: f64) -> (f64, f64) {
-    let best: (f64, f64) = (1.0, 0.0)
+fn screen_zoom(sheets: [Sheet], font: StandardFont, size: f64) -> (f64, f64, f64) {
+    let best: (f64, f64, f64) = (1.0, 0.0, 0.0)
     for zoom in ZOOMS {
         let pixels = font.digit_on_screen(size, zoom)
         let (fits, all): (f64, f64) = (0.0, 0.0)
@@ -196,7 +215,7 @@ fn screen_zoom(sheets: [Sheet], font: StandardFont, size: f64) -> (f64, f64) {
             // Heights are stored in steps of 0.05: 14.35 for 43 pixels at 225%.
             if (usual - natural).abs() < 0.03 { fits += 1.0 }
         }
-        if all > 0.0 && fits / all > best.1 + 0.01 { best = (zoom, fits / all) }
+        if all > 0.0 && fits / all > best.1 + 0.01 { best = (zoom, fits / all, all) }
     }
     best
 }
@@ -222,8 +241,8 @@ pub fn Measures.printed_height(m: Measures, height: f64) -> f64 {
     if m.is_mac() { return height * m.rows }
     let pixels = height / m.pixel
     let nearly = if (pixels - pixels.round()).abs() < 0.01 { 0.13 } else { 1e-6 }
-    m.scaled((height * m.rows / DOT + nearly).floor())
+    m.scaled((height * m.rows / m.dot + nearly).floor())
 }
 /// So many dots in points, such that they are whole dots again on the scaled page. Excel for Mac scales pages as they are.
-priv fn Measures.scaled(m: Measures, dots: f64) -> f64 { if m.is_mac() { dots } else { (dots * m.scale).round() / m.scale * DOT } }
+priv fn Measures.scaled(m: Measures, dots: f64) -> f64 { if m.is_mac() { dots } else { (dots * m.scale).round() / m.scale * m.dot } }
 priv fn Measures.is_mac(m: Measures) -> bool { m.dot == 1.0 }

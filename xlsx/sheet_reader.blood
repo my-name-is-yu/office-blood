@@ -52,6 +52,7 @@ priv fn Cells.read_rows(mut c: Cells, mut r: office.opc.Reader, mut s: SheetScan
         if s.row >= MAX_ROWS { r.skip()?; continue }
         next_row = s.row + 1
         if c.rows.len() > 0 && c.rows[c.rows.len() - 1].index >= s.row { s.in_order = false }
+        if r.attr_raw(s.names.spans).is_some() { c.spanned = true }
         let row = read_row_start(r, s.names, s.row, c.cells.len().to_u32())
         s.column = 0
         let out = try c.read_cells(mut r, mut s)
@@ -78,14 +79,14 @@ priv struct SheetScan {
 priv struct SheetNames {
     row: office.opc.Key, c: office.opc.Key, v: office.opc.Key, f: office.opc.Key, is: office.opc.Key,
     r: office.opc.Key, s: office.opc.Key, t: office.opc.Key, ph: office.opc.Key, si: office.opc.Key,
-    ht: office.opc.Key, hidden: office.opc.Key, custom_height: office.opc.Key, custom_format: office.opc.Key,
+    ht: office.opc.Key, hidden: office.opc.Key, custom_height: office.opc.Key, custom_format: office.opc.Key, spans: office.opc.Key,
     r#ref: office.opc.Key,
 }
 priv fn SheetNames.new() -> SheetNames {
     SheetNames {
         row: office.opc.key("x:row"), c: office.opc.key("x:c"), v: office.opc.key("x:v"), f: office.opc.key("x:f"), is: office.opc.key("x:is"),
         r: office.opc.key("r"), s: office.opc.key("s"), t: office.opc.key("t"), ph: office.opc.key("ph"), si: office.opc.key("si"),
-        ht: office.opc.key("ht"), hidden: office.opc.key("hidden"), custom_height: office.opc.key("customHeight"), custom_format: office.opc.key("customFormat"),
+        ht: office.opc.key("ht"), hidden: office.opc.key("hidden"), custom_height: office.opc.key("customHeight"), custom_format: office.opc.key("customFormat"), spans: office.opc.key("spans"),
         r#ref: office.opc.key("ref"),
     }
 }
