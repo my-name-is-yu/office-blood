@@ -104,6 +104,12 @@ const FAR: f64 = 20000.0
 /// The width of text that must not wrap.
 const WIDE: f64 = 100000.0
 
+/// Whether a turn by `degrees` brings an object nearer to its side than upright.
+fn lies_on_side(degrees: f64) -> bool {
+    let half_turns = degrees.abs() / 180.0
+    ((half_turns - half_turns.floor()) * 180.0 - 90.0).abs() <= 45.0
+}
+
 /// An object that stands in a line like a letter.
 fn Engine.inline_object(mut e: Engine, cx: Context, d: Drawing, index: u32, within: Within) -> ObjectBox fails { office.base.Error } {
     let (stories, height) = e.object_stories(cx, d, (d.width, d.height))?
@@ -115,13 +121,14 @@ fn Engine.inline_object(mut e: Engine, cx: Context, d: Drawing, index: u32, with
             size: (d.width, height), inset: (x.top, x.right), stories: move stories, text_line: .None,
         }
     }
+    let (w, h) = if d.on_side { (height, d.width) } else { (d.width, height) }
     ObjectBox {
         drawing: index,
-        width: d.width + x.left + x.right,
-        height: height + x.top + x.bottom,
+        width: w + x.left + x.right,
+        height: h + x.top + x.bottom,
         descent: d.descent,
         size: (d.width, height),
-        inset: (x.left, x.top),
+        inset: (x.left + (w - d.width) / 2.0, x.top + (h - height) / 2.0),
         stories: move stories,
         text_line: d.text_line,
     }
@@ -298,8 +305,7 @@ fn Frames.size_of(f: Frames, d: Drawing, a: Anchor) -> (f64, f64) {
 
 /// Turns and mirrors the outline that text follows with its object, `w` by `h`: files give it for the object before that.
 fn Anchor.turn_outline(mut a: Anchor, own: office.dml.Placement, w: f64, h: f64) {
-    let half_turns = own.turn.abs() / 180.0
-    a.on_side = ((half_turns - half_turns.floor()) * 180.0 - 90.0).abs() <= 45.0
+    a.on_side = lies_on_side(own.turn)
     if own.turn == 0.0 && !own.flip_x && !own.flip_y || !(w > 0.0 && h > 0.0) { return }
     let m = office.dml.Placement { box: .{ w, h }, turn: own.turn, flip_x: own.flip_x, flip_y: own.flip_y }.matrix()
     for p in mut a.polygon {

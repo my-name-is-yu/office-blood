@@ -520,6 +520,12 @@ priv fn office.text.Shaped.is_blank(s: office.text.Shaped, from: u64, to: u64) -
 /// The least number of grid lines that hold `natural`.
 priv fn grid_height(natural: f64, grid: f64) -> f64 { ((natural - 0.05) / grid).ceil().max(1.0) * grid }
 
+/// The lower edge of the first object that leaves a line `height` points high no room at the top of `room`.
+fn below_first(room: Room, height: f64) -> Option<f64> {
+    let spans: Vec<(f64, f64)> = []
+    let next = free_spans(room, false, 0.0, room.width, room.top, height, mut spans)
+    if spans.is_empty() { .Some(next) } else { .None }
+}
 /// The first height from the top of `room` on where a line `height` points high finds a free stretch.
 fn line_place(room: Room, height: f64) -> f64 {
     let y = room.top

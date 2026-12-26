@@ -230,7 +230,8 @@ priv fn Flow.used_height(f: Flow, top: f64) -> f64 {
 }
 /// Lays a header or footer out with its first line at `top`, in the space of the page.
 fn Engine.lay_on_page(mut e: Engine, cx: Context, area: PageArea, story: u32, top: f64) -> Flow fails { office.base.Error } {
-    let grid = e.grid
+    // Headers and footers stand on no grid.
+    let grid = std.mem.replace(mut e.grid, .{})
     let was = std.mem.replace(mut e.vertical, false)
     let blocks = cx.model.stories[story.to_u64()]
     let f = Flow {

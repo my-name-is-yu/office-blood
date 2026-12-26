@@ -653,6 +653,8 @@ pub struct Drawing {
     pub text_line: Option<(f64, f64)> = .None
     /// How far shadows and turned corners reach over the box (`wp:effectExtent`). In a line, they take room.
     pub extra: Edges = Edges {}
+    /// An object in a line that is turned nearer to its side than upright: the line has room for the box around it, lying down.
+    pub on_side: bool = false
     /// `.None` for an object in the line.
     pub anchor: Option<Anchor> = .None
     /// Drawn in order, the back first.

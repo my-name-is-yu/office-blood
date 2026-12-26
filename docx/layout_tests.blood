@@ -754,3 +754,12 @@ test "small capitals have whole half points and lines as high as capitals" {
     assert plain[0].2 == small[0].2 && plain[1].2 == small[1].2
     for r in d.pages[0].runs { assert r.size == 9.5 }
 }
+test "a picture on its side takes the room of the box around it in the line" {
+    let m = sample([.Paragraph(Paragraph { props: 0, mark: 0, text: "*", runs: [.{ end: 1, props: 0, kind: .Drawing(0) }] }), .Paragraph(words("next", 0))])
+    let places: Vec<f64> = []
+    for side in [false, true] {
+        m.drawings = [Drawing { width: 30.0, height: 80.0, on_side: side }]
+        places.push(page_texts(lay(m)?.pages[0])[0].2)
+    }
+    assert places[0] - places[1] == 50.0
+}

@@ -21,6 +21,8 @@ fn DocReader.push_drawing(mut r: DocReader, s: StoryPart, node: office.opc.Node,
         // From Word 2013 on, only an object that text runs over can lie behind it.
         if r.model.settings.mode >= 15 && a.wrap != .None && a.wrap != .Through { a.behind = false }
         d.anchor = .Some(move a)
+    } else if r.model.settings.mode >= 14 {
+        d.on_side = lies_on_side(own_turn(t, frame_content(t, node), .{ box: .{ w: d.width, h: d.height } }).turn)
     }
     let click = t.child(named, "a:hlinkClick")
     if s.rels.by_id(t.attr(click, "r:id") ?? "") is .Some(rel) {

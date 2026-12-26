@@ -275,9 +275,9 @@ priv fn Engine.place_box(
     let edge = if start == 0 { border_gap(cx, f, pp) } else { 0.0 }
     let top = f.y + gap + edge
     if start == 0 && f.body && b.before > 0.0 && !f.at_top {
-        // A paragraph that would begin where objects leave no room beside them begins below them, with its space above it whole, but not
-        // below tables. When only its line has no room, the space stays where it is.
-        let y = line_place(.{ left: f.left, top, width: f.width, outs: f.outs }, 0.01)
+        // A paragraph that an object leaves no room beside begins below it, with its space above it whole, but not below tables. What stands
+        // in the way there only moves its lines.
+        let y = below_first(.{ left: f.left, top, width: f.width, outs: f.outs }, b.mark_line.height()) ?? top
         if !pp.before_auto && y > top + 0.01 && !(f.outs.any { x => x.source >= FRAME_SOURCE && x.rect.y < y && x.rect.bottom() > top }) { top = y + b.before + edge }
     }
     let floats = f.floats.len()
