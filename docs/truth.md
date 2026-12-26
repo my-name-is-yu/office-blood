@@ -316,6 +316,9 @@ believing a number: some files were changed by a program after PowerPoint had sa
   in the last line with its Latin font, which is why Chinese text alone in a line stands higher where the theme has Calibri.
 - **Line spacing in points** is rounded to whole points like the space between paragraphs, and the baseline follows from it as from the same spacing in percent of the 1.2 sizes: three
   quarters down from 100% on (six decks: 31.49 pt gives lines of 31 pt with the baseline at 23.3).
+- **Equations in PowerPoint** have the measures of those in Word (2,016 equations in 63 PDFs of both), but a round bracket there is higher than every bracket inside it, in the steps
+  0.925, 1.208, 1.645 and 1.97 sizes; bars are not (8 decks and documents, 100 brackets). An equation without other text in its paragraph is one of its own, with or without
+  `m:oMathPara` (29 boxes of `33f0abdc88`). 0.146 sizes stay free above one that is higher than a line there too (7 boxes in 5 decks).
 - **Equations** ask for the line of Cambria at the size of their runs, 0.944 sizes to the baseline beside a mark in Calibri (about 60 first lines in 5 decks); only what is higher makes the line higher.
 - **Fonts that nobody knows** become Arial in decks saved by PowerPoint 2010 and 2013 (3 decks), Calibri since 2016 (6), and SimSun where the presentation is Chinese (2). PowerPoint knows
   relatives of some names, such as Arial for Helvetica Neue and Segoe UI for Open Sans (`4c95db1124`), which other decks show in the real font.
@@ -323,7 +326,7 @@ believing a number: some files were changed by a program after PowerPoint had sa
 - **Below the last line** of a text stands only the descent of its fonts, a share of 1.2 sizes, however wide the lines are spaced, in percent or in points, which moves text in
   the middle or at the bottom of its box and makes rows of tables lower. That is what PowerPoint 2019, 2021, 2024 and 365 do (15 decks, 600 boxes within 0.02 sizes); 2013 and 2016
   keep the whole line (6 decks, two of them with the very master of one of the others). We follow the newer ones. Below equations the line stays whole in all.
-  The descent also bounds the baseline: Meiryo at 105% stands at 0.908 sizes and not at 0.945.
+  The descent also bounds the baseline: Meiryo at 105% stands at 0.908 sizes and not at 0.945. Yu Gothic and Yu Mincho stand at 0.921 (6 decks). A Latin font named "(Use Asian text font)", in any language, is the East Asian one (2 decks).
 - **Line feeds inside an `a:t`** end paragraphs: spacing before and after stands at each (`443e54961a`; 18 more decks have them and agree). An empty run gives an empty paragraph
   its height where there is no `a:endParaRPr` (`cb1d97f41b`).
 - **Placeholders with `idx="4294967295"`** follow the master and not the layout (17 decks; `5553516548`, `eae3618a09` and `82d055d369` tell the two apart).

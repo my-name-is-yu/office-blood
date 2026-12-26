@@ -15,9 +15,16 @@ fn DiagramNode.stated(n: DiagramNode, kind: str) -> Option<f64> {
 /// A value with its bounds, `kind<` and `kind>`, applied.
 fn DiagramNode.bounded(n: DiagramNode, kind: str) -> Option<f64> {
     let v = n.stated(kind)
+    // Two edges make a size, which the bounds then hold.
+    if v.is_none() && (n.stated("$kind<").is_some() || n.stated("$kind>").is_some()) { v = n.span(kind) }
     if n.stated("$kind<") is .Some(most) { v = .Some((v ?? most).min(most)) }
     if n.stated("$kind>") is .Some(least) { v = .Some((v ?? least).max(least)) }
     v
+}
+/// The size between two edges that are both stated.
+priv fn DiagramNode.span(n: DiagramNode, kind: str) -> Option<f64> {
+    let (first, last) = match kind { "w" => ("l", "r"), "h" => ("t", "b"), _ => return .None }
+    .Some(n.stated(last)? + (n.stated("${last}Off") ?? 0.0) - n.stated(first)?)
 }
 /// What a reference to `kind` of node `i` means, edges and centres worked out from the others.
 fn Diagram.value(d: Diagram, i: u32, kind: str) -> Option<f64> {
@@ -36,11 +43,7 @@ fn Diagram.value(d: Diagram, i: u32, kind: str) -> Option<f64> {
 priv fn Diagram.derived(d: Diagram, i: u32, kind: str) -> Option<f64> {
     let n = d.nodes[i.to_u64()]
     let above = d.nodes[n.parent.to_u64()]
-    // Two edges make a size.
-    let (first, last) = if kind == "w" { ("l", "r") } else { ("t", "b") }
-    if i != 0 && (kind == "w" || kind == "h") {
-        if n.stated(first) is .Some(a) { if n.stated(last) is .Some(z) { return .Some(z + (n.stated("${last}Off") ?? 0.0) - a) } }
-    }
+    if i != 0 { if n.span(kind) is .Some(size) { return .Some(size) } }
     match kind {
         "w" => .Some(if i == 0 { n.w } else { above.stated("w") ?? above.w }),
         "h" => .Some(if i == 0 { n.h } else { above.stated("h") ?? above.h }),

@@ -173,6 +173,17 @@ priv fn Diagram.line_fill_xml(d: Diagram, s: DiagramSource, i: u32, index: u64, 
     let color = list_color(s.colors, s.colors.child(named_style(s.colors, label), "dgm:linClrLst"), index, count, s.part.palette) ?? { return "" }
     "<a:solidFill>${color_xml(color)}</a:solidFill>"
 }
+/// Which part of a look an element of `dgm:spPr` is: 0 the fill, 1 the line, 2 anything else but place and geometry.
+priv fn look_part(name: view str) -> Option<u64> {
+    match name {
+        "a:xfrm" | "a:prstGeom" | "a:custGeom" => .None, "a:ln" => .Some(1),
+        _ => .Some(if name.ends_with("Fill") { 0 } else { 2 }),
+    }
+}
+priv fn holds_look(t: office.opc.Tree, node: office.opc.Node, part: u64) -> bool {
+    for c in t.children(node) { if look_part(t.name(c)) == .Some(part) { return true } }
+    false
+}
 priv fn emu_text(v: f64) -> str { "${(v * 12700.0).round().max(-1e12).min(1e12).to_i64()}" }
 priv fn Diagram.push_shape(
     d: Diagram, s: DiagramSource, i: u32, at: office.base.Point, index: u64, count: u64, mut out: std.bytes.Bytes, mut kit: DrawingKit,
@@ -181,6 +192,8 @@ priv fn Diagram.push_shape(
     let shown = d.model.points[n.shown.to_u64()]
     let set = s.data.child(shown.node, "dgm:prSet")
     let own = s.data.child(shown.node, "dgm:spPr")
+    // Fill, line and effects can also stand with the point whose text the shape shows.
+    let given = if n.texts.is_empty() { office.opc.NIL } else { s.data.child(d.model.points[n.texts[0].to_u64()].node, "dgm:spPr") }
     let number = (s.data.attr_i64(set, "presStyleIdx"), s.data.attr_i64(set, "presStyleCnt"))
     let (index, count) = match number { (.Some(a), .Some(b)) if a >= 0 && b > a => (a.to_u64(), b.to_u64()), _ => (index, count) }
     let line = !n.route.is_empty() || (n.algorithm == "conn" && n.h == 0.0)
@@ -226,12 +239,14 @@ priv fn Diagram.push_shape(
     let hidden = (s.layout.attr_bool(n.shape, "hideGeom") ?? false) || (s.layout.attr(n.shape, "type") ?? "none") == "none" || (s.layout.attr(n.shape, "type") ?? "").is_empty()
     if line { out.push_str("<a:noFill/>") }
     if hidden && !line && n.route.is_empty() { out.push_str("<a:noFill/><a:ln><a:noFill/></a:ln></dsp:spPr>") } else {
-        for c in s.data.children(own) {
-            let name = s.data.name(c)
-            if name != "a:xfrm" && name != "a:prstGeom" && name != "a:custGeom" && !(line && name.ends_with("Fill")) { push_xml(s.data, c, mut out, 0) }
-        }
-        let ends = n.param("endSty", "arr") == "arr" && n.route.is_empty()
-        if !s.data.has(own, "a:ln") {
+        let outlined = s.data.has(own, "a:ln") || s.data.has(given, "a:ln")
+        for part in 0u64..3 {
+            // In the order of the schema: fill, line, effects.
+            let node = if holds_look(s.data, own, part) { own } else { given }
+            if part == 0 && line { continue }
+            for c in s.data.children(node) { if look_part(s.data.name(c)) == .Some(part) { push_xml(s.data, c, mut out, 0) } }
+            if part != 1 || outlined { continue }
+            let ends = n.param("endSty", "arr") == "arr" && n.route.is_empty()
             out.push_str("<a:ln>")
             out.push_str(d.line_fill_xml(s, i, index, count, mut kit))
             out.push_str(if line && ends { "<a:tailEnd type='arrow'/></a:ln>" } else { "</a:ln>" })

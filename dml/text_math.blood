@@ -19,12 +19,12 @@ impl office.math.MathHost for EquationHost {
     }
 }
 /// Sets the equation of a run at the given size, on a line of its own as in a group or within text.
-fn set_equation(mut kit: DrawingKit, part: DrawingPart, r: TextRun, size: f64) -> office.math.MathLayout fails { office.base.Error } {
+fn set_equation(mut kit: DrawingKit, part: DrawingPart, r: TextRun, size: f64, alone: bool) -> office.math.MathLayout fails { office.base.Error } {
     let look = office.math.MathLook {
         size, paint: .Solid(r.look.fill.color() ?? office.base.BLACK), bold: r.look.bold,
         text_latin: part.theme.typeface("+mn-lt", r.look.language), text_east_asian: part.theme.typeface("+mn-ea", "ja-JP"),
     }
-    let display = part.tree.is(part.tree.parent(r.equation), "m:oMathPara")
+    let display = alone || part.tree.is(part.tree.parent(r.equation), "m:oMathPara")
     office.math.layout_math(
         EquationHost { part, scale: size / r.look.size.max(0.01) }, part.fonts, part.tree, r.equation, look, display, part.options.limits, mut kit.warnings,
     )?

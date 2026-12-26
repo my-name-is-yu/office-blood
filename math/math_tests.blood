@@ -154,3 +154,17 @@ test "brackets take the sizes of Cambria Math and may leave a sixth of their con
     assert (tall.up - tall.down - 2.0 * 0.2856).abs() < 0.01 && (built.up + built.down - 8.0).abs() < 0.01
     assert cambria_size('x', 1.0).is_none()
 }
+test "brackets in slides are higher than those inside them" {
+    provide { std.sys.Host } {
+        let inner = "<m:d><m:e>${run_xml("x")}</m:e></m:d>"
+        let outer = "<m:d><m:e>$inner</m:e></m:d>"
+        let bars = "<m:d><m:dPr><m:begChr m:val='|'/><m:endChr m:val='|'/></m:dPr><m:e>$inner</m:e></m:d>"
+        let w = office.base.Warnings.new()
+        let (one, _) = set(inner, true, mut w)?
+        let (two, _) = set(outer, true, mut w)?
+        let (barred, _) = set(bars, true, mut w)?
+        assert two.box.ascent > one.box.ascent + 0.5 && (barred.box.ascent - one.box.ascent).abs() < 0.5
+        let (single, double) = (set_word(inner, true)?, set_word(outer, true)?)
+        assert (double[0].box.ascent - single[0].box.ascent).abs() < 0.01
+    }
+}

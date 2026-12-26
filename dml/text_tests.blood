@@ -156,12 +156,20 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     assert (set.lines[1].y - set.lines[0].y - 29.6).abs() < 1e-6 && (set.lines[last].y - set.lines[1].y - 33.6).abs() < 1e-6
     true
 }
+test "Yu Gothic stands lower in slides than its line in Word has it" {
+    // First baselines of 24 to 37 points in five decks.
+    let word = office.font.LineMetrics { ascent: office.font.YU_ASCENT * 10.0, descent: office.font.YU_DESCENT * 10.0, line_gap: 0.0 }
+    let m = EvenMix {}
+    m.add(word, 10.0)
+    assert (m.metrics().ascent - 9.21).abs() < 1e-9
+}
 test "a baseline stands at three quarters of a line that is spaced out" {
     // Measured in PDFs of PowerPoint: Calibri at 100, 107, 90 and 80 per cent.
     for (part, depth) in [(1.0f64, 0.936f64), (1.07, 0.963), (0.9, 0.816), (0.8, 0.72)] {
         assert (even_ascent(0.936, 1.2, part) - depth).abs() < 1e-9
     }
-    // Meiryo reaches so far down that this lifts its baseline, at 105 per cent.
+    // Meiryo reaches so far down that its baseline stands higher than that, and lifts it at 105 per cent.
+    assert (even_ascent(0.848, 1.2, 1.0) - 0.848).abs() < 1e-9 && (even_ascent(0.848, 1.2, 1.1) - 0.968).abs() < 1e-9
     assert (even_ascent(0.848, 1.2, 1.05) - 0.908).abs() < 1e-9
 }
 test "a line of several fonts takes the highest and the lowest of them" {

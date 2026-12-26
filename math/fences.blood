@@ -9,21 +9,26 @@ fn MathWork.delimited<H: MathHost>(
     let c = m.constants(p)
     let axis = c.axis_height * p.size(c)
     let parts: Vec<MathBox> = []
-    let (up, down): (f64, f64) = (0.0, 0.0)
+    let (up, down, inside): (f64, f64, f64) = (0.0, 0.0, 0.0)
     for e in t.each(node, "m:e") {
         let box = w.sequence(m, host, p.inside(false), e, depth)?
+        inside = inside.max(box.fence)
         up = up.max(box.ascent - axis)
         down = down.max(box.descent + axis)
         parts.push(move box)
     }
     let grows = !t.has(properties, "m:grow") || math_flag(t, properties, "m:grow")
     let reach = if grows { up.max(down) } else { 0.0 }
+    let (first_sign, last_sign) = (math_character(t, properties, "m:begChr", '('), math_character(t, properties, "m:endChr", ')'))
+    // In slides brackets are higher than those inside them; bars are not, and in Word none is.
+    if grows && inside > 0.0 && !p.look.word && first_sign != '|' && first_sign != 0x2016 { reach = reach.max(inside * 1.02 / COVERED) }
     let out = MathBox {}
     // Around low contents the brackets are text, and scripts beside them sit as beside letters.
     let plain = true
     let between = math_character(t, properties, "m:sepChr", '|')
-    let opening = w.fence(m, c, signs, math_character(t, properties, "m:begChr", '('), reach, .Opening)
+    let opening = w.fence(m, c, signs, first_sign, reach, .Opening)
     plain = opening.single || opening.items.is_empty()
+    let fence = opening.ascent - axis
     out.append(move opening)
     let first = true
     for part in move parts {
@@ -38,13 +43,16 @@ fn MathWork.delimited<H: MathHost>(
         out.append(move part)
         out.width += lean
     }
-    let closing = w.fence(m, c, signs, math_character(t, properties, "m:endChr", ')'), reach, .Closing)
+    let closing = w.fence(m, c, signs, last_sign, reach, .Closing)
     plain = plain && (closing.single || closing.items.is_empty())
     out.append(move closing)
     out.lean = 0.0
     out.single = plain
+    if first_sign != '|' { out.fence = fence }
     out
 }
+/// A sign may fall short of what it encloses: Office leaves up to 16% uncovered and never 21% (25 brackets in 5 documents).
+priv const COVERED: f64 = 0.81
 /// A bracket or bar that covers `reach` above and below the middle line. Nothing for the character 0.
 fn MathWork.fence(
     mut w: MathWork, m: MathInput, c: office.font.MathConstants, p: MathPlace, character: u32, reach: f64, class: MathClass,
@@ -54,8 +62,7 @@ fn MathWork.fence(
     plain.class = class
     let axis = c.axis_height * p.size(c)
     let have = (plain.ascent - axis).min(plain.descent + axis)
-    // A sign may fall short of what it encloses: Office leaves up to 16% uncovered and never 21% (25 brackets in 5 documents).
-    let wanted = 2.0 * reach * 0.81
+    let wanted = 2.0 * reach * COVERED
     if MathClass.of(character) == .Punctuation || plain.ascent + plain.descent < 0.4 * p.size(c) { return plain }
     let middle = (plain.ascent - plain.descent) / 2.0
     let low = 2.0 * have >= wanted

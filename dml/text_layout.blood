@@ -124,7 +124,7 @@ priv const EVEN_HEIGHT: f64 = 1.2
 /// The descent of the font always has room in the line.
 priv fn even_ascent(ascent: f64, natural: f64, part: f64) -> f64 {
     let usual = natural * part * EVEN_BASELINE
-    if part > 1.0 { usual.min(natural * part - (natural - ascent)) } else { usual.max(ascent - natural * (1.0 - part)) }
+    if part > 1.0 { usual.min(natural * part - (natural - ascent)) } else { usual.max(ascent - natural * (1.0 - part)).min(ascent) }
 }
 priv const EVEN_BASELINE: f64 = 0.75
 /// Whether an equation among the clusters `from..to` makes their line as high as it is.
@@ -184,8 +184,10 @@ fn leaded(m: office.font.LineMetrics) -> office.font.LineMetrics {
 }
 /// The metrics of an even line of a font with the proportions of `line`.
 priv fn even_metrics(line: office.font.LineMetrics, size: f64) -> office.font.LineMetrics {
+    // The Yu fonts have tall lines in Word alone, which is what `font` says of them; in slides they stand like others.
     let whole = line.ascent + line.descent
-    let share = if whole > 0.0 { (line.ascent / whole).max(0.5).min(0.95) } else { 0.8 }
+    let yu = (line.ascent * office.font.YU_DESCENT - line.descent * office.font.YU_ASCENT).abs() < whole * 1e-6
+    let share = if whole <= 0.0 { 0.8 } else if yu { 0.7675 } else { (line.ascent / whole).max(0.5).min(0.95) }
     .{ ascent: size * EVEN_HEIGHT * share, descent: size * EVEN_HEIGHT * (1.0 - share), line_gap: 0.0 }
 }
 
@@ -280,7 +282,7 @@ priv fn TextLayout.set_paragraph(
         let r = p.runs[i]
         let object: Option<f64> = .None
         if r.equation.exists() {
-            let e = set_equation(mut kit, part, r, s.scale.apply(r.look.size))?
+            let e = set_equation(mut kit, part, r, s.scale.apply(r.look.size), p.runs.len() == 1)?
             object = .Some(e.width)
             set.equations.push((i, move e))
         }

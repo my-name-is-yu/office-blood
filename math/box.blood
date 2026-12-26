@@ -11,6 +11,8 @@ struct MathBox {
     class: MathClass = .Ordinary
     /// Text of the usual height, whose scripts sit at fixed heights.
     single: bool = false
+    /// Half the height of the highest bracket on its line.
+    fence: f64 = 0.0
     /// How far below its baseline that of its subscript is.
     foot: Option<f64> = .None
     /// Where the columns of an equation array meet.
@@ -66,6 +68,7 @@ fn MathBox.append(mut b: MathBox, move inner: MathBox) {
     let at = b.width
     b.width += inner.width
     b.lean = inner.lean
+    b.fence = b.fence.max(inner.fence)
     b.place(move inner, at, 0.0)
 }
 /// Gives a character another width, with its ink in the middle of it. Signs of narrower fonts are stretched up to it.

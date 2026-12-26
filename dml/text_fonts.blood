@@ -23,6 +23,8 @@ fn DrawingKit.run_style(mut kit: DrawingKit, part: DrawingPart, look: RunLook, s
 priv fn DrawingKit.font_set(mut kit: DrawingKit, part: DrawingPart, look: RunLook, style: office.font.Style, guess: str) -> FontSet {
     let latin: view str = if look.latin.is_empty() { "+mn-lt" } else { look.latin }
     let asian: view str = if look.east_asian.is_empty() { "+mn-ea" } else { look.east_asian }
+    // A name in brackets is that of the entry "(Use Asian text font)" in the list of fonts, in the language of the author.
+    let latin: view str = if latin.starts_with("(") && latin.ends_with(")") { asian } else { latin }
     let complex: view str = if look.complex.is_empty() { "+mn-cs" } else { look.complex }
     // Theme fonts depend on the language, which many files do not give for East Asian text.
     let language: view str = if !guess.is_empty() && asian.starts_with("+m") && script_of(look.language).is_empty() { guess } else { look.language }

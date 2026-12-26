@@ -1,5 +1,16 @@
 namespace office.dml
 
+test "two edges make a size, within its bounds" {
+    let n = DiagramNode { name: "", style: "", source: office.opc.NIL, point: 0, shown: 0, parent: 0 }
+    n.set("l", 20.0)
+    n.set("w>", 30.0)
+    assert n.bounded("w") == .Some(30.0)
+    n.set("r", 300.0)
+    assert n.bounded("w") == .Some(280.0)
+    n.set("w>", 290.0)
+    assert n.bounded("w") == .Some(290.0) && n.bounded("h").is_none()
+}
+
 priv const DIAGRAM: str = "xmlns:dgm='http://schemas.openxmlformats.org/drawingml/2006/diagram' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'"
 
 /// A data model with the children of every point given as `a:b,c`, points divided by `;`. The root is `r`.

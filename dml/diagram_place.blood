@@ -224,16 +224,23 @@ priv fn Diagram.place_composite(mut d: Diagram, mut kit: DrawingKit, s: DiagramS
         d.nodes[k].x = left + (d.value(c, "l") ?? 0.0)
         d.nodes[k].y = top + (d.value(c, "t") ?? 0.0)
     }
-    if left == 0.0 && top == 0.0 { return }
-    // A drawing with a shape of its own stands in the middle of the room by what is seen of it.
+    // A drawing with a shape of its own stands in the middle of the room by what is seen of it. Others do so from side to
+    // side by all their parts, where these leave room.
+    let shaped = left != 0.0 || top != 0.0
     let seen: Option<office.base.Rect> = .None
     for c in d.nodes[at].children {
-        if !d.is_shape(s, c) { continue }
+        if shaped && !d.is_shape(s, c) { continue }
         let r = d.box_of(c)
         seen = .Some(if seen is .Some(all) { all.union(r) } else { r })
     }
     let .Some(all) = seen else { return }
     let (dx, dy) = ((d.nodes[at].w - all.w) / 2.0 - all.x, (d.nodes[at].h - all.h) / 2.0 - all.y)
+    if !shaped {
+        if all.x < -0.01 || all.right() > d.nodes[at].w + 0.01 { dx = 0.0 }
+        // What is as high as its text begins at the top.
+        for c in d.nodes[at].children { if d.grows(s.layout, c) { dy = 0.0 } }
+        if all.y < -0.01 || all.bottom() > d.nodes[at].h + 0.01 { dy = 0.0 }
+    }
     for c in d.nodes[at].children.clone() { d.nodes[c.to_u64()].x += dx; d.nodes[c.to_u64()].y += dy }
 }
 
