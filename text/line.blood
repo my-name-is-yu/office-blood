@@ -80,6 +80,7 @@ pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
             if best is .Some(b) && !seen.is_worth(width, short, s.eager, s.eagerness) { return b }
             if c.before == .Allowed && s.stop_at(i, seen, width) is .Some(f) { best = .Some(f); short = seen }
         }
+        let closed = 0.0
         match c.kind {
             .Tab => return s.stop_at(i, seen, width) ?? seen.fit(i, width, .Full).with_reason(.Tab),
             .Newline => return seen.fit(i + 1, width, .Newline),
@@ -90,9 +91,11 @@ pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
             },
             _ => {
                 let blank = c.blank.to_f64()
+                // A mark that the next one closes up to is narrower already when no line can end between them.
+                if c.glue < 0.0 && s.clusters[i + 1].before == .No { closed = c.glue.to_f64() }
                 let next = Reach {
                     end: i + 1,
-                    width: seen.width + gap + glue + c.advance.to_f64(),
+                    width: seen.width + gap + glue + c.advance.to_f64() + closed,
                     room: seen.room + seen.tail + (if i == from { 0.0 } else { std.num.max(-blank, 0.0) }),
                     give: seen.give + give,
                     loose: seen.loose + loose,
@@ -114,7 +117,7 @@ pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
                 loose = if s.eager { s.loosens(i) } else { 0.0 }
             },
         }
-        glue = c.glue.to_f64()
+        glue = c.glue.to_f64() - closed
         i += 1
     }
     if best is .Some(b) && !seen.is_worth(width, short, s.eager, s.eagerness) { return b }

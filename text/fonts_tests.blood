@@ -82,6 +82,13 @@ test "Japanese lines with real fonts" {
             b.style.east_asian = gothic
         }
 
+        // A bracket that the next mark closes up to is half as wide already, so that this mark can hang.
+        b.shape(fonts, "\u{FF08}\u{3042}\u{3042}\u{FF08}\u{3042}\u{3042}\u{FF09}\u{3001}\u{3042}", .{ compress_punctuation: true, kern_punctuation: true, hanging_punctuation: true })
+        if b.real {
+            let f = b.shaped.fit(0, 64.9, true)
+            assert f.end == 8 && near(f.hanging, 10.0)
+        }
+
         // Families without a bold face: PowerPoint sets the letters that it makes bold farther apart. Their backslash is a yen sign.
         let gothic = b.style.east_asian
         b.style.east_asian = fonts.find("MS Gothic", .{ weight: 700 })
