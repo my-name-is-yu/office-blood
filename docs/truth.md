@@ -31,9 +31,15 @@ The files are never added to this repository. They belong to others, mostly with
 - Workbooks: Excel exports the selected sheets, mostly the one on top. Which ones they were shows in the words that only one sheet
   has; the others are hidden in our copy. Where that is not clear, the pair does not count.
 - Not nearly the same text as another pair, and even less so in one repository, where papers lie in several versions.
-- No comments or deleted text in the PDF: Word makes the page smaller to have room for them.
+- No comments or deleted text in the PDF: Word makes the page smaller to have room for them. No table of contents that the file does not hold: Word can fill it in when it opens
+  the file. Pages of the size that the document asks for.
+- Workbooks: the fractions in the cells are in the PDF as far as it shows digits, and the type has the size that the scale of the sheet gives. Who chooses "fit to a page" while
+  printing and does not save leaves another scale in the file: this was so in 9% of the workbooks.
 - At most three pairs of a format from one repository, and five workbooks. A hash of the name of the repository decides whether it belongs to the
-  development half or to the private one, of which only aggregates are ever seen.
+  development half or to the private one, of which only aggregates are ever seen. Repositories found since the evening of 2026-12-25 go to development (two thirds) and to a
+  second private set, `private2`.
+- Repositories are found best by the messages of commits: "Delete report.docx" is what the web page of GitHub writes, and one in five such repositories has a file and a PDF of
+  the same name. A PDF of another name is worth trying only where it shares a part of the name.
 
 **Fonts.** Office drew with the real fonts. `pairs.py fonts` takes the widths of all characters from the PDF and measures the font that
 stands in for each here. Only pairs in which 99.5% of the characters have the same width can be judged by their line breaks.
@@ -65,11 +71,33 @@ same widths. The halves were split before anyone looked, and nobody has seen the
 | **XLSX**, private, any fonts: ours | 29 | 75.9% | 79.3% | 24.1% | 96.6% | 0.418 |
 | LibreOffice | 29 | 65.5% | 75.9% | 0% | 96.6% | 0.587 |
 
+These figures were taken with the first check of the pairs. The stricter one took out 21 pairs of Office for Windows from the development half and 14 from the private one, among them 8 of
+its 28 workbooks: page counts and scales of XLSX are better than the table says.
+
+**Fresh pairs.** New pairs came in batches that were scored before anyone looked at a file, with all fonts, and stand for what a file that nobody has seen may expect.
+Commits 04542cd (batches 1 and 2), 6d9174a (3 to 5) and 683c69c (6), files in the order PPTX / XLSX / DOCX:
+
+| Batch | Files | Pages | Line breaks | Places |
+|---|---|---|---|---|
+| 1 | 14 / 14 / 32 | 100 / 64 / 91% | 43 / 57 / 84% | 14 / 7 / 34% |
+| 2 | 27 / 5 / 52 | 100 / 80 / 87% | 67 / 80 / 52% | 30 / 20 / 27% |
+| 3 | 36 / 8 / 73 | 100 / 63 / 93% | 83 / 50 / 63% | 61 / 0 / 44% |
+| 4 | 21 / 5 / 68 | 100 / 60 / 90% | 81 / 20 / 63% | 57 / 0 / 38% |
+| 5 | 25 / 6 / 59 | 100 / 50 / 88% | 84 / 17 / 53% | 40 / 17 / 36% |
+| 6 | 13 / 31 / 21 | 100 / 71 / 91% | 69 / 61 / 81% | 31 / 16 / 43% |
+
+Many of them are Japanese or Chinese, where rows of workbooks (Yu Gothic, MS PGothic, Yu Mincho) and the ends of lines are furthest off.
+
 Four of the 20 workbooks were printed on Letter although no sheet asks for a paper, and we take A4; the scorer calls three of these lost pictures.
 
-The set holds 361 documents, 197 presentations and 53 workbooks of Office for Windows, from 197, 125 and 35 repositories. Besides there are 26 workbooks that went through the PDF
-printer, and 190 exports of Office for Mac and through Adobe. On the development half the image difference of one document of 121 files is clearly worse than LibreOffice's.
+The set holds 948 documents, 473 presentations and 142 workbooks of Office for Windows, from 550, 307 and 92 repositories; 550, 288 and 94 of them are the development half. Besides there are 75
+workbooks that went through the PDF printer, and 314 exports of Office for Mac and through Adobe. On the development half the image difference of one document of 121 files is clearly worse
+than LibreOffice's.
 The private half is behind the development half, most of all in line breaks: part of what was learnt fits the files that were looked at better than others.
+
+Other projects keep test documents that they exported from Office, one question each: Ryujiyasu/oxi (Japanese spacing, fonts that Word does not know, rows at the foot of a page),
+HeyPuter/everything (charts, tables, text boxes, kerning), Jordan-Hall/open365 (layout) and ibisjp/ibis-office (Excel). `find_pairs.py` takes a few of each repository only, but their many PDFs are the
+quickest answer to a single question.
 
 # What Office saved
 

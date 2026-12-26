@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import pdfread  # noqa: E402
 import source  # noqa: E402
 
+LONG_SIDES = (595.3, 756, 792, 841.9, 1008, 1031.8, 1190.6, 1224, 1683.8)      # of common papers, in points
 PAGES = 120             # longer documents are left out
 CALENDAR = set(("january february march april may june july august september october november december jan feb mar apr jun jul aug sep oct nov "
                 "dec mon tue wed thu fri sat sun monday tuesday wednesday thursday friday saturday sunday am pm e true false div ref name "
@@ -252,7 +253,7 @@ def match(path, document):
         if not same:
             return dict(found, why="slides")
     else:
-        return _workbook(package, text, found, date)
+        return _workbook(package, document, text, found, date)
     words, other, drawn = tokens(body), set(tokens(" ".join(around))), tokens(text)
     if len(words) < 15:
         return dict(found, why="little text")
@@ -323,10 +324,10 @@ def cell_sizes(package, root, shared):
     return out
 
 
-def as_set_up(package, root, shared, drawn, least):
+def as_set_up(package, root, shared, drawn, least, enlarged):
     """Whether the type of a sheet has the size in the PDF that its page setup asks for. Who chooses "fit to a page" while printing and does
     not save leaves another one in the file. `drawn` counts the characters of each size in
-    the PDF, and `least` is the share of them that one sheet has at least."""
+    the PDF, and `least` is the share of them that one sheet has at least. Excel now and then makes the page larger instead of the type smaller."""
     if any(local(e) == "pageSetUpPr" and e.get("fitToPage") in ("1", "true") for e in root.iter()):
         return True
     scale = next((int(e.get("scale", "100")) for e in root.iter() if local(e) == "pageSetup"), 100) / 100
@@ -334,6 +335,8 @@ def as_set_up(package, root, shared, drawn, least):
     total = sum(sizes.values())
     if total < 60 or not drawn:
         return True
+    if scale < 0.96 and enlarged:
+        scale = 1
     common = [size * scale for size, n in sizes.items() if n >= 0.3 * total]
     return not common or any(n >= least * sum(drawn.values()) and abs(at - size) <= 0.05 * size for at, n in drawn.items() for size in common)
 
@@ -393,7 +396,7 @@ def shown_values(values, text):
     return sum(any(shown(abs(v) * k) for k in (1, 100, 1e-3, 1e-6)) for v in values) / len(values) if len(values) >= 5 else None
 
 
-def _workbook(package, text, found, date):
+def _workbook(package, document, text, found, date):
     """Excel exports the selected sheets, mostly the one on top. Which ones they were shows in the words that only one sheet has."""
     strings = package.tree("xl/sharedStrings.xml")
     shared = ["".join(t.text or "" for t in si.iter() if local(t) == "t" and not any(local(p) == "rPh" for p in t.iterancestors()))
@@ -435,7 +438,8 @@ def _workbook(package, text, found, date):
     if fractions is not None and fractions < 0.8 and "##" not in text:
         return dict(found, why="values", values=round(fractions, 3))
     sizes = drawn_sizes(sys.argv[3])
-    if not all(as_set_up(package, roots[place], shared, sizes, 0.1 if len(chosen) == 1 else 0.03) for place, _ in chosen):
+    enlarged = not any(abs(max(document[0].get_size()) - side) < 3 for side in LONG_SIDES)
+    if not all(as_set_up(package, roots[place], shared, sizes, 0.1 if len(chosen) == 1 else 0.03, enlarged) for place, _ in chosen):
         return dict(found, why="page setup")
     need = sum((w for _, w in chosen), collections.Counter())
     there = share(need, drawn)
