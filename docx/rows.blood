@@ -462,14 +462,14 @@ fn Engine.place_table(
     f.prev = .Some(.{ props: .None, after: 0.0 })
     .None
 }
-/// Takes the rows at the end that must stay with the next one off the page, but not the first behind item `from`. Whether there were any.
+/// Takes the rows at the end that must stay with the next one off the page. Those that reach up to the first one, item `from`, are too many
+/// to stay together and stay here. Whether any went.
 priv fn Flow.take_back(mut f: Flow, mut run: TableRun, from: u64) -> bool {
     let any = false
-    while f.items.len() > from + 1 {
-        let last = f.items.len() - 1
-        let keeps = f.items[last].kind is .Row(r) && r.keep_next && !has_merge(r)
-        let kept = if last > 0 { f.items[last - 1].kind is .Row(_) } else { false }
-        if !keeps || !kept { break }
+    let k = f.items.len()
+    while k > from && f.items[k - 1].kind is .Row(r) && r.keep_next && !has_merge(r) { k -= 1 }
+    if k <= from { return false }
+    while f.items.len() > k {
         let it = f.items.pop() ?? { break }
         f.y = it.y
         if it.take_row() is .Some(r) { run.ready.push(move r); any = true }

@@ -420,3 +420,10 @@ test "a table that goes on in the next column stands there" {
     let seen = page_texts(lay(m)?.pages[0])
     assert seen.len() == 12 && (seen[11].1 - seen[0].1 - 90.0).abs() < 0.01
 }
+test "rows that all stay with the next one fill the pages when they are too many for one" {
+    let rows: Vec<Row> = []
+    for _ in 0..20u64 { rows.push(.{ cells: [Cell { width: .Points(50.0), blocks: [.Paragraph(words("a", 0))] }] }) }
+    let m = sample([.Table(Table { grid: [50.0], rows: move rows })])
+    m.paras = [ParaProps { keep_next: true, ..even_lines() }]
+    assert lay(m)?.pages.len() == 3
+}

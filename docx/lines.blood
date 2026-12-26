@@ -456,7 +456,7 @@ priv fn Engine.size_line(
             let m = l.shaped.line_metrics(0, l.shaped.len())
             if l.picture.is_none() {
                 // Only what a number has above the line counts, as with the letters of Courier New that serve as bullets.
-                let (up, _) = m.in_word()
+                let up = m.in_word().0 + cx.run(l.props).raise
                 if any { raised = (up - text_ascent).max(0.0) }
                 text_ascent = text_ascent.max(up)
                 any = any || l.shaped.len() > 0 && from < to

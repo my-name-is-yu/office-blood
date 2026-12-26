@@ -182,14 +182,14 @@ From the metafiles, which our lines match to about half a point where the fonts 
 From PDFs that Word exported (`tools/truth` pairs), which our lines match to about 0.1 pt where the fonts are known:
 
 - **A number or bullet** raises its line by what it has above the baseline and never lowers it: `Symbol` bullets do, those in `Courier New` and
-  `Wingdings` do not. Line spacing in percent does not multiply what it adds: Times New Roman 12 at 150% is 20.7 pt high, and 21.6 with such a bullet.
+  `Wingdings` do not. It stands lower with its line where the style of the paragraph has a `w:position`. Line spacing in percent does not multiply what it adds: Times New Roman 12 at 150% is 20.7 pt high, and 21.6 with such a bullet.
 - **Superscripts and subscripts** stand a number of half points off the line: subscripts 0.1 sizes, superscripts 0.36 in Times New Roman (12 pt: 4.5), 0.35 in
   Calibri, 0.32 in Arial and 0.24 in Cambria and Garamond (25 documents of Word 2013 to 365). Word 2010 raises them by what the font says, 0.45 to 0.48.
 - **Leaders** of tabs are letters of a whole number of printer dots, at multiples of that width from the left edge of the page.
 - **A tab** goes to a stop 0.05 pt away; one whose default stop lies beyond the right edge begins the next line (two documents).
 - **A paragraph below an object** that covers the place where it would begin starts below it with its space above it (2 documents), but not below a floating table (1). Where only its line has no room, the space stays above the object (1).
 - **Space above at the top of a page**: a paragraph that asks for a new page itself keeps it up to Word 2010, less the space below the paragraph before (7 documents), and loses it since Word 2013 (4). Behind a page break it is
-  always lost (280 pages of 43 documents). At the top of a section it counts.
+  always lost (280 pages of 43 documents). At the top of a section it counts, also of one that goes on below another whose last page break left nothing above it.
 - **Column breaks** at the end of a paragraph leave its mark as an empty line in the next column; at the start they leave the space above to the text behind them (3 documents).
 - **Space between neighbours of one style** (`w:contextualSpacing`): the first paragraph leaves out its space below, and of the second counts only what its space above has more.
 - **Balanced columns** count the space below the last paragraph of each column, and what follows stands below the lowest of them. A section that asks for the next column takes it since Word 2013 too, between equal numbers of columns.

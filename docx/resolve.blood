@@ -258,11 +258,13 @@ fn DocReader.make_label(mut r: DocReader, t: office.opc.Tree, ppr: office.opc.No
     push_node_key(t, mark, mut key)
     let props = r.run_ids.lookup_str(key) ?? {
         let s = r.base_state(place)
+        let raise = s.props.raise
         r.apply_character(mut s, t, mark)
-        // The number looks like the paragraph mark, but lines, positions and backgrounds stay with the text.
+        // The number looks like the paragraph mark, but lines, positions and backgrounds stay with the text. A position from the style of
+        // the paragraph holds for all of its line.
         s.props.underline = .None
         s.props.vertical_align = .Baseline
-        s.props.raise = 0.0
+        s.props.raise = raise
         s.props.border = .None
         s.props.fit_text = .None
         s.set(STRIKE | DOUBLE_STRIKE, false)

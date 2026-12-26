@@ -101,6 +101,8 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
         // Between equal numbers of columns only, such a section takes the next column of the page.
         let goes_on = match next.start { .Continuous => here, .NextColumn => here && next.columns.len() > 1 && next.columns.len() == sections[s - 1].columns.len(), _ => false }
         if goes_on {
+            // At the top of a page the first paragraph of a section has its space above it.
+            if page.f.items.is_empty() { page.f.hard_top = true }
             if next.start == .NextColumn { page.column += 1; if page.column >= next.columns.len() { goes_on = false } } else { page.column = 0 }
         }
         if !goes_on {
