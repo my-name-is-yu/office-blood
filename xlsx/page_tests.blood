@@ -193,6 +193,24 @@ test "rows of the standard font keep the usual height of the sheet" {
     assert low.pages[0].runs[1].matrix.f - low.pages[0].runs[0].matrix.f > 11.0
 }
 
+priv fn rects_on(p: office.scene.Page) -> u64 {
+    let n: u64 = 0
+    for o in p.ops { if o is .FillRect { .. } { n += 1 } }
+    n
+}
+test "text that spills hides the border it crosses, and centring over cells wraps in all of them" {
+    let styles = "<borders><border/><border><right style='thin'/></border></borders><cellXfs><xf fontId='0'/><xf fontId='0' borderId='1'/><xf fontId='0'><alignment horizontal='centerContinuous' wrapText='1'/></xf></cellXfs>"
+    let columns = "<cols><col min='1' max='4' width='10'/></cols><sheetData><row r='1'>"
+    let short = styled_pages("$columns<c r='A1' s='1' t='str'><v>a</v></c></row></sheetData>$A4", "", styles)?
+    let long = styled_pages("$columns<c r='A1' s='1' t='str'><v>a text that is far too long</v></c></row></sheetData>$A4", "", styles)?
+    assert rects_on(short.pages[0]) == 1 && rects_on(long.pages[0]) == 0
+    // Text that the next cell cuts leaves the border.
+    let cut = styled_pages("$columns<c r='A1' s='1' t='str'><v>a text that is far too long</v></c><c r='B1' t='str'><v>b</v></c></row></sheetData>$A4", "", styles)?
+    assert rects_on(cut.pages[0]) == 1
+    let cells = "<c r='A1' s='2' t='str'><v>two words</v></c><c r='B1' s='2'/><c r='C1' s='2'/><c r='D1' s='2'/></row></sheetData>$A4"
+    assert styled_pages("$columns$cells", "", styles)?.pages[0].runs.len() == 1
+}
+
 test "a sheet that hides all other rows shows the rows that the file holds" {
     let d = pages_of("<sheetFormatPr defaultRowHeight='15' zeroHeight='1'/><sheetData><row r='1'><c r='A1' t='str'><v>a</v></c></row><row r='2'><c r='A2' t='str'><v>b</v></c></row><row r='5'><c r='A5' t='str'><v>c</v></c></row></sheetData>$A4", "")?
     let runs = d.pages[0].runs

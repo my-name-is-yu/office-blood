@@ -71,6 +71,8 @@ fn RegionDrawer.draw(
     page.pop_clip()
     if v.setup.gridlines { d.draw_gridlines(v, formats, mut page) }
     d.collect_borders(v, formats)
+    // Text that goes on over the edge of its cell hides the border there.
+    for (row, first, last) in d.spills { d.net.open(row, first + 1, last) }
     d.net.draw(mut page, d.xs, d.ys, v.ink)
     page.push_clip_rect(v.grid.area(range).outset(1.2))
     d.draw_leaning_borders(formats, mut page, v.ink)
@@ -351,10 +353,8 @@ priv fn RegionDrawer.draw_beside(
         let block = v.grid.area(range)
         let (from, to) = (t.at.x.max(t.clip.x), (t.at.x + t.width).min(t.clip.right()))
         if from >= block.right() || to <= block.x { return }
-        if v.setup.gridlines {
-            let (first, last) = (d.place_at(from), d.place_at(to))
-            d.spills.push((place_from(d.rows, row), std.num.min(first, last), std.num.max(first, last) + 1))
-        }
+        let (first, last) = (d.place_at(from + EDGE), d.place_at(to - EDGE))
+        d.spills.push((place_from(d.rows, row), std.num.min(first, last), std.num.max(first, last) + 1))
         d.writer.draw_long(mut kit, mut page, fonts, t, from.max(block.x), to.min(block.right()))
         return
     }
@@ -388,14 +388,14 @@ priv fn RegionDrawer.draw_text(
     if paint.hide_value || c.kind == .Empty { return }
     if !d.writer.load(mut kit, fonts, v.workbook, v.all[v.index], c, paint.look, look, .Some(area.w / v.grid.widening / PIXEL), v.setup.errors, v.ink) { return }
     let reach = Reach { left: 0.0, right: 0.0 }
+    if !merged && look.align.horizontal == .CenterContinuous { area = v.grid.area(.{ right: v.centered_end(range) - 1, ..range }) }
     if !merged && !d.writer.is_number && !look.align.wraps() && !look.align.shrink && look.align.horizontal != .Fill {
-        if look.align.horizontal == .CenterContinuous { area = v.grid.area(.{ right: v.centered_end(range) - 1, ..range }) }
         d.writer.break_lines(.None)
         if d.writer.width > area.w - PAD_LEFT - PAD_RIGHT || look.align.indent > 0 || look.align.rotation != 0 { reach = v.reach(range.top, range.left) }
-        if v.setup.gridlines && d.writer.width > area.w - PAD_LEFT - PAD_RIGHT {
+        if d.writer.width > area.w - PAD_LEFT - PAD_RIGHT {
             let (from, to) = d.writer.extent(look.align, area, v.grid.indent)
             let (left, right) = (from.max(area.x - reach.left), to.min(area.right() + reach.right))
-            let (first, last) = (d.place_at(left), d.place_at(right))
+            let (first, last) = (d.place_at(left + EDGE), d.place_at(right - EDGE))
             d.spills.push((place_from(d.rows, range.top), std.num.min(first, last), std.num.max(first, last) + 1))
         }
         if seen is .Some(block) {
@@ -409,6 +409,8 @@ priv fn RegionDrawer.draw_text(
         d.writer.draw_reading(mut kit, mut page, fonts, v.all[v.index].strings_of(c, v.workbook), c.text_id())
     }
 }
+/// Text that ends this close to the edge of a column does not go on over it.
+priv const EDGE: f64 = 0.01
 /// The place in the block of the column at `x` on the sheet.
 priv fn RegionDrawer.place_at(d: RegionDrawer, x: f64) -> u64 {
     let n = d.columns.len()

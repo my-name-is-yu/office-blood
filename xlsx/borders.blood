@@ -61,6 +61,11 @@ fn BorderNet.add(mut n: BorderNet, column: u64, row: u64, b: Borders, open: (boo
     if open.1 && b.top.kind != .None { let i = row * w + column; n.across[i] = n.across[i].over(b.top) }
     if open.3 && b.bottom.kind != .None { let i = (row + 1) * w + column; n.across[i] = n.across[i].over(b.bottom) }
 }
+/// Takes away the lines left of the columns from `from` up to `to` in a row.
+fn BorderNet.open(mut n: BorderNet, row: u64, from: u64, to: u64) {
+    if row >= n.rows { return }
+    for c in from..to { n.down[row * (n.columns + 1) + c] = .{} }
+}
 /// Draws the net. `xs` and `ys` are the edges of the columns and rows. `ink` replaces every colour. A thin line begins at
 /// the edge, and heavier ones have the same middle.
 fn BorderNet.draw(n: BorderNet, mut page: office.scene.PageBuilder, xs: [f64], ys: [f64], ink: Option<office.base.Color>) {
