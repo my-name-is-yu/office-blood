@@ -187,7 +187,18 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
   Calibri, 0.32 in Arial and 0.24 in Cambria and Garamond (25 documents of Word 2013 to 365). Word 2010 raises them by what the font says, 0.45 to 0.48.
 - **Leaders** of tabs are letters of a whole number of printer dots, at multiples of that width from the left edge of the page.
 - **A tab** goes to a stop 0.05 pt away; one whose default stop lies beyond the right edge begins the next line (two documents).
-- **A paragraph below an object** that leaves no room beside it begins there with its space above it, also when that space would fit above the object (2 documents), but not below a floating table (1).
+- **A paragraph below an object** that covers the place where it would begin starts below it with its space above it (2 documents), but not below a floating table (1). Where only its line has no room, the space stays above the object (1).
+- **Space above at the top of a page**: a paragraph that asks for a new page itself keeps it up to Word 2010, less the space below the paragraph before (7 documents), and loses it since Word 2013 (4). Behind a page break it is
+  always lost (280 pages of 43 documents). At the top of a section it counts.
+- **Column breaks** at the end of a paragraph leave its mark as an empty line in the next column; at the start they leave the space above to the text behind them (3 documents).
+- **Space between neighbours of one style** (`w:contextualSpacing`): the first paragraph leaves out its space below, and of the second counts only what its space above has more.
+- **Balanced columns** count the space below the last paragraph of each column, and what follows stands below the lowest of them. A section that asks for the next column takes it since Word 2013 too, between equal numbers of columns.
+- **The line between bordered paragraphs** (`w:between`) has its space on both sides.
+- **An empty paragraph that ends a section** takes no line, unless it stands behind a table and the next section goes on below, or holds the codes of a field.
+- **Small capitals** made of small letters have four fifths of the size, to the nearest half point, in lines as high as for full letters (33 sizes).
+- **Files without a style sheet** get that of new documents: Calibri 12, 8 pt below paragraphs, lines at 278/240, no margins in cells (4 documents); where punctuation is compressed, Yu Mincho 10.5 at single spacing (1). A style sheet without `w:pPrDefault` gets the same spacing if it lacks all defaults or a default style (14 test documents); five of WPS Office, which have both, do not in Word 2010 and 2019, but one does in Word 365.
+- **A footnote that goes on** takes the whole of the next page if it needs it, and the text waits. On its own page it leaves room for the last line of its paragraph (1 document).
+- **Folded sheets** (`w:bookFoldPrinting`, landscape): the right margin and the gutter are on the inner side of every page.
 - **A line that holds only a picture** ends at the lower edge of the picture; the descent of the paragraph mark adds nothing.
 - **What spacing in percent adds** to such a line follows from the format of the run that holds the picture, not from the mark.
 - **A line around text** (`w:bdr`) makes the line of text higher by its width at both sides.
@@ -225,7 +236,7 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
   Not settled: in `test_segfault_while_save.docx` (mode 14) a row that begins with a paragraph of two lines was on the next page when Word saved it, where we
   leave one line behind (3 page starts); two exported documents of 47 and 26 pages say what we do.
 - **The line above notes** stands in the paragraph of `w:separator`, whose spacing counts, 0.59 down its line (7 documents).
-- **The last line of a page** needs no room for what the document grid puts below it.
+- **The last line of a page** needs no room for what the document grid puts below it, pictures neither (8 documents).
 - **Equations** (some 400 in 14 documents) follow the `MATH` table of Cambria Math to a dot of 0.12 pt, and these rules of their own: scripts have whole half points
   (12 gives 8.5 and 7). Fractions inside a display equation keep the full size, with the shifts of running text; in running text they shrink. `m:limLoc="undOvr"` counts
   in display equations only. A sum with `m:grow` covers its operand. A subscript beside a letter with a subscript goes down from the baseline of that one. A thin space stands
@@ -240,7 +251,7 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
   and `m` its longest word. Where they ask for enough, only the least widths go up towards what is asked for (some 40 tables of probes, to 0.1 pt).
 - **Percentages** up to Word 2010 count the margins of the outer cells in, and a table grows by itself as far as the text of its last cell may line up with the margin.
 - **Tables in cells** without fixed columns give way to the width that the cell asks for, down to their own words (4 probes).
-- **Contextual spacing** also takes the space after the last paragraph of a cell away when the next cell begins in the same style (2 documents), but not in the last cell before a paragraph of that style (2 probes).
+- **Contextual spacing** also takes the space after the last paragraph of a cell away when the next cell begins in the same style (4 documents), but not in the last cell before a paragraph of that style (2 probes).
 - **Least heights of rows** leave out both margins of the cells and the lines above (6 rows of a probe, documents with lines). A row of merged cells alone is as high as the empty
   paragraphs of those that go on (1 probe).
 - **Borders of cells** that are `none` without colour, width and distance are not set: Word draws the line of the table there. `nil`, or `none` with a colour, takes it away (3 documents).

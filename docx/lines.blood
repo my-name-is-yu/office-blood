@@ -42,8 +42,8 @@ fn Engine.break_lines(mut e: Engine, cx: Context, mut b: ParaBox, keep: u64, roo
         if line.ends == .Last { break }
         // A break at the very end leaves an empty line behind it, but a page break does not.
         if from >= n {
-            if line.ends == .PageBreak && !cx.model.settings.compat.split_page_break_and_paragraph_mark || line.ends == .ColumnBreak { break }
-            if line.ends != .Break && line.ends != .Clear && line.ends != .PageBreak { break }
+            if line.ends == .PageBreak && !cx.model.settings.compat.split_page_break_and_paragraph_mark { break }
+            if line.ends == .Wrap { break }
         }
     }
 }
@@ -97,7 +97,7 @@ priv fn Engine.make_line(
 /// The height that has to be free of objects: what line spacing adds below the text may reach over one.
 fn Line.solid(l: Line) -> f64 { l.height - l.spare }
 /// Whether the lines hold nothing but page and column breaks.
-priv fn holds_only_breaks(lines: [Line]) -> bool {
+fn holds_only_breaks(lines: [Line]) -> bool {
     for l in lines { match l.ends { .PageBreak | .ColumnBreak => if l.to > l.from + 1 { return false }, _ => return false } }
     true
 }
@@ -496,8 +496,8 @@ priv fn Engine.size_line(
                 // Spacing counts in lines of the grid, and higher text and pictures take whole ones. All stand in the middle.
                 height = grid_height(natural, grid).max(grid * of)
                 baseline = ascent + (height - natural) / 2.0
-                // Letters may stand in the last line of a page without the room below them, objects may not.
-                if !pictures { spare = (height - natural) / 2.0 }
+                // The last line of a page does without the room below it.
+                spare = (height - natural) / 2.0
             } else if of < 1.0 && of > 0.0 {
                 height = natural * of
                 baseline = if descent > text_descent || ascent > text_ascent { ascent - (natural - height) } else { height * 0.8 }

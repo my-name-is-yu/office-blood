@@ -168,14 +168,16 @@ priv fn middle_stop(t: office.opc.Tree, list: office.opc.Node, palette: office.d
     best
 }
 priv fn RunState.apply_fonts(mut s: RunState, t: office.opc.Tree, c: office.opc.Node, themed: Themed) {
-    if font_of(t, c, "w:ascii", "w:asciiTheme", themed.latin_language, themed) is .Some(f) { s.props.fonts.latin = move f }
-    if font_of(t, c, "w:hAnsi", "w:hAnsiTheme", themed.latin_language, themed) is .Some(f) { s.props.fonts.high_ansi = move f }
-    if font_of(t, c, "w:eastAsia", "w:eastAsiaTheme", themed.east_asian_language, themed) is .Some(f) { s.props.fonts.east_asian = move f }
-    if font_of(t, c, "w:cs", "w:cstheme", themed.complex_language, themed) is .Some(f) { s.props.fonts.complex = move f }
+    if font_of(t, c, "w:ascii", "w:asciiTheme", themed) is .Some(f) { s.props.fonts.latin = move f }
+    if font_of(t, c, "w:hAnsi", "w:hAnsiTheme", themed) is .Some(f) { s.props.fonts.high_ansi = move f }
+    if font_of(t, c, "w:eastAsia", "w:eastAsiaTheme", themed) is .Some(f) { s.props.fonts.east_asian = move f }
+    if font_of(t, c, "w:cs", "w:cstheme", themed) is .Some(f) { s.props.fonts.complex = move f }
     if t.attr(c, "w:hint") is .Some(h) { s.props.east_asian_hint = h == "eastAsia" }
 }
-priv fn font_of(t: office.opc.Tree, c: office.opc.Node, plain: str, by_theme: str, language: str, themed: Themed) -> Option<str> {
+priv fn font_of(t: office.opc.Tree, c: office.opc.Node, plain: str, by_theme: str, themed: Themed) -> Option<str> {
     if t.attr(c, by_theme) is .Some(name) {
+        // The slot of the theme decides the language, also where a font for one kind of text comes from the slot of another.
+        let language = if name.ends_with("Bidi") { themed.complex_language } else if name.ends_with("EastAsia") { themed.east_asian_language } else { themed.latin_language }
         let found = themed.theme.word_typeface(name, language)
         if !found.is_empty() { return .Some(found) }
     }

@@ -89,7 +89,8 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
         if stop != .End {
             let number = page.number + 1
             let more = e.close_page(cx, move page, mut out)?
-            page = e.open_page(cx, s, false, number, false, pos, out.len())?
+            // Before Word 2013 a paragraph that asks for a new page keeps its space above there, but none after a page break.
+            page = e.open_page(cx, s, false, number, stop == .PageBefore && cx.model.settings.mode < 15, pos, out.len())?
             page = e.take_over(cx, move page, move more, pos, mut out)?
             continue
         }
@@ -97,9 +98,8 @@ fn Engine.paginate(mut e: Engine, cx: Context, mut out: Vec<PageDraft>) fails { 
         s += 1
         let next = sections[s]
         let here = page.area.width == next.width && page.area.height == next.height && page.area.turn == next.direction && sections[s - 1].landscape == next.landscape
-        // Since Word 2013 such a section always begins on a new page, and before only between equal numbers of columns not.
-        let set = cx.model.settings
-        let goes_on = match next.start { .Continuous => here, .NextColumn => here && set.mode < 15 && next.columns.len() > 1 && next.columns.len() == sections[s - 1].columns.len(), _ => false }
+        // Between equal numbers of columns only, such a section takes the next column of the page.
+        let goes_on = match next.start { .Continuous => here, .NextColumn => here && next.columns.len() > 1 && next.columns.len() == sections[s - 1].columns.len(), _ => false }
         if goes_on {
             if next.start == .NextColumn { page.column += 1; if page.column >= next.columns.len() { goes_on = false } } else { page.column = 0 }
         }
@@ -165,6 +165,11 @@ priv fn pick_story(cx: Context, s: Section, set: Stories, first: bool, number: i
 priv fn side_margins(cx: Context, s: Section, even: bool) -> (f64, f64) {
     let set = cx.model.settings
     let (left, right) = (s.margins.left, s.margins.right)
+    if set.book_fold is .Some(fold) && s.landscape && !set.gutter_at_top {
+        // The right margin and the gutter are the inner ones.
+        if (fold == .Forward) != even { let l = left; left = right + s.gutter; right = l } else { right += s.gutter }
+        return (left, right)
+    }
     let mirrored = set.mirror_margins && even
     if !set.gutter_at_top { if s.gutter_right != mirrored { right += s.gutter } else { left += s.gutter } }
     if mirrored { let l = left; left = right; right = l }
@@ -358,9 +363,10 @@ priv fn Engine.fill_region(mut e: Engine, cx: Context, mut p: OpenPage, section:
             let half = (lo + hi) / 2.0
             e.undo_columns(mut p.f, start, mut notes)
             pos = from
+            // The space below the last paragraph of a column counts too.
             let (tried, got, _) = e.fill_columns(cx, mut p, places, 0, top, top + half, mut pos, end, mut notes)?
             if tried == .Refill { e.release_notes(notes); return .Refill }
-            if tried == .End && p.f.late_notes.is_empty() { hi = half } else { lo = half }
+            if tried == .End && got <= top + half + HAIR && p.f.late_notes.is_empty() { hi = half } else { lo = half }
         }
         e.undo_columns(mut p.f, start, mut notes)
         pos = from
@@ -394,10 +400,10 @@ priv fn Engine.fill_columns(
     for c in first..places.len() {
         let (x, w) = places[c]
         p.f.begin(x, w, top, bottom)
-        if c > first { p.f.hard_top = stop == .ColumnBreak && cx.model.settings.mode < 15 }
+        if c > first { p.f.hard_top = false }
         e.place_late_notes(cx, mut p.f)
         stop = e.fill(cx, mut p.f, cx.model.body, mut pos, end)?
-        reach = reach.max(p.f.y + (if p.f.prev is .Some(q) && stop == .End { q.after + q.edge } else { 0.0 }))
+        reach = reach.max(p.f.y + (if p.f.prev is .Some(q) { q.after + q.edge } else { 0.0 }))
         if p.f.notes.len() > 0 {
             notes.height = notes.height.max(p.f.notes_height)
             notes.columns.push(.{ left: x, width: w, height: p.f.notes_height, stories: std.mem.take(mut p.f.notes) })
@@ -438,19 +444,21 @@ priv fn Flow.mark(f: Flow, block: u64) -> Mark {
     }
 }
 
-/// Puts what did not fit on the page before at the foot of this one.
+/// Puts what did not fit on the page before at the foot of this one. It may take the whole page.
 priv fn Engine.place_late_notes(mut e: Engine, cx: Context, mut f: Flow) {
     if f.late_notes.is_empty() { return }
     let late = std.mem.take(mut f.late_notes)
     for n in move late {
         let head = if f.notes.is_empty() { e.note_rule.0 } else { 0.0 }
-        let room = (f.foot - f.top) * 0.9 - f.notes_height - head
+        let room = f.foot - f.top - f.notes_height - head
         if n.height > room {
             if room > 0.0 { if e.split_story(cx, mut n, room, false, true) is .Some(rest) { f.late_notes.push(rest.clone()) } } else { f.late_notes.push(move n); continue }
             if n.items.is_empty() { continue }
         }
         f.notes_height += head + n.height
         f.notes.push(move n)
+        // Text that finds no room above goes to the next page, though it would be the first here.
+        f.at_top = false
     }
 }
 /// Moves the notes of a column to its foot.

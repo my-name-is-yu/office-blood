@@ -82,6 +82,13 @@ test "the larger of the spaces between paragraphs counts, and none between neigh
     m.paras[0].contextual_spacing = true
     assert distance(lay(m)?) == 20.0
 }
+test "a space that is left out between neighbours of one style takes its part of the larger one along" {
+    let m = sample([.Paragraph(words("a", 0)), .Paragraph(words("b", 1))])
+    for (before, first, second, gap) in [(30.0f64, true, false, 12.0f64), (6.0, true, false, 0.0), (30.0, false, true, 18.0), (30.0, false, false, 30.0)] {
+        m.paras = [ParaProps { space_after: 18.0, contextual_spacing: first, ..even_lines() }, ParaProps { space_before: before, contextual_spacing: second, ..even_lines() }]
+        assert (distance(lay(m)?) - 20.0 - gap).abs() < 0.01
+    }
+}
 fn distance(d: office.scene.Document) -> f64 { let t = page_texts(d.pages[0]); t[1].2 - t[0].2 }
 
 test "tabs go to their stops" {
@@ -258,6 +265,17 @@ test "columns between continuous sections are balanced" {
     assert t[1].1 == 20.0 && t[2].1 == 105.0 && t[2].2 == t[0].2
     assert t[4].1 == 20.0 && t[4].2 == t[0].2 + 40.0
 }
+test "the space below the last paragraph of a column counts for balancing and for what follows" {
+    let m = sample([.Paragraph(words("aaaaaaaaaa aaaaaaaaaa aaaaaaaaaa", 0)), .Paragraph(words("bbbbbbbbbb bbbbbbbbbb bbbbbbbbbb", 1)), .Paragraph(words("next", 1))])
+    m.paras = [ParaProps { space_after: 30.0, ..even_lines() }, even_lines()]
+    m.sections[0].end = 2
+    m.sections[0].columns = [.{ width: 75.0, gap: 10.0 }, .{ width: 75.0 }]
+    let next = Section { end: 3, start: .Continuous, columns: [], ..m.sections[0].clone() }
+    m.sections.push(move next)
+    let t = page_texts(lay(m)?.pages[0])
+    // Three lines of 20 points beside three, and a space of 30 below the first ones.
+    assert t[3].0 == "bbbbbbbbbb" && t[3].2 == t[0].2 && t[6].0 == "next" && (t[6].2 - t[0].2 - 90.0).abs() < 0.01
+}
 test "text goes around a square object and a footnote stands at the foot" {
     let p = words("*abc", 0)
     p.runs = [.{ end: 1, props: 0, kind: .Drawing(0) }, .{ end: 4, props: 0 }]
@@ -346,7 +364,7 @@ test "the line between rows comes on top of the least height of a row" {
     m.paras[0] = even_lines()
     assert distance(lay(m)?) == 32.0
 }
-test "on a document grid letters may use the last room of a page, and objects may not" {
+test "on a document grid letters and pictures may use the last room of a page" {
     let body = lines(4, 0)
     let m = sample(body.clone())
     m.sections[0].grid = .{ kind: .Lines, pitch: 42.0 }
@@ -354,7 +372,7 @@ test "on a document grid letters may use the last room of a page, and objects ma
     assert lay(m)?.pages.len() == 1
     m.body[3] = .Paragraph(Paragraph { props: 0, mark: 0, text: "*", runs: [.{ end: 1, props: 0, kind: .Drawing(0) }] })
     m.drawings = [Drawing { width: 20.0, height: 20.0 }]
-    assert lay(m)?.pages.len() == 2
+    assert lay(m)?.pages.len() == 1
 }
 test "paragraphs that keep off the lines of the grid still take its widths of characters" {
     let m = sample([.Paragraph(words("one two three four five six", 0))])
@@ -393,6 +411,13 @@ test "no space above a paragraph that begins a page inside a section" {
     m.paras = [even_lines(), ParaProps { style: 1, space_before: 25.0, page_break_before: true, ..even_lines() }]
     m.body[1] = .Paragraph(words("next", 1))
     assert page_texts(lay(m)?.pages[1])[0].2 == 36.0
+}
+test "a paragraph with its own new page keeps its space above in files older than Word 2013" {
+    let m = sample(lines(2, 0))
+    m.settings.mode = 14
+    m.paras = [ParaProps { space_after: 10.0, ..even_lines() }, ParaProps { style: 1, space_before: 25.0, page_break_before: true, ..even_lines() }]
+    m.body[1] = .Paragraph(words("next", 1))
+    assert page_texts(lay(m)?.pages[1])[0].2 == 51.0
 }
 test "a right tab in the right indent takes the text there" {
     let m = sample([.Paragraph(words("a\tb", 0))])
@@ -566,10 +591,10 @@ test "a table whose paragraphs name a frame stands in it" {
     for (text, x, y) in t { if text == "after" { assert x == 20.0 && y == 36.0 } else { assert x >= 100.0 && y >= 100.0 } }
     assert t.len() == 3
 }
-test "a section that asks for the next column takes it up to Word 2010 between equal numbers of columns" {
+test "a section that asks for the next column takes it between equal numbers of columns" {
     let two: Vec<Column> = [.{ width: 75.0, gap: 10.0 }, .{ width: 75.0 }]
     let one: Vec<Column> = []
-    for (mode, columns, pages) in [(14u32, two.clone(), 1u64), (15u32, two.clone(), 2u64), (14u32, one, 2u64)] {
+    for (mode, columns, pages) in [(14u32, two.clone(), 1u64), (15u32, two.clone(), 1u64), (15u32, one, 2u64)] {
         let m = sample(lines(4, 0))
         m.paras[0] = even_lines()
         m.settings.mode = mode
@@ -718,4 +743,14 @@ test "repeated texts are found by page, with the numbers of the levels above the
     assert seen.find(2, 2, false) == .Some(3) && seen.find(2, 2, true) == .Some(5) && seen.find(2, 1, false) == .Some(1)
     assert seen.find(1, 1, true) == .Some(0) && seen.find(3, 2, true).is_none()
     assert seen.number(1, false) == "1.a" && seen.number(4, false) == "2.b" && seen.number(4, true) == "2"
+}
+test "small capitals have whole half points and lines as high as capitals" {
+    let m = sample([.Paragraph(words("nnnn", 0)), .Paragraph(words("next", 0))])
+    m.runs[0].size = 12.0
+    let plain = page_texts(lay(m)?.pages[0])
+    m.runs[0].caps = .Small
+    let d = lay(m)?
+    let small = page_texts(d.pages[0])
+    assert plain[0].2 == small[0].2 && plain[1].2 == small[1].2
+    for r in d.pages[0].runs { assert r.size == 9.5 }
 }

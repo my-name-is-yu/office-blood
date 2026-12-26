@@ -11,6 +11,7 @@ fn read_settings(t: office.opc.Tree) -> Settings {
         even_and_odd: t.flag(root, "w:evenAndOddHeaders") ?? false,
         mirror_margins: t.flag(root, "w:mirrorMargins") ?? false,
         gutter_at_top: t.flag(root, "w:gutterAtTop") ?? false,
+        book_fold: if t.flag(root, "w:bookFoldRevPrinting") ?? false { .Some(.Reverse) } else if t.flag(root, "w:bookFoldPrinting") ?? false { .Some(.Forward) } else { .None },
         compress_punctuation: (t.child_val(root, "w:characterSpacingControl") ?? "").starts_with("compress"),
         kern_punctuation: !(t.flag(root, "w:noPunctuationKerning") ?? false),
         strict_kinsoku: t.flag(root, "w:strictFirstAndLastChars") ?? false,

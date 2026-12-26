@@ -33,11 +33,13 @@ pub struct RunStyle {
     pub kern: bool = false
     pub features: office.font.Features = office.font.Features {}
     pub caps: Caps = .AsWritten
+    /// The size of the capitals that small capitals make of small letters, as Word rounds it; the line is as high as for full ones then.
+    pub small_size: Option<f64> = .None
     pub han: office.font.HanStyle = .Japanese
     /// Characters that Latin and East Asian fonts share, such as curly quotes and `…`, take `east_asian`.
     pub east_asian_hint: bool = false
 }
-/// Small capitals are capitals at 80% of the size. The text that a PDF gives back stays as written.
+/// Small capitals are capitals at 80% of the size, or at `RunStyle.small_size`. The text that a PDF gives back stays as written.
 @derive(Copy, Eq, Show)
 pub enum Caps { AsWritten, All, Small }
 

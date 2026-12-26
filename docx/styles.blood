@@ -9,6 +9,8 @@ struct Styles {
     default_para: office.opc.Node
     /// The file takes its styles from a template (`w:linkStyles`) and names none, so Word gives them the defaults of its own.
     template_defaults: bool = false
+    /// The file says nothing of how paragraphs are by default, so they are as in new documents of Word.
+    new_defaults: bool = false
     /// The styles for paragraphs, runs and tables that name none, by index in `rows`.
     paragraph: Option<u32> = .None
     character: Option<u32> = .None
@@ -56,6 +58,8 @@ fn Styles.read(move tree: office.opc.Tree) -> Styles {
         s.rows[i].based_on = s.find(tree.child_val(node, "w:basedOn") ?? "", s.rows[i].kind)
         s.rows[i].linked = s.by_id.lookup_str((tree.child_val(node, "w:link") ?? "").to_owned())
     }
+    // Files of WPS Office leave out the defaults of paragraphs only, and mean none.
+    s.new_defaults = root.exists() && !tree.has(defaults, "w:pPrDefault") && (!defaults.exists() || s.paragraph.is_none())
     s.tree = move tree
     s
 }

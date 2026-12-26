@@ -55,6 +55,8 @@ test "a paragraph below an object has its space above it there" {
     let near = page_texts(lay(below_object(14.0, 0.0))?.pages[0])
     let far = page_texts(lay(below_object(14.0, 9.0))?.pages[0])
     assert (far[1].2 - near[1].2 - 9.0).abs() < 0.01
+    // Where only the line has no room, the space stays above the object.
+    assert page_texts(lay(below_object(22.0, 9.0))?.pages[0])[1].2 == page_texts(lay(below_object(22.0, 0.0))?.pages[0])[1].2
 }
 test "what line spacing adds below a line may stand over an object" {
     let m = below_object(14.0, 0.0)
@@ -86,4 +88,66 @@ test "superscripts and subscripts stand whole half points off the line" {
     p.vertical_align = .Superscript
     p.raise = 1.0
     assert p.lift() == 5.0
+}
+test "a column break leaves the mark of its paragraph, or the space above the text behind it, in the next column" {
+    let columns: Vec<Column> = [.{ width: 75.0, gap: 10.0 }, .{ width: 75.0 }]
+    let last = words("one\u{2028}", 0)
+    last.runs = [.{ end: 3, props: 0 }, .{ end: 6, props: 0, kind: .ColumnBreak }]
+    let m = sample([.Paragraph(move last), .Paragraph(words("next", 0))])
+    m.sections[0].columns = move columns
+    m.paras = [ParaProps { space_before: 7.0, ..even_lines() }]
+    let t = page_texts(lay(m)?.pages[0])
+    // An empty line of 20 points, and the space above the second paragraph.
+    assert t[1].1 > 100.0 && (t[1].2 - 36.0 - 27.0).abs() < 0.01
+    let first = words("\u{2028}one", 0)
+    first.runs = [.{ end: 3, props: 0, kind: .ColumnBreak }, .{ end: 6, props: 0 }]
+    m.body = [.Paragraph(move first)]
+    assert (page_texts(lay(m)?.pages[0])[0].2 - 43.0).abs() < 0.01
+}
+test "a note that goes on takes the whole of the next page when it needs it" {
+    let p = words("a*", 0)
+    p.runs = [.{ end: 1, props: 0 }, .{ end: 2, props: 0, kind: .Footnote { index: 0, custom: false } }]
+    let m = sample([.Paragraph(move p), .Paragraph(words("next", 0))])
+    m.paras[0] = even_lines()
+    m.footnotes = [Note { blocks: lines(16, 0) }]
+    let d = lay(m)?
+    // Pages of eight lines: the text begins on the first one and goes on where the note has ended.
+    let holds: Vec<bool> = []
+    for q in d.pages { holds.push(page_texts(q).any { t => t.0 == "next" }) }
+    assert d.pages.len() == 3 && !holds[0] && !holds[1] && holds[2]
+}
+test "the inner margin of a folded sheet is the right one and the gutter" {
+    let m = sample(lines(17, 0))
+    m.paras[0] = even_lines()
+    m.sections[0].landscape = true
+    m.sections[0].margins.right = 30.0
+    m.sections[0].gutter = 5.0
+    for (fold, x) in [(BookFold.Forward, [35.0f64, 20.0]), (BookFold.Reverse, [20.0f64, 35.0])] {
+        m.settings.book_fold = .Some(fold)
+        let d = lay(m)?
+        for i in 0..2u64 { assert page_texts(d.pages[i])[0].1 == x[i] }
+    }
+}
+test "an empty paragraph that ends a section keeps its line behind a table when the next one goes on below" {
+    let ends: Vec<f64> = []
+    for behind_table in [true, false] {
+        let cell = Cell { width: .Points(50.0), blocks: [.Paragraph(words("a", 0))] }
+        let first: Block = if behind_table { .Table(Table { grid: [50.0], rows: [.{ cells: [move cell] }] }) } else { .Paragraph(words("a", 0)) }
+        let m = sample([move first, .Paragraph(.{ props: 0, mark: 0, only_section_break: true }), .Paragraph(words("next", 0))])
+        m.paras[0] = even_lines()
+        m.sections[0].end = 2
+        let next = Section { end: 3, start: .Continuous, ..m.sections[0].clone() }
+        m.sections.push(move next)
+        ends.push(page_texts(lay(m)?.pages[0])[1].2)
+    }
+    assert (ends[0] - ends[1] - 20.0).abs() < 0.01
+}
+test "a note that goes on leaves room for the last line of the paragraph it belongs to" {
+    let p = words("aaaaaaaaaaaaaaaaaaaaaaaaaaaaa* bbbbbbbbbbbbbbbbbbbbbbbbbbbbb ccccc", 0)
+    p.runs = [.{ end: 29, props: 0 }, .{ end: 30, props: 0, kind: .Footnote { index: 0, custom: false } }, .{ end: 66, props: 0 }]
+    let m = sample([.Paragraph(move p)])
+    m.paras[0] = ParaProps { widow_control: true, ..even_lines() }
+    m.footnotes = [Note { blocks: lines(12, 0) }]
+    let first = page_texts(lay(m)?.pages[0])
+    assert first.any { t => t.0 == "ccccc" }
 }

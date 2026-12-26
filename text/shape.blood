@@ -122,6 +122,7 @@ priv fn Shaped.enter(mut out: Shaped, fonts: office.font.Db, style: RunStyle, ru
     }
     if how.level != 0 || out.level != 0 { out.mixed = true }
     let m = how.font
+    let line = if style.small_size.is_some() && style.caps == .Small { style.size } else { how.size }
     let center: f64 = 0.0
     if sideways {
         let typo = fonts.face(style.east_asian.id).metrics().typo
@@ -139,7 +140,7 @@ priv fn Shaped.enter(mut out: Shaped, fonts: office.font.Db, style: RunStyle, ru
         sideways,
         level: how.level,
         center,
-        line: .{ ascent: m.line.ascent * how.size, descent: m.line.descent * how.size, line_gap: m.line.line_gap * how.size, leading: m.line.leading },
+        line: .{ ascent: m.line.ascent * line, descent: m.line.descent * line, line_gap: m.line.line_gap * line, leading: m.line.leading },
     })
 }
 
@@ -498,7 +499,7 @@ priv fn Shaper.word(
 ) -> u64 {
     let info = char_info(std.text.decode_char(out.text, i).c)
     let lowered = style.caps == .Small && info.is_lower()
-    let how = Setting { size: if lowered { asked.size * 0.8 } else { asked.size }, ..asked }
+    let how = Setting { size: if lowered { style.small_size ?? asked.size * 0.8 } else { asked.size }, ..asked }
     out.enter(fonts, style, job.run, how)
     let face = fonts.face(how.font.id)
     let features = style.features

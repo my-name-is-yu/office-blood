@@ -564,6 +564,9 @@ pub enum NoteRestart { Never, Section, Page }
 @derive(Copy, Eq, Show)
 pub enum NotePlace { PageBottom, BelowText, SectionEnd, DocumentEnd }
 
+/// Folded sheets with two pages on each side, bound at the left for text that runs forward and at the right for `Reverse`.
+@derive(Copy, Eq, Show)
+pub enum BookFold { Forward, Reverse }
 /// `word/settings.xml` as far as it changes the layout.
 pub struct Settings {
     /// `compatibilityMode`: 11, 12, 14 or 15. Word 2007 files without one count as 12.
@@ -571,6 +574,8 @@ pub struct Settings {
     pub default_tab: f64 = 36.0
     pub even_and_odd: bool = false
     pub mirror_margins: bool = false
+    /// Pages lie side by side on folded sheets, and the inner margin changes sides.
+    pub book_fold: Option<BookFold> = .None
     pub gutter_at_top: bool = false
     /// Behind every page; only shown when the settings say so.
     pub background: Option<office.base.Color> = .None

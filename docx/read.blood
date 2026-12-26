@@ -23,7 +23,7 @@ pub fn read_model(
         east_asian_language: (settings_tree.attr(language, "w:eastAsia") ?? "").to_owned(),
         complex_language: (settings_tree.attr(language, "w:bidi") ?? "ar-SA").to_owned(),
     }
-    let styles = Styles.read(side_part(package, rels, "styles", mut warnings))
+    let styles = Styles.read(if rels.by_kind("styles").is_some() { side_part(package, rels, "styles", mut warnings) } else { own_styles(settings_tree, options.limits)? })
     styles.template_defaults = (settings_tree.flag(settings_root, "w:linkStyles") ?? false) && !settings_tree.has(settings_root, "w:attachedTemplate")
     let numbering = Numbering.read(side_part(package, rels, "numbering", mut warnings), styles)
     styles.claim_levels(numbering)
@@ -91,6 +91,14 @@ priv fn body_width(t: office.opc.Tree, body: office.opc.Node) -> f64 {
 priv fn side_part(package: office.opc.Package, rels: office.opc.Rels, kind: str, mut warnings: office.base.Warnings) -> office.opc.Tree {
     if rels.by_kind(kind) is .Some(rel) { package.tree_or_empty(rel.target, mut warnings) } else { office.opc.Tree.empty() }
 }
+/// The styles that Word takes for a file without any: those of its template for new documents. The template for Japanese has others,
+/// and a file of it presses punctuation together.
+priv fn own_styles(settings: office.opc.Tree, limits: office.base.Limits) -> office.opc.Tree fails { office.base.Error } {
+    let japanese = settings.child_val(settings.root(), "w:characterSpacingControl") is .Some(v) && v.starts_with("compressPunctuation")
+    office.opc.Tree.parse(std.bytes.of_str(if japanese { JAPANESE_STYLES } else { LATIN_STYLES }), "", limits)?
+}
+priv const LATIN_STYLES: str = "<w:styles xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme='minorHAnsi' w:hAnsiTheme='minorHAnsi' w:eastAsiaTheme='minorEastAsia' w:cstheme='minorBidi'/><w:sz w:val='24'/><w:szCs w:val='24'/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after='160' w:line='278' w:lineRule='auto'/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>"
+priv const JAPANESE_STYLES: str = "<w:styles xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii='Yu Mincho' w:hAnsi='Yu Mincho' w:eastAsia='Yu Mincho'/><w:sz w:val='21'/><w:szCs w:val='22'/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type='paragraph' w:default='1' w:styleId='a'><w:name w:val='Normal'/><w:pPr><w:jc w:val='both'/></w:pPr></w:style></w:styles>"
 priv fn DocReader.read_background(mut r: DocReader, t: office.opc.Tree, settings: office.opc.Tree) {
     let node = t.child(t.root(), "w:background")
     if !node.exists() || !(settings.flag(settings.root(), "w:displayBackgroundShape") ?? false) { return }

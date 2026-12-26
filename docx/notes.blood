@@ -73,9 +73,10 @@ fn Engine.separator_story(mut e: Engine, cx: Context, width: f64) -> Story fails
 priv const NOTE_RULE: f64 = 0.59
 
 /// Lays out the notes of line `k` and says how much room they take at the foot of the column, or `.None` when the line has to
-/// go to the next page with them. `room` is what is left under the line. `force` takes them in any case.
+/// go to the next page with them. `room` is what is left under the line. `force` takes them in any case. A note that goes on elsewhere
+/// leaves room for the lines that must stay with this one.
 fn Engine.notes_of_line(
-    mut e: Engine, cx: Context, f: Flow, b: ParaBox, k: u64, room: f64, force: bool, mut out: Vec<LineNote>,
+    mut e: Engine, cx: Context, f: Flow, b: ParaBox, start: u64, k: u64, room: f64, force: bool, mut out: Vec<LineNote>,
 ) -> Option<f64> fails { office.base.Error } {
     if b.notes.is_empty() { return .Some(0.0) }
     let line = b.lines[k]
@@ -86,7 +87,9 @@ fn Engine.notes_of_line(
         let story = e.note_story(cx, n.index, false, f.width)?
         let rest: Option<Story> = .None
         if sum + head + story.height > room + 0.1 {
-            rest = e.split_story(cx, mut story, room - sum - head, false, true)
+            let below = if cx.para(b.props).widow_control { b.tied_below(start, k) } else { 0.0 }
+            if below >= room - sum - head { below = 0.0 }
+            rest = e.split_story(cx, mut story, room - below - sum - head, false, true)
             if story.items.is_empty() && !force {
                 if rest is .Some(r) { e.release_story(r) }
                 return .None
@@ -97,6 +100,13 @@ fn Engine.notes_of_line(
         out.push(.{ line: k, height: h, story: move story, rest: move rest })
     }
     .Some(sum)
+}
+/// How high the lines after line `k` are without which it could not end a column that begins with line `start`.
+priv fn ParaBox.tied_below(b: ParaBox, start: u64, k: u64) -> f64 {
+    let n = b.lines.len()
+    let last = k
+    while last + 1 < n && (last + 2 == n || start == 0 && last == 0) { last += 1 }
+    b.span(k, last + 1) - b.span(k, k + 1)
 }
 /// The notes that lines in the cells of a row ask for, in their order.
 fn Engine.notes_in(e: Engine, items: [Item], mut out: Vec<u32>) {

@@ -206,7 +206,11 @@ priv fn Engine.can_leave_out(e: Engine, cx: Context, blocks: [Block], at: u64) -
     if s >= cx.model.sections.len() || s + 1 == cx.model.sections.len() { return false }
     let first = if s == 0 { 0 } else { cx.model.sections[s - 1].end }
     if at <= first { return false }
-    match blocks[at - 1] { .Paragraph(p) => cx.para(p.props).frame.is_none(), .Table(t) => t.float.is_none() }
+    match blocks[at - 1] {
+        .Paragraph(p) => cx.para(p.props).frame.is_none(),
+        // On the same page every table has a paragraph behind it.
+        .Table(t) => t.float.is_none() && cx.model.sections[s + 1].start != .Continuous,
+    }
 }
 
 /// What the paragraph before `blocks[at]` leaves for it to share.
@@ -232,11 +236,13 @@ fn gap_between(cx: Context, f: Flow, pp: ParaProps, before: f64, list: Option<u3
     let same = if p.props is .Some(q) { cx.para(q).style == pp.style } else { false }
     // Items of one HTML list stand close together.
     let items = list.is_some() && p.list == list
-    let own = if pp.contextual_spacing && same || items && pp.before_auto { 0.0 } else { before }
+    // The space of the second paragraph is only what it has more than the first, also where that of the first is left out.
+    let more = if cx.model.settings.compat.do_not_use_html_paragraph_auto_spacing || items && p.auto { before } else { (before - p.after).max(0.0) }
+    let own = if pp.contextual_spacing && same || items && pp.before_auto { 0.0 } else { more }
     let above = if same && p.props is .Some(q) && cx.para(q).contextual_spacing || items && p.auto { 0.0 } else { p.after }
     // Neighbours with the same borders share one box.
     let edge = if p.props is .Some(q) && joins(cx.para(q), pp) { 0.0 } else { p.edge }
-    edge + if cx.model.settings.compat.do_not_use_html_paragraph_auto_spacing { above + own } else { above.max(own) }
+    edge + above + own
 }
 
 /// Places the lines of a paragraph that fit. Returns why the column ends, if it does.
@@ -263,13 +269,16 @@ priv fn Engine.place_box(
     mut e: Engine, cx: Context, mut f: Flow, mut b: ParaBox, pp: ParaProps, id: u32, blocks: [Block], mut pos: Pos,
 ) -> Option<Stop> fails { office.base.Error } {
     let start = pos.line
-    let gap = if start == 0 { gap_between(cx, f, pp, b.before, b.list) } else { 0.0 }
+    // Text behind a column break that begins a paragraph has the space above it.
+    let again = start > 0 && start < b.lines.len() && f.body && b.lines[start - 1].ends == .ColumnBreak && holds_only_breaks(b.lines[..start])
+    let gap = if start == 0 { gap_between(cx, f, pp, b.before, b.list) } else if again { b.before } else { 0.0 }
     let edge = if start == 0 { border_gap(cx, f, pp) } else { 0.0 }
     let top = f.y + gap + edge
     if start == 0 && f.body && b.before > 0.0 && !f.at_top {
-        // A paragraph that objects leave no room beside begins below them, with its space above it whole. Below tables it does not.
-        let y = line_place(.{ left: f.left, top, width: f.width, outs: f.outs }, b.mark_line.height())
-        if y > top + 0.01 && !(f.outs.any { x => x.source >= FRAME_SOURCE && x.rect.y < y && x.rect.bottom() > top }) { top = y + b.before + edge }
+        // A paragraph that would begin where objects leave no room beside them begins below them, with its space above it whole, but not
+        // below tables. When only its line has no room, the space stays where it is.
+        let y = line_place(.{ left: f.left, top, width: f.width, outs: f.outs }, 0.01)
+        if !pp.before_auto && y > top + 0.01 && !(f.outs.any { x => x.source >= FRAME_SOURCE && x.rect.y < y && x.rect.bottom() > top }) { top = y + b.before + edge }
     }
     let floats = f.floats.len()
     let outs = f.outs.len()
@@ -323,7 +332,7 @@ priv fn Engine.place_box(
     let at_top = f.at_top && !below
     while k < n {
         let bottom = y + b.span(start, k + 1) - b.lines[k].spare
-        let more: Option<f64> = if f.body { e.notes_of_line(cx, f, b, k, f.foot - bottom - height, at_top && k == start, mut notes)? } else { .Some(0.0) }
+        let more: Option<f64> = if f.body { e.notes_of_line(cx, f, b, start, k, f.foot - bottom - height, at_top && k == start, mut notes)? } else { .Some(0.0) }
         let .Some(extra) = more else { break }
         // Above notes a line needs all of its room on the document grid.
         let under = if height + extra > 0.0 && e.grid.kind != .None { b.lines[k].spare } else { 0.0 }
@@ -413,7 +422,7 @@ priv fn touches(outs: [Exclusion], y: f64) -> bool {
     for x in outs { if x.rect.bottom() > y { return true } }
     false
 }
-/// The room a top border takes, unless the paragraph before has the same borders.
+/// The room a top border takes, or the line between two paragraphs with the same borders, which has its space on both sides.
 priv fn border_gap(cx: Context, f: Flow, pp: ParaProps) -> f64 {
     let .Some(b) = pp.borders else { return 0.0 }
     if f.prev is .Some(p) && p.props is .Some(q) && joins(cx.para(q), pp) { return if b.between is .Some(x) { 2.0 * x.space + x.extent() } else { 0.0 } }

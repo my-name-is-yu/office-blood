@@ -32,6 +32,7 @@ test "toggles of styles cancel each other and direct ones hold" {
 test "theme fonts and colours" {
     let p = run_after(["<w:rFonts w:asciiTheme='minorHAnsi' w:eastAsiaTheme='minorEastAsia' w:cs='Arial'/>"], "<w:rFonts w:hAnsi='Cambria;Times'/><w:color w:val='123456' w:themeColor='accent1' w:themeShade='BF'/>")
     assert p.fonts.latin == "Calibri" && p.fonts.east_asian == "游ゴシック" && p.fonts.complex == "Arial" && p.fonts.high_ansi == "Cambria"
+    assert run_after([], "<w:rFonts w:asciiTheme='minorEastAsia'/>").fonts.latin == "游ゴシック"
     let viet = Themed { latin_language: "vi-VN", ..themed() }
     viet.theme.minor.scripts.push(("Viet", "Times New Roman"))
     let (s, t) = (RunState.new(), test_tree("rPr", "<w:rFonts w:asciiTheme='minorHAnsi'/>"))
