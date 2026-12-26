@@ -112,12 +112,20 @@ test "a page break at the end of a paragraph leaves its mark behind where the fi
     m.settings.compat.split_page_break_and_paragraph_mark = true
     assert page_texts(lay(m)?.pages[1])[0].2 == together + 20.0
 }
-test "floating tables that must not overlap stand below each other" {
-    let one = Table { grid: [40.0], rows: [.{ cells: [Cell { width: .Points(40.0), blocks: lines(1, 0) }] }], float: .Some(.{ vertical: .{ from: .Paragraph, at: .Offset(0.0) } }), overlap: false }
+test "floating tables that must not overlap stand beside each other, or below where the page ends" {
+    let small = Table { grid: [40.0], rows: [.{ cells: [Cell { width: .Points(40.0), blocks: lines(1, 0) }] }], float: .Some(.{ vertical: .{ from: .Paragraph, at: .Offset(0.0) } }), overlap: false }
+    let m = sample([.Table(small.clone()), .Table(move small)])
+    m.paras[0] = even_lines()
+    let seen = page_texts(lay(m)?.pages[0])
+    assert seen[0].2 == seen[1].2 && (seen[1].1 - seen[0].1).abs() > 40.7 && (seen[1].1 - seen[0].1).abs() < 41.0
+    let one = Table { grid: [90.0], rows: [.{ cells: [Cell { width: .Points(90.0), blocks: lines(1, 0) }] }], float: .Some(.{ vertical: .{ from: .Paragraph, at: .Offset(0.0) } }), overlap: false }
     let m = sample([.Table(one.clone()), .Table(move one)])
     m.paras[0] = even_lines()
     assert distance(lay(m)?) == 20.0
+    // One of the two is enough.
     if m.body[1] is .Table(t) { m.body[1] = .Table(Table { overlap: true, ..t.clone() }) }
+    assert distance(lay(m)?) == 20.0
+    if m.body[0] is .Table(t) { m.body[0] = .Table(Table { overlap: true, ..t.clone() }) }
     assert distance(lay(m)?) == 0.0
 }
 test "a floating table in a cell goes on with its row, and the text below it stays below" {
@@ -357,4 +365,36 @@ test "what line spacing adds below a line may reach over an object" {
     let of = 28.0 / (plain * 2.0) + 0.02
     m.paras[0].line = .Multiple(of)
     assert plain * 2.0 < 28.0 && (distance(lay(m)?) - plain * of).abs() < 0.1
+}
+test "a long word over several columns widens them by what they ask for and their least widths" {
+    // Tables 3 and 8 of `autofit-crossing-content` as Word drew them.
+    let columns: Vec<Wish> = [.{ least: 41.3, wanted: 80.0 }, .{ wanted: 70.0 }]
+    share_span(mut columns, 0, 2, 174.6)
+    assert (columns[0].wanted - 110.7).abs() < 0.1 && columns[1].wanted == 70.0
+    let wide: Vec<Wish> = [.{ least: 108.0, wanted: 108.0 }, .{ wanted: 70.0 }]
+    share_span(mut wide, 0, 2, 174.6)
+    assert wide[0].wanted == 108.0 && wide[1].wanted == 70.0 && (wide[1].least - 66.6).abs() < 0.01
+}
+/// The texts of the pages of a table of `rows` rows of one line behind five lines, on pages of eight lines. Row `keeps` stays with the next.
+priv fn kept_rows(rows: u64, keeps: u64, more: Block) -> Vec<u64> fails { office.base.Error, zip.Error } {
+    let list: Vec<Row> = []
+    for i in 0..rows {
+        let p = Paragraph { props: if i == keeps { 1 } else { 0 }, ..words("a", 0) }
+        list.push(.{ cells: [Cell { width: .Points(80.0), blocks: [.Paragraph(move p)] }] })
+    }
+    let blocks = lines(5, 0)
+    blocks.push(.Table(Table { grid: [80.0], rows: move list }))
+    blocks.push(more.clone())
+    let m = sample(move blocks)
+    m.paras[0] = even_lines()
+    m.paras.push(ParaProps { keep_next: true, ..even_lines() })
+    let d = lay(m)?
+    let out: Vec<u64> = []
+    for p in d.pages { out.push(page_texts(p).len()) }
+    out
+}
+test "a row that stays with the next goes on with the paragraph behind the table, too" {
+    let after: Block = .Paragraph(words("b", 0))
+    assert kept_rows(3, 9, after)?[0] == 8
+    assert kept_rows(3, 2, after)?[0] == 7
 }

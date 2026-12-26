@@ -318,3 +318,30 @@ test "Japanese letters of a font that Word replaced by a Latin one come from MS 
     for r in model.runs { names.push("${r.fonts.latin}/${r.fonts.east_asian};") }
     assert names.contains("Cambria/MS Mincho;")
 }
+priv fn displayed(body: str) -> bool fails { zip.Error, office.base.Error } {
+    let m = read(body, [])?.0
+    m.body[0] is .Paragraph(q) && m.paras[q.props.to_u64()].align == .Center
+}
+test "an equation that is all of its paragraph is displayed, but not behind a number or beside text" {
+    let sum = "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath>"
+    assert displayed(p(sum))? && displayed(p("<w:pPr><w:jc w:val='right'/></w:pPr><w:bookmarkStart w:id='1' w:name='a'/>$sum"))?
+    assert !displayed(p("${run(" ")}$sum"))? && !displayed(p("$sum$sum"))? && !displayed(p("<w:pPr><w:numPr><w:numId w:val='0'/></w:numPr></w:pPr>$sum"))?
+}
+/// The first cell of a table with lines around it.
+priv fn first_cell(look: str, cell: str) -> (Table, Cell) fails { zip.Error, office.base.Error } {
+    let m = read("<w:tbl><w:tblPr>$look</w:tblPr><w:tblGrid><w:gridCol w:w='900'/></w:tblGrid><w:tr w:rsidR='00A1'><w:tc><w:tcPr><w:tcW w:w='900' w:type='dxa'/>$cell</w:tcPr>${p("")}</w:tc></w:tr></w:tbl>", [])?.0
+    if m.body[0] is .Table(t) { (t.clone(), t.rows[0].cells[0].clone()) } else { (Table {}, Cell {}) }
+}
+test "a border of a cell that says nothing leaves the line of the table" {
+    let lines = "<w:tblBorders><w:top w:val='single' w:sz='8'/><w:bottom w:val='single' w:sz='8'/></w:tblBorders>"
+    let c = first_cell(lines, "<w:tcBorders><w:top w:val='none' w:sz='0' w:space='0' w:color='auto'/><w:bottom w:val='nil'/></w:tcBorders>")?.1
+    assert c.borders.top is .Some(x) && x.style == .Single && c.borders.bottom is .Some(y) && y.style == .None
+    let d = first_cell(lines, "<w:tcBorders><w:top w:val='none' w:sz='0' w:color='FFFFFF'/></w:tcBorders>")?.1
+    assert d.borders.top is .Some(z) && z.style == .None
+    // Without the style Normal Table, cells have no margins.
+    assert c.margins == Edges {}
+}
+test "the grid is that of Word only where Word wrote the properties of the table" {
+    assert first_cell("<w:tblW w:w='0' w:type='auto'/><w:tblLook w:val='04A0'/><w:tblCaption w:val='a'/>", "")?.0.grid_by_word
+    assert !first_cell("<w:tblLook w:val='04A0'/><w:tblBorders><w:top w:val='single' w:sz='8'/></w:tblBorders>", "")?.0.grid_by_word
+}

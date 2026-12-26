@@ -22,7 +22,7 @@ fn Engine.start_table(mut e: Engine, cx: Context, t: Table, left: f64, width: f6
     let own = grid.width()
     // Up to Word 2010 the text of the first column lines up with the margin, later the border does.
     let line = left_line(t)
-    let shift = if cx.model.settings.mode < 15 && !e.in_table && t.indent.is_some() { t.margins.left.max(line / 2.0) } else { -line / 2.0 }
+    let shift = if cx.model.settings.mode < 15 && !e.in_table { if t.indent.is_some() { first_margin(t).max(line / 2.0) } else { 0.0 } } else { -line / 2.0 }
     let indent = t.indent ?? 0.0
     let align = if t.right_to_left { match t.align { .Start => Align.End, .End => Align.Start, a => a } } else { t.align }
     let x = left + match align {
@@ -38,13 +38,15 @@ priv fn header_count(t: Table) -> u64 {
     while n < t.rows.len() && t.rows[n].header { n += 1 }
     if n >= t.rows.len() { 0 } else { n }
 }
+/// The left margin of the first cell.
+priv fn first_margin(t: Table) -> f64 { if t.rows.is_empty() || t.rows[0].cells.is_empty() { t.margins.left } else { t.rows[0].cells[0].margins.left } }
 /// The width of the line at the left edge of the first row, or with space between the cells of the line around the table.
 priv fn left_line(t: Table) -> f64 {
     if t.spacing > 0.0 { return extent_of(t.borders.left) }
     if t.rows.is_empty() || t.rows[0].cells.is_empty() { return 0.0 }
     extent_of(t.rows[0].cells[0].borders.left)
 }
-priv fn extent_of(b: Option<Border>) -> f64 { if b is .Some(x) { x.extent() } else { 0.0 } }
+fn extent_of(b: Option<Border>) -> f64 { if b is .Some(x) { x.extent() } else { 0.0 } }
 /// What cells with space around them add to their text on the left and the right: the space and their lines.
 fn spaced_edges(t: Table, c: Cell, first: bool, last: bool) -> f64 {
     if t.spacing <= 0.0 { return 0.0 }
@@ -164,6 +166,12 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
         upper = upper.max(c.margins.top + (if gap > 0.0 { extent_of(c.borders.top) } else { 0.0 }))
         lower = lower.max(c.margins.bottom + (if gap > 0.0 { extent_of(c.borders.bottom) } else { 0.0 }))
     }
+    if gap <= 0.0 {
+        // The upper margin begins below the lines that this row has at its top. A line of the row above alone runs through the margin.
+        let own: f64 = 0.0
+        for c in r.cells { if c.merge != .Continue { own = own.max(extent_of(visible(c.borders.top))) } }
+        upper = (own.min(line_above) + upper - line_above).max(0.0)
+    }
     for k in 0..r.cells.len() {
         let c = r.cells[k]
         if at >= columns { break }
@@ -190,6 +198,10 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
         } else {
             let left = if k == 0 { c.borders.left } else { stronger(r.cells[k - 1].borders.right, c.borders.left) }
             box.left = visible(left)
+            // Text stands beside the lines at least.
+            box.margins.left = m.left.max(extent_of(left) / 2.0)
+            box.margins.right = m.right.max(extent_of(if k + 1 < r.cells.len() { stronger(c.borders.right, r.cells[k + 1].borders.left) } else { c.borders.right }) / 2.0)
+            m = box.margins
             if k + 1 == r.cells.len() || at + c.span.to_u64() >= columns { box.right = visible(c.borders.right) }
         }
         at += c.span.to_u64()
@@ -198,7 +210,8 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
                 let above: Option<Above> = if k > 0 { e.last_of(cx, r.cells[k - 1]) } else if index > 0 && t.rows[index - 1].cells.len() > 0 {
                     e.last_of(cx, t.rows[index - 1].cells[t.rows[index - 1].cells.len() - 1])
                 } else { .None }
-                let within = Within { width: (w - m.left - m.right).max(1.0), height: 700.0, in_table: true, whole_words: grid.by_word, above }
+                let next_style: Option<u32> = if k + 1 < r.cells.len() { style_at_top(cx, r.cells[k + 1]) } else if index + 1 < t.rows.len() { row_style(cx, t.rows[index + 1]) } else { .None }
+                let within = Within { width: (w - m.left - m.right).max(1.0), height: 700.0, in_table: true, whole_words: grid.by_word, above, next_style }
                 box.story = e.lay_story(cx, c.blocks, within)?
                 if c.hide_mark && is_blank(c.blocks) { box.story.height = 0.0 }
                 if c.merge == .None { height = height.max(box.story.height + m.top + m.bottom) }
@@ -217,7 +230,9 @@ priv fn Engine.lay_row(mut e: Engine, cx: Context, t: Table, grid: TableGrid, in
             let inner = cells[k].width - m.left - m.right
             if least <= 0.0 {
                 let (word, line) = e.block_widths(cx, c.blocks, 400.0)?
-                room = room.max(line.min(400.0).max(word) + m.top + m.bottom + 0.1)
+                // An empty cell is as high as a line of its font.
+                let mark = if c.blocks.len() > 0 && c.blocks[0] is .Paragraph(p) { mark_metrics(e.style(cx, p.mark)).height() } else { 0.0 }
+                room = room.max(line.min(400.0).max(word).max(mark) + m.top + m.bottom + 0.1)
             }
             let within = Within { width: (room - m.top - m.bottom).max(1.0), height: inner.max(1.0), in_table: true }
             let table = e.in_table
@@ -269,8 +284,9 @@ priv fn foot_within(cells: [CellBox], height: f64, above: f64) -> f64 {
 }
 /// The end of a cell, for the space of the paragraph that follows in the next one.
 priv fn Engine.last_of(e: Engine, cx: Context, c: Cell) -> Option<Above> { e.above(cx, c.blocks, c.blocks.len()) }
-/// The first paragraph of a row decides whether it stays with the next one.
+/// The first paragraph of a row decides whether it stays with the next one and in one piece, unless it belongs to a table within the cell.
 fn row_keeps_next(cx: Context, r: Row) -> bool {
+    if r.cells.len() > 0 && r.cells[0].blocks.len() > 1 && r.cells[0].blocks[1] is .Table(_) { return false }
     r.cells.len() > 0 && r.cells[0].blocks.len() > 0 && r.cells[0].blocks[0] is .Paragraph(p) && cx.para(p.props).keep_next
 }
 priv fn is_blank(blocks: [Block]) -> bool { blocks.len() == 1 && blocks[0] is .Paragraph(p) && p.text.is_empty() }
@@ -313,11 +329,13 @@ priv fn gather_edges(r: Row, below: bool, mut edges: Vec<Option<Border>>) {
 
 // Placing
 
-/// The style of the paragraph that a table begins with.
-priv fn first_style(cx: Context, t: Table) -> Option<u32> {
-    if t.rows.is_empty() || t.rows[0].cells.is_empty() || t.rows[0].cells[0].blocks.is_empty() { return .None }
-    match t.rows[0].cells[0].blocks[0] { .Paragraph(p) => .Some(cx.para(p.props).style), .Table(_) => .None }
+/// The style of the paragraph that a cell, a row or a table begins with.
+priv fn style_at_top(cx: Context, c: Cell) -> Option<u32> {
+    if c.blocks.is_empty() { return .None }
+    match c.blocks[0] { .Paragraph(p) => .Some(cx.para(p.props).style), .Table(_) => .None }
 }
+priv fn row_style(cx: Context, r: Row) -> Option<u32> { if r.cells.is_empty() { .None } else { style_at_top(cx, r.cells[0]) } }
+priv fn first_style(cx: Context, t: Table) -> Option<u32> { if t.rows.is_empty() { .None } else { row_style(cx, t.rows[0]) } }
 /// Places rows from where the table stands. Returns why the column ends, if it does.
 fn Engine.place_table(
     mut e: Engine, cx: Context, mut f: Flow, t: Table, blocks: [Block], mut pos: Pos,
@@ -375,7 +393,11 @@ fn Engine.place_table(
             tied = tied && keeps
             continue
         }
-        if can_move && (tied && run.placed > 0 || is_heading(t, index)) && e.block_fits(cx, t, mut run, tied, row, f.y - f.marks[f.marks.len() - 1].y, f.foot - f.top)? {
+        // A row that stays with the next one is not cut, and one below it may begin here where it can be.
+        let whole = row.cant_split || row.keep_next
+        let may = !whole || force && !t.rows[row.index.to_u64()].exact_height
+        let rest: Option<RowBox> = if !whole && !force && !is_heading(t, index) && room > 0.0 { e.split_row(cx, mut row, room - extra, false) } else { .None }
+        if rest.is_none() && can_move && (tied && run.placed > 0 || is_heading(t, index)) && e.block_fits(cx, t, mut run, tied, row, f.y - f.marks[f.marks.len() - 1].y, f.foot - f.top)? {
             // Rows that must stay together, and those of a heading, begin on another page when this one has too little room.
             e.release_row(row)
             for r in run.ready { e.release_row(r) }
@@ -385,8 +407,7 @@ fn Engine.place_table(
             return .Some(.Full)
         }
         // Only a row that is too high for any page is cut against its will.
-        let may = !row.cant_split || force && !t.rows[row.index.to_u64()].exact_height
-        let rest: Option<RowBox> = if may && room > 0.0 { e.split_row(cx, mut row, room - extra, force) } else { .None }
+        if rest.is_none() && may && room > 0.0 && (force || is_heading(t, index)) { rest = e.split_row(cx, mut row, room - extra, force) }
         if move rest is .Some(tail) {
             for n in move notes { f.notes_height += n.height; let LineNote { story, .. } = n; f.notes.push(move story) }
             run.ready.push(move tail)
@@ -408,23 +429,38 @@ fn Engine.place_table(
             }
             e.split_merges(cx, mut f, start, mut row)
             run.ready.push(move row)
-            // Rows that must stay with the next one go with it.
-            while f.items.len() > start + repeated + 1 {
-                let last = f.items.len() - 1
-                let keeps = f.items[last].kind is .Row(r) && r.keep_next && !has_merge(r)
-                let kept = if last > start + repeated && last > 0 { f.items[last - 1].kind is .Row(_) } else { false }
-                if !keeps || !kept { break }
-                let it = f.items.pop() ?? { break }
-                f.y = it.y
-                if it.take_row() is .Some(r) { run.ready.push(move r) }
-            }
+            f.take_back(mut run, start + repeated)
         }
         f.table = .Some(move run)
         return .Some(.Full)
     }
+    // Rows at the end that stay with what follows go to the next page with it.
+    let n = f.items.len()
+    if f.body && n > start + repeated && f.items[n - 1].kind is .Row(r) && r.keep_next && e.lacks_line(cx, f, blocks, pos.block + 1) {
+        if f.take_back(mut run, start + repeated) { f.table = .Some(move run); return .Some(.Full) }
+        if can_move && run.placed == 1 {
+            e.undo(mut f, f.marks[f.marks.len() - 1])
+            e.pull_back(cx, mut f, blocks, mut pos)
+            return .Some(.Full)
+        }
+    }
     pos = .{ block: pos.block + 1 }
     f.prev = .Some(.{ props: .None, after: 0.0 })
     .None
+}
+/// Takes the rows at the end that must stay with the next one off the page, but not the first behind item `from`. Whether there were any.
+priv fn Flow.take_back(mut f: Flow, mut run: TableRun, from: u64) -> bool {
+    let any = false
+    while f.items.len() > from + 1 {
+        let last = f.items.len() - 1
+        let keeps = f.items[last].kind is .Row(r) && r.keep_next && !has_merge(r)
+        let kept = if last > 0 { f.items[last - 1].kind is .Row(_) } else { false }
+        if !keeps || !kept { break }
+        let it = f.items.pop() ?? { break }
+        f.y = it.y
+        if it.take_row() is .Some(r) { run.ready.push(move r); any = true }
+    }
+    any
 }
 /// Finds room for a table `width` wide between the objects at the pen: on their right when it fits there, and else below them.
 /// Returns its left edge.
@@ -496,7 +532,7 @@ fn Engine.split_row(mut e: Engine, cx: Context, mut row: RowBox, limit: f64, for
     for c in row.cells {
         if c.direction != .Horizontal { if c.full_height > height && c.story.items.len() > 0 { return .None }; continue }
         if c.story.items.is_empty() { continue }
-        let room = height - above - c.margins.top
+        let room = height - above - c.margins.top - c.margins.bottom
         // Text below a floating table may go on alone, as the table begins here.
         if c.story.items[0].y > room && e.table_begins(cx, c.story, room) { continue }
         if !force && e.room_with_objects(cx, c.story, room) <= c.story.items[0].y { return .None }
@@ -584,7 +620,7 @@ priv fn Engine.can_begin(e: Engine, cx: Context, s: Story, i: u64, height: f64) 
             it.y + b.span(a, std.num.min(least, z)) <= height + HAIR
         },
         .Row(r) => if r.height_needed() <= height - it.y + HAIR { true } else if r.cant_split { false } else {
-            for c in r.cells { if c.story.items.len() > 0 && !e.can_begin(cx, c.story, 0, height - it.y - r.line_above - c.margins.top) { return false } }
+            for c in r.cells { if c.story.items.len() > 0 && !e.can_begin(cx, c.story, 0, height - it.y - r.line_above - c.margins.top - c.margins.bottom) { return false } }
             true
         },
         .Rule { .. } => true,
@@ -647,14 +683,14 @@ fn Engine.place_float_table(mut e: Engine, cx: Context, mut f: Flow, t: Table, b
     let rect = office.base.Rect.new(frames.place_x(p.horizontal, w), frames.place_y(p.vertical, story.height), w, story.height)
     // Up to Word 2010 the text of the first column lines up with the place, later the border does.
     if p.horizontal.at is .Offset { .. } { rect.x -= if cx.model.settings.mode < 15 { t.margins.left } else { -left_line(t) / 2.0 } }
-    if !t.overlap { rect = f.below_objects(rect) }
+    rect = f.find_place(rect, !t.overlap, .Some(p.distance.left + left_line(t)))
     // A table within a cell does not leave it at the top.
     if f.in_cell { rect.y = rect.y.max(0.0) }
     let source = 0x80000000u32 | block.to_u32()
     if f.body && run.headers > 0 { e.float_grids.insert(source, run.grid.clone()) }
     // On another try at the page it stays where it was.
     if f.is_known(source) is .Some(r) { rect.x = r.x; rect.y = r.y }
-    e.settle_table(cx, mut f, .{ kind: .Table, rect, behind: false, order: 0, stories: [move story], source, gap: p.distance, follows: p.vertical.from is .Paragraph | .Line })?
+    e.settle_table(cx, mut f, .{ kind: .Table, rect, behind: false, order: 0, stories: [move story], source, gap: p.distance, apart: !t.overlap, follows: p.vertical.from is .Paragraph | .Line })?
 }
 /// Puts what fits of a floating table on the page and keeps the rest for the next one, which it says.
 fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFloat) -> bool fails { office.base.Error } {
@@ -662,13 +698,22 @@ fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFl
     let r = x.rect
     // Columns that are being balanced end higher than the page, which is what counts here.
     let bottom = f.bottom.max(f.margin.bottom() - f.notes_height)
+    let old = cx.model.settings.mode < 15
+    // Up to Word 2010 a table with a place on the page may be as high as the text of a page, wherever it begins.
+    if old && !x.follows && f.body { bottom = (r.y + bottom - f.margin.y).min(e.sheet.page.h) }
     // A table that is moved up from its paragraph or into the top margin gains no room by that.
-    let from = if f.is_known(x.source).is_some() { r.y } else { r.y.max(if x.follows { f.y } else { f.margin.y }) }
+    let from = if f.is_known(x.source).is_some() || old && !x.follows { r.y } else { r.y.max(if x.follows { f.y } else { f.margin.y }) }
     // Beside other columns a table stays in one piece, for which it may use the bottom margin.
     let columns = f.width + 1.0 < f.margin.w
     let end = if columns { e.sheet.page.h } else { bottom }
     if f.body && r.h > 0.0 && from + r.h > end + 0.1 {
         let room = bottom - from
+        if !old && !x.follows && !f.at_top && r.y < f.y - 0.1 && f.late_floats.len() < 64 {
+            // It has a place on the page above text that stands there already, and goes over several pages: it begins on the next one.
+            x.start = .Some(r.y)
+            f.late_floats.push(move x)
+            return true
+        }
         let whole = cx.model.settings.compat.do_not_break_wrapped_tables || columns
         let can_move = r.y > f.margin.y + 1.0 && x.follows && f.late_floats.len() < 64
         e.cuts_float = true
@@ -696,7 +741,7 @@ fn Engine.settle_table(mut e: Engine, cx: Context, mut f: Flow, move x: PlacedFl
             kind: .Table, rect: .{ x: r.x, y: f.margin.y, w: r.w, h: tail.height }, behind: false, order: 0, stories: [move tail], source: x.source, gap: d, follows: true,
         })
     }
-    f.keep_clear(.{ rect: x.rect.inset(-d.left, -d.top, -d.right, -d.bottom), side: .Both, full: false, source: x.source }, x.rect, f.y)
+    f.keep_clear(.{ rect: x.rect.inset(-d.left, -d.top, -d.right, -d.bottom), side: .Both, full: false, source: x.source, apart: x.apart }, x.rect, f.y)
     f.floats.push(move x)
     more
 }

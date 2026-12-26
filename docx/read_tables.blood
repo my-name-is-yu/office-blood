@@ -13,7 +13,7 @@ priv struct TableContext {
     row_band_size: u64 = 1
     column_band_size: u64 = 1
     borders: TableBorders = TableBorders {}
-    margins: Edges = Edges { left: 5.4, right: 5.4 }
+    margins: Edges = Edges {}
     row_count: u64 = 0
     shade: Option<office.base.Color> = .None
 }
@@ -28,7 +28,8 @@ fn DocReader.read_table(mut r: DocReader, s: StoryPart, node: office.opc.Node, d
     r.options.limits.check_depth(depth)?
     let t = s.tree
     let pr = t.child(node, "w:tblPr")
-    let table = Table { margins: .{ left: 5.4, right: 5.4 } }
+    // The margins of 5.4 points at both sides come from the style "Normal Table", which files of programs often lack.
+    let table = Table {}
     let id = t.child_val(pr, "w:tblStyle") ?? ""
     let named = r.styles.find(id, .Table)
     let c = TableContext { chain: r.styles.chain(if named.is_some() { named } else { r.styles.table }) }
@@ -48,7 +49,7 @@ fn DocReader.read_table(mut r: DocReader, s: StoryPart, node: office.opc.Node, d
     rows.retain { n => !row_is_gone(t, n) }
     c.row_count = rows.len()
     // Word marks the rows that it saves; what programs add to a file has no such marks.
-    table.grid_by_word = rows.len() > 0 && rows.all { n => t.attr(n, "w:rsidR").is_some() || t.attr(n, "w:rsidTr").is_some() || t.attr(n, "w14:paraId").is_some() }
+    table.grid_by_word = rows.len() > 0 && in_order(t, pr) && rows.all { n => t.attr(n, "w:rsidR").is_some() || t.attr(n, "w:rsidTr").is_some() || t.attr(n, "w14:paraId").is_some() }
     table.margins = c.margins
     table.shade = c.shade
     table.borders = c.borders.edges
@@ -57,6 +58,18 @@ fn DocReader.read_table(mut r: DocReader, s: StoryPart, node: office.opc.Node, d
         table.rows.push(r.read_row(s, rows[i], i, c, depth, mut f)?)
     }
     table
+}
+/// Whether the look comes after everything but the title of a table, where Word writes it. Programs put what they add to a table of Word at the end.
+priv fn in_order(t: office.opc.Tree, pr: office.opc.Node) -> bool {
+    let looked = false
+    for n in t.children(pr) {
+        match t.name(n) {
+            "w:tblLook" => looked = true,
+            "w:tblCaption" | "w:tblDescription" | "w:tblPrChange" => {},
+            _ => if looked { return false },
+        }
+    }
+    true
 }
 /// Rows can stand inside content controls and custom XML.
 priv fn collect_rows(t: office.opc.Tree, node: office.opc.Node, mut rows: Vec<office.opc.Node>, depth: u64) {
@@ -155,15 +168,21 @@ priv fn apply_margins(t: office.opc.Tree, n: office.opc.Node, mut out: Edges) {
     }
 }
 priv fn apply_table_borders(t: office.opc.Tree, n: office.opc.Node, themed: Themed, mut out: TableBorders) {
-    for e in t.children(n) {
-        let b = Option<Border>.Some(read_border(t, e, themed))
-        match t.name(e) {
-            "w:top" => out.edges.top = b, "w:bottom" => out.edges.bottom = b,
-            "w:left" | "w:start" => out.edges.left = b, "w:right" | "w:end" => out.edges.right = b,
-            "w:insideH" => out.inside_h = b, "w:insideV" => out.inside_v = b,
-            _ => {},
-        }
+    for e in t.children(n) { apply_table_border(t, e, themed, mut out) }
+}
+priv fn apply_table_border(t: office.opc.Tree, e: office.opc.Node, themed: Themed, mut out: TableBorders) {
+    let b = Option<Border>.Some(read_border(t, e, themed))
+    match t.name(e) {
+        "w:top" => out.edges.top = b, "w:bottom" => out.edges.bottom = b,
+        "w:left" | "w:start" => out.edges.left = b, "w:right" | "w:end" => out.edges.right = b,
+        "w:insideH" => out.inside_h = b, "w:insideV" => out.inside_v = b,
+        _ => {},
     }
+}
+/// A border of a cell that is `none` and says nothing else is one that is not set: Word draws the line of the table there. With a colour,
+/// or as `nil`, it takes that line away.
+priv fn says_nothing(t: office.opc.Tree, e: office.opc.Node) -> bool {
+    t.attr(e, "w:val") == .Some("none") && (t.attr(e, "w:color") ?? "auto") == "auto" && (t.attr(e, "w:sz") ?? "0") == "0" && (t.attr(e, "w:space") ?? "0") == "0"
 }
 /// Lays `b` over the borders of a cell, as far as `b` says something about each edge.
 priv fn lay_borders(mut out: CellBorders, b: TableBorders, at: Region) {
@@ -181,7 +200,7 @@ priv fn lay_borders(mut out: CellBorders, b: TableBorders, at: Region) {
 /// `w:tcBorders`, diagonals included.
 priv fn read_cell_borders(t: office.opc.Tree, n: office.opc.Node, themed: Themed) -> TableBorders {
     let out = TableBorders {}
-    apply_table_borders(t, n, themed, mut out)
+    for e in t.children(n) { if !says_nothing(t, e) { apply_table_border(t, e, themed, mut out) } }
     let (down, up) = (t.child(n, "w:tl2br"), t.child(n, "w:tr2bl"))
     if down.exists() { out.edges.down = .Some(read_border(t, down, themed)) }
     if up.exists() { out.edges.up = .Some(read_border(t, up, themed)) }

@@ -22,7 +22,7 @@ const MAX_COLUMNS: u64 = 512
 
 /// What the cells want of a column.
 @derive(Copy)
-priv struct Wish { least: f64 = 0.0, best: f64 = 0.0, wanted: f64 = 0.0 }
+struct Wish { least: f64 = 0.0, best: f64 = 0.0, wanted: f64 = 0.0 }
 
 /// Finds the widths of the columns in `room`, the width of the container. `measured` stands for a table in a cell that is being measured: its
 /// words are not searched then, as every level of nesting would double the work.
@@ -39,7 +39,8 @@ fn Engine.table_grid(mut e: Engine, cx: Context, t: Table, room: f64, measured: 
     let target: Option<f64> = match t.width {
         .Auto => .None,
         .Points { points } => if points > 0.0 { .Some(points) } else { .None },
-        .Part { part } => if part > 0.0 { .Some(part * room) } else { .None },
+        // Up to Word 2010 a part of the width counts the margins of the outer cells in.
+        .Part { part } => if part > 0.0 { .Some(part * (room + if cx.model.settings.mode < 15 && !e.in_table { t.margins.left + t.margins.right } else { 0.0 })) } else { .None },
     }
     let saved = !t.fixed && t.grid_by_word && t.grid.len() == count && (widths.all { w => w > 0.0 })
     // Cells without a width take that of their contents each time anew, so a grid from elsewhere can be too narrow for them.
@@ -56,7 +57,11 @@ fn Engine.table_grid(mut e: Engine, cx: Context, t: Table, room: f64, measured: 
     let by_content = !t.fixed && (!from_grid || needs_content(t))
     if !by_content {
         fixed_widths(t, room, target, mut widths)
-        by_content = !t.fixed && !measured && e.breaks_words(cx, t, room, widths)?
+        // Where only the cells have widths, the table still ends at the margin.
+        let sum: f64 = 0.0
+        for w in widths { sum += w }
+        if !t.fixed && target.is_none() && sum > widest(cx, t, room) + 0.5 { by_content = true }
+        by_content = by_content || !t.fixed && !measured && e.breaks_words(cx, t, room, widths)?
     }
     if by_content { e.auto_widths(cx, t, room, target, mut widths)? }
     let edges: Vec<f64> = Vec.with_capacity(count + 1)
@@ -172,16 +177,14 @@ priv fn edges_of_cells(t: Table, n: u64) -> Option<Vec<f64>> {
     if last < n || edges[n] <= 0.0 { return .None }
     .Some(move edges)
 }
-/// How wide a table grows by itself: up to the right margin. Up to Word 2010, the text of the outer columns lines up with the margins.
+/// How wide a table grows by itself: up to the right margin. Up to Word 2010, the text of the last column lines up with the margin, and
+/// that of the first one too where the table has an indent.
 priv fn widest(cx: Context, t: Table, room: f64) -> f64 {
-    let more = if cx.model.settings.mode < 15 { t.margins.left + t.margins.right } else { 0.0 }
+    let more = if cx.model.settings.mode < 15 { t.margins.right + if t.indent.is_some() { t.margins.left } else { 0.0 } } else { 0.0 }
     std.num.max(room + more - (t.indent ?? 0.0).max(0.0), 1.0)
 }
-/// Widths by content: no column gets narrower than its longest word, and what is over goes where there is most text.
-priv fn Engine.auto_widths(
-    mut e: Engine, cx: Context, t: Table, room: f64, target: Option<f64>, mut widths: Vec<f64>,
-) fails { office.base.Error } {
-    let n = widths.len()
+/// What the cells of a table want of its `n` columns.
+priv fn Engine.table_wishes(mut e: Engine, cx: Context, t: Table, room: f64, target: Option<f64>, n: u64) -> Vec<Wish> fails { office.base.Error } {
     let wishes: Vec<Wish> = []
     for _ in 0..n { wishes.push(.{}) }
     let placed = false
@@ -203,7 +206,7 @@ priv fn Engine.auto_widths(
                 // Thousands of rows look alike.
                 if count > 3000 { continue }
                 let (least, best) = e.cell_widths(cx, c, room)?
-                let own = c.margins.left + c.margins.right + spaced_edges(t, c, from == 0, at >= n)
+                let own = c.beside() + spaced_edges(t, c, from == 0, at >= n)
                 // A little more than the text, so that it does not wrap for want of a hair.
                 least += own + 0.02
                 best += own + 0.02
@@ -214,12 +217,7 @@ priv fn Engine.auto_widths(
                     wishes[from] = .{ least: w.least.max(least), best: w.best.max(best), wanted: w.wanted.max(wanted) }
                 } else {
                     let sum = Wish {}
-                    if placed {
-                        let own: f64 = 0.0
-                        for k in from..to { own += wishes[k].wanted.max(wishes[k].least) }
-                        if least > own { for k in from..to { wishes[k].wanted = wishes[k].wanted.max(wishes[k].least) * least / own } }
-                        continue
-                    }
+                    if placed { share_span(mut wishes, from, to, least); continue }
                     for k in from..to { sum.least += wishes[k].least; sum.best += wishes[k].best; sum.wanted += wishes[k].wanted }
                     // Columns without a width of their own take what is over.
                     let (free, free_best): (f64, f64) = (0.0, 0.0)
@@ -237,6 +235,18 @@ priv fn Engine.auto_widths(
             }
         }
     }
+    wishes
+}
+priv fn never_wraps(t: Table) -> bool {
+    for r in t.rows { for c in r.cells { if !c.no_wrap { return false } } }
+    true
+}
+/// Widths by content: no column gets narrower than its longest word, and what is over goes where there is most text.
+priv fn Engine.auto_widths(
+    mut e: Engine, cx: Context, t: Table, room: f64, target: Option<f64>, mut widths: Vec<f64>,
+) fails { office.base.Error } {
+    let n = widths.len()
+    let wishes = e.table_wishes(cx, t, room, target, n)?
     let (least, goal): (f64, f64) = (0.0, 0.0)
     let goals: Vec<f64> = []
     for w in wishes {
@@ -249,10 +259,10 @@ priv fn Engine.auto_widths(
     let whole = target ?? goal.min(limit)
     whole = whole.max(least.min(limit.max(whole)))
     if goal <= whole {
-        // Room to spare goes to the columns without a width of their own, or to all.
+        // Room to spare goes to the columns without a width of their own, or to all, as where no text may wrap.
         let spare = whole - goal
         let free: f64 = 0.0
-        for i in 0..n { if wishes[i].wanted <= 0.0 { free += goals[i] } }
+        if !never_wraps(t) { for i in 0..n { if wishes[i].wanted <= 0.0 { free += goals[i] } } }
         for i in 0..n {
             let part = if free > 0.0 { if wishes[i].wanted <= 0.0 { goals[i] / free } else { 0.0 } } else if goal > 0.0 { goals[i] / goal } else { 1.0 / n.to_f64() }
             widths[i] = goals[i] + spare * part
@@ -281,6 +291,24 @@ priv fn Engine.auto_widths(
     }
 }
 
+/// Makes room for a cell over the columns `from..to` whose longest word asks for `least`, as Word does (some 40 tables of
+/// `autofit-*` in HeyPuter/everything, to 0.1 pt). Where the columns ask for less in all, each takes a part by what it asks for and its least width
+/// together; otherwise only their least widths go up.
+fn share_span(mut wishes: Vec<Wish>, from: u64, to: u64, least: f64) {
+    let (sum, floor): (f64, f64) = (0.0, 0.0)
+    for k in from..to { sum += wishes[k].wanted.max(wishes[k].least); floor += wishes[k].least }
+    if least <= floor { return }
+    for k in from..to {
+        let w = wishes[k]
+        let asked = w.wanted.max(w.least)
+        if least > sum {
+            let part = if sum + floor > 0.0 { least * (asked + w.least) / (sum + floor) } else { least / (to - from).to_f64() }
+            wishes[k].wanted = asked.max(part)
+            wishes[k].least = w.least.max(part)
+        } else { wishes[k].least += (asked - w.least) * (least - floor) / (sum - floor) }
+    }
+}
+
 /// More cells than this are not searched for words that do not fit their column.
 const MAX_CELLS_MEASURED: u64 = 2000
 /// Whether some word is longer than its column. The grid fits the fonts of the program that saved it, which are not always those at hand.
@@ -292,7 +320,7 @@ priv fn Engine.breaks_words(mut e: Engine, cx: Context, t: Table, room: f64, wid
             if c.span == 1 && at < widths.len() && c.merge != .Continue {
                 count += 1
                 if count > MAX_CELLS_MEASURED { return false }
-                if e.cell_widths(cx, c, room)?.0 + c.margins.left + c.margins.right + spaced_edges(t, c, at == 0, at + 1 == widths.len()) > widths[at] + 0.1 { return true }
+                if e.cell_widths(cx, c, room)?.0 + c.beside() + spaced_edges(t, c, at == 0, at + 1 == widths.len()) > widths[at] + 0.1 { return true }
             }
             at += c.span.to_u64()
         }
@@ -300,11 +328,13 @@ priv fn Engine.breaks_words(mut e: Engine, cx: Context, t: Table, room: f64, wid
     false
 }
 
+/// What stands beside the text of a cell: its margins, or half of its lines where they are wider.
+priv fn Cell.beside(c: Cell) -> f64 { c.margins.left.max(extent_of(c.borders.left) / 2.0) + c.margins.right.max(extent_of(c.borders.right) / 2.0) }
 /// The width of the longest word in a cell and the one at which nothing has to wrap.
 priv fn Engine.cell_widths(mut e: Engine, cx: Context, c: Cell, room: f64) -> (f64, f64) fails { office.base.Error } {
     if c.direction != .Horizontal { return (10.0, 14.0) }
     let (least, best) = e.block_widths(cx, c.blocks, room)?
-    if c.no_wrap && !(c.width is .Points { .. }) { least = best }
+    if c.no_wrap { least = if c.width is .Points { points } { least.max(points - c.beside()) } else { best } }
     (least, best)
 }
 fn Engine.block_widths(mut e: Engine, cx: Context, blocks: [Block], room: f64) -> (f64, f64) fails { office.base.Error } {
@@ -329,7 +359,13 @@ fn Engine.block_widths(mut e: Engine, cx: Context, blocks: [Block], room: f64) -
             },
             .Table(t) => {
                 let g = e.table_grid(cx, t, room, true)?
-                least = least.max(g.width())
+                let low = g.width()
+                // A table in a cell gives way to the width that the cell asks for, down to its own words.
+                if !t.fixed && !g.by_word && t.spacing <= 0.0 {
+                    low = 0.0
+                    for w in e.table_wishes(cx, t, room, .None, g.count())? { low += w.least }
+                }
+                least = least.max(low.min(g.width()))
                 best = best.max(g.width())
             },
         }

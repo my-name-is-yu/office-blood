@@ -126,6 +126,8 @@ struct Exclusion {
     gap_left: f64 = 0.0
     gap_right: f64 = 0.0
     source: u32 = 0
+    /// A table that no other table may cover.
+    apart: bool = false
 }
 /// Takes the row out to change it. Put it back as `kind`.
 fn Item.take_row(mut i: Item) -> Option<RowBox> {
@@ -147,8 +149,12 @@ struct PlacedFloat {
     source: u32
     /// The distances to the text around a table that goes on.
     gap: Edges = Edges {}
+    /// A table that no other table may cover.
+    apart: bool = false
     /// Its height depends on the text, so that a header or cell grows with it.
     follows: bool = false
+    /// Where a table that waits for the next page begins there, if not at the top of the text.
+    start: Option<f64> = .None
     /// Which of its edges, the left one and the top one, count from those of the page although it hangs on text in a cell.
     page_x: bool = false
     page_y: bool = false

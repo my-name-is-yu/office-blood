@@ -315,7 +315,23 @@ fn DocReader.read_math(mut r: DocReader, s: StoryPart, node: office.opc.Node, pr
         }
         return
     }
-    r.push_equation(s, node, props, false, mut f)?
+    // Word shows an equation that is all there is in its paragraph like one in an `m:oMathPara`, though not behind a number.
+    let whole = is_whole_paragraph(t, node)
+    if whole { f.math_align = .Some(.Center) }
+    r.push_equation(s, node, props, whole, mut f)?
+}
+priv fn is_whole_paragraph(t: office.opc.Tree, node: office.opc.Node) -> bool {
+    let p = t.parent(node)
+    if !t.is(p, "w:p") { return false }
+    for c in t.children(p) {
+        match t.name(c) {
+            "w:pPr" => if t.has(c, "w:numPr") { return false },
+            "m:oMath" => if c != node { return false },
+            "w:bookmarkStart" | "w:bookmarkEnd" | "w:proofErr" => {},
+            _ => return false,
+        }
+    }
+    true
 }
 priv fn set_equation(
     themed: Themed, fonts: office.font.Db, t: office.opc.Tree, node: office.opc.Node, run: RunProps, display: bool, limits: office.base.Limits,

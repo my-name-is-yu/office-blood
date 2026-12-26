@@ -135,7 +135,7 @@ priv fn OpenPage.take(mut p: OpenPage, mut e: Engine, cx: Context, move l: Lefto
     p.f.table = move table
     let more = false
     for x in move floats {
-        x.rect.y = p.area.text.y
+        x.rect.y = std.mem.take(mut x.start) ?? p.area.text.y
         if e.settle_table(cx, mut p.f, move x)? { more = true }
     }
     more && !cx.model.settings.compat.text_after_floating_table_break

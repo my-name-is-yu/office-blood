@@ -90,10 +90,15 @@ priv fn Engine.shares_box(e: Engine, cx: Context, a: Item, b: Item) -> bool {
     joins(cx.para(x.props), cx.para(y.props)) && a.x == b.x && x.width == y.width && (x.indent_start - y.indent_start).abs() < 0.01 && (x.indent_end - y.indent_end).abs() < 0.01
         && (x.first_line.min(0.0) - y.first_line.min(0.0)).abs() < 0.01
 }
+/// Whether the lines at the sides of two paragraphs stand at the same places.
+priv fn same_sides(a: ParaProps, b: ParaProps) -> bool {
+    (a.indent_start - b.indent_start).abs() < 0.01 && (a.indent_end - b.indent_end).abs() < 0.01 && (a.first_line.min(0.0) - b.first_line.min(0.0)).abs() < 0.01
+        && a.start_chars == b.start_chars && a.end_chars == b.end_chars
+}
 /// Whether neighbours share their borders and their shading has no gap.
 fn joins(a: ParaProps, b: ParaProps) -> bool {
     if a.frame != b.frame { return false }
-    match (a.borders, b.borders) { (.None, .None) => a.shade == b.shade, (.Some(x), .Some(y)) => x == y, _ => false }
+    match (a.borders, b.borders) { (.None, .None) => a.shade == b.shade, (.Some(x), .Some(y)) => x == y && same_sides(a, b), _ => false }
 }
 
 /// The border and the fill around the lines `items` of paragraphs that share them.
@@ -235,8 +240,8 @@ fn Engine.text_color(e: Engine, p: RunProps) -> office.base.Color {
     let behind = if p.shade.is_some() { p.shade } else { e.backdrop }
     if behind is .Some(c) && is_dark(c) { office.base.WHITE } else { office.base.BLACK }
 }
-/// Word turns automatic text white on colours darker than about a quarter.
-fn is_dark(c: office.base.Color) -> bool { c.a > 0 && c.luma() <= 156.0 }
+/// Where automatic text turns white. In PDFs of Word it does on 002060 (2 documents) and stays black on 224466, FF0000 and 4472C4.
+fn is_dark(c: office.base.Color) -> bool { c.a > 0 && c.luma() <= 60.0 }
 priv fn Engine.run_marks(e: Engine, p: RunProps, raise: f64) -> office.text.RunMarks {
     let color = e.text_color(p)
     let behind = if p.highlight.is_some() { p.highlight } else { p.shade }
@@ -375,7 +380,9 @@ priv fn Engine.draw_specials(
             while j < spans.len() && cx.run(b.runs[std.num.min(spans[j].run.to_u64(), b.runs.len() - 1)].props).border == p.border { j += 1 }
             let end = at.x + spans[j - 1].at + spans[j - 1].width
             let edge: Option<Border> = .Some(line_style)
-            draw_box(mut page, .{ x: left, y: at.y - line.ascent, w: end - left, h: line.ascent + line.descent }, .{ top: edge, bottom: edge, left: edge, right: edge }, e.backdrop)
+            let (up, down) = (line.ascent, line.descent)
+            if r.kind is .Object { index } { let o = b.objects[index.to_u64()]; up = r.lift + o.height - o.descent; down = o.descent - r.lift }
+            draw_box(mut page, .{ x: left, y: at.y - up, w: end - left, h: up + down }, .{ top: edge, bottom: edge, left: edge, right: edge }, e.backdrop)
             i = j
             continue
         }

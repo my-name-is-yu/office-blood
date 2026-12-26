@@ -232,7 +232,22 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
   between a letter and a fraction, behind commas and full stops (a space typed there adds nothing), but not inside numbers. Brackets take the smallest size of the font that covers
   at least 81% of their contents.
 - **Lines with equations** are as high as text in Cambria (0.95 and 0.222 sizes); what is higher gets the `MathLeading` of the font (0.1465 sizes) above it and nothing below.
-- **Grids of tables**: where Word wrote the rows (`w:rsidR`, `w14:paraId`), the columns have the widths of `w:tblGrid` to the twip, also where `w:tcW` asks for others (6 documents).
+- **Grids of tables**: where Word wrote the rows (`w:rsidR`, `w14:paraId`), the columns have the widths of `w:tblGrid` to the twip, also where `w:tcW` asks for others (24 documents, none against it but one whose table properties are out of order, so that Word did not write them).
+- **Margins of cells** are 0 unless a style gives them: the usual 5.4 pt are those of the style Normal Table (62 probes, 2 documents). Text keeps half the width of
+  the line at its side as least distance. The upper margin begins below the lines that the row itself has at its top, and lines of the row above alone run through it.
+- **Indents of tables** up to Word 2010 count to the text of the first cell, by its own margins; from Word 2013 on to the line.
+- **Cells over several columns** whose longest word needs more than the columns ask for in all: each column takes `M (w + m) / sum(w + m)`, with `w` what it asks for
+  and `m` its longest word. Where they ask for enough, only the least widths go up towards what is asked for (some 40 tables of probes, to 0.1 pt).
+- **Percentages** up to Word 2010 count the margins of the outer cells in, and a table grows by itself as far as the text of its last cell may line up with the margin.
+- **Tables in cells** without fixed columns give way to the width that the cell asks for, down to their own words (4 probes).
+- **Contextual spacing** also takes the space after the last paragraph of a cell away when the next cell begins in the same style (2 documents), but not in the last cell before a paragraph of that style (2 probes).
+- **Borders of cells** that are `none` without colour, width and distance are not set: Word draws the line of the table there. `nil`, or `none` with a colour, takes it away (3 documents).
+- **Rows that stay with the next** (`w:keepNext` in the first paragraph of the first cell) are not cut either, and the last of them goes with the paragraph behind the table.
+- **Floating tables** with a place on the page over text that is there already: from Word 2013 on they begin on the next page when they are longer than this one; before, they
+  stay, and are cut where they are as high as the text of a page (12 probes).
+- **Objects that must not overlap** move to the right end of the first one, however large the distances are, and below it where the page ends before that. Tables keep their
+  distances, and it is enough that one of the two is `never` (5 probes).
+- **Automatic text** turns white on 002060 (2 documents) and stays black on 224466, FF0000 and 4472C4.
 - **Theme fonts of Vietnamese** (`w:themeFontLang`) are those that the theme lists for `Viet`, also for Latin letters.
 
 ## PowerPoint

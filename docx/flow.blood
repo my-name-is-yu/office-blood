@@ -111,7 +111,9 @@ fn Engine.lay_story(mut e: Engine, cx: Context, blocks: [Block], within: Within)
     }
     e.in_table = was
     e.whole_words = whole
-    let height = f.y + (if f.prev is .Some(p) && !(p.auto && p.list.is_none() && f.in_cell) { p.after } else { 0.0 }) + (if f.prev is .Some(p) { p.edge } else { 0.0 })
+    // Contextual spacing looks at the paragraph of the next cell, too.
+    let close = if f.prev is .Some(p) && p.props is .Some(q) { cx.para(q).contextual_spacing && within.next_style == .Some(cx.para(q).style) } else { false }
+    let height = f.y + (if f.prev is .Some(p) && !close && !(p.auto && p.list.is_none() && f.in_cell) { p.after } else { 0.0 }) + (if f.prev is .Some(p) { p.edge } else { 0.0 })
     // A cell grows with the tables and objects that text goes around in it.
     for x in f.floats { if within.in_table && holds_open(cx, x) { height = height.max(x.rect.bottom()) } }
     Story { items: std.mem.take(mut f.items), floats: std.mem.take(mut f.floats), width: within.width, height }
@@ -185,7 +187,16 @@ priv fn Engine.anchor_moves_on(mut e: Engine, cx: Context, f: Flow, blocks: [Blo
     let pp = cx.para(p.props)
     if pp.frame.is_some() || p.only_section_break { return false }
     if pp.page_break_before { return true }
-    let line = mark_metrics(e.style(cx, if p.runs.is_empty() { p.mark } else { p.runs[0].props })).height()
+    e.lacks_line(cx, f, blocks, i)
+}
+/// Whether `blocks[at]` is a paragraph that has no room for its first line on this page.
+fn Engine.lacks_line(mut e: Engine, cx: Context, f: Flow, blocks: [Block], at: u64) -> bool {
+    if at >= blocks.len() { return false }
+    let .Paragraph(p) = blocks[at] else { return false }
+    let pp = cx.para(p.props)
+    if pp.frame.is_some() || p.only_section_break { return false }
+    let own = mark_metrics(e.style(cx, if p.runs.is_empty() { p.mark } else { p.runs[0].props })).height()
+    let line = match pp.line { .Exact { height } => height, .AtLeast { height } => own.max(height), _ => own }
     let above = if f.prev is .Some(q) { q.after + q.edge } else { 0.0 }
     f.y + above + line > f.bottom - f.notes_height + HAIR
 }
@@ -404,7 +415,7 @@ priv fn touches(outs: [Exclusion], y: f64) -> bool {
 /// The room a top border takes, unless the paragraph before has the same borders.
 priv fn border_gap(cx: Context, f: Flow, pp: ParaProps) -> f64 {
     let .Some(b) = pp.borders else { return 0.0 }
-    if f.prev is .Some(p) && p.props is .Some(q) && joins(cx.para(q), pp) { return if b.between is .Some(x) { x.space + x.extent() } else { 0.0 } }
+    if f.prev is .Some(p) && p.props is .Some(q) && joins(cx.para(q), pp) { return if b.between is .Some(x) { 2.0 * x.space + x.extent() } else { 0.0 } }
     if b.top is .Some(x) { x.space + x.extent() } else { 0.0 }
 }
 priv fn border_gap_after(pp: ParaProps) -> f64 {
@@ -601,26 +612,34 @@ priv fn Flow.covers_text(f: Flow, r: office.base.Rect) -> bool {
     }
     false
 }
-/// Moves what must not overlap other objects below them.
-fn Flow.below_objects(f: Flow, r: office.base.Rect) -> office.base.Rect {
+/// Finds a place for an object at `r` that must not cover others: beside the one it meets, on its right, and where the text area ends
+/// before that, below it (3 probes of pictures and 4 of tables). For a table `gap` is what it keeps from its left neighbour; it also makes
+/// way for tables that must not be covered, even when it might be itself.
+fn Flow.find_place(f: Flow, r: office.base.Rect, apart: bool, gap: Option<f64>) -> office.base.Rect {
     let out = r
-    for _ in 0..8u64 {
-        let hit: Option<f64> = .None
-        for x in f.outs { if !x.full && x.rect.intersect(out).is_some() { hit = .Some(x.rect.bottom()) } }
-        let .Some(y) = hit else { break }
-        out.y = y
+    for _ in 0..16u64 {
+        let hit: Option<(office.base.Rect, office.base.Rect)> = .None
+        for x in f.outs {
+            let own = x.object ?? x.rect
+            if (apart || x.apart && gap.is_some()) && own.intersect(out).is_some() { hit = .Some((own, x.rect)); break }
+        }
+        let .Some((own, around)) = hit else { break }
+        let right = own.right() + if gap is .Some(g) { (around.right() - own.right() + g).max(MIN_TABLE_GAP) } else { 0.0 }
+        if right + out.w <= f.margin.right() + 0.5 { out.x = right } else { out.x = r.x; out.y = around.bottom().max(own.bottom()) }
     }
     out
 }
+/// Tables beside each other stand a little apart even without distances.
+const MIN_TABLE_GAP: f64 = 0.75
 /// Whether a paragraph goes to the next page because an object that its text goes around does not end above the bottom margin, as in
 /// Word 2013 and later. Not when the object would not fit there either, nor from the top of a page.
 priv fn Flow.must_move(f: Flow, a: Anchor, r: office.base.Rect) -> bool {
     f.body && !f.at_top && f.turn == .Horizontal && a.wrap is .Square | .Tight | .TopAndBottom && a.vertical.from is .Paragraph | .Line
         && r.bottom() > f.margin.bottom() + 0.1 && match a.vertical.at { .Offset { points } => points + r.h <= f.margin.h, _ => false }
 }
-/// Moves an object that must not overlap others below them, and one that would leave the page back onto it.
+/// Moves an object that must not overlap others beside or below them, and one that would leave the page back onto it.
 priv fn Flow.keep_apart(f: Flow, a: Anchor, r: office.base.Rect) -> office.base.Rect {
-    let out = if !a.allow_overlap && a.wrap != .None { f.below_objects(r) } else { r }
+    let out = if !a.allow_overlap && a.wrap != .None { f.find_place(r, true, .None) } else { r }
     // An object that text goes around does not reach over the right, the lower and the upper edge of the page.
     if f.body && a.wrap is .Square | .Tight | .TopAndBottom {
         if out.x > f.page.x && out.right() > f.page.right() { out.x = (f.page.right() - out.w).max(f.page.x) }

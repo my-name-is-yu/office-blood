@@ -117,6 +117,10 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX tables that are not fixed: columns widen for their longest word, and what the table is too wide is taken from the columns in proportion to what they have beyond theirs, as the grids that Word saved and its PDFs show; LibreOffice breaks the words.
 - DOCX rows of tables: the line below a row has to fit on the page with it, while the lower margin of a nested table at its end may reach over, as in PDFs that Word exported.
 - DOCX rows of tables: paragraphs in cells break after any line in files up to Word 2010, whatever widow control says, and a paragraph of one line does not stay behind alone at the top of a row, as in PDFs that Word exported.
+- DOCX borders of cells that are `none` and say nothing else leave the line of the table, as in PDFs of Word; LibreOffice takes the line away.
+- DOCX pictures, shapes and floating tables that must not overlap move beside the first one where there is room, as in PDFs of Word; LibreOffice puts tables below each other.
+- DOCX automatic text turns white only on very dark colours, as in PDFs of Word; LibreOffice turns it white on middle ones, too.
+- DOCX contextual spacing holds between the last paragraph of a cell and the next cell, as in PDFs of Word.
 - DOCX tables of contents: runs in the style Hyperlink take the color of the entry and no underline, as Word draws them.
 - DOCX sections: a continuous section that turns the paper begins a new page even when the size stays the same, as in a PDF that Word exported.
 - DOCX numbers of paragraphs that begin with a page break stand on the next page with the text, in files of every Word version; LibreOffice leaves them before the break from Word 2013 on (two PDFs of Word 2016 and later say otherwise).
