@@ -72,6 +72,14 @@ def lost_lines(body, text):
     return sum(len(line) >= 4 and sum(p in drawn for p in line) < 0.4 * len(line) for line in lines)
 
 
+def new_contents(body, text):
+    """Whether the PDF has a table of contents that the file does not hold: Word can fill it in when it opens the file."""
+    titles = ["".join(tokens(t, True)) for t in re.findall(r"^\s*(.{3,}?)\s*(?:\.\s?){6,}\s*\d+\s*$", text, re.M)]
+    said = "".join(tokens(body, True))
+    titles = [t for t in titles if len(t) >= 4]
+    return len(titles) >= 3 and sum(said.count(t) < 2 for t in titles) > 0.7 * len(titles)
+
+
 # ---- the PDF
 
 def pdf_date(text):
@@ -201,6 +209,14 @@ def markup(package, text):
     return bool(wanted) and len(wanted) - gone(wanted, text) > 0.6 * len(wanted)
 
 
+def same_paper(package, document):
+    """Whether every page of the PDF has the size of a section of the document, turned or not."""
+    twips = [(int(float(e.get(w % "w", 0))), int(float(e.get(w % "h", 0)))) for e in package.tree("word/document.xml").iter() if local(e) == "pgSz"
+             for w in ["{%s}%%s" % etree.QName(e).namespace]]
+    sizes = [sorted((w / 20, h / 20)) for w, h in twips if w and h]
+    return not sizes or all(any(abs(w - a) < 3 and abs(h - b) < 3 for a, b in sizes) for w, h in (sorted(page.get_size()) for page in document))
+
+
 def gone(remarks, text):
     drawn = set(pairs_of(tokens(text, True)))
     return sum(sum(p in drawn for p in pairs_of(tokens(r, True))) < 0.8 * len(pairs_of(tokens(r, True))) for r in remarks)
@@ -224,6 +240,8 @@ def match(path, document):
     if "word/document.xml" in names:
         if markup(package, text):
             return dict(found, why="markup")
+        if not same_paper(package, document):
+            return dict(found, why="page size")
         body = visible_text(package.tree("word/document.xml"))
         around = [visible_text(package.tree(n)) for n in names if re.match(r"word/(header|footer|footnotes|endnotes|comments|charts/chart|diagrams/data)\w*\.xml$", n)]
         numbering = package.tree("word/numbering.xml")
@@ -253,6 +271,8 @@ def match(path, document):
     found["numbers"] = round(share(*figures), 4)
     if found["numbers"] < 0.97 and sum((figures[0] - figures[1]).values()) > 2:
         return dict(found, why="numbers")
+    if new_contents(body, text):
+        return dict(found, why="contents")
     lost = lost_lines(body, text)
     if lost:
         return dict(found, why="lines", lost=lost)
@@ -285,6 +305,44 @@ def _slides(package, document):
 
 
 # ---- workbooks
+
+def cell_sizes(package, root, shared):
+    """How many characters of the texts and numbers of a sheet have which size of type."""
+    styles = package.tree("xl/styles.xml")
+    if styles is None:
+        return collections.Counter()
+    parts = {local(e): list(e) for e in styles}
+    sizes = [next((float(v.get("val")) for v in font if local(v) == "sz"), 11.0) for font in parts.get("fonts", ())]
+    of_style = [int(x.get("fontId", "0")) for x in parts.get("cellXfs", ())]
+    out = collections.Counter()
+    for cell in root.iter():
+        value = local(cell) == "c" and next(("".join(v.itertext()) for v in cell if local(v) in ("v", "is")), None)
+        style = int(cell.get("s", "0")) if value else 0
+        if value and style < len(of_style) and of_style[style] < len(sizes):
+            text = shared[int(value)] if cell.get("t") == "s" and value.isdigit() and int(value) < len(shared) else value
+            out[sizes[of_style[style]]] += min(len(text), 12)
+    return out
+
+
+def as_set_up(package, root, shared, drawn, least):
+    """Whether the type of a sheet has the size in the PDF that its page setup asks for. Who chooses "fit to a page" while printing and does
+    not save leaves another one in the file. `drawn` counts the characters of each size in
+    the PDF, and `least` is the share of them that one sheet has at least."""
+    if any(local(e) == "pageSetUpPr" and e.get("fitToPage") in ("1", "true") for e in root.iter()):
+        return True
+    scale = next((int(e.get("scale", "100")) for e in root.iter() if local(e) == "pageSetup"), 100) / 100
+    sizes = cell_sizes(package, root, shared)
+    total = sum(sizes.values())
+    if total < 60 or not drawn:
+        return True
+    common = [size * scale for size, n in sizes.items() if n >= 0.3 * total]
+    return not common or any(n >= least * sum(drawn.values()) and abs(at - size) <= 0.05 * size for at, n in drawn.items() for size in common)
+
+
+def drawn_sizes(path):
+    text = pdfread.Document(path).text()
+    return collections.Counter(round(float(s), 1) for s in text.size)
+
 
 def date_styles(package):
     """The cell styles that show dates and times, or nothing at all."""
@@ -343,7 +401,7 @@ def _workbook(package, text, found, date):
               for si in strings] if strings is not None else []
     known = ["page of sheet"]
     related = package.rels("xl/workbook.xml")
-    sheets, sheet_words, with_drawing, numbers, dates = [], {}, {}, {}, date_styles(package)
+    sheets, sheet_words, with_drawing, numbers, roots, dates = [], {}, {}, {}, {}, date_styles(package)
     for place, e in enumerate(e for e in package.tree("xl/workbook.xml").iter() if local(e) == "sheet"):
         part = related.get(e.get(source.R_ID), ("", "", True))[1]
         root = package.tree(part) if part else None
@@ -354,6 +412,7 @@ def _workbook(package, text, found, date):
             if e.get("state", "visible") == "visible":
                 sheets.append((place, collections.Counter(tokens("\n".join(words + drawings), True))))
                 sheet_words[place] = words + drawings
+                roots[place] = root
                 numbers[place] = visible_fractions(root, dates)
                 with_drawing[place] = any(kind == "drawing" for kind, _, _ in package.rels(part).values())
     drawn = collections.Counter(tokens(text, True))
@@ -376,6 +435,9 @@ def _workbook(package, text, found, date):
     fractions = shown_values([v for place, _ in chosen for v in numbers[place]], text)
     if fractions is not None and fractions < 0.8 and "##" not in text:
         return dict(found, why="values", values=round(fractions, 3))
+    sizes = drawn_sizes(sys.argv[3])
+    if not all(as_set_up(package, roots[place], shared, sizes, 0.1 if len(chosen) == 1 else 0.03) for place, _ in chosen):
+        return dict(found, why="page setup")
     need = sum((w for _, w in chosen), collections.Counter())
     there = share(need, drawn)
     if not chosen or unclear and there < 0.95:
