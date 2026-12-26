@@ -74,10 +74,9 @@ def lost_lines(body, text):
 
 def new_contents(body, text):
     """Whether the PDF has a table of contents that the file does not hold: Word can fill it in when it opens the file."""
-    titles = ["".join(tokens(t, True)) for t in re.findall(r"^\s*(.{3,}?)\s*(?:\.\s?){6,}\s*\d+\s*$", text, re.M)]
+    entries = ["".join(tokens(" ".join(t), True)) for t in re.findall(r"^\s*(.{3,}?)\s*(?:\.\s?){6,}\s*(\d+)\s*$", text, re.M)]
     said = "".join(tokens(body, True))
-    titles = [t for t in titles if len(t) >= 4]
-    return len(titles) >= 3 and sum(said.count(t) < 2 for t in titles) > 0.7 * len(titles)
+    return len(entries) >= 3 and sum(e not in said for e in entries) > 0.7 * len(entries)
 
 
 # ---- the PDF

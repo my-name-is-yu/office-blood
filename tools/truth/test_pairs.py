@@ -86,6 +86,11 @@ class Pairs(unittest.TestCase):
         self.assertEqual(pair_check.lost_lines(body, "The exam takes place on\nMonday One two three four five six"), 0)
         self.assertEqual(pair_check.lost_lines(body, "Final exam of September\nOne two three four five six"), 1)
 
+    def test_contents_that_only_the_pdf_has(self):
+        pdf = "1.1 First .......... 3\n1.2 Second ......... 4\n1.3 Third one ...... 5\n"
+        self.assertTrue(pair_check.new_contents("First\nSecond\nThird one\n", pdf))
+        self.assertFalse(pair_check.new_contents("1.1 First 3\n1.2 Second 4\n1.3 Third one 5\nFirst\nSecond\nThird one\n", pdf))
+
     def test_values_of_cells_are_found_as_they_are_shown(self):
         values = [1234567.891, 0.4567, 12.5, 26.8756, 3017651.26, 9.125]
         self.assertEqual(pair_check.shown_values(values, "1.234.567,89 45.7% 12,50 27 3.0M 9.13"), 1)
