@@ -20,6 +20,8 @@ struct Source {
     theme: view office.dml.Theme
     palette: view office.dml.Palette
     rels: view office.opc.Rels
+    /// PowerPoint takes nothing from the chart for the paragraphs of titles that have no `a:defRPr`: they are in Arial at 18 points.
+    plain_runs: bool = false
     language: str
     country: office.numfmt.Country
     /// The size of the chart in points: layouts are parts of it.

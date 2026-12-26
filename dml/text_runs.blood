@@ -53,11 +53,43 @@ fn read_paragraphs(
             read.mark = .Some(move own)
         }
         read.end_size = if color_attr(t, mark, "sz") is .Some(v) { if color_number(v) is .Some(n) { .Some((n / 100.0).max(1.0).min(4000.0)) } else { .None } } else { .None }
-        if read.text.is_empty() { read.look.run.apply(part, mark, part.palette, mut kit.warnings) }
-        out.push(move read)
+        if read.text.is_empty() {
+            // Without a mark of its own an empty paragraph is as tall as the empty run in it.
+            let only = if mark.exists() { mark } else { t.child(t.child(p, "a:r"), "a:rPr") }
+            read.look.run.apply(part, only, part.palette, mut kit.warnings)
+            if !mark.exists() && only.exists() { read.end_size = .Some(read.look.run.size) }
+        }
+        read.divide(mut out)
     }
     number_paragraphs(mut out)
     out
+}
+/// Between paragraphs that one `a:p` holds.
+priv const PARAGRAPH_BREAK: str = "\u{2029}"
+/// Adds the paragraph to `out`, or the several that it is: line feeds inside an `a:t` end paragraphs in PowerPoint.
+priv fn ParagraphText.divide(move p: ParagraphText, mut out: Vec<ParagraphText>) {
+    if !p.text.contains(PARAGRAPH_BREAK) { out.push(move p); return }
+    let pieces = p.text.split(PARAGRAPH_BREAK)
+    let (from, run): (u64, u64) = (0, 0)
+    for i in 0..pieces.len() {
+        let end = from + pieces[i].len()
+        let part = ParagraphText { look: p.look.clone(), level: p.level, text: pieces[i].clone(), runs: [], end_size: p.end_size, label: "" }
+        if i + 1 == pieces.len() && !part.text.is_empty() { part.mark = p.mark.clone() }
+        while run < p.runs.len() && p.runs[run].end < from { run += 1 }
+        for r in p.runs[run..] {
+            part.runs.push(.{ end: std.num.min(r.end, end) - from, look: r.look.clone(), link: r.link, equation: r.equation })
+            if r.end >= end { break }
+        }
+        if part.text.is_empty() {
+            if part.runs.len() > 0 { part.look.run = part.runs[0].look.clone(); part.end_size = .Some(part.look.run.size) }
+            part.runs.clear()
+        } else {
+            // The break itself belongs to neither side, so the first run may have nothing here.
+            part.runs.retain { r => r.end > 0 }
+        }
+        out.push(move part)
+        from = end + PARAGRAPH_BREAK.len()
+    }
 }
 priv fn ParagraphText.read_content(
     mut p: ParagraphText, mut kit: DrawingKit, part: DrawingPart, node: office.opc.Node, mut links: Vec<TextLink>,
@@ -65,7 +97,7 @@ priv fn ParagraphText.read_content(
     let t = part.tree
     for r in t.children(node) {
         let said: str = match t.name(r) {
-            "a:r" => run_text(t.text(t.child(r, "a:t"))),
+            "a:r" => run_text(t.text(t.child(r, "a:t")).to_owned().replace("\r\n", "\n").replace("\n", PARAGRAPH_BREAK)),
             "a:br" => "\n",
             "a:fld" => field_text(kit, part, r, p.look.run.language),
             "a:pPr" | "a:endParaRPr" => continue,

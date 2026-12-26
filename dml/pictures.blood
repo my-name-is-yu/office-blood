@@ -8,10 +8,11 @@ fn PictureCache.new() -> PictureCache { PictureCache { found: Map.new(), metafil
 @derive(Copy)
 pub enum Picture {
     Image { id: office.base.ImageId }
-    /// An EMF or WMF file, by its number among those of the kit.
+    /// An EMF, WMF or SVG file, by its number among those of the kit.
     Metafile { index: u32 }
 }
-struct Metafile { bytes: Vec<u8>, width: f64, height: f64, drawn: Option<office.scene.Page> }
+/// One of a kind that is drawn: its bytes, or the SVG file as read, until it is on a page.
+struct Metafile { bytes: Vec<u8>, svg: Option<office.svg.SvgPicture> = .None, width: f64, height: f64, drawn: Option<office.scene.Page> }
 
 /// The picture that `part` embeds under a relationship id. `.None` for an empty id and for one that cannot be shown,
 /// which gives a warning.
@@ -30,6 +31,19 @@ fn DrawingKit.picture(mut kit: DrawingKit, part: DrawingPart, source: str, id: v
     if rel.external { kit.warnings.add(.ExternalContent, "picture"); return .None }
     kit.picture_part(part.package, rel.target)
 }
+/// The picture of a fill that stands in `source`. An SVG file beside the bitmap is what Office draws; the bitmap serves
+/// where we would leave something out or cannot change the picture as the fill says.
+fn DrawingKit.picture_of(mut kit: DrawingKit, part: DrawingPart, source: str, fill: PictureFill) -> Option<Picture> {
+    if !fill.svg.is_empty() && (fill.embed.is_empty() || fill.recolor.is_identity() && fill.mode is .Stretch(_)) {
+        if fill.embed.is_empty() { return kit.picture(part, source, fill.svg) }
+        let found = kit.picture(part, source, fill.svg)
+        if found is .Some(.Metafile(index)) {
+            let plain = if kit.pictures.metafiles[index.to_u64()].svg is .Some(p) { p.is_plain } else { false }
+            if plain { return found }
+        }
+    }
+    kit.picture(part, source, fill.embed)
+}
 /// The picture in the part `name`.
 pub fn DrawingKit.picture_part(mut kit: DrawingKit, package: office.opc.Package, name: view str) -> Option<Picture> {
     if kit.pictures.found.get_view(name.to_owned()) is .Some(have) { return have.to_owned() }
@@ -47,7 +61,11 @@ priv fn DrawingKit.open_picture(mut kit: DrawingKit, package: office.opc.Package
         kit.pictures.metafiles.push(.{ bytes: move bytes, width, height, drawn: .None })
         return .Some(.Metafile((kit.pictures.metafiles.len() - 1).to_u32()))
     }
-    if is_svg(bytes) { kit.warnings.add(.SvgImage, name.to_owned()); return .None }
+    if office.svg.is_svg(bytes) {
+        let picture = office.svg.SvgPicture.read(bytes, name.to_owned(), .{}) ?? { kit.warnings.add(.SvgImage, name.to_owned()); return .None }
+        kit.pictures.metafiles.push(.{ bytes: [], width: picture.width, height: picture.height, svg: .Some(move picture), drawn: .None })
+        return .Some(.Metafile((kit.pictures.metafiles.len() - 1).to_u32()))
+    }
     if bytes.is_empty() { kit.warnings.add(.ImageMalformed, "${name}: empty"); return .None }
     let known = bytes.len() >= 4 && (bytes[0] == 0xFF && bytes[1] == 0xD8 || bytes[0] == 0x89 && bytes[1] == 'P' || bytes[0] == 'G' && bytes[1] == 'I')
     let id = kit.images.add(move bytes) ?? {
@@ -55,14 +73,6 @@ priv fn DrawingKit.open_picture(mut kit: DrawingKit, package: office.opc.Package
         return .None
     }
     .Some(.Image(id))
-}
-priv fn is_svg(bytes: [u8]) -> bool {
-    // Pictures of other formats can hold drawings in their metadata.
-    let i: u64 = 0
-    while i < bytes.len() && (bytes[i] <= ' ' || i < 3 && bytes[i] >= 0xBB) { i += 1 }
-    if i >= bytes.len() || bytes[i] != '<' { return false }
-    let head = bytes[0..std.num.min(bytes.len(), 1024)]
-    std.bytes.find(head, 0, head.len(), b"<svg") < head.len()
 }
 /// The size of a picture in points, as the file gives it.
 pub fn DrawingKit.picture_size(kit: DrawingKit, picture: Picture) -> (f64, f64) {
@@ -105,8 +115,13 @@ priv fn DrawingKit.append_metafile(
 ) {
     // Drawn once at the first size it has, and stretched where it stands later: a logo comes back on every page.
     if kit.pictures.metafiles[index].drawn.is_none() {
-        let bytes = std.mem.take(mut kit.pictures.metafiles[index].bytes)
-        kit.pictures.metafiles[index].drawn = office.emf.render(bytes, w, h, part.fonts, mut kit.images, part.options.limits, mut kit.warnings)
+        let limits = part.options.limits
+        kit.pictures.metafiles[index].drawn = if kit.pictures.metafiles[index].svg is .Some(p) {
+            .Some(p.draw(part.fonts, mut kit.images, limits, mut kit.warnings))
+        } else {
+            let bytes = std.mem.take(mut kit.pictures.metafiles[index].bytes)
+            office.emf.render(bytes, w, h, part.fonts, mut kit.images, limits, mut kit.warnings)
+        }
     }
     let .Some(p) = kit.pictures.metafiles[index].drawn else { return }
     page.save()

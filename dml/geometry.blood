@@ -374,7 +374,8 @@ priv fn geometry_arc(
 }
 /// The parameter, in degrees, of the ellipse point seen from the centre at `angle`. It keeps whole turns.
 priv fn ellipse_parameter(rx: f64, ry: f64, angle: f64) -> f64 {
-    if rx == ry { return angle }
+    // Along the axes both are the same, also where one radius is zero.
+    if rx == ry || angle % 90.0 == 0.0 { return angle }
     let (s, c) = (angle * office.base.RADIANS).sin_cos()
     let t = (rx * s).atan2(ry * c) / office.base.RADIANS
     t + ((angle - t) / 360.0).round() * 360.0

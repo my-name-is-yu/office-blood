@@ -1,0 +1,133 @@
+/// Pictures in SVG, as Office draws them: static shapes, text and pictures with their fills, lines, clips and styles.
+/// Animation, scripts, filters, masks, patterns and markers are not drawn; `SvgPicture.is_plain` tells before.
+namespace office.svg
+
+/// Points to a pixel of CSS.
+const PIXEL: f64 = 0.75
+
+/// Reads a number of SVG at `at` and moves `at` behind it and the comma after it. `1.5.5-3` are three numbers.
+fn next_number(s: view str, mut at: u64) -> Option<f64> {
+    skip_blanks(s, mut at)
+    let start = at
+    let i = at
+    if i < s.len() && (s.byte(i) == '+' || s.byte(i) == '-') { i += 1 }
+    let (digits, dot) = (0u64, false)
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' { digits += 1 } else if b == '.' && !dot { dot = true } else { break }
+        i += 1
+    }
+    if digits == 0 { return .None }
+    // An exponent, but not the unit `em`.
+    if i + 1 < s.len() && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        let j = if s.byte(i + 1) == '+' || s.byte(i + 1) == '-' { i + 2 } else { i + 1 }
+        if j < s.len() && s.byte(j) >= '0' && s.byte(j) <= '9' {
+            while j < s.len() && s.byte(j) >= '0' && s.byte(j) <= '9' { j += 1 }
+            i = j
+        }
+    }
+    let v = (try std.num.parse_f64(s[start..i])).ok()?
+    at = i
+    skip_blanks(s, mut at)
+    if v.is_finite() { .Some(v.max(-1e9).min(1e9)) } else { .None }
+}
+/// Moves `at` over white space and commas.
+fn skip_blanks(s: view str, mut at: u64) { while at < s.len() && (s.byte(at) <= ' ' || s.byte(at) == ',') { at += 1 } }
+
+/// All the numbers of a list such as `points`, at most `most`.
+fn number_list(s: view str, most: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let at: u64 = 0
+    while out.len() < most { if next_number(s, mut at) is .Some(v) { out.push(v) } else { break } }
+    out
+}
+
+/// A length in pixels: `whole` is what 100% stands for and `em` the type size.
+fn svg_length(s: view str, whole: f64, em: f64) -> Option<f64> {
+    let t = s.trim()
+    let at: u64 = 0
+    let v = next_number(t, mut at)?
+    .Some(v * match t[at..].trim() {
+        "" | "px" => 1.0, "pt" => 1.0 / PIXEL, "pc" => 16.0, "in" => 96.0, "cm" => 96.0 / 2.54, "mm" => 96.0 / 25.4,
+        "em" | "rem" => em, "ex" => em / 2.0, "%" => whole / 100.0, _ => return .None,
+    })
+}
+/// A part of one: `0.5` or `50%`.
+fn svg_fraction(s: view str) -> Option<f64> { .Some(svg_length(s, 1.0, 1.0)?.max(0.0).min(1.0)) }
+
+/// A colour of CSS; `current` is what `currentColor` stands for.
+fn svg_color(text: view str, current: office.base.Color) -> Option<office.base.Color> {
+    let s = text.trim().lower()
+    if s == "currentcolor" { return .Some(current) }
+    if s == "transparent" { return .Some(office.base.Color.rgba(0, 0, 0, 0)) }
+    if s.starts_with("#") {
+        let digits = s[1..]
+        if digits.len() == 3 || digits.len() == 4 {
+            let long = ""
+            for i in 0..digits.len() {
+                if !digits.is_char_boundary(i) || !digits.is_char_boundary(i + 1) { return .None }
+                long.push(digits[i..i + 1])
+                long.push(digits[i..i + 1])
+            }
+            digits = move long
+        }
+        if digits.len() != 6 && digits.len() != 8 || !digits.is_char_boundary(6) { return .None }
+        let color = office.base.Color.from_hex(digits[..6])?
+        if digits.len() == 6 { return .Some(color) }
+        return .Some(.{ a: office.base.Color.from_hex("0000${digits[6..]}")?.b, ..color })
+    }
+    if s.starts_with("rgb") {
+        let open = s.find("(") ?? { return .None }
+        let inside = s[open + 1..].clone()
+        let list = inside.replace(")", "").replace("/", ",").replace(",", " ")
+        let parts = list.split(" ")
+        let v: Vec<f64> = []
+        for p in parts {
+            if p.trim().is_empty() || v.len() > 3 { continue }
+            v.push(svg_length(p, if v.len() == 3 { 1.0 } else { 255.0 }, 0.0)?)
+        }
+        if v.len() < 3 { return .None }
+        let color = office.base.Color.rgb(v[0].round().to_u8(), v[1].round().to_u8(), v[2].round().to_u8())
+        return .Some(if v.len() > 3 { color.with_opacity(v[3].max(0.0).min(1.0)) } else { color })
+    }
+    office.dml.named_color(s)
+}
+
+/// The value of `transform`: its steps apply from the last to the first.
+fn svg_transform(text: view str) -> office.base.Matrix {
+    let out = office.base.Matrix.identity()
+    let rest = text
+    loop {
+        let open = rest.find("(") ?? { break }
+        let name = rest[..open].trim()
+        let close = rest.find(")") ?? { break }
+        if close < open { break }
+        let v = number_list(rest[open + 1..close], 6)
+        rest = rest[close + 1..]
+        let kind = name.replace(",", "").trim()
+        let step = match kind {
+            "matrix" => if v.len() == 6 { office.base.Matrix.new(v[0], v[1], v[2], v[3], v[4], v[5]) } else { continue },
+            "translate" => if v.len() > 0 { office.base.Matrix.translation(v[0], if v.len() > 1 { v[1] } else { 0.0 }) } else { continue },
+            "scale" => if v.len() > 0 { office.base.Matrix.scaling(v[0], if v.len() > 1 { v[1] } else { v[0] }) } else { continue },
+            "rotate" => if v.len() > 2 { office.base.Matrix.rotation_about(v[0], .{ x: v[1], y: v[2] }) }
+                else if v.len() > 0 { office.base.Matrix.rotation(v[0]) } else { continue },
+            "skewX" => if v.len() > 0 { office.base.Matrix { c: (v[0] * office.base.RADIANS).tan() } } else { continue },
+            "skewY" => if v.len() > 0 { office.base.Matrix { b: (v[0] * office.base.RADIANS).tan() } } else { continue },
+            _ => continue,
+        }
+        out = out.concat(step)
+    }
+    out
+}
+
+/// How a view box of `size` is laid into `box`: `preserveAspectRatio`.
+fn fit_view(view_box: office.base.Rect, box: office.base.Rect, how: view str) -> office.base.Matrix {
+    if view_box.is_empty() || box.is_empty() { return office.base.Matrix.translation(box.x, box.y) }
+    if how.contains("none") { return office.base.Matrix.rect_to_rect(view_box, box) }
+    let (kx, ky) = (box.w / view_box.w, box.h / view_box.h)
+    let k = if how.contains("slice") { kx.max(ky) } else { kx.min(ky) }
+    let (w, h) = (view_box.w * k, view_box.h * k)
+    let x = if how.contains("xMin") { 0.0 } else if how.contains("xMax") { 1.0 } else { 0.5 }
+    let y = if how.contains("YMin") { 0.0 } else if how.contains("YMax") { 1.0 } else { 0.5 }
+    office.base.Matrix.rect_to_rect(view_box, .{ x: box.x + (box.w - w) * x, y: box.y + (box.h - h) * y, w, h })
+}

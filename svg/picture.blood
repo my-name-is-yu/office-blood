@@ -1,0 +1,323 @@
+namespace office.svg
+
+/// How deep elements may sit inside each other, uses of others counted in, and how many may be drawn in all.
+priv const MAX_DEPTH: u64 = 64
+priv const MAX_ELEMENTS: u64 = 500_000
+
+/// Whether the bytes look like an SVG file. Pictures of other formats can hold drawings in their metadata.
+pub fn is_svg(bytes: [u8]) -> bool {
+    let i: u64 = 0
+    while i < bytes.len() && (bytes[i] <= ' ' || i < 3 && bytes[i] >= 0xBB) { i += 1 }
+    if i >= bytes.len() || bytes[i] != '<' { return false }
+    let head = bytes[0..std.num.min(bytes.len(), 4096)]
+    std.bytes.find(head, 0, head.len(), b"<svg") < head.len()
+}
+
+/// An SVG file as read.
+pub struct SvgPicture {
+    priv tree: office.opc.Tree
+    /// The size the picture gives itself, in points.
+    pub width: f64
+    pub height: f64
+    /// Where the view box lands on a page of that size.
+    priv view: office.base.Matrix
+    /// The size of the view box, of which percentages are parts.
+    priv room: office.base.Rect
+    /// Nothing in the file is left out when it is drawn. A picture in another format beside it may be the better choice otherwise.
+    pub is_plain: bool
+}
+/// Reads the file; `.None` when it holds no picture of a size.
+pub fn SvgPicture.read(bytes: [u8], name: str, limits: office.base.Limits) -> Option<SvgPicture> {
+    let (tree, _) = office.opc.Tree.parse_prefix(bytes, name, limits)
+    let root = tree.root()
+    if !tree.is(root, "svg:svg") { return .None }
+    let numbers = number_list(tree.attr(root, "viewBox") ?? "", 4)
+    let room: Option<office.base.Rect> = if numbers.len() == 4 && numbers[2] > 0.0 && numbers[3] > 0.0 { .Some(.{ x: numbers[0], y: numbers[1], w: numbers[2], h: numbers[3] }) } else { .None }
+    let (w, h) = (absolute_length(tree, root, "width"), absolute_length(tree, root, "height"))
+    let shape = if room is .Some(r) { r.h / r.w } else { 0.5 }
+    let width = w ?? (if h is .Some(v) { v / shape } else if room is .Some(r) { r.w } else { 300.0 })
+    let height = h ?? width * shape
+    if !(width > 0.0 && height > 0.0) { return .None }
+    let page = office.base.Rect { w: width * PIXEL, h: height * PIXEL }
+    let view = if room is .Some(r) { fit_view(r, page, tree.attr(root, "preserveAspectRatio") ?? "") } else { office.base.Matrix.scaling(PIXEL, PIXEL) }
+    let is_plain = is_plain(tree)
+    .Some(.{ width: page.w, height: page.h, view, room: room ?? office.base.Rect { w: width, h: height }, is_plain, tree: move tree })
+}
+priv fn absolute_length(t: office.opc.Tree, node: office.opc.Node, name: str) -> Option<f64> {
+    let v = t.attr(node, name)?
+    if v.contains("%") { return .None }
+    let n = svg_length(v, 0.0, 16.0)?
+    if n > 0.0 { .Some(n) } else { .None }
+}
+priv fn is_plain(t: office.opc.Tree) -> bool {
+    for name in ["svg:filter", "svg:mask", "svg:pattern", "svg:marker", "svg:foreignObject", "svg:textPath"] {
+        for _n in t.descendants(t.root(), name) { return false }
+    }
+    true
+}
+
+/// Draws the picture on a page of its own size. Bitmaps inside go into `images`, the store of the document that the page
+/// belongs to. What is not drawn adds a warning.
+pub fn SvgPicture.draw(
+    p: SvgPicture, fonts: office.font.Db, mut images: office.scene.ImageStore, limits: office.base.Limits, mut warnings: office.base.Warnings,
+) -> office.scene.Page {
+    let t: view office.opc.Tree = p.tree
+    let ids: Map<str, office.opc.Node> = Map.new()
+    let rules: Vec<SvgRule> = []
+    collect_names(t, t.root(), 0, mut ids, mut rules)
+    let d = SvgDrawing {
+        tree: t, ids: move ids, rules: move rules, fonts, limits,
+        page: office.scene.PageBuilder.new(p.width, p.height), whole: (p.room.w.hypot(p.room.h) / 2.0f64.sqrt()), room: p.room, drawn: 0, open: [],
+        shaper: office.text.Shaper.new(), shaped: office.text.Shaped.new(),
+    }
+    if !p.is_plain { warnings.add(.SvgImage, "filter, mask, pattern or marker") }
+    d.page.push_clip_rect(.{ w: p.width, h: p.height })
+    d.page.save()
+    d.page.concat(p.view)
+    let style = SvgStyle {}
+    style.apply(t, t.root(), d.rules, d.whole)
+    style.transform = ""
+    d.group(t.root(), style, 0, mut images, mut warnings)
+    d.page.restore()
+    d.page.pop_clip()
+    let SvgDrawing { page, .. } = move d
+    page.finish()
+}
+/// The elements with an id, and the rules of all style sheets.
+priv fn collect_names(t: office.opc.Tree, node: office.opc.Node, depth: u64, mut ids: Map<str, office.opc.Node>, mut rules: Vec<SvgRule>) {
+    if depth > 256 { return }
+    for c in t.children(node) {
+        if t.attr(c, "id") is .Some(id) { if !ids.contains(id.to_owned()) { ids.insert(id.to_owned(), c) } }
+        if t.is(c, "svg:style") { read_rules(t.text(c).to_owned(), mut rules) }
+        collect_names(t, c, depth + 1, mut ids, mut rules)
+    }
+}
+
+/// What drawing needs to know and the page it draws on.
+struct SvgDrawing {
+    tree: view office.opc.Tree
+    ids: Map<str, office.opc.Node>
+    rules: Vec<SvgRule>
+    fonts: view office.font.Db
+    limits: office.base.Limits
+    page: office.scene.PageBuilder
+    /// The diagonal of the view box over the root of two: percentages of lengths without a direction count from it.
+    whole: f64
+    room: office.base.Rect
+    drawn: u64
+    /// The elements that uses stand in now, so that none goes round in circles.
+    open: Vec<office.opc.Node>
+    shaper: office.text.Shaper
+    shaped: office.text.Shaped
+}
+fn SvgDrawing.find(d: SvgDrawing, id: view str) -> Option<office.opc.Node> { .Some(d.ids.get_view(id.to_owned())?.to_owned()) }
+/// The element that `href` names.
+fn SvgDrawing.target(d: SvgDrawing, node: office.opc.Node) -> Option<office.opc.Node> { d.find(reference(d.tree.attr(node, "href") ?? d.tree.attr(node, "xlink:href")?)) }
+/// A length along `x`, `y` or neither.
+fn SvgDrawing.length(d: SvgDrawing, node: office.opc.Node, name: str, whole: f64, em: f64) -> Option<f64> { svg_length(d.tree.attr(node, name)?, whole, em) }
+
+/// Draws the children of `node`, whose own style is `style`.
+fn SvgDrawing.group(
+    mut d: SvgDrawing, node: office.opc.Node, style: SvgStyle, depth: u64, mut images: office.scene.ImageStore, mut warnings: office.base.Warnings,
+) {
+    if depth > MAX_DEPTH { warnings.add(.LimitReached, "depth of a picture"); return }
+    let inside: Vec<office.opc.Node> = []
+    for c in d.tree.children(node) { inside.push(c) }
+    for c in inside { d.element(c, style, depth, mut images, mut warnings) }
+}
+priv fn SvgDrawing.element(
+    mut d: SvgDrawing, node: office.opc.Node, above: SvgStyle, depth: u64, mut images: office.scene.ImageStore, mut warnings: office.base.Warnings,
+) {
+    let t = d.tree
+    d.drawn += 1
+    if d.drawn > MAX_ELEMENTS { return }
+    if d.drawn % 32 == 0 && (try d.limits.check_time()).is_err() { d.drawn = MAX_ELEMENTS; return }
+    let name = t.name(node).to_owned()
+    match name {
+        "svg:g" | "svg:a" | "svg:switch" | "svg:svg" | "svg:use" | "svg:image" | "svg:text" | "svg:path" | "svg:rect" | "svg:circle"
+            | "svg:ellipse" | "svg:line" | "svg:polyline" | "svg:polygon" => {},
+        _ => return,
+    }
+    let style = above.inherit()
+    style.apply(t, node, d.rules, d.whole)
+    if !style.shown || style.opacity <= 0.0 { return }
+    d.page.save()
+    if !style.transform.is_empty() { d.page.concat(svg_transform(style.transform)) }
+    let clipped = !style.clip.is_empty() && d.clip(style.clip)
+    match name {
+        "svg:g" | "svg:a" | "svg:switch" | "svg:svg" | "svg:use" => {
+            let layered = style.opacity < 1.0
+            if layered { d.page.push_layer(.{ opacity: style.opacity }) }
+            if name == "svg:use" { d.use_other(node, style, depth, mut images, mut warnings) }
+            else if name == "svg:svg" { d.inner_view(node, node, style, depth, mut images, mut warnings) }
+            else { d.group(node, style, depth + 1, mut images, mut warnings) }
+            if layered { d.page.pop_layer() }
+        },
+        "svg:image" => d.image(node, style, mut images, mut warnings),
+        "svg:text" => d.text(node, style, mut warnings),
+        _ => { let path = d.outline(node, style); d.paint(path, style, name == "svg:line") },
+    }
+    if clipped { d.page.pop_clip() }
+    d.page.restore()
+}
+/// Draws the element that a `use` names, where it says.
+priv fn SvgDrawing.use_other(
+    mut d: SvgDrawing, node: office.opc.Node, style: SvgStyle, depth: u64, mut images: office.scene.ImageStore, mut warnings: office.base.Warnings,
+) {
+    let target = d.target(node) ?? { return }
+    if depth > MAX_DEPTH || d.open.contains(target) { return }
+    d.open.push(target)
+    d.page.save()
+    d.page.translate(d.length(node, "x", d.room.w, style.size) ?? 0.0, d.length(node, "y", d.room.h, style.size) ?? 0.0)
+    if d.tree.is(target, "svg:symbol") {
+        let own = style.inherit()
+        own.apply(d.tree, target, d.rules, d.whole)
+        d.inner_view(target, node, own, depth, mut images, mut warnings)
+    } else { d.element(target, style, depth + 1, mut images, mut warnings) }
+    d.page.restore()
+    let _ = d.open.try_pop()
+}
+/// Draws the children of an inner `svg`, or of a `symbol`, in its own view box. `sized` has the size.
+priv fn SvgDrawing.inner_view(
+    mut d: SvgDrawing, node: office.opc.Node, sized: office.opc.Node, style: SvgStyle, depth: u64, mut images: office.scene.ImageStore,
+    mut warnings: office.base.Warnings,
+) {
+    let v = number_list(d.tree.attr(node, "viewBox") ?? "", 4)
+    let own = node == sized
+    let box = office.base.Rect {
+        x: if own { d.length(node, "x", d.room.w, style.size) ?? 0.0 } else { 0.0 },
+        y: if own { d.length(node, "y", d.room.h, style.size) ?? 0.0 } else { 0.0 },
+        w: d.length(sized, "width", d.room.w, style.size) ?? d.room.w,
+        h: d.length(sized, "height", d.room.h, style.size) ?? d.room.h,
+    }
+    if box.is_empty() { return }
+    d.page.save()
+    d.page.push_clip_rect(box)
+    if v.len() == 4 { d.page.concat(fit_view(.{ x: v[0], y: v[1], w: v[2], h: v[3] }, box, d.tree.attr(node, "preserveAspectRatio") ?? "")) }
+    else { d.page.translate(box.x, box.y) }
+    d.group(node, style, depth + 1, mut images, mut warnings)
+    d.page.pop_clip()
+    d.page.restore()
+}
+
+/// The same, 0 where the file does not say it.
+priv fn SvgDrawing.place(d: SvgDrawing, node: office.opc.Node, name: str, whole: f64, em: f64) -> f64 { d.length(node, name, whole, em) ?? 0.0 }
+/// The outline of a basic shape or path in its own coordinates.
+priv fn SvgDrawing.outline(d: SvgDrawing, node: office.opc.Node, style: SvgStyle) -> office.base.Path {
+    let t = d.tree
+    let (w, h, em) = (d.room.w, d.room.h, style.size)
+    let out = office.base.Path.new()
+    match t.name(node) {
+        "svg:path" => return read_path(t.attr(node, "d") ?? ""),
+        "svg:rect" => {
+            let r = office.base.Rect { x: d.place(node, "x", w, em), y: d.place(node, "y", h, em), w: d.place(node, "width", w, em), h: d.place(node, "height", h, em) }
+            if r.is_empty() { return out }
+            let (rx, ry) = (d.length(node, "rx", d.room.w, style.size), d.length(node, "ry", d.room.h, style.size))
+            let (rx, ry) = ((rx ?? ry ?? 0.0).max(0.0).min(r.w / 2.0), (ry ?? rx ?? 0.0).max(0.0).min(r.h / 2.0))
+            if rx > 0.0 && ry > 0.0 { out.round_rect(r, rx, ry) } else { out.rect(r) }
+        },
+        "svg:circle" => {
+            let k = (d.length(node, "r", d.whole, style.size) ?? 0.0).max(0.0)
+            if k > 0.0 { out.ellipse(.{ x: d.place(node, "cx", w, em) - k, y: d.place(node, "cy", h, em) - k, w: 2.0 * k, h: 2.0 * k }) }
+        },
+        "svg:ellipse" => {
+            let (rx, ry) = (d.place(node, "rx", w, em), d.place(node, "ry", h, em))
+            if rx > 0.0 && ry > 0.0 { out.ellipse(.{ x: d.place(node, "cx", w, em) - rx, y: d.place(node, "cy", h, em) - ry, w: 2.0 * rx, h: 2.0 * ry }) }
+        },
+        "svg:line" => { out.move_to(.{ x: d.place(node, "x1", w, em), y: d.place(node, "y1", h, em) }); out.line_to(.{ x: d.place(node, "x2", w, em), y: d.place(node, "y2", h, em) }) },
+        "svg:polyline" | "svg:polygon" => {
+            let v = number_list(t.attr(node, "points") ?? "", 2_000_000)
+            for i in 0..v.len() / 2 {
+                let p = office.base.Point { x: v[2 * i], y: v[2 * i + 1] }
+                if i == 0 { out.move_to(p) } else { out.line_to(p) }
+            }
+            if t.is(node, "svg:polygon") && !out.is_empty() { out.close() }
+        },
+        _ => {},
+    }
+    out
+}
+/// Fills and strokes a shape. `open` ones have nothing to fill.
+priv fn SvgDrawing.paint(mut d: SvgDrawing, path: office.base.Path, style: SvgStyle, open: bool) {
+    if path.is_empty() || !style.visible { return }
+    let fills = !open && style.fill != .None && style.fill_opacity > 0.0
+    let strokes = style.stroke != .None && style.stroke_opacity > 0.0 && style.width > 0.0
+    // One of the two can take the opacity by itself.
+    let layered = style.opacity < 1.0 && fills && strokes
+    let opacity = if layered { 1.0 } else { style.opacity }
+    if layered { d.page.push_layer(.{ opacity: style.opacity }) }
+    if fills {
+        let paint = d.server(style.fill, style.fill_opacity * opacity, path)
+        d.page.fill(path, style.fill_rule, paint)
+    }
+    if strokes {
+        let paint = d.server(style.stroke, style.stroke_opacity * opacity, path)
+        d.page.stroke(path, .{ width: style.width, cap: style.cap, join: style.join, miter_limit: style.miter, dash: style.dash.clone(), dash_phase: style.dash_phase }, paint)
+    }
+    if layered { d.page.pop_layer() }
+}
+/// The paint of the scene for `paint` on `path`.
+fn SvgDrawing.server(mut d: SvgDrawing, paint: SvgPaint, opacity: f64, path: office.base.Path) -> office.scene.Paint {
+    match paint {
+        .None => .None,
+        .Color(color) => .Solid(color.with_opacity(opacity)),
+        .Server { id, otherwise } => {
+            if d.find(id) is .Some(node) {
+                if d.gradient(node, opacity, path) is .Some(g) { return d.page.add_gradient(move g) }
+            }
+            if otherwise is .Some(c) { .Solid(c.with_opacity(opacity)) } else { .None }
+        },
+    }
+}
+
+/// Clips what follows to the shapes of a clip path. False when there is no such path.
+priv fn SvgDrawing.clip(mut d: SvgDrawing, id: str) -> bool {
+    let node = d.find(id) ?? { return false }
+    let t = d.tree
+    if !t.is(node, "svg:clipPath") { return false }
+    let (all, rule) = (office.base.Path.new(), office.scene.FillRule.NonZero)
+    let own = SvgStyle {}
+    own.apply(t, node, d.rules, d.whole)
+    let base = svg_transform(own.transform)
+    for c in t.children(node) {
+        let (c, place) = if t.is(c, "svg:use") {
+            (d.target(c) ?? { continue }, svg_transform(t.attr(c, "transform") ?? "").concat(office.base.Matrix.translation(d.length(c, "x", d.room.w, 16.0) ?? 0.0, d.length(c, "y", d.room.h, 16.0) ?? 0.0)))
+        } else { (c, office.base.Matrix.identity()) }
+        let style = own.inherit()
+        style.apply(t, c, d.rules, d.whole)
+        if !style.shown { continue }
+        rule = style.clip_rule
+        all.append(d.outline(c, style), base.concat(place).concat(svg_transform(style.transform)))
+        if all.points.len() > 1_000_000 { break }
+    }
+    d.page.push_clip(all, rule)
+    true
+}
+
+/// Draws a bitmap that the file holds itself.
+priv fn SvgDrawing.image(
+    mut d: SvgDrawing, node: office.opc.Node, style: SvgStyle, mut images: office.scene.ImageStore, mut warnings: office.base.Warnings,
+) {
+    let t = d.tree
+    let data = (t.attr(node, "href") ?? t.attr(node, "xlink:href") ?? "").to_owned()
+    let at = data.find(";base64,") ?? { warnings.add(.SvgImage, "picture outside the file"); return }
+    let packed: Vec<u8> = []
+    let raw: [u8] = data[at + 8..]
+    for b in raw { if b > ' ' && b != '=' { packed.push(b) } }
+    while packed.len() % 4 != 0 { packed.push('=') }
+    let bytes = (try std.enc.base64_decode_vec(packed, .Standard)).ok() ?? { warnings.add(.SvgImage, "damaged picture"); return }
+    let id = images.add(move bytes) ?? { warnings.add(.SvgImage, "kind of picture"); return }
+    let known = images.get(id)
+    let (w, h) = (known.width.to_f64(), known.height.to_f64())
+    let box = office.base.Rect {
+        x: d.length(node, "x", d.room.w, style.size) ?? 0.0, y: d.length(node, "y", d.room.h, style.size) ?? 0.0,
+        w: d.length(node, "width", d.room.w, style.size) ?? w, h: d.length(node, "height", d.room.h, style.size) ?? h,
+    }
+    if box.is_empty() || !style.visible { return }
+    let how = (t.attr(node, "preserveAspectRatio") ?? "").to_owned()
+    d.page.push_clip_rect(box)
+    if style.opacity < 1.0 { d.page.push_layer(.{ opacity: style.opacity }) }
+    d.page.image_in(id, fit_view(.{ w, h }, box, how).apply_rect(.{ w, h }))
+    if style.opacity < 1.0 { d.page.pop_layer() }
+    d.page.pop_clip()
+}

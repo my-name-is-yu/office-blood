@@ -3,6 +3,8 @@ namespace office.chart
 /// A `c:chartSpace` as far as numbers and choices go. Looks stay in the XML: the nodes of `spPr`, `txPr` and the
 /// like are kept and read when they are drawn.
 struct Chart {
+    /// Without `c14:style`, as programs other than Office write charts.
+    unstyled: bool = false
     /// `c:style`, 1 to 48.
     style: u64 = 2
     blanks: Blanks = .Zero

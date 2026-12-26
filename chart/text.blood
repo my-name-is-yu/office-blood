@@ -250,6 +250,7 @@ fn rich_text(
         let style = base.clone()
         style.apply(source, list, mut warnings)
         let props = t.child(p, "a:pPr")
+        if source.plain_runs && !t.child(props, "a:defRPr").exists() && !list.exists() { style = TextStyle { latin: "Arial", size: 18.0, color: base.color } }
         style.apply(source, t.child(props, "a:defRPr"), mut warnings)
         let align = match t.attr(props, "algn") { .Some("l" | "just" | "dist") => 0.0, .Some("r") => 1.0, _ => 0.5 }
         let percent = t.attr_f64(t.child(t.child(props, "a:lnSpc"), "a:spcPct"), "val") ?? 100000.0

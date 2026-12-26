@@ -1,0 +1,70 @@
+namespace office.svg
+
+/// The gradient that `node` describes, for `path`; `.None` when it is none or has no stops.
+fn SvgDrawing.gradient(d: SvgDrawing, node: office.opc.Node, opacity: f64, path: office.base.Path) -> Option<office.scene.Gradient> {
+    let t = d.tree
+    let radial = t.is(node, "svg:radialGradient")
+    if !radial && !t.is(node, "svg:linearGradient") { return .None }
+    // What it does not say itself stands in the one it names.
+    let chain: Vec<office.opc.Node> = [node]
+    while chain.len() < 16 {
+        let next = d.target(chain[chain.len() - 1]) ?? { break }
+        if chain.contains(next) { break }
+        chain.push(next)
+    }
+    let stops: Vec<office.scene.Stop> = []
+    for n in chain {
+        let last: f64 = 0.0
+        for c in t.each(n, "svg:stop") {
+            if stops.len() >= 1000 { break }
+            last = (svg_fraction(t.attr(c, "offset") ?? "0") ?? 0.0).max(last)
+            stops.push(.{ offset: last, color: d.stop_color(c, opacity) })
+        }
+        if !stops.is_empty() { break }
+    }
+    if stops.is_empty() { return .None }
+    let on_page = gradient_attr(t, chain, "gradientUnits") == .Some("userSpaceOnUse")
+    let own = svg_transform(gradient_attr(t, chain, "gradientTransform") ?? "")
+    let matrix = if on_page { own } else {
+        let b = path.tight_bounds()?
+        if !(b.w > 0.0 && b.h > 0.0) { return .None }
+        office.base.Matrix { a: b.w, d: b.h, e: b.x, f: b.y }.concat(own)
+    }
+    let (w, h, k) = if on_page { (d.room.w, d.room.h, d.whole) } else { (1.0f64, 1.0f64, 1.0f64) }
+    let shape: office.scene.GradientShape = if radial {
+        let center = office.base.Point { x: gradient_place(t, chain, "cx", w, w / 2.0), y: gradient_place(t, chain, "cy", h, h / 2.0) }
+        let r = gradient_place(t, chain, "r", k, k / 2.0)
+        if !(r > 0.0) { return .None }
+        .Radial { from: .{ x: gradient_place(t, chain, "fx", w, center.x), y: gradient_place(t, chain, "fy", h, center.y) }, from_radius: gradient_place(t, chain, "fr", k, 0.0).max(0.0).min(r), to: center, to_radius: r }
+    } else { .Linear { from: .{ x: gradient_place(t, chain, "x1", w, 0.0), y: gradient_place(t, chain, "y1", h, 0.0) }, to: .{ x: gradient_place(t, chain, "x2", w, w), y: gradient_place(t, chain, "y2", h, 0.0) } } }
+    let spread: office.scene.Spread = match gradient_attr(t, chain, "spreadMethod") ?? "" { "repeat" => .Repeat, "reflect" => .Reflect, _ => .Pad }
+    .Some(.{ shape, spread, matrix, stops: move stops })
+}
+priv fn gradient_attr(t: office.opc.Tree, chain: [office.opc.Node], name: str) -> Option<str> {
+    for n in chain { if t.attr(n, name) is .Some(v) { return .Some(v.to_owned()) } }
+    .None
+}
+priv fn gradient_place(t: office.opc.Tree, chain: [office.opc.Node], name: str, whole: f64, or: f64) -> f64 {
+    svg_length(gradient_attr(t, chain, name) ?? "", whole, 16.0) ?? or
+}
+priv fn SvgDrawing.stop_color(d: SvgDrawing, node: office.opc.Node, opacity: f64) -> office.base.Color {
+    let t = d.tree
+    let (color, alpha) = (office.base.BLACK, 1.0f64)
+    let texts: Vec<str> = []
+    if t.attr(node, "stop-color") is .Some(v) { texts.push("stop-color:$v") }
+    if t.attr(node, "stop-opacity") is .Some(v) { texts.push("stop-opacity:$v") }
+    for r in d.rules { if r.fits_node(t, node) { texts.push(r.declarations.clone()) } }
+    if t.attr(node, "style") is .Some(v) { texts.push(v.to_owned()) }
+    for text in texts {
+        for part in text.split(";") {
+            let at = part.find(":") ?? { continue }
+            let value = part[at + 1..]
+            match part[..at].trim() {
+                "stop-color" => if svg_color(value, office.base.BLACK) is .Some(c) { color = c },
+                "stop-opacity" => if svg_fraction(value) is .Some(k) { alpha = k },
+                _ => {},
+            }
+        }
+    }
+    color.with_opacity(alpha * opacity)
+}

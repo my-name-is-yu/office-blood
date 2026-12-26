@@ -5,8 +5,8 @@
                                  font + text (shared) ------------/
 
 One Blood package, `office`. One directory per module; the namespace is `office.<dir>`.
-A module may use only modules listed before it (plus the Blood packages `zip xml image color`), with two exceptions: `pdf` takes the
-masks of effects from `raster`, and `emf` the pattern and line helpers of `dml`.
+A module may use only modules listed before it (plus the Blood packages `zip xml image color`), with three exceptions: `pdf` takes the
+masks of effects from `raster`, `emf` the pattern and line helpers of `dml`, and `svg` its colour names.
 
 | Module | Owns |
 |---|---|
@@ -19,6 +19,7 @@ masks of effects from `raster`, and `emf` the pattern and line helpers of `dml`.
 | `opc` | ZIP container with limits, content types, relationships, a compact read-only XML tree with resolved namespaces, `mc:AlternateContent` choice |
 | `math` | Office Math (`m:oMath`) and the formulas of `EQ` fields to a measured box that draws itself; the caller's `MathHost` reads run properties |
 | `emf` | `render`: EMF, EMF+ and WMF pictures (also compressed) to a scene page. It takes the pattern and line helpers of `dml` |
+| `svg` | SVG pictures to a scene page: shapes, text, bitmaps, gradients, clips and style sheets; `is_plain` tells whether anything is left out. It takes the colour names of `dml` |
 | `dml` | DrawingML shared by all formats: theme, colours and transforms, fills, lines, effects, preset and custom geometry, text body, tables, pictures, groups, diagrams, solid shapes (`solid*.blood`, see `docs/solids.md`), ink |
 | `numfmt` | Excel number formats: a format code, a number and a context to text with colour, fill characters and spaces of a given width. Dates of both systems. Used by `chart`, `formula` and `xlsx` |
 | `chart` | Chart parts to scene ops |

@@ -11,7 +11,7 @@ pub fn fill_geometry(
     if fill is .None { return }
     if fill is .Picture(p) {
         if p.embed.is_empty() && !p.link.is_empty() { kit.warnings.add(.ExternalContent, "picture"); return }
-        let picture = kit.picture(part, if p.from_theme { part.theme.part } else { source }, p.embed) ?? { return }
+        let picture = kit.picture_of(part, if p.from_theme { part.theme.part } else { source }, p) ?? { return }
         for g in geometry.paths {
             if g.fill != .None { kit.fill_with_picture(mut page, part, picture, p, g.path, .EvenOdd, area.box, area.turn) }
         }
@@ -35,11 +35,11 @@ fn draw_picture(mut kit: DrawingKit, mut page: office.scene.PageBuilder, part: D
     let fill = read_picture(part.tree, node, part.palette, mut kit.warnings)
     // Without a word about it a picture is stretched, unlike a fill.
     if !child_named(part.tree, node, "tile").exists() && !child_named(part.tree, node, "stretch").exists() { fill.mode = .Stretch(.{}) }
-    if fill.embed.is_empty() {
+    if fill.embed.is_empty() && fill.svg.is_empty() {
         if !fill.link.is_empty() { kit.warnings.add(.ExternalContent, "picture") } else { kit.warnings.add(.ImageMissing, "picture without a file") }
         return
     }
-    let picture = kit.embedded(part, fill.embed) ?? { return }
+    let picture = kit.picture_of(part, part.name, fill) ?? { return }
     for g in geometry.paths {
         if g.fill != .None { kit.fill_with_picture(mut page, part, picture, fill, g.path, .EvenOdd, area.box, area.turn) }
     }
@@ -79,7 +79,7 @@ pub fn DrawingKit.paint_fill(
 ) {
     if fill is .Picture(p) {
         if p.embed.is_empty() && !p.link.is_empty() { kit.warnings.add(.ExternalContent, "picture"); return }
-        let picture = kit.picture(part, if p.from_theme { part.theme.part } else { source }, p.embed) ?? { return }
+        let picture = kit.picture_of(part, if p.from_theme { part.theme.part } else { source }, p) ?? { return }
         kit.fill_with_picture(mut page, part, picture, p, path, .EvenOdd, box, 0.0)
     } else {
         let paint = fill.paint(mut page, box, 0.0)

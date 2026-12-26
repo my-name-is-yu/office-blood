@@ -25,6 +25,8 @@ priv fn draw_diagram_shapes<H: DrawingHost>(
         // Some programs save a drawing without a shape in it.
         if tree.has(shapes, "dsp:sp") || tree.has(shapes, "dsp:grpSp") {
             let rels = part.package.rels_or_empty(drawing, mut kit.warnings)
+            // Some programs keep the pictures with the data only, under the same names.
+            if rels.items.is_empty() { rels = part.package.rels_or_empty(diagram_part(part, ids, "r:dm"), mut kit.warnings) }
             let inner = DrawingPart {
                 package: part.package, tree, rels, theme: part.theme,
                 palette: part.palette.clone(), fonts: part.fonts, options: part.options, name: drawing, above: .Some(part),

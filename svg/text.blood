@@ -1,0 +1,76 @@
+namespace office.svg
+
+/// A stretch of text in one style. `x` and `y` are where it begins when the file says so.
+priv struct TextPiece { text: str, style: SvgStyle, x: Option<f64>, y: Option<f64>, dx: f64, dy: f64 }
+
+/// Draws a `text` element with its `tspan`s.
+fn SvgDrawing.text(mut d: SvgDrawing, node: office.opc.Node, style: SvgStyle, mut warnings: office.base.Warnings) {
+    let pieces: Vec<TextPiece> = []
+    d.collect_text(node, style, 0, mut pieces)
+    let pen = office.base.Point {}
+    let i: u64 = 0
+    while i < pieces.len() {
+        // Text is anchored as a whole up to the next place that the file gives.
+        let end = i + 1
+        while end < pieces.len() && pieces[end].x.is_none() && pieces[end].y.is_none() { end += 1 }
+        let width: f64 = 0.0
+        for k in i..end { width += pieces[k].dx + d.shape_piece(pieces[k], mut warnings) }
+        pen = .{ x: pieces[i].x ?? pen.x, y: pieces[i].y ?? pen.y }
+        pen.x -= match pieces[i].style.anchor { .Start => 0.0, .Middle => width / 2.0, .End => width }
+        for k in i..end {
+            let w = d.shape_piece(pieces[k], mut warnings)
+            pen = .{ x: pen.x + pieces[k].dx, y: pen.y + pieces[k].dy }
+            let s = pieces[k].style.clone()
+            let box = office.base.Path.new()
+            box.rect(.{ x: pen.x, y: pen.y - s.size, w: w.max(1e-6), h: s.size })
+            let paint = d.server(s.fill, s.fill_opacity * s.opacity, box)
+            if s.visible && !paint.is_invisible() {
+                let paints: Vec<office.text.RunPaint> = [.{ paint }]
+                d.shaped.draw(mut d.page, 0, d.shaped.len(), pen, .{}, paints)
+                if s.underline { d.page.fill_rect(.{ x: pen.x, y: pen.y + s.size * 0.08, w, h: s.size * 0.06 }, paint) }
+            }
+            pen.x += w
+        }
+        i = end
+    }
+}
+priv fn SvgDrawing.collect_text(d: SvgDrawing, node: office.opc.Node, style: SvgStyle, depth: u64, mut out: Vec<TextPiece>) {
+    let t = d.tree
+    let (w, h, em) = (d.room.w, d.room.h, style.size)
+    let (x, y) = (svg_length(first_word(t.attr(node, "x") ?? ""), w, em), svg_length(first_word(t.attr(node, "y") ?? ""), h, em))
+    let (dx, dy) = (svg_length(first_word(t.attr(node, "dx") ?? ""), w, em) ?? 0.0, svg_length(first_word(t.attr(node, "dy") ?? ""), h, em) ?? 0.0)
+    // White space runs together into one space.
+    let text = ""
+    let raw = t.text(node).to_owned()
+    for word in raw.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ") {
+        if word.is_empty() { continue }
+        if !text.is_empty() { text.push(" ") }
+        text.push(word)
+    }
+    let inside = t.first_child(node).exists()
+    if !text.is_empty() || x.is_some() || y.is_some() { if out.len() < 10_000 { out.push(.{ text: move text, style: style.clone(), x, y, dx, dy }) } }
+    if !inside || depth > 8 { return }
+    for c in t.children(node) {
+        if !t.is(c, "svg:tspan") && !t.is(c, "svg:a") { continue }
+        let own = style.inherit()
+        own.apply(t, c, d.rules, d.whole)
+        if own.shown { d.collect_text(c, own, depth + 1, mut out) }
+    }
+}
+/// The first of a list of places, one for each letter; the others are not followed.
+priv fn first_word(s: view str) -> str {
+    let parts = s.trim().replace(",", " ").split(" ")
+    if parts.len() > 0 { parts[0].clone() } else { "" }
+}
+/// Shapes a piece into `d.shaped` and gives its width.
+priv fn SvgDrawing.shape_piece(mut d: SvgDrawing, p: TextPiece, mut warnings: office.base.Warnings) -> f64 {
+    let s: view SvgStyle = p.style
+    let family = match s.family { "" | "sans-serif" => "Arial", "serif" => "Times New Roman", "monospace" => "Courier New", _ => s.family.clone() }
+    let look = office.font.Style.new(s.bold, s.italic)
+    let latin = d.fonts.find_latin(family, look)
+    if latin.substituted && !s.family.is_empty() { warnings.add(.FontSubstituted, s.family.clone()) }
+    let run = office.text.RunStyle { latin, east_asian: d.fonts.find(family, look), complex: latin, style: look, size: s.size, letter_spacing: s.spacing }
+    let runs: Vec<office.text.Run> = [.{ end: p.text.len(), style: move run }]
+    d.shaper.shape(d.fonts, p.text, runs, .{}, mut d.shaped, mut warnings)
+    d.shaped.width(0, d.shaped.len(), .{})
+}

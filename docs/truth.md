@@ -239,6 +239,10 @@ believing a number: some files were changed by a program after PowerPoint had sa
   the middle or at the bottom of its box and makes rows of tables lower. That is what PowerPoint 2019, 2021, 2024 and 365 do (15 decks, 600 boxes within 0.02 sizes); 2013 and 2016
   keep the whole line (6 decks, two of them with the very master of one of the others). We follow the newer ones. Below equations the line stays whole in all.
   The descent also bounds the baseline: Meiryo at 105% stands at 0.908 sizes and not at 0.945.
+- **Line feeds inside an `a:t`** end paragraphs: spacing before and after stands at each (`443e54961a`; 18 more decks have them and agree). An empty run gives an empty paragraph
+  its height where there is no `a:endParaRPr` (`cb1d97f41b`).
+- **Placeholders with `idx="4294967295"`** follow the master and not the layout (17 decks; `5553516548`, `eae3618a09` and `82d055d369` tell the two apart).
+- **SVG pictures** are drawn as paths, text and pictures, and not from the bitmap beside them (11 of 13 decks; the two others hold bitmaps only).
 - **Text in diagrams** is the exception: its lines have the height of the font, 1.035 sizes for Arial at 90% (`0b70897cde`, `cc4c59cdb4`), where a text box has 1.08.
   The gap between lines that the font asks for stands above the text, and spacing below 100% comes off there too: the first baseline of Arial at 90% is 0.823 sizes
   down (105 words within 0.1 pt), and that of Calibri 0.83 (32 lines in 13 slide pictures are 1.3 pt off, 1.6 with the
@@ -260,6 +264,10 @@ Exact coordinates come from ten charts in a presentation and one in a document t
 - The title of an axis stays when the axis is deleted.
 - From a workbook that Excel printed (`374d5d572a`, `e8ac916b9c`): the months of a date axis count from its first date, and a year of days gets a label each month; times of one day are
   categories; trend lines that run on make the axis longer and count for the scale; each outer level of categories stands 0.64 type sizes below the one before.
+- **Numbers below a chart** (13 charts without a unit of their own in the pairs): bars take the finer unit when 1.49 type sizes or more stay between two labels and not at 1.41;
+  points at 2.66 and not at 2.2. The label beside the end of a bar begins 5.9 pt from it (3 decks). Its parts have the list separator of Windows between them, a comma in English.
+- **Charts of other programs in PowerPoint** (4 decks of 3 programs): without a `c14:style` axes and grids are black and not grey; Excel keeps the grey. A title whose paragraph has
+  no `a:defRPr` is in Arial at 18 pt, neither bold nor in the size of the chart.
 - A pie leaves 15 pt and another 6% of the room free on each side (two pies, with labels at the inner edge).
 
 ## Excel

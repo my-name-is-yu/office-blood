@@ -1,5 +1,8 @@
 namespace office.pptx
 
+/// The index of placeholders whose place in the layout is gone: they follow the master alone.
+const ORPHAN: i64 = 4294967295
+
 /// What a `p:ph` says.
 @derive(Copy)
 struct Placeholder { kind: PlaceholderKind, index: Option<i64> }
@@ -30,6 +33,7 @@ fn placeholder_node(t: office.opc.Tree, node: office.opc.Node) -> office.opc.Nod
 /// has index 0, which is that of the title.
 fn find_placeholder(above: office.dml.DrawingPart, t: office.opc.Tree, node: office.opc.Node, ph: Placeholder) -> office.opc.Node {
     let in_master = is_master(above)
+    if !in_master && ph.index is .Some(ORPHAN) { return office.opc.NIL }
     let same = t.attr(placeholder_node(t, node), "type") ?? "obj"
     let bare = ph.index.is_none() && t.attr(placeholder_node(t, node), "type").is_none()
     let u = above.tree

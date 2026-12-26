@@ -18,6 +18,8 @@ struct LabelSpec {
     layout: Layout = Layout {}
     /// The width for the text where the file gives the label a size.
     width: Option<f64> = .None
+    /// That of the whole box, when the file sets it.
+    height: Option<f64> = .None
     style: TextStyle
     look: office.dml.Look
     turn: f64 = 0.0
@@ -166,7 +168,9 @@ priv fn LabelSpec.with(s: LabelSpec, looks: Looks, group: Group, node: office.op
     }
     out.layout = read_layout(t, node)
     // The size of the box, with 3 pt on either side.
-    if read_layout_in(t, find_ext(t, node, "c15:layout")).w is .Some(w) { out.width = .Some((w * looks.source.width - 6.0).max(1.0)) }
+    let own = read_layout_in(t, find_ext(t, node, "c15:layout"))
+    if own.w is .Some(w) { out.width = .Some((w * looks.source.width - 2.0 * SIDE).max(1.0)) }
+    if own.h is .Some(h) { out.height = .Some(h * looks.source.height) }
     let body = t.child(node, "c:txPr")
     if body.exists() {
         out.style.apply_body(looks.source, body, mut warnings)
@@ -208,7 +212,8 @@ fn LabelBook.block(b: LabelBook, mut pen: Pen, source: Source, s: LabelSpec, fac
         if s.value { parts.push(value) }
         if s.percent { parts.push(percent) }
         if s.size && !facts.size.is_nan() { parts.push(NumberLook.parse(s.format ?? "General").show(facts.size, habits)) }
-        let between = s.separator ?? (if s.percent && !s.value { "\n" } else { "; " })
+        // The list separator of the country: a semicolon where numbers have a comma.
+        let between = s.separator ?? (if s.percent && !s.value { "\n" } else if habits.country.point == ',' { "; " } else { ", " })
         let text = ""
         for p in parts {
             if p.is_empty() { continue }
@@ -230,7 +235,9 @@ fn LabelBook.draw(
     let framed = s.look.line.is_visible() || (match s.look.fill { .None | .Some(.None) => false, _ => true })
     let key_size = if key.is_some() { s.style.size * 0.6 } else { 0.0 }
     let extra = if key.is_some() { key_size + 2.83 } else { 0.0 }
-    let (w, h) = (block.width + extra + (if framed { 6.0 } else { 0.0 }), block.height + (if framed { 3.0 } else { 0.0 }))
+    let (w, h) = if framed {
+        ((block.width + extra).max(s.width ?? 0.0) + 2.0 * SIDE, (block.height + 3.0).max(s.height ?? 0.0))
+    } else { (block.width + extra, block.height) }
     let at = center
     let moved = false
     if s.layout.x is .Some(x) { at.x = if s.layout.x_edge { x * source.width + w / 2.0 } else { at.x + x * source.width }; moved = moved || x != 0.0 }
@@ -252,13 +259,17 @@ fn LabelBook.draw(
     if turned { pen.page.save(); pen.page.concat(office.base.Matrix.rotation_about(s.turn, at)) }
     let box = office.base.Rect { x: at.x - w / 2.0, y: at.y - h / 2.0, w, h }
     if framed { pen.shape_rect(source, box, s.look) }
-    if key is .Some(k) { draw_key(mut pen, source, k, .{ x: box.x + (if framed { 3.0 } else { 0.0 }), y: at.y - key_size / 2.0, w: key_size, h: key_size }) }
+    if key is .Some(k) { draw_key(mut pen, source, k, .{ x: box.x + (if framed { SIDE } else { 0.0 }), y: at.y - key_size / 2.0, w: key_size, h: key_size }) }
     block.draw(mut pen, .{ x: at.x + extra / 2.0 - block.width / 2.0, y: at.y - block.height / 2.0 })
     if turned { pen.page.restore() }
 }
+/// The free space left and right of the text in the box of a label.
+priv const SIDE: f64 = 3.0
 /// The centre of a label of the size of `block` that stands beside `anchor` in the direction `way`; `(0, 0)` puts it
 /// on the anchor.
 fn beside(block: TextBlock, turn: f64, anchor: office.base.Point, way: office.base.Point, gap: f64) -> office.base.Point {
     let (w, h) = block.turned_size(turn)
-    .{ x: anchor.x + way.x * (gap + w / 2.0), y: anchor.y + way.y * (gap + h / 2.0) }
+    // Beside a point the free sides of the box count too.
+    let side = if gap > 0.0 { SIDE } else { 0.0 }
+    .{ x: anchor.x + way.x * (gap + side + w / 2.0), y: anchor.y + way.y * (gap + h / 2.0) }
 }

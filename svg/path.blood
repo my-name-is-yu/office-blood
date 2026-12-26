@@ -1,0 +1,128 @@
+namespace office.svg
+
+/// The most steps read of one path.
+priv const MAX_STEPS: u64 = 1_000_000
+
+/// Reads the `d` of a path up to the first mistake, as the standard asks.
+fn read_path(d: view str) -> office.base.Path {
+    let out = office.base.Path.new()
+    let (at, steps): (u64, u64) = (0, 0)
+    let command: u8 = 0
+    let (pen, start) = (office.base.Point {}, office.base.Point {})
+    // The control point that `s` and `t` mirror, after a curve of their own kind.
+    let (last, last_kind): (office.base.Point, u8) = (.{}, 0)
+    while steps < MAX_STEPS {
+        steps += 1
+        skip_blanks(d, mut at)
+        if at >= d.len() { break }
+        let b = d.byte(at)
+        if b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' { command = b; at += 1 }
+        else if command == 0 || command == 'z' || command == 'Z' { break }
+        let relative = command >= 'a'
+        let kind = if relative { command - 32 } else { command }
+        let base = if relative { pen } else { office.base.Point {} }
+        if kind == 'Z' {
+            out.close()
+            pen = start
+            last_kind = 0
+            continue
+        }
+        if kind == 'A' {
+            let arc = next_arc(d, mut at) ?? { break }
+            let to = base.add(arc.to)
+            add_arc(mut out, pen, arc, to)
+            pen = to
+            last_kind = 0
+            continue
+        }
+        let count: u64 = match kind { 'M' | 'L' | 'T' => 2, 'H' | 'V' => 1, 'S' | 'Q' => 4, 'C' => 6, _ => break }
+        let v: [f64; 6] = [0.0; 6]
+        let whole = true
+        for i in 0..count { if next_number(d, mut at) is .Some(n) { v[i] = n } else { whole = false; break } }
+        if !whole { break }
+        // The pairs of it as points.
+        let q: [office.base.Point; 3] = [.{ x: base.x + v[0], y: base.y + v[1] }, .{ x: base.x + v[2], y: base.y + v[3] }, .{ x: base.x + v[4], y: base.y + v[5] }]
+        match kind {
+            'M' => {
+                pen = q[0]
+                start = pen
+                out.move_to(pen)
+                // More points after the first are lines.
+                command = if relative { 'l' } else { 'L' }
+            },
+            'L' => { pen = q[0]; out.line_to(pen) },
+            'H' => { pen = .{ x: base.x + v[0], y: pen.y }; out.line_to(pen) },
+            'V' => { pen = .{ x: pen.x, y: base.y + v[0] }; out.line_to(pen) },
+            'C' => { last = q[1]; let to = q[2]; out.cubic_to(q[0], last, to); pen = to },
+            'S' => {
+                let first = if last_kind == 'C' || last_kind == 'S' { pen.scale(2.0).sub(last) } else { pen }
+                last = q[0]
+                let to = q[1]
+                out.cubic_to(first, last, to)
+                pen = to
+            },
+            'Q' => { last = q[0]; let to = q[1]; out.quad_to(last, to); pen = to },
+            _ => {
+                last = if last_kind == 'Q' || last_kind == 'T' { pen.scale(2.0).sub(last) } else { pen }
+                let to = q[0]
+                out.quad_to(last, to)
+                pen = to
+            },
+        }
+        last_kind = kind
+    }
+    out
+}
+@derive(Copy)
+priv struct ArcStep { rx: f64, ry: f64, turn: f64, large: bool, sweep: bool, to: office.base.Point }
+priv fn next_arc(d: view str, mut at: u64) -> Option<ArcStep> {
+    let rx = next_number(d, mut at)?
+    let ry = next_number(d, mut at)?
+    let turn = next_number(d, mut at)?
+    let large = next_flag(d, mut at)?
+    let sweep = next_flag(d, mut at)?
+    let x = next_number(d, mut at)?
+    let y = next_number(d, mut at)?
+    .Some(.{ rx: rx.abs(), ry: ry.abs(), turn, large, sweep, to: .{ x, y } })
+}
+/// The flags of an arc are one digit each and need nothing between them and the next number.
+priv fn next_flag(d: view str, mut at: u64) -> Option<bool> {
+    skip_blanks(d, mut at)
+    if at >= d.len() || d.byte(at) != '0' && d.byte(at) != '1' { return .None }
+    at += 1
+    .Some(d.byte(at - 1) == '1')
+}
+/// Adds the arc from `from` to `to` as cubics. The standard gives the way to its centre in appendix B.2.4.
+priv fn add_arc(mut out: office.base.Path, from: office.base.Point, a: ArcStep, to: office.base.Point) {
+    if from == to { return }
+    if a.rx == 0.0 || a.ry == 0.0 { out.line_to(to); return }
+    let (sin, cos) = (a.turn * office.base.RADIANS).sin_cos()
+    let (dx, dy) = ((from.x - to.x) / 2.0, (from.y - to.y) / 2.0)
+    let (x, y) = (cos * dx + sin * dy, cos * dy - sin * dx)
+    // Radii that do not reach grow until they do.
+    let far = (x / a.rx).hypot(y / a.ry)
+    let (rx, ry) = if far > 1.0 { (a.rx * far, a.ry * far) } else { (a.rx, a.ry) }
+    let (u, w) = (x / rx, y / ry)
+    let square = (u * u + w * w).max(1e-30)
+    let k = ((1.0 - square) / square).max(0.0).sqrt() * if a.large == a.sweep { -1.0 } else { 1.0 }
+    let (cx, cy) = (k * w, -k * u)
+    let begin = (w - cy).atan2(u - cx)
+    let sweep = (-w - cy).atan2(-u - cx) - begin
+    if a.sweep && sweep < 0.0 { sweep += 2.0 * std.f64.PI }
+    if !a.sweep && sweep > 0.0 { sweep -= 2.0 * std.f64.PI }
+    // Maps the unit circle around the centre to the page.
+    let middle = office.base.Point {
+        x: cos * cx * rx - sin * cy * ry + (from.x + to.x) / 2.0,
+        y: sin * cx * rx + cos * cy * ry + (from.y + to.y) / 2.0,
+    }
+    let m = office.base.Matrix { a: cos * rx, b: sin * rx, c: -sin * ry, d: cos * ry, e: middle.x, f: middle.y }
+    let n = (sweep.abs() / (std.f64.PI / 2.0) - 1e-9).ceil().max(1.0)
+    let step = sweep / n
+    let bend = 4.0 / 3.0 * (step / 4.0).tan()
+    for i in 0..n.to_u64() {
+        let (s0, c0) = (begin + step * i.to_f64()).sin_cos()
+        let (s1, c1) = (begin + step * (i + 1).to_f64()).sin_cos()
+        let end = if i + 1 == n.to_u64() { to } else { m.apply(.{ x: c1, y: s1 }) }
+        out.cubic_to(m.apply(.{ x: c0 - bend * s0, y: s0 + bend * c0 }), m.apply(.{ x: c1 + bend * s1, y: s1 - bend * c1 }), end)
+    }
+}

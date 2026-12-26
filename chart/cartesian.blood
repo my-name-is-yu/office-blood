@@ -168,7 +168,7 @@ priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart:
     let between = p.set.is_between(chart)
     if across {
         let range = p.set.across_range(chart)
-        range.steps = steps_for(p.field.is_flat(.Across), p.field.length(.Across), p.x_view, line)
+        range.steps = steps_for(p.field.is_flat(.Across), p.field.length(.Across), p.x_view, line, SCATTER_GAP)
         p.field.x = value_scale(p.set.x_axis, range)
     } else if p.set.is_dated(p.categories) {
         let label = if p.field.is_flat(.Across) && p.x_view.asked_turn != .Some(0.0) { p.x_view.style.size * 1.3 } else { p.x_view.widest_label().max(line) * 1.2 }
@@ -178,16 +178,19 @@ priv fn PlacedSet.arrange(mut p: PlacedSet, mut pen: Pen, source: Source, chart:
     range.add(p.trends.values.min)
     range.add(p.trends.values.max)
     if more is .Some(m) { range.add(m.min); range.add(m.max) }
-    range.steps = steps_for(p.field.is_flat(.Up), p.field.length(.Up), p.y_view, line)
+    range.steps = steps_for(p.field.is_flat(.Up), p.field.length(.Up), p.y_view, line, BAR_GAP)
     p.field.y = value_scale(p.set.y_axis, range)
     let reach = if !p.field.is_flat(.Across) { if fixed { p.field.side_room(p.set.x_axis, source.width) } else { room.w * 0.5 } } else if fixed { (source.height - p.field.box.bottom() - LABEL_GAP * 1.5).max(room.h * 0.1) } else { room.h * 0.4 }
     p.x_view.arrange(mut pen, source, p.set.x_axis, p.field, p.categories, chart.habits, reach, fixed)
     p.y_view.arrange(mut pen, source, p.set.y_axis, p.field, p.categories, chart.habits, room.w * 0.5, fixed)
 }
+/// The least space between the numbers below a chart, in type sizes, for which Office takes the finer unit: below bars, and
+/// below points. `docs/truth.md` has the measurements.
+priv const BAR_GAP: f64 = 1.45
+priv const SCATTER_GAP: f64 = 2.4
 /// How many labels go side by side on a value axis.
-priv fn steps_for(flat: bool, length: f64, view: AxisView, line: f64) -> f64 {
-    // Labels side by side keep some space between them.
-    let size = if flat { view.widest_label() + view.style.size * 0.75 } else { line }
+priv fn steps_for(flat: bool, length: f64, view: AxisView, line: f64, gap: f64) -> f64 {
+    let size = if flat { view.widest_label() + view.style.size * gap } else { line }
     if size > 0.0 { (length / size).floor() } else { 10.0 }
 }
 priv fn PlacedSet.draw_groups(p: PlacedSet, mut pen: Pen, source: Source, looks: Looks, chart: Chart, wanted: GroupKind -> bool) fails { office.base.Error } {

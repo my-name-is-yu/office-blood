@@ -1,0 +1,171 @@
+namespace office.svg
+
+/// What `fill` or `stroke` says.
+@derive(Eq)
+enum SvgPaint {
+    None
+    Color { color: office.base.Color }
+    /// A gradient by its id, and the colour to take when there is none.
+    Server { id: str, otherwise: Option<office.base.Color> }
+}
+@derive(Copy, Eq)
+enum Anchor { Start, Middle, End }
+
+/// The style of an element. All but the last four pass on to the elements inside.
+struct SvgStyle {
+    fill: SvgPaint = .Color(office.base.BLACK)
+    stroke: SvgPaint = .None
+    fill_opacity: f64 = 1.0
+    stroke_opacity: f64 = 1.0
+    fill_rule: office.scene.FillRule = .NonZero
+    clip_rule: office.scene.FillRule = .NonZero
+    width: f64 = 1.0
+    cap: office.scene.LineCap = .Butt
+    join: office.scene.LineJoin = .Miter
+    miter: f64 = 4.0
+    dash: Vec<f64> = []
+    dash_phase: f64 = 0.0
+    color: office.base.Color = office.base.BLACK
+    family: str = ""
+    size: f64 = 16.0
+    bold: bool = false
+    italic: bool = false
+    underline: bool = false
+    anchor: Anchor = .Start
+    spacing: f64 = 0.0
+    visible: bool = true
+    opacity: f64 = 1.0
+    shown: bool = true
+    /// The id of the clip path, or empty.
+    clip: str = ""
+    transform: str = ""
+}
+
+/// The style that elements inside one of style `s` begin with.
+fn SvgStyle.inherit(s: SvgStyle) -> SvgStyle {
+    let out = s.clone()
+    out.opacity = 1.0
+    out.shown = true
+    out.clip = ""
+    out.transform = ""
+    out
+}
+/// Takes in one property. `whole` is the length that percentages count from. Unknown names and values change nothing.
+fn SvgStyle.set(mut s: SvgStyle, name: view str, value: view str, whole: f64) {
+    let v = value.to_owned().replace("!important", "").trim().clone()
+    if v.is_empty() || v == "inherit" { return }
+    match name {
+        "color" => if svg_color(v, s.color) is .Some(c) { s.color = c },
+        "fill" => if s.paint(v) is .Some(p) { s.fill = move p },
+        "stroke" => if s.paint(v) is .Some(p) { s.stroke = move p },
+        "fill-opacity" => if svg_fraction(v) is .Some(k) { s.fill_opacity = k },
+        "stroke-opacity" => if svg_fraction(v) is .Some(k) { s.stroke_opacity = k },
+        "opacity" => if svg_fraction(v) is .Some(k) { s.opacity = k },
+        "fill-rule" => s.fill_rule = if v == "evenodd" { .EvenOdd } else { .NonZero },
+        "clip-rule" => s.clip_rule = if v == "evenodd" { .EvenOdd } else { .NonZero },
+        "stroke-width" => if svg_length(v, whole, s.size) is .Some(w) { s.width = w.max(0.0) },
+        "stroke-linecap" => s.cap = match v { "round" => .Round, "square" => .Square, _ => .Butt },
+        "stroke-linejoin" => s.join = match v { "round" => .Round, "bevel" => .Bevel, _ => .Miter },
+        "stroke-miterlimit" => if svg_length(v, 1.0, 1.0) is .Some(m) { s.miter = m.max(1.0) },
+        "stroke-dashoffset" => if svg_length(v, whole, s.size) is .Some(d) { s.dash_phase = d },
+        "stroke-dasharray" => {
+            let list = number_list(v, 64)
+            let sum: f64 = 0.0
+            for d in mut list { d = d.max(0.0); sum += d }
+            s.dash = if sum > 0.0 { move list } else { [] }
+        },
+        "font-family" => {
+            let first = v.split(",")
+            if first.len() > 0 { s.family = first[0].replace("'", "").replace("\"", "").trim() }
+        },
+        "font-size" => if svg_length(v, s.size, s.size) is .Some(z) { s.size = z.max(0.0).min(100_000.0) },
+        "font-weight" => s.bold = match v { "bold" | "bolder" => true, "normal" | "lighter" => false, _ => (svg_length(v, 1.0, 1.0) ?? 400.0) >= 600.0 },
+        "font-style" => s.italic = v == "italic" || v == "oblique",
+        "text-decoration" => s.underline = v.contains("underline"),
+        "text-anchor" => s.anchor = match v { "middle" => .Middle, "end" => .End, _ => .Start },
+        "letter-spacing" => s.spacing = svg_length(v, s.size, s.size) ?? 0.0,
+        "visibility" => s.visible = v == "visible",
+        "display" => s.shown = v != "none",
+        "clip-path" => s.clip = reference(v),
+        "transform" => s.transform = move v,
+        _ => {},
+    }
+}
+priv fn SvgStyle.paint(s: SvgStyle, v: str) -> Option<SvgPaint> {
+    if v == "none" { return .Some(.None) }
+    if v.starts_with("url(") {
+        let end = v.find(")") ?? v.len()
+        return .Some(.Server { id: reference(v), otherwise: svg_color(v[std.num.min(end + 1, v.len())..], s.color) })
+    }
+    .Some(.Color(svg_color(v, s.color)?))
+}
+/// The id in `url(#id)`, or in `#id`. Empty for anything else.
+fn reference(v: view str) -> str {
+    let at = v.find("#") ?? { return "" }
+    let end = v.find(")") ?? v.len()
+    if end <= at { return "" }
+    let id: str = v[at + 1..end].clone()
+    id.replace("'", "").replace("\"", "").clone()
+}
+
+/// A rule of a style sheet with one simple selector: a tag, a class, an id or tags with them.
+struct SvgRule { tag: str, class: str, id: str, declarations: str }
+
+/// Reads the rules of a `style` element. Selectors of more than one step and rules in `@` blocks are left out.
+fn read_rules(text: str, mut out: Vec<SvgRule>) {
+    // Comments may hold braces.
+    let clean = ""
+    let first = true
+    for part in text.replace("<!--", "").replace("-->", "").split("/*") {
+        if first { clean.push(part) } else { let end = part.find("*/") ?? { continue }; clean.push(part[end + 2..]) }
+        first = false
+    }
+    for block in clean.split("}") {
+        let open = block.find("{") ?? { continue }
+        let body = block[open + 1..].clone()
+        let selectors = block[..open].clone()
+        for selector in selectors.split(",") {
+            let s = selector.trim().clone()
+            if s.is_empty() || s.contains(" ") || s.contains("@") || s.contains(">") || s.contains(":") || s.contains("[") || out.len() >= 10_000 { continue }
+            let rule = SvgRule { tag: "", class: "", id: "", declarations: body.clone() }
+            let end = std.num.min(s.find(".") ?? s.len(), s.find("#") ?? s.len())
+            if s[..end] != "*" { rule.tag = s[..end].clone() }
+            if s[end..].starts_with("#") { rule.id = s[end + 1..].clone() }
+            else if end < s.len() { rule.class = s[end + 1..].clone() }
+            // Two classes at once are rare.
+            if !rule.class.contains(".") && !rule.id.contains(".") { out.push(move rule) }
+        }
+    }
+}
+/// How strongly a rule holds against others: those of ids come last.
+priv fn SvgRule.weight(r: SvgRule) -> u64 { if !r.id.is_empty() { 3 } else if r.class.is_empty() { 0 } else if r.tag.is_empty() { 1 } else { 2 } }
+priv fn SvgRule.fits(r: SvgRule, tag: view str, id: view str, classes: view str) -> bool {
+    if !r.tag.is_empty() && r.tag != tag || !r.id.is_empty() && r.id != id { return false }
+    if r.class.is_empty() { return true }
+    for c in classes.to_owned().split(" ") { if c.trim() == r.class { return true } }
+    false
+}
+/// Takes in the attributes of `node`, then what the rules say of it, then its own `style`.
+fn SvgStyle.apply(mut s: SvgStyle, t: office.opc.Tree, node: office.opc.Node, rules: [SvgRule], whole: f64) {
+    if t.attr(node, "color") is .Some(v) { s.set("color", v, whole) }
+    for i in 0..t.attr_count(node) {
+        let (name, value) = t.attr_at(node, i)
+        if name != "style" && name != "color" { s.set(name, value, whole) }
+    }
+    if rules.len() > 0 {
+        for weight in 0u64..4 {
+            for r in rules { if r.weight() == weight && r.fits_node(t, node) { s.declare(r.declarations, whole) } }
+        }
+    }
+    if t.attr(node, "style") is .Some(v) { s.declare(v.to_owned(), whole) }
+}
+/// Takes in declarations such as `fill: red; stroke: none`.
+fn SvgStyle.declare(mut s: SvgStyle, text: str, whole: f64) {
+    for d in text.split(";") {
+        let at = d.find(":") ?? { continue }
+        s.set(d[..at].trim(), d[at + 1..], whole)
+    }
+}
+fn SvgRule.fits_node(r: SvgRule, t: office.opc.Tree, node: office.opc.Node) -> bool {
+    r.fits(t.name(node).to_owned().replace("svg:", ""), t.attr(node, "id") ?? "", t.attr(node, "class") ?? "")
+}

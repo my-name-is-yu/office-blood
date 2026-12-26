@@ -39,10 +39,10 @@ priv fn tiny_deck() -> Vec<u8> fails { zip.Error } {
     a.put("ppt/_rels/presentation.xml.rels", relations([("s1", "slide", "slides/s1.xml"), ("s2", "slide", "slides/s2.xml"), ("s3", "slide", "slides/s3.xml")]), .Deflated)?
     let place = "<a:xfrm><a:off x='127000' y='254000'/><a:ext cx='1270000' cy='381000'/></a:xfrm>"
     a.put("ppt/m.xml", "<p:sldMaster $NAMESPACES><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val='0000FF'/></a:solidFill></p:bgPr></p:bg><p:spTree>${title_box(place, "master prompt", "FF0000")}</p:spTree></p:cSld></p:sldMaster>", .Deflated)?
-    a.put("ppt/l.xml", "<p:sldLayout $NAMESPACES><p:cSld><p:spTree>${title_box("", "layout prompt", "")}</p:spTree></p:cSld></p:sldLayout>", .Deflated)?
+    a.put("ppt/l.xml", "<p:sldLayout $NAMESPACES><p:cSld><p:spTree>${title_box(place, "layout prompt", "00AA00")}</p:spTree></p:cSld></p:sldLayout>", .Deflated)?
     a.put("ppt/_rels/l.xml.rels", relations([("m", "slideMaster", "m.xml")]), .Deflated)?
     for (name, show) in [("s1", "1"), ("s2", "0"), ("s3", "1")] {
-        a.put("ppt/slides/$name.xml", "<p:sld $NAMESPACES show='$show'><p:cSld><p:spTree>${title_box("", "Title $name", "")}<p:sp><p:nvSpPr><p:cNvPr id='4' name='b'/><p:cNvSpPr/><p:nvPr><p:ph/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id='3' name='p'/><p:cNvSpPr/><p:nvPr><p:ph type='pic' idx='9'/></p:nvPr></p:nvSpPr><p:spPr>$place</p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>typed</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>", .Deflated)?
+        a.put("ppt/slides/$name.xml", "<p:sld $NAMESPACES show='$show'><p:cSld><p:spTree>${title_box("", "Title $name", "")}<p:sp><p:nvSpPr><p:cNvPr id='4' name='b'/><p:cNvSpPr/><p:nvPr><p:ph/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id='3' name='p'/><p:cNvSpPr/><p:nvPr><p:ph type='pic' idx='9'/></p:nvPr></p:nvSpPr><p:spPr>$place</p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>typed</a:t></a:r></a:p></p:txBody></p:sp><p:sp><p:nvSpPr><p:cNvPr id='5' name='o'/><p:cNvSpPr/><p:nvPr><p:ph type='title' idx='4294967295'/></p:nvPr></p:nvSpPr><p:spPr/></p:sp></p:spTree></p:cSld></p:sld>", .Deflated)?
         a.put("ppt/slides/_rels/$name.xml.rels", relations([("l", "slideLayout", "../l.xml")]), .Deflated)?
     }
     zip.Archive.to_bytes(a)
@@ -60,17 +60,19 @@ test "slides follow their layout and master" {
     assert d.bookmarks[1].title == "Title s3" && d.bookmarks[1].dest.page == 1
     // White paper, the background of the master, and the box of its title with its fill; no prompts.
     let boxes: Vec<office.scene.RectF> = []
-    // Of the title, and of the placeholder without type and index, which is taken for one.
-    let red: u64 = 0
+    // Green from the layout for the title, and for the placeholder without type and index, which is taken for one; red from
+    // the master for the one that has lost its place in the layout.
+    let (red, green): (u64, u64) = (0, 0)
     for op in d.pages[0].ops {
         if op is .FillRect { rect, .. } { boxes.push(rect) }
         if op is .Fill { path, paint, .. } {
-            if paint == .Solid(office.base.Color.from_rgb24(0xFF0000)) {
-                if d.pages[0].geometry.range_bounds(d.pages[0].range(path)) == .Some(.{ x: 10.0, y: 20.0, w: 100.0, h: 30.0 }) { red += 1 }
+            if d.pages[0].geometry.range_bounds(d.pages[0].range(path)) == .Some(.{ x: 10.0, y: 20.0, w: 100.0, h: 30.0 }) {
+                if paint == .Solid(office.base.Color.from_rgb24(0xFF0000)) { red += 1 }
+                if paint == .Solid(office.base.Color.from_rgb24(0x00AA00)) { green += 1 }
             }
         }
     }
-    assert red == 2
+    assert red == 1 && green == 2
     assert !d.pages[0].text.contains("prompt") && !d.pages[0].text.contains("typed")
 }
 test "fonts that nobody knows become those of the program that wrote the file" {
