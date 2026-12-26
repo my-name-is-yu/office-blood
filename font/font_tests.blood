@@ -187,6 +187,8 @@ test "missing families get a stand-in with close widths and keep their own line 
         assert db.face(db.find("No Such Font", Style {}).id).names().family == "Liberation Sans"
         let yu = db.find("游ゴシック Light", Style {})
         assert db.face(yu.id).names().family == "IPAGothic" && yu.east_asian
+        // Free Japanese fonts are known as such by any name, though the English one says nothing of Japanese.
+        for free in ["IPAexゴシック", "IPAex明朝", "Takao Pゴシック"] { assert db.find(free, Style {}).east_asian && db.is_measured(free) }
         let gothic = db.find_latin("游ゴシック Light", Style {})
         assert gothic.yen && !gothic.made_bold && db.find("ＭＳ Ｐ明朝", Style { weight: 700 }).made_bold && !db.find("ＭＳ Ｐ明朝", Style {}).made_bold
         assert db.face(gothic.id).names().family == "Liberation Sans" && gothic.signs is .Some(id) && db.face(id).names().family == "IPAGothic"

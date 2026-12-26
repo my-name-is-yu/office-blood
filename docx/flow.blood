@@ -545,7 +545,7 @@ priv fn Engine.place_anchors(
             continue
         }
         if known is .Some(r) { rect = .{ x: r.x, y: r.y, ..rect } } else {
-            if line == 0 && (cx.model.settings.mode >= 15 && f.must_move(anchor, rect) || f.body && !f.at_top && f.is_lost(a.drawing)) {
+            if line == 0 && (cx.model.settings.mode >= 15 && f.must_move(anchor, .{ h: rect.h + d.extra.bottom, ..rect }) || f.body && !f.at_top && f.is_lost(a.drawing)) {
                 f.too_low = true
                 for s in stories { e.release_story(s) }
                 return
@@ -641,10 +641,10 @@ fn Flow.find_place(f: Flow, r: office.base.Rect, apart: bool, gap: Option<f64>) 
 }
 /// Tables beside each other stand a little apart even without distances.
 const MIN_TABLE_GAP: f64 = 0.75
-/// Whether a paragraph goes to the next page because an object that its text goes around does not end above the bottom margin, as in
-/// Word 2013 and later. Not when the object would not fit there either, nor from the top of a page.
+/// Whether a paragraph goes to the next page because an object that its text goes around does not end above the bottom margin, with its
+/// outline and shadow, as in Word 2013 and later. Not when the object would not fit there either, nor from the top of a page.
 priv fn Flow.must_move(f: Flow, a: Anchor, r: office.base.Rect) -> bool {
-    f.body && !f.at_top && f.turn == .Horizontal && a.wrap is .Square | .Tight | .TopAndBottom && a.vertical.from is .Paragraph | .Line
+    f.body && !f.at_top && f.turn == .Horizontal && a.wrap != .None && a.vertical.from is .Paragraph | .Line
         && r.bottom() > f.margin.bottom() + 0.1 && match a.vertical.at { .Offset { points } => points + r.h <= f.margin.h, _ => false }
 }
 /// Moves an object that must not overlap others beside or below them, and one that would leave the page back onto it.

@@ -82,7 +82,7 @@ struct Known {
 /// Cascadia Mono and Microsoft Sans Serif are the distances of lines in documents that Word exported (2 to 13 of each), and the measures of Rockwell,
 /// Gill Sans MT, Bookman Old Style, Lato to Tenorite and the ST fonts those that PDFs of Office state for them (4 to 35 of each). The descent of
 /// Constantia, Bookman Old Style and Tw Cen MT follows from where the first lines of presentations stand (2 or 3 decks of each).
-priv const KNOWN: [Known; 121] = [
+priv const KNOWN: [Known; 123] = [
     .{ key: "calibri", group: .LatinSans, like: "carlito", ascent: 0.95215, descent: 0.26855, gap: 0.0 },
     .{ key: "cambria", group: .LatinSerif, like: "caladea", ascent: 0.95020, descent: 0.22217 },
     .{ key: "cambriamath", group: .LatinSerif, like: "caladea", ascent: 0.95020, descent: 0.22217 },
@@ -164,6 +164,8 @@ priv const KNOWN: [Known; 121] = [
     .{ key: "bizudgothic", group: .JapaneseMono, ascent: 0.880, descent: 0.120 },
     .{ key: "bizudpmincho", group: .JapaneseTightSerif, ascent: 0.880, descent: 0.120 },
     .{ key: "bizudmincho", group: .JapaneseSerif, like: "ipamincho takaomincho", ascent: 0.880, descent: 0.120 },
+    .{ key: "ipaexgothic", group: .JapaneseSans, latin: "ipapgothic", ascent: 0.880, descent: 0.120 },
+    .{ key: "ipaexmincho", group: .JapaneseSerif, latin: "ipapmincho ipapgothic", ascent: 0.880, descent: 0.120 },
     .{ key: "hiraginosans", group: .JapaneseSans, latin: "liberationsans arimo arial" },
     .{ key: "hiraginokakugothicpron", group: .JapaneseSans, latin: "liberationsans arimo arial" },
     .{ key: "hiraginominchopron", group: .JapaneseSerif, latin: "liberationserif tinos timesnewroman" },
@@ -212,7 +214,8 @@ fn known_font(key: str) -> Option<Known> {
 }
 
 /// English names that LibreOffice's table lacks.
-priv const MORE_NAMES: [(str, str); 29] = [
+priv const MORE_NAMES: [(str, str); 30] = [
+    ("ipaex明朝", "ipaexmincho"),
     ("游明朝", "yumincho"), ("游明朝体", "yumincho"), ("游ゴシック体", "yugothic"), ("游ゴシック", "yugothic"),
     ("メイリオ", "meiryo"), ("ヒラギノ角ゴpron", "hiraginokakugothicpron"), ("ヒラギノ角ゴpro", "hiraginokakugothicpro"),
     ("ヒラギノ明朝pron", "hiraginominchopron"), ("ヒラギノ明朝pro", "hiraginominchopro"), ("맑은고딕", "malgungothic"),
@@ -279,6 +282,8 @@ fn guess_group(key: str) -> Group {
     let tight = key.starts_with("hgp") || key.contains("udp") || key.contains("pゴシック") || key.contains("p明朝") || key.contains("pgothic") || key.contains("pmincho")
     let japanese = kana || key.contains("明朝") || key.contains("mincho") || key.starts_with("hg") || key.contains("教科書") || key.contains("書体")
         || key.contains("hiragino") || key.contains("morisawa") || key.contains("cjkjp") || key.contains("msgothic")
+        || ["ipa", "takao", "vlgothic", "vlpgothic", "mplus", "kosugi", "zenkaku", "zenmaru", "zenold", "sawarabi", "ricty", "genshin", "kaisei", "shippori", "bizud", "uddigi"]
+            .any { p => key.starts_with(p) }
     if japanese {
         if serif { return if tight { .JapaneseTightSerif } else { .JapaneseSerif } }
         return if tight { .JapaneseTightSans } else { .JapaneseSans }

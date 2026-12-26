@@ -549,7 +549,7 @@ priv fn free_spans(room: Room, mirrored: bool, left: f64, right: f64, y: f64, he
     out.push((left, right))
     let next: f64 = y + 1000000.0
     for x in room.outs {
-        if x.rect.bottom() <= y + 0.01 || x.rect.y >= y + height - 0.01 { continue }
+        if x.rect.bottom() <= y + TOUCH || x.rect.y >= y + height - TOUCH { continue }
         let (lo, hi) = x.reach(y, y + height)
         if hi <= lo { continue }
         lo -= room.left
@@ -575,11 +575,13 @@ priv fn free_spans(room: Room, mirrored: bool, left: f64, right: f64, y: f64, he
     out.sort_by { (a: (f64, f64), b: (f64, f64)) -> std.Ordering => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
     next
 }
+/// Lines and objects that overlap by no more than two twips are beside each other: both were rounded.
+priv const TOUCH: f64 = 0.1
 /// Word leaves a gap free that is narrower than this.
 const MIN_TEXT_WIDTH: f64 = 18.0
 priv fn is_blocked(room: Room, y: f64, height: f64, left: f64, right: f64) -> bool {
     for x in room.outs {
-        if x.rect.bottom() > y + 0.01 && x.rect.y < y + height - 0.01 && x.rect.right() > room.left + left && x.rect.x < room.left + right { return true }
+        if x.rect.bottom() > y + TOUCH && x.rect.y < y + height - TOUCH && x.rect.right() > room.left + left && x.rect.x < room.left + right { return true }
     }
     false
 }
