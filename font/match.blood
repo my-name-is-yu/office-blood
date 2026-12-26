@@ -29,12 +29,28 @@ priv fn Db.find_line(db: Db, family: view str, style: Style, latin: bool) -> Mat
     let key = english_key(name_key(family))
     // `游ゴシック Light` is known by its first part.
     while name_without_style(key) is .Some(w) { key = english_key(w.0) }
+    m.yen = shows_yen(key)
+    m.made_bold = style.weight >= 600 && has_no_bold(key)
     if !m.east_asian { m.line.leading = 0.0; return m }
     m.line.leading = WORD_LEADING
     if key.starts_with("yugothic") && !key.contains("ui") || key.starts_with("yumincho") {
         m.line = LineMetrics { ascent: YU_ASCENT, descent: YU_DESCENT, line_gap: 0.0, leading: YU_LEADING }
     }
     m
+}
+/// The system fonts of East Asia that come in one weight, by the beginning of their keys.
+priv fn has_no_bold(key: str) -> bool {
+    for name in ["msgothic", "msmincho", "mspgothic", "mspmincho", "msuigothic", "hg", "simsun", "nsimsun", "simhei", "kaiti", "fangsong", "mingliu", "pmingliu", "dfkaisb", "batang", "gulim", "dotum", "gungsuh"] {
+        if key.starts_with(name) { return true }
+    }
+    false
+}
+/// The Japanese fonts of Windows and Office, by the beginning of their keys. Those of Adobe and Google have a backslash.
+priv fn shows_yen(key: str) -> bool {
+    for name in ["msgothic", "msmincho", "mspgothic", "mspmincho", "msuigothic", "meiryo", "yugothic", "yumincho", "bizud", "uddigikyokasho", "hgp", "hgs", "hggothic", "hgmincho", "hgmaru", "hgseikai", "hgkyokasho", "hggyosho"] {
+        if key.starts_with(name) { return true }
+    }
+    false
 }
 /// Whether a family is there or has a stand-in that was chosen for it, and not only guessed from its name.
 pub fn Db.knows(db: Db, family: view str) -> bool { db.has(family) || known_font(english_key(name_key(family))).is_some() }

@@ -45,6 +45,8 @@ pub struct DrawingKit {
     pub lines: LineRule
     /// What stands in for a Latin font that nobody knows and that says nothing of its kind.
     pub unknown_font: str
+    /// Small kana and the long vowel sign may not begin a line of Japanese text: `strictFirstAndLastChars` of a presentation.
+    pub strict_kana: bool
     /// What shows through shapes with `useBgFill`: a page with nothing but its background.
     pub background: Option<office.scene.Page>
     /// The page being drawn, counted from 0, where links such as "next slide" make sense.
@@ -61,7 +63,7 @@ pub struct DrawingKit {
 }
 pub fn DrawingKit.new() -> DrawingKit {
     DrawingKit {
-        images: .new(), warnings: .new(), shaper: .new(), slide_number: .None, slide_count: .None, page: .None, background: .None, lines: .Font, unknown_font: "Calibri", places: Map.new(),
+        images: .new(), warnings: .new(), shaper: .new(), slide_number: .None, slide_count: .None, page: .None, background: .None, lines: .Font, unknown_font: "Calibri", strict_kana: true, places: Map.new(),
         diagram_text: Map.new(), pictures: PictureCache.new(), font_sets: Map.new(),
     }
 }

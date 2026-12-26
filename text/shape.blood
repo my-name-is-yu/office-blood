@@ -1,7 +1,7 @@
 namespace office.text
 
 pub fn Shaped.new() -> Shaped {
-    Shaped { text: "", clusters: [], glyphs: [], pieces: [], vertical: false, level: 0, mixed: false, narrows: false, eager: false }
+    Shaped { text: "", clusters: [], glyphs: [], pieces: [], vertical: false, level: 0, mixed: false, narrows: false, eager: false, eagerness: 3.0 }
 }
 
 /// Shapes one paragraph without remembering anything. For more than one, keep a `Shaper`.
@@ -38,6 +38,7 @@ pub fn Shaper.shape(
     out.mixed = false
     out.narrows = false
     out.eager = options.eager
+    out.eagerness = options.eagerness
     s.edge = .{}
     s.cut_end = 0
     // Offsets are 32 bits wide.
@@ -156,6 +157,8 @@ priv fn Shaped.add(mut out: Shaped, at: u64, glyph: u64, advance: f64, kind: Clu
 }
 
 /// How much wider than drawn a glyph of `font` gets: by the run, and to stand in for a font of other widths.
+/// What is added after every letter in this font.
+@inline priv fn RunStyle.spacing(style: RunStyle, font: office.font.Match) -> f64 { style.letter_spacing + (if font.made_bold { style.bold_spacing } else { 0.0 }) }
 @inline priv fn RunStyle.stretch(style: RunStyle, font: office.font.Match) -> f64 { style.width_scale * font.width_scale }
 
 /// Which of the fonts of a run a character asks for.
@@ -197,6 +200,10 @@ priv fn Shaper.advance(
         let mark = asked.character(cp)
         if fonts.face(asked.id).glyph(mark) == 0 { mark = asked.symbols.as_unicode().character(cp) }
         s.symbol(fonts, style, options, job, how, i, mark, before, mut out, mut warnings)
+        return end
+    }
+    if cp == '\\' && asked.yen {
+        s.symbol(fonts, style, options, job, how, i, 0xA5, before, mut out, mut warnings)
         return end
     }
     if cp <= 32 || cp >= 0x7F && cp <= 0x9F || cp == 0x2028 || cp == 0x2029 {
@@ -332,7 +339,7 @@ priv fn Shaper.space(
     }
     s.join(face, style, how, look.gid, cp, true, mut out)
     let width = match how.font.known_advance(cp) { .Some(w) => w * style.width_scale, .None => look.advance.to_f64() * style.stretch(how.font) }
-    let advance = width * how.size + style.letter_spacing
+    let advance = width * how.size + style.spacing(how.font)
     let glyph = out.glyphs.len()
     out.glyphs.push(.{ gid: look.gid, x: 0.0, y: 0.0, advance: advance.to_f32() })
     out.add(i, glyph, advance, kind, before)
@@ -411,7 +418,7 @@ priv fn Shaper.single(
         advance = wide
     }
     let full = advance > 0.75 * scale
-    advance += style.letter_spacing
+    advance += style.spacing(how.font)
     if style.wide_spacing != 0.0 && full && (info.line_class() == LB_ID && cp >= 0x3400 || s.has_even_kana(face, how.font)) { advance += style.wide_spacing }
     let glyph = out.glyphs.len()
     out.glyphs.push(.{
@@ -557,13 +564,13 @@ priv fn Shaper.word(
                 sum += by
             }
         }
-        out.glyphs[last].advance += style.letter_spacing.to_f32()
+        out.glyphs[last].advance += style.spacing(how.font).to_f32()
         last_at = i + at.to_u64()
-        out.add(last_at, glyph, sum + style.letter_spacing, .Letter, s.breaks[last_at])
+        out.add(last_at, glyph, sum + style.spacing(how.font), .Letter, s.breaks[last_at])
     }
     if out.clusters.len() == first_cluster + 1 {
         // Symbols and quotes that take the East Asian font are as wide as an ideograph.
-        let wide = out.clusters[first_cluster].advance.to_f64() - style.letter_spacing > 0.75 * scale
+        let wide = out.clusters[first_cluster].advance.to_f64() - style.spacing(how.font) > 0.75 * scale
         if info.slot() == .EastAsian && !is_hangul_class(info.line_class()) || info.slot() == .Shared && wide {
             out.clusters[first_cluster].kind = .Ideograph
         }
@@ -672,7 +679,7 @@ priv fn Shaper.whole_run(
     let shift = std.num.min(pen, 1.0) * how.size / 2.0
     let last = out.glyphs.len() - 1
     for k in glyph..last + 1 { out.glyphs[k].x = (out.glyphs[k].x.to_f64() * stretch - shift).to_f32() }
-    out.glyphs[last].advance = (how.size + style.letter_spacing).to_f32()
+    out.glyphs[last].advance = (how.size + style.spacing(how.font)).to_f32()
     out.enter(fonts, style, job.run, how)
     // The width scale of the run does not apply; one that differs always opens a piece of its own.
     let piece = out.pieces.len() - 1
@@ -682,5 +689,5 @@ priv fn Shaper.whole_run(
         out.pieces[piece].cluster = out.clusters.len().to_u32()
     }
     out.pieces[piece].width_scale = stretch
-    out.add(start, glyph, how.size + style.letter_spacing, .Ideograph, s.breaks[start])
+    out.add(start, glyph, how.size + style.spacing(how.font), .Ideograph, s.breaks[start])
 }

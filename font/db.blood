@@ -63,6 +63,10 @@ pub struct Match {
     pub symbols: SymbolSet = .Unicode
     /// Where `id` stands in for the Latin letters alone of a missing East Asian family: the face for the rest of its characters, such as `※`.
     pub signs: Option<office.base.FontId> = .None
+    /// The backslash looks like a yen sign, as in the Japanese fonts of Windows and Office.
+    pub yen: bool = false
+    /// The family has no bold face, as the old system fonts of East Asia: Office makes one itself.
+    pub made_bold: bool = false
 }
 
 /// Which Han shapes to prefer when a character needs another font.

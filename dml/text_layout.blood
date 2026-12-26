@@ -269,7 +269,7 @@ priv fn TextLayout.set_paragraph(
     let options = office.text.ShapeOptions {
         vertical, stacked: flow == .Stacked || flow == .StackedRightToLeft, right_to_left: p.look.right_to_left,
         kinsoku: .{
-            enabled: p.look.east_asian_breaks, language, break_words: p.look.break_words,
+            enabled: p.look.east_asian_breaks, language, strict: kit.strict_kana && script_of(tag) == "Jpan", break_words: p.look.break_words,
         },
         hanging_punctuation: p.look.hanging_punctuation, hanging_questions: p.look.hanging_punctuation && language == .Simplified,
     }

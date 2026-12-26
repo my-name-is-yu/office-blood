@@ -7,6 +7,8 @@ struct FontSet { latin: office.font.Match, east_asian: office.font.Match, comple
 /// The part of the size that raised and lowered text has.
 const SCRIPT_SIZE: f64 = 2.0 / 3.0
 
+/// Bold letters that PowerPoint makes itself are a dot of 600 to an inch farther apart, whatever their size.
+const MADE_BOLD: f64 = 0.12
 /// The style for shaping a run at `size` points. `guess` is the language that its paragraph looks like, for runs without one:
 /// see `guess_language`.
 fn DrawingKit.run_style(mut kit: DrawingKit, part: DrawingPart, look: RunLook, size: f64, guess: str) -> office.text.RunStyle {
@@ -14,7 +16,7 @@ fn DrawingKit.run_style(mut kit: DrawingKit, part: DrawingPart, look: RunLook, s
     let set = kit.font_set(part, look, style, guess)
     let real = if look.baseline == 0.0 { size } else { size * SCRIPT_SIZE }
     .{
-        latin: set.latin, east_asian: set.east_asian, complex: set.complex, style, size: real, letter_spacing: look.spacing,
+        latin: set.latin, east_asian: set.east_asian, complex: set.complex, style, size: real, letter_spacing: look.spacing, bold_spacing: MADE_BOLD,
         kern: if look.kern is .Some(from) { size >= from } else { false }, caps: look.caps, han: office.font.HanStyle.from_tag(look.language),
     }
 }
@@ -29,6 +31,8 @@ priv fn DrawingKit.font_set(mut kit: DrawingKit, part: DrawingPart, look: RunLoo
     let names = office.text.FontNames {
         latin: part.theme.typeface(latin, language), east_asian: part.theme.typeface(asian, language), complex: part.theme.typeface(complex, language),
     }
+    // `(日本語用のフォントを使用)`: PowerPoint has written the entry of its list that takes the East Asian font for Latin letters too.
+    if names.latin.starts_with("(") && names.latin.ends_with(")") && !names.east_asian.is_empty() { names.latin = names.east_asian.clone() }
     if !names.latin.is_empty() && !part.fonts.recognizes(names.latin) {
         let stand_in = kit.stand_in(look.latin_pitch)
         kit.warnings.add(.FontSubstituted, "${names.latin}: $stand_in")

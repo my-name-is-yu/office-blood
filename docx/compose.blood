@@ -51,7 +51,7 @@ fn Engine.compose(mut e: Engine, cx: Context, p: Paragraph, within: Within) -> P
     let gives = punctuation_gives_way(cx.model.settings.mode, pp.align)
     let hang = pp.overflow_punctuation && gives && !within.in_table
     let options = shape_options(cx, pp, e.vertical, hang, gives)
-    if options.eager { for r in runs { if !r.style.kern { options.eager = false; break } } }
+    if options.eager { for r in runs { if !r.style.kern { options.eagerness = 1.0; break } } }
     cx.options.limits.check_text(if plain { p.text } else { text })?
     e.shaper.shape(cx.fonts, if plain { p.text } else { text }, runs, options, mut shaped, mut e.warnings)
     if cx.model.settings.latin_hangs && hang { let_latin_hang(mut shaped) }
@@ -93,7 +93,7 @@ fn mark_metrics(s: office.text.RunStyle) -> office.font.LineMetrics {
 }
 /// Whether punctuation hangs and gives way at the ends of lines. Since Word 2013 it does so in justified lines alone.
 fn punctuation_gives_way(mode: u32, align: Align) -> bool { mode < 15 || align == .Both || align == .Distribute }
-/// How eagerly it gives way since Word 2013 needs `w:kern` besides, which the caller sees to.
+/// How eagerly it gives way since Word 2013 depends on `w:kern` besides, which the caller sees to.
 /// `hang` and `squeeze` say whether punctuation may stick out of lines, which it never does in the cells of tables, and give way in them.
 priv fn shape_options(cx: Context, pp: ParaProps, vertical: bool, hang: bool, squeeze: bool) -> office.text.ShapeOptions {
     let s = cx.model.settings

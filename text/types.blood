@@ -26,6 +26,8 @@ pub struct RunStyle {
     pub size: f64
     /// Added after every cluster; may be negative.
     pub letter_spacing: f64 = 0.0
+    /// Added to `letter_spacing` in families without a bold face, in points: see `office.font.Match.made_bold`.
+    pub bold_spacing: f64 = 0.0
     /// On top of it after Chinese characters, and after kana and full-width signs of fonts that have all of them equally wide.
     pub wide_spacing: f64 = 0.0
     /// Stretches the glyphs sideways: 1.0 is their own width.
@@ -78,6 +80,8 @@ pub struct ShapeOptions {
     /// Fills lines as Word does since 2013: letters come in for more than what the line would lack without them, and beside ideographs
     /// spaces narrow and widen like the gaps between scripts, narrow by a quarter of their width at most.
     pub eager: bool = false
+    /// How many times as much, in text without spaces and gaps between scripts: Word gives 3 in kerned text and 1 in other.
+    pub eagerness: f64 = 3.0
     /// Sets full-width punctuation closer where two meet in runs with kerning.
     pub kern_punctuation: bool = false
     /// Lets a full stop or comma stick out of the end of a line: Word's `overflowPunct`.
@@ -120,6 +124,7 @@ pub struct Shaped {
     /// `ShapeOptions.narrow_gaps`, in text with ideographs.
     pub narrows: bool
     pub eager: bool
+    pub eagerness: f64
 }
 
 /// `text` and `glyph` are where it starts in `Shaped.text` and `Shaped.glyphs`; it ends where the next one starts.

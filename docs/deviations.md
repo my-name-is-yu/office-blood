@@ -105,6 +105,8 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - DOCX punctuation: closing brackets and question marks hang in the margin like full stops, as in PDFs of Word; LibreOffice lets full stops and commas do so.
 - DOCX justified lines with ideographs: spaces and the gaps beside Latin letters widen first, up to a quarter of the type size, as in PDFs of Word; LibreOffice widens all gaps alike.
 - DOCX vertical text: the letters of ruby and of two lines in one stand upright like the others; `w:em` marks take a quarter of the type size above or below their line, as in LibreOffice.
+- U+005C is drawn as a yen sign in the Japanese fonts of Windows and Office, as those have it; LibreOffice draws the backslash of the stand-in.
+- PPTX: small kana begin lines only in text that is not marked as Japanese, as in PDFs of PowerPoint.
 - DOCX `w:fitText` takes twice the saved `w:spacing`, as PDFs of Word show, and otherwise puts the space between the letters and none after the last.
 - DOCX blanks at the end of a line are underlined only in files with `w:ulTrailSpace`, which Japanese versions of Word write, as in PDFs of Word: the lines to write on in forms.
 - DOCX character grid: kana of proportional fonts and Latin letters take half of the space that the grid adds to Chinese characters, as in PDFs of Word; LibreOffice leaves the space out.

@@ -82,16 +82,18 @@ fn slide_text_style(part: view office.dml.DrawingPart, node: office.opc.Node) ->
     let sources: Vec<office.dml.TextSource> = []
     let master = part_above(part, true)
     let top = part_above(part, false)
-    sources.push(.List(.{ part: top, node: top.tree.child(top.tree.root(), "p:defaultTextStyle") }))
+    let default = office.dml.TextSource.List(.{ part: top, node: top.tree.child(top.tree.root(), "p:defaultTextStyle") })
     if Placeholder.of(part.tree, node) is .Some(ph) {
         let bases = placeholder_bases(part, node)
         let styles = master.tree.child(master.tree.root(), "p:txStyles")
         let list = match text_kind(ph, bases) {
             .Title => master.tree.child(styles, "p:titleStyle"), .Body => master.tree.child(styles, "p:bodyStyle"), _ => office.opc.NIL,
         }
+        // Titles and bodies know nothing of the default: a second level of a title is not indented by it.
+        if list == office.opc.NIL { sources.push(default) }
         sources.push(.List(.{ part: master, node: list }))
         push_placeholder_lists(part, part.tree, node, ph, mut sources)
-    }
+    } else { sources.push(default) }
     office.dml.TextStyle { sources }
 }
 /// What the text of a table starts from: `p:otherStyle` of the master, which text boxes do not take.

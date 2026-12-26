@@ -82,6 +82,17 @@ test "Japanese lines with real fonts" {
             b.style.east_asian = gothic
         }
 
+        // Families without a bold face: PowerPoint sets the letters that it makes bold farther apart. Their backslash is a yen sign.
+        let gothic = b.style.east_asian
+        b.style.east_asian = fonts.find("MS Gothic", .{ weight: 700 })
+        b.shape(fonts, "漢字", .{})
+        let plain = b.shaped.width(0, 2, .{})
+        b.style.bold_spacing = 0.5
+        b.shape(fonts, "漢字", .{})
+        if b.real { assert near(b.shaped.width(0, 2, .{}) - plain, 1.0) }
+        b.style.bold_spacing = 0.0
+        b.style.east_asian = gothic
+
         // One more character comes in only when that changes the line less than leaving its room empty.
         b.shape(fonts, "あ、い、うえ", .{ compress_punctuation: true })
         if b.real {

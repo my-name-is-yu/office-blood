@@ -188,6 +188,7 @@ test "missing families get a stand-in with close widths and keep their own line 
         let yu = db.find("游ゴシック Light", Style {})
         assert db.face(yu.id).names().family == "IPAGothic" && yu.east_asian
         let gothic = db.find_latin("游ゴシック Light", Style {})
+        assert gothic.yen && !gothic.made_bold && db.find("ＭＳ Ｐ明朝", Style { weight: 700 }).made_bold && !db.find("ＭＳ Ｐ明朝", Style {}).made_bold
         assert db.face(gothic.id).names().family == "Liberation Sans" && gothic.signs is .Some(id) && db.face(id).names().family == "IPAGothic"
         // Widths that Office wrote into PDFs count in place of those of the stand-in, for the letters of a font and for its kana.
         let proportional = db.find_latin("ＭＳ Ｐゴシック", Style {})

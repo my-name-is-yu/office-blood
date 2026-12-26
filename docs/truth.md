@@ -207,7 +207,8 @@ From PDFs that Word exported (`tools/truth` pairs), which our lines match to abo
   bring more characters in: up to compatibility mode 14 when they need no more than what would stay empty without them (half of a character; hardly any of some
   1,500 lines go beyond), since Word 2013 up to three times as much (three quarters of a character: 101 lines against 1 between a half and 0.72 and
   none of 6 beyond, 5 documents), but only in runs with `w:kern`: without it the older measure stays (12 lines against more than half of a character,
-  11 for less, 1 document of 77 pages). Where the line has spaces or gaps between scripts, it goes by how much of what each side can give would be used: about 1.5 to 1 (nine lines of ten). A full stop or comma comes in with the
+  11 for less, 1 document of 77 pages). Where the line has spaces or gaps between scripts, it goes by how much of what each side can give would be used: about 1.5 to 1 (nine lines of ten). A line with
+  spaces takes one more character in when they give no more than some 0.36 of what the line would lack: 102 lines of 116 below that, 16 of 70 above (5 documents). A full stop or comma comes in with the
   character before it as long as there is room to squeeze, and else hangs in the margin. After punctuation the gaps between ideographs and Latin letters give up to half of
   their width (0.125 of the type size; 4 documents), and since Word 2013 spaces a little.
 - **Punctuation at line ends** since Word 2013 (compatibility mode 15) hangs and gives way in justified lines alone: none of some 60 exports with ragged Japanese
@@ -306,6 +307,10 @@ believing a number: some files were changed by a program after PowerPoint had sa
   exported. Above 100% it stands at three quarters of the line, 0.9 sizes times the spacing below the top, in every font: Arial 110%
   0.991, Consolas 113% 1.019, Calibri 107% 0.964 and 150% 1.355, Corbel 200% 1.805. Below 100% what is taken away comes off above the
   text: Calibri 0.936 at 100% and 0.816 at 90%, Verdana 0.979 and 0.858.
+- **Bold letters of families without a bold face** (MS Gothic, HG fonts, SimSun) are 0.12 pt farther apart in PDFs of PowerPoint, a dot of 600 to an inch, in every
+  size from 19 to 40 pt (8 decks). Word does not do so.
+- **Small kana and `ー`** do not begin a line of text whose language is Japanese (27 lines of 11 decks, none against). They do in Japanese text that is marked as English
+  or not at all (9 lines of 7 decks), as programs write it, and with `strictFirstAndLastChars="0"` (2 decks).
 - **Several fonts in a line**: the line stays 1.2 of its largest sizes high, and its baseline divides it as the highest ascent and the lowest descent of all its fonts, each brought
   to 1.2 first, divide their sum. SimSun alone 1.031 sizes, with Calibri 0.957, with Times New Roman 0.979 (eight decks, about 1000 words). The paragraph mark counts
   in the last line with its Latin font, which is why Chinese text alone in a line stands higher where the theme has Calibri.

@@ -38,13 +38,15 @@ priv struct Reach {
 }
 /// Whether punctuation may be squeezed for this much, as Word does it. A character comes in when that takes no more out of the line than
 /// what the line `short`, which ends before it, lacks. A full stop or comma comes in with what stands before it.
-/// `eager` weighs both by the place there is: for narrowing against for widening where scripts meet, and else three to one.
-@inline priv fn Reach.is_worth(r: Reach, width: f64, short: Reach, eager: bool) -> bool {
+/// `eager` weighs both by the place there is: for narrowing against for widening where scripts meet, and else `times` to one.
+@inline priv fn Reach.is_worth(r: Reach, width: f64, short: Reach, eager: bool, times: f64) -> bool {
     if r.width - r.hanging - r.tail <= width + 0.001 { return true }
     let (over, lack) = (r.core - width, width - short.width)
-    if !eager { over <= lack + 0.001 } else if short.loose > 0.0 { EAGER_WEIGHT * over * short.loose <= lack * (r.room + r.give) + 0.001 } else { over <= 3.0 * lack + 0.001 }
+    if !eager { over <= lack + 0.001 } else if short.loose > 0.0 { EAGER_WEIGHT * over * short.loose <= lack * (r.room + r.give) + 0.001 } else { over <= times * lack + 0.001 }
 }
 priv const EAGER_WEIGHT: f64 = 1.5
+/// What a space counts for in this, of its width: a line with spaces takes a character in for a little more than a third of what it would lack.
+priv const SPACE_WEIGHT: f64 = 0.45
 priv fn Reach.fit(r: Reach, end: u64, width: f64, reason: FitReason) -> Fit {
     let over = r.width - r.hanging - width
     // What sticks out at the end is enough by itself, or gives way like the rest.
@@ -75,7 +77,7 @@ pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
     while i < n {
         let c = s.clusters[i]
         if i > from && (c.before == .Allowed || c.kind is .Tab | .Newline) {
-            if best is .Some(b) && !seen.is_worth(width, short, s.eager) { return b }
+            if best is .Some(b) && !seen.is_worth(width, short, s.eager, s.eagerness) { return b }
             if c.before == .Allowed && s.stop_at(i, seen, width) is .Some(f) { best = .Some(f); short = seen }
         }
         match c.kind {
@@ -84,7 +86,7 @@ pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
             .Space | .WideSpace => {
                 gap += glue + c.advance.to_f64()
                 if s.narrows { give += s.gives(i) }
-                if s.eager { loose += s.loosens(i) }
+                if s.eager && c.kind == .Space { loose += SPACE_WEIGHT * c.advance.to_f64() }
             },
             _ => {
                 let blank = c.blank.to_f64()
@@ -104,7 +106,7 @@ pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
                         if best is .Some(b) { return b }
                         if !force { return .{ end: from, visible_end: from, width: 0.0, reason: .Full } }
                         if i > from { return seen.fit(i, width, .Full) }
-                    } else { next.hanging = c.advance.to_f64() + glue; next.tail = 0.0 }
+                    } else { next.hanging = c.advance.to_f64() + glue; next.tail = 0.0; next.core = seen.width }
                 }
                 seen = next
                 gap = 0.0
@@ -115,7 +117,7 @@ pub fn Shaped.fit(s: Shaped, from: u64, width: f64, force: bool) -> Fit {
         glue = c.glue.to_f64()
         i += 1
     }
-    if best is .Some(b) && !seen.is_worth(width, short, s.eager) { return b }
+    if best is .Some(b) && !seen.is_worth(width, short, s.eager, s.eagerness) { return b }
     seen.fit(n, width, .End)
 }
 /// How much narrower the space `i`, or the gap between scripts after cluster `i`, can get.

@@ -19,6 +19,7 @@ pub fn convert(
     let kit = office.dml.DrawingKit.new()
     kit.lines = .Even
     kit.unknown_font = unknown_font(default_language(presentation), properties.version)
+    kit.strict_kana = presentation.tree.attr_bool(presentation.root(), "strictFirstAndLastChars") ?? true
     kit.warnings.set_location(main)
     draw_slides(package, presentation, fonts, options, mut kit, mut document)?
     document.images = office.dml.DrawingKit.finish(move kit, mut warnings)
