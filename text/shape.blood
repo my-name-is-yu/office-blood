@@ -141,7 +141,7 @@ priv fn Shaped.enter(mut out: Shaped, fonts: office.font.Db, style: RunStyle, ru
         sideways,
         level: how.level,
         center,
-        line: .{ ascent: m.line.ascent * line, descent: m.line.descent * line, line_gap: m.line.line_gap * line, leading: m.line.leading },
+        line: .{ ascent: m.line.ascent * line, descent: m.line.descent * line, line_gap: m.line.line_gap * line, ..m.line },
     })
 }
 

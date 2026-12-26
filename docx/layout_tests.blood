@@ -204,6 +204,18 @@ test "lines of a paragraph of many runs keep the colours of their runs" {
     }
     assert seen == 40
 }
+test "a number that fills the hanging indent has its text right behind it" {
+    let m = sample([.Paragraph(Paragraph { props: 0, mark: 0, text: "1234x", runs: [.{ end: 4, props: 0 }, .{ end: 5, props: 1 }] })])
+    m.runs.push(.{ color: .Some(office.base.WHITE), ..m.runs[0].clone() })
+    let apart = page_texts(lay(m)?.pages[0])
+    let width = apart[1].1 - 20.0
+    let p = words("text", 0)
+    p.label = .Some(Label { text: "1234", props: 0 })
+    m.body[0] = .Paragraph(move p)
+    m.paras[0] = ParaProps { indent_start: width, first_line: -width }
+    let found = page_texts(lay(m)?.pages[0])
+    assert width > 1.0 && (found[found.len() - 1].1 - 20.0 - width).abs() < 0.01
+}
 test "letters that fill a given width have no space after the last" {
     // Two highlighted runs around the fitted letters mark where these begin and end.
     let p = Paragraph { props: 0, mark: 0, text: "abcx", runs: [.{ end: 3, props: 1 }, .{ end: 4, props: 2 }] }

@@ -97,7 +97,7 @@ One line each: the area, what Office does, and what LibreOffice does instead.
 - XLSX errors of dynamic arrays, such as `#SPILL!`, show their own name, which the file keeps beside the `#VALUE!` for older programs.
 - Fonts that are not here: a stand-in is drawn at the widths of the font that the file names, as PDFs of Office give them (some 550 faces), with its kerning where Office kerns; LibreOffice keeps the widths of the stand-in.
 - DOCX fonts that nobody knows, without `w:altName`: Calibri where the font table gives their signature and the kind `swiss`, `script` or none, else Cambria, as Word for Microsoft 365 draws them (29 test files); LibreOffice goes by the name of the font.
-- DOCX lines in East Asian fonts: 1.3 times ascent and descent, half of it above and half below, also against the document grid (Yu Gothic and Yu Mincho 1.67 sizes), as PDFs of Word show; LibreOffice adds nothing.
+- DOCX lines in East Asian fonts: 1.3 times ascent and descent, half of it above and half below, also against the document grid (Yu Gothic and Yu Mincho 1.673 sizes, with the baseline at 1.183), as PDFs of Word show; LibreOffice adds nothing.
 - DOCX document grid with line spacing: text stands in the middle of its lines; LibreOffice puts the extra space below.
 - DOCX spaces beside ideographs, several in a row and before all text are half an ideograph wide in files with `balanceSingleByteDoubleByteWidth`, which East Asian versions of Word write; LibreOffice keeps the space of the font.
 - DOCX document grid: line spacing counts in lines of the grid, but text and pictures higher than one line take whole lines without it; LibreOffice multiplies those too.

@@ -50,12 +50,17 @@ pub struct LineMetrics {
     pub line_gap: f64
     /// What Word adds to a line in an East Asian font in place of the gap, as a part of ascent and descent: half above and half below.
     pub leading: f64 = 0.0
+    /// How much higher than that the baseline stands in Word, as a part of ascent and descent.
+    pub rise: f64 = 0.0
+    /// The part of an even line of PowerPoint above its baseline, where ascent and descent do not tell it; or 0.
+    pub even: f64 = 0.0
 }
 /// Ascent and descent of a line in Word.
 pub fn LineMetrics.in_word(m: LineMetrics) -> (f64, f64) {
     if m.leading <= 0.0 { return (m.ascent + m.line_gap, m.descent) }
     let half = (m.ascent + m.descent) * m.leading / 2.0
-    (m.ascent + half, m.descent + half)
+    let rise = (m.ascent + m.descent) * m.rise
+    (m.ascent + half - rise, m.descent + half + rise)
 }
 /// The height of a line of single spacing.
 pub fn LineMetrics.height(m: LineMetrics) -> f64 { m.ascent + m.descent + m.line_gap }

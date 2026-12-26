@@ -185,10 +185,8 @@ fn leaded(m: office.font.LineMetrics) -> office.font.LineMetrics {
 }
 /// The metrics of an even line of a font with the proportions of `line`.
 priv fn even_metrics(line: office.font.LineMetrics, size: f64) -> office.font.LineMetrics {
-    // The Yu fonts have tall lines in Word alone, which is what `font` says of them; in slides they stand like others.
     let whole = line.ascent + line.descent
-    let yu = (line.ascent * office.font.YU_DESCENT - line.descent * office.font.YU_ASCENT).abs() < whole * 1e-6
-    let share = if whole <= 0.0 { 0.8 } else if yu { 0.7675 } else { (line.ascent / whole).max(0.5).min(0.95) }
+    let share = if line.even > 0.0 { line.even } else if whole > 0.0 { (line.ascent / whole).max(0.5).min(0.95) } else { 0.8 }
     .{ ascent: size * EVEN_HEIGHT * share, descent: size * EVEN_HEIGHT * (1.0 - share), line_gap: 0.0 }
 }
 
@@ -298,7 +296,7 @@ priv fn TextLayout.set_paragraph(
         let m = style.latin.line
         let size = style.size
         l.paragraphs.push(move set)
-        let own = office.font.LineMetrics { ascent: m.ascent * size, descent: m.descent * size, line_gap: m.line_gap * size, leading: m.leading }
+        let own = office.font.LineMetrics { ascent: m.ascent * size, descent: m.descent * size, line_gap: m.line_gap * size, ..m }
         let metrics = match s.rule { .Even => even_metrics(m, size), .Leaded => leaded(own), _ => own }
         l.place_line(mut s, p.look, metrics, SetLine {
             paragraph: index.to_u32(), column: 0, from: 0, to: 0, x: 0.0, y: 0.0, top: 0.0, height: 0.0, ascent: 0.0, descent: 0.0,

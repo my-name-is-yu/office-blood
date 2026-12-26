@@ -280,6 +280,7 @@ fn takes_more(loose: f64, narrow: f64) -> bool { narrow >= LEAST_SPACE && loose 
 /// The least that is left of a space in a line that took one more word in.
 priv const LEAST_SPACE: f64 = 0.749
 
+priv const FULL_LABEL: f64 = 0.1
 /// Puts the number of a list item before the first line. Returns where the text starts.
 priv fn Engine.place_label(mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaProps, start: f64, right: f64) -> f64 {
     let (x, width, suffix, legacy) = if b.label is .Some(l) { (l.x, l.width, l.suffix, l.legacy) } else { return start }
@@ -290,8 +291,9 @@ priv fn Engine.place_label(mut e: Engine, cx: Context, mut b: ParaBox, pp: ParaP
         .Space => end + e.space_width(cx, b),
         .Tab => {
             if legacy is .Some(old) { (start + old.indent).max(end + old.space) } else {
-                let (stop, _, _) = e.next_stop(cx, b, pp, end, right, b.shaped.len(), true)
-                stop
+                // A number that fills the hanging indent to its end has its text right behind it.
+                let (stop, _, _) = e.next_stop(cx, b, pp, end - FULL_LABEL, right, b.shaped.len(), true)
+                stop.max(end)
             }
         },
     }
@@ -392,6 +394,8 @@ priv fn Engine.size_line(
     let (object_line, object_up): (f64, f64) = (0.0, 0.0)
     if s.pieces.len() > 0 && to > from {
         let first = std.num.min(s.clusters[std.num.min(from, s.len())].piece.to_u64(), s.pieces.len() - 1)
+        // Ideographic spaces before a picture put it in its place, and leave the line as high as it is.
+        let pictured = !b.objects.is_empty() && s.clusters[from..to].any { c => c.kind == .Object }
         for k in first..s.pieces.len() {
             let p = s.pieces[k]
             if k > first && p.cluster.to_u64() >= to { break }
@@ -431,7 +435,7 @@ priv fn Engine.size_line(
                     down = down * scale - lift + edge
                     match cx.run(r.props).emphasis { .None => {}, .UnderDot => down += EMPHASIS_ROOM * p.size, _ => up += EMPHASIS_ROOM * p.size }
                     let end = if k + 1 < s.pieces.len() { std.num.min(s.pieces[k + 1].cluster.to_u64(), to) } else { to }
-                    if s.is_blank(std.num.max(p.cluster.to_u64(), from), end) {
+                    if s.is_blank(std.num.max(p.cluster.to_u64(), from), end, pictured) {
                         blank_ascent = blank_ascent.max(up)
                         blank_descent = blank_descent.max(down)
                     } else {
@@ -513,8 +517,9 @@ priv fn Engine.size_line(
         ascent: text_ascent, descent: text_descent, spare, ends,
     }
 }
-priv fn office.text.Shaped.is_blank(s: office.text.Shaped, from: u64, to: u64) -> bool {
-    for c in s.clusters[from..std.num.max(from, to)] { match c.kind { .Space | .Tab => {}, _ => return false } }
+/// Whether there are only spaces and tabs; `wide` counts ideographic spaces as such.
+priv fn office.text.Shaped.is_blank(s: office.text.Shaped, from: u64, to: u64, wide: bool) -> bool {
+    for c in s.clusters[from..std.num.max(from, to)] { match c.kind { .Space | .Tab => {}, .WideSpace if wide => {}, _ => return false } }
     true
 }
 /// The least number of grid lines that hold `natural`.

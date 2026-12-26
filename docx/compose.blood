@@ -89,7 +89,7 @@ priv fn Grid.space_letters(g: Grid, mut style: office.text.RunStyle) {
 fn mark_metrics(s: office.text.RunStyle) -> office.font.LineMetrics {
     let m = if s.east_asian_hint { s.east_asian } else if s.all_complex { s.complex } else { s.latin }
     let l = m.line
-    .{ ascent: l.ascent * s.size, descent: l.descent * s.size, line_gap: l.line_gap * s.size, leading: l.leading }
+    .{ ascent: l.ascent * s.size, descent: l.descent * s.size, line_gap: l.line_gap * s.size, ..l }
 }
 /// Whether punctuation hangs and gives way at the ends of lines. Since Word 2013 it does so in justified lines alone.
 fn punctuation_gives_way(mode: u32, align: Align) -> bool { mode < 15 || align == .Both || align == .Distribute }

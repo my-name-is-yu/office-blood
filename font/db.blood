@@ -208,10 +208,13 @@ fn Db.nothing(db: Db) -> Match {
 }
 /// The leading of East Asian fonts in Word: SimSun of 12 pt just fits a grid of 15.6 pt, and with 1.5 lines and no grid its lines are 23.4 pt apart.
 const WORD_LEADING: f64 = 0.3
-/// Yu Gothic and Yu Mincho: rows of 18.75 pt for 11 pt in Excel, lines of 20 pt for 12 pt in Word.
+/// Yu Gothic and Yu Mincho: rows of 18.75 pt for 11 pt in Excel, lines of 1.6726 sizes in Word with the baseline at 1.183 (130 lines of 5 documents).
 pub const YU_ASCENT: f64 = 1.205
 pub const YU_DESCENT: f64 = 0.445
-const YU_LEADING: f64 = 0.0101
+const YU_LEADING: f64 = 0.0137
+const YU_RISE: f64 = 0.0202
+/// The part of an even line of PowerPoint above the baseline: 0.921 sizes of 1.2 (68 boxes of 9 decks).
+pub const YU_EVEN: f64 = 0.7675
 
 /// The directories searched when the caller names none, those that exist or not: the user's first.
 /// `home` may be empty.

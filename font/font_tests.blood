@@ -205,7 +205,8 @@ test "missing families get a stand-in with close widths and keep their own line 
         let (up, down) = db.find("ＭＳ 明朝", Style {}).line.in_word()
         assert near(up, 1.009) && near(down, 0.291)
         let (yu_up, yu_down) = yu.line.in_word()
-        assert (yu_up + yu_down - 1.6667).abs() < 0.001
+        // 12 points of it are just too high for a grid of 20.
+        assert (yu_up - 1.183).abs() < 0.001 && (yu_up + yu_down) * 12.0 > 20.05
         // The small square that Office uses as a bullet.
         let bullet = db.find("Wingdings", Style {})
         assert bullet.character(0xF0A7) == 0xE46F && bullet.character(0xA7) == 0xE46F

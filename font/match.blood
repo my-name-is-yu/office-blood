@@ -34,7 +34,7 @@ priv fn Db.find_line(db: Db, family: view str, style: Style, latin: bool) -> Mat
     if !m.east_asian { m.line.leading = 0.0; return m }
     m.line.leading = WORD_LEADING
     if key.starts_with("yugothic") && !key.contains("ui") || key.starts_with("yumincho") {
-        m.line = LineMetrics { ascent: YU_ASCENT, descent: YU_DESCENT, line_gap: 0.0, leading: YU_LEADING }
+        m.line = LineMetrics { ascent: YU_ASCENT, descent: YU_DESCENT, line_gap: 0.0, leading: YU_LEADING, rise: YU_RISE, even: YU_EVEN }
     }
     m
 }
