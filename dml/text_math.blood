@@ -18,16 +18,40 @@ impl office.math.MathHost for EquationHost {
         out
     }
 }
-/// Sets the equation of a run at the given size, on a line of its own as in a group or within text.
-fn set_equation(mut kit: DrawingKit, part: DrawingPart, r: TextRun, size: f64, alone: bool) -> office.math.MathLayout fails { office.base.Error } {
+/// Sets the equations of a paragraph, in the pieces between which lines may end when they stand in text. Gives them with the numbers of
+/// their runs, and the paragraph with a run for each piece where that changes it.
+fn ParagraphText.set_equations(p: ParagraphText, mut kit: DrawingKit, part: DrawingPart, scale: TextScale) -> (Vec<(u64, office.math.MathLayout)>, Option<ParagraphText>) fails { office.base.Error } {
+    let set: Vec<(u64, office.math.MathLayout)> = []
+    if !p.has_equation() { return (move set, .None) }
+    let out = ParagraphText { runs: [], text: "", look: p.look.clone(), level: p.level, end_size: p.end_size, mark: p.mark.clone(), label: p.label.clone() }
+    let from: u64 = 0
+    for r in p.runs {
+        if r.equation.exists() {
+            for e in move set_equation(mut kit, part, r, scale.apply(r.look.size), p.runs.len() == 1)? {
+                set.push((out.runs.len(), move e))
+                out.text.push("\u{FFFC}")
+                out.runs.push(.{ end: out.text.len(), look: r.look.clone(), link: r.link, equation: r.equation })
+            }
+        } else {
+            out.text.push(p.text[from..r.end])
+            out.runs.push(.{ end: out.text.len(), look: r.look.clone(), link: r.link })
+        }
+        from = r.end
+    }
+    let divided = out.runs.len() != p.runs.len()
+    (move set, if divided { .Some(move out) } else { .None })
+}
+fn is_own_equation(part: DrawingPart, equation: office.opc.Node) -> bool { part.tree.is(part.tree.parent(equation), "m:oMathPara") }
+/// The equation of a run at the given size, on a line of its own as in a group or in pieces within text.
+priv fn set_equation(mut kit: DrawingKit, part: DrawingPart, r: TextRun, size: f64, alone: bool) -> Vec<office.math.MathLayout> fails { office.base.Error } {
     let look = office.math.MathLook {
         size, paint: .Solid(r.look.fill.color() ?? office.base.BLACK), bold: r.look.bold,
         text_latin: part.theme.typeface("+mn-lt", r.look.language), text_east_asian: part.theme.typeface("+mn-ea", "ja-JP"),
     }
-    let display = alone || part.tree.is(part.tree.parent(r.equation), "m:oMathPara")
-    office.math.layout_math(
-        EquationHost { part, scale: size / r.look.size.max(0.01) }, part.fonts, part.tree, r.equation, look, display, part.options.limits, mut kit.warnings,
-    )?
+    let display = alone || is_own_equation(part, r.equation)
+    let host = EquationHost { part, scale: size / r.look.size.max(0.01) }
+    if display { return [office.math.layout_math(host, part.fonts, part.tree, r.equation, look, true, part.options.limits, mut kit.warnings)?] }
+    office.math.layout_math_parts(host, part.fonts, part.tree, r.equation, look, false, part.options.limits, mut kit.warnings)?
 }
 /// Draws the equations of the line `line` that begins at `at`.
 fn SetParagraph.draw_equations(p: SetParagraph, mut page: office.scene.PageBuilder, line: SetLine, at: office.base.Point) {

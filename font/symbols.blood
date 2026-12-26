@@ -21,7 +21,8 @@ pub fn SymbolSet.character(s: SymbolSet, cp: u32) -> u32 {
     let i = (c - 32).to_u64()
     let star: u32 = match s {
         .StarWingdings => STAR_WINGDINGS[i].to_u32(),
-        .StarWingdings2 => STAR_WINGDINGS2[i].to_u32(),
+        // The small square of many designs is 0.39 sizes wide in PDFs of PowerPoint, which is nearest to this one.
+        .StarWingdings2 => if c == 0xA1 { 0x25AA } else { STAR_WINGDINGS2[i].to_u32() },
         .StarWingdings3 => STAR_WINGDINGS3[i].to_u32(),
         .StarWebdings => STAR_WEBDINGS[i].to_u32(),
         .StarSorts => STAR_SORTS[i].to_u32(),

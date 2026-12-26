@@ -39,7 +39,7 @@ pub fn layout_math<H: MathHost>(
     let parts = set_math(host, fonts, t, node, look, display, false, limits, mut warnings)?
     parts.try_pop() ?? MathLayout { width: 0.0, ascent: 0.0, descent: 0.0, box: MathBox {} }
 }
-/// The same as the pieces between which a line may end: a new one begins before each sign that stands between two others.
+/// The same as the pieces between which a line may end.
 pub fn layout_math_parts<H: MathHost>(
     host: H, fonts: office.font.Db, t: office.opc.Tree, node: office.opc.Node, look: MathLook,
     display: bool, limits: office.base.Limits, mut warnings: office.base.Warnings,
@@ -58,7 +58,7 @@ priv fn set_math<H: MathHost>(
     let atoms: Vec<MathBox> = []
     w.collect(m, host, place, node, 0, mut atoms)?
     let out: Vec<MathLayout> = []
-    for box in move join_parts(move atoms, look.size, false, divided) {
+    for box in move join_parts(move atoms, look.size, false, if !divided { .Nowhere } else if look.word { .Before } else { .After }) {
         // The room above is the `MathLeading` of the font, the least heights are those of lines of text (200 lines of 5 documents).
         let (up, least, below): (f64, f64, f64) = if look.word { (0.1465, 0.95, 0.222) } else { (0.1465, family.line.ascent, family.line.descent) }
         out.push(MathLayout {
@@ -100,11 +100,14 @@ fn MathWork.sequence<H: MathHost>(
 }
 /// Joins atoms with the space that their classes ask for.
 fn join_atoms(move atoms: Vec<MathBox>, size: f64, script: bool) -> MathBox {
-    let parts = join_parts(move atoms, size, script, false)
+    let parts = join_parts(move atoms, size, script, .Nowhere)
     parts.try_pop() ?? MathBox {}
 }
-/// The same, in a piece for every place where a line may end when `divided`: before relations and signs between two others.
-fn join_parts(move atoms: Vec<MathBox>, size: f64, script: bool, divided: bool) -> Vec<MathBox> {
+/// Where lines may end in an equation: before relations and signs between two others in Word, and behind them and commas in slides.
+@derive(Copy, Eq)
+enum MathBreaks { Nowhere, Before, After }
+/// The same, in a piece for every place where a line may end.
+fn join_parts(move atoms: Vec<MathBox>, size: f64, script: bool, breaks: MathBreaks) -> Vec<MathBox> {
     let parts: Vec<MathBox> = []
     let out = MathBox {}
     let count = atoms.len()
@@ -126,7 +129,7 @@ fn join_parts(move atoms: Vec<MathBox>, size: f64, script: bool, divided: bool) 
     }
     last = .None
     for a in move atoms {
-        if a.new_line && divided {
+        if a.new_line && breaks != .Nowhere {
             parts.push(std.mem.replace(mut out, MathBox { new_line: true }))
             last = .None
             continue
@@ -135,7 +138,8 @@ fn join_parts(move atoms: Vec<MathBox>, size: f64, script: bool, divided: bool) 
         if last is .Some(l) {
             out.width += class_gap(l, a.class, script) * size
             // Not between two signs, such as those of `= -1`.
-            if divided && (a.class == .Relation || a.class == .Binary) && l != .Relation && l != .Binary { parts.push(std.mem.replace(mut out, MathBox {})) }
+            let (sign, before) = (a.class == .Relation || a.class == .Binary, l == .Relation || l == .Binary)
+            if breaks == .Before && sign && !before || breaks == .After && !sign && (before || l == .Punctuation) { parts.push(std.mem.replace(mut out, MathBox {})) }
         }
         last = .Some(a.class)
         out.append(move a)

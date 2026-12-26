@@ -320,7 +320,8 @@ believing a number: some files were changed by a program after PowerPoint had sa
   quarters down from 100% on (six decks: 31.49 pt gives lines of 31 pt with the baseline at 23.3).
 - **Equations in PowerPoint** have the measures of those in Word (2,016 equations in 63 PDFs of both), but a round bracket there is higher than every bracket inside it, in the steps
   0.925, 1.208, 1.645 and 1.97 sizes; bars and braces are not (8 decks and documents, 100 brackets). An equation without other text in its paragraph is one of its own, with or without
-  `m:oMathPara` (29 boxes of `33f0abdc88`). The space before such a paragraph is left out (14 places in 3 decks). 0.146 sizes stay free above one that is higher than a line there too (7 boxes in 5 decks).
+  `m:oMathPara` (29 boxes of `33f0abdc88`). With `m:oMathPara` the space before the paragraph is left out (14 places in 3 decks), without it stays (4 in 3).
+  In text a line may end behind a sign or comma of an equation, and not before it as in Word (14 of 16 places in 2 decks). 0.146 sizes stay free above one that is higher than a line there too (7 boxes in 5 decks).
 - **Equations** ask for the line of Cambria at the size of their runs, 0.944 sizes to the baseline beside a mark in Calibri (about 60 first lines in 5 decks); only what is higher makes the line higher.
 - **Fonts that nobody knows** become Arial in decks saved by PowerPoint 2010 and 2013 (3 decks), Calibri since 2016 (6), and SimSun where the presentation is Chinese (2). PowerPoint knows
   relatives of some names, such as Arial for Helvetica Neue and Segoe UI for Open Sans (`4c95db1124`), which other decks show in the real font.

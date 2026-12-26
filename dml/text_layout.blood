@@ -92,9 +92,9 @@ pub fn layout_string(
 /// draws show that the cut is taken off the line spacing, so that 90% less 20% is 70%, and that the space between
 /// paragraphs loses half as large a part.
 @derive(Copy)
-priv struct TextScale { size: f64 = 1.0, cut: f64 = 0.0 }
+struct TextScale { size: f64 = 1.0, cut: f64 = 0.0 }
 /// The size of shrunk text, which is a whole number of points.
-priv fn TextScale.apply(s: TextScale, size: f64) -> f64 { if s.size == 1.0 { size } else { (size * s.size + 0.5).floor().max(1.0) } }
+fn TextScale.apply(s: TextScale, size: f64) -> f64 { if s.size == 1.0 { size } else { (size * s.size + 0.5).floor().max(1.0) } }
 
 fn set_paragraphs(
     mut kit: DrawingKit, part: DrawingPart, paragraphs: [ParagraphText], frame: TextFrame, w: f64, h: f64, move links: Vec<TextLink>,
@@ -205,8 +205,8 @@ priv fn TextLayout.set(
         if i % 16 == 0 { part.options.limits.check_time()? }
         let p = paragraphs[i]
         let size = scale.apply(if p.runs.is_empty() { p.look.run.size } else { p.largest_size() })
-        // PowerPoint leaves out the space before a paragraph that is an equation.
-        let equation = s.rule == .Even && p.runs.len() == 1 && p.runs[0].equation.exists()
+        // PowerPoint leaves out the space before an equation of its own, unless its paragraph only holds one of text.
+        let equation = s.rule == .Even && p.runs.len() == 1 && p.runs[0].equation.exists() && is_own_equation(part, p.runs[0].equation)
         if (i > 0 || l.frame.outer_space) && !equation { s.y += s.space(p.look.before, size) }
         l.set_paragraph(mut kit, part, p, i, mut s)?
         if i + 1 < paragraphs.len() || l.frame.outer_space { s.y += s.space(p.look.after, size) }
@@ -224,7 +224,7 @@ priv fn TextLayout.set(
     }
     if l.lines.is_empty() { l.from_edge = 0.0; l.to_edge = 0.0 }
 }
-priv fn ParagraphText.has_equation(p: ParagraphText) -> bool {
+fn ParagraphText.has_equation(p: ParagraphText) -> bool {
     for r in p.runs { if r.equation.exists() { return true } }
     false
 }
@@ -264,6 +264,12 @@ priv struct LineSetter {
 priv fn TextLayout.set_paragraph(
     mut l: TextLayout, mut kit: DrawingKit, part: DrawingPart, p: ParagraphText, index: u64, mut s: TextSetter,
 ) fails { office.base.Error } {
+    let (equations, divided) = p.set_equations(mut kit, part, s.scale)?
+    if divided is .Some(q) { l.set_runs(mut kit, part, q, index, move equations, mut s)? } else { l.set_runs(mut kit, part, p, index, move equations, mut s)? }
+}
+priv fn TextLayout.set_runs(
+    mut l: TextLayout, mut kit: DrawingKit, part: DrawingPart, p: ParagraphText, index: u64, move equations: Vec<(u64, office.math.MathLayout)>, mut s: TextSetter,
+) fails { office.base.Error } {
     let flow = l.frame.flow
     let vertical = match flow { .EastAsian | .Mongolian | .Stacked | .StackedRightToLeft => true, _ => false }
     let tag = p.look.run.language.clone()
@@ -276,16 +282,14 @@ priv fn TextLayout.set_paragraph(
         },
         hanging_punctuation: p.look.hanging_punctuation, hanging_questions: p.look.hanging_punctuation && language == .Simplified,
     }
-    let set = SetParagraph { shaped: .new(), runs: [], equations: [], bullet: .None, font_align: p.look.font_align }
+    let set = SetParagraph { shaped: .new(), runs: [], equations: move equations, bullet: .None, font_align: p.look.font_align }
     let guess = guess_language(p.text)
     let runs: Vec<office.text.Run> = []
     for i in 0..p.runs.len() {
         let r = p.runs[i]
         let object: Option<f64> = .None
         if r.equation.exists() {
-            let e = set_equation(mut kit, part, r, s.scale.apply(r.look.size), p.runs.len() == 1)?
-            object = .Some(e.width)
-            set.equations.push((i, move e))
+            for e in set.equations { if e.0 == i { object = .Some(e.1.width) } }
         }
         runs.push(.{ end: r.end, style: kit.run_style(part, r.look, s.scale.apply(r.look.size), guess), object })
         set.runs.push(SetRun.of(r.look, r.link, s.scale.apply(r.look.size)))

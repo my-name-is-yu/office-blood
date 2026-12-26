@@ -150,7 +150,8 @@ priv fn Db.find_use(db: Db, family: view str, style: Style, latin: bool) -> Matc
     m.advances = advances_of(own, want)
     if m.advances == 0 { m.advances = advances_of(base, want) }
     // The Han characters of an East Asian family keep their square.
-    if m.advances != 0 && (latin || !group.is_east_asian()) { m.width_scale = m.average_width(db.face(m.id)) }
+    // Signs keep their shape: the letters behind their codes say nothing of how wide they are.
+    if m.advances != 0 && m.symbols == .Unicode && (latin || !group.is_east_asian()) { m.width_scale = m.average_width(db.face(m.id)) }
     m
 }
 

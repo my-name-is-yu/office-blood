@@ -149,6 +149,11 @@ priv fn set_lines(fonts: office.font.Db) -> bool fails { office.base.Error } {
     let part = DrawingPart { tree: bare.tree, ..part }
     let set = layout_text(mut kit, part, bare.tree.first_child(bare.tree.root()), TextStyle.empty(), plain, 200.0, 50.0)?
     assert (set.lines[2].y - set.lines[0].y - 24.0).abs() < 1e-6
+    // An equation in text goes on in the next line behind its sign.
+    let long = TestPart.new("<p:txBody><a:p><a:r><a:t>ab cd </a:t></a:r><a14:m xmlns:a14='http://schemas.microsoft.com/office/drawing/2010/main'><m:oMath xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'><m:r><m:t>G=</m:t></m:r><m:r><m:t>abcdef</m:t></m:r></m:oMath></a14:m></a:p></p:txBody>")
+    let part = DrawingPart { tree: long.tree, ..part }
+    let set = layout_text(mut kit, part, long.tree.first_child(long.tree.root()), TextStyle.empty(), plain, 110.0, 50.0)?
+    assert set.lines.len() == 2 && set.lines[0].to == 7 && set.paragraphs[0].equations.len() == 2
     // The space before a paragraph is left out where that is an equation.
     let math = "<a14:m xmlns:a14='http://schemas.microsoft.com/office/drawing/2010/main'><m:oMathPara xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara></a14:m>"
     let spaced = TestPart.new("<p:txBody><a:p><a:r><a:t>one</a:t></a:r></a:p><a:p><a:pPr><a:spcBef><a:spcPts val='800'/></a:spcBef></a:pPr>$math</a:p></p:txBody>")
